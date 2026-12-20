@@ -2,8 +2,25 @@
   "name": "@bend-bridge/ts",
   "version": "0.1.0",
   "description": "Call formally proven Bend code from TypeScript with your own types: generates Bend types from your TS types, proves the laws, and gives you typed, runtime-checked functions.",
-  "keywords": ["bend", "bend2", "typescript", "formal-verification", "proofs", "codegen", "type-safety"],
+  "keywords": [
+    "bend",
+    "bend2",
+    "typescript",
+    "formal-verification",
+    "proofs",
+    "codegen",
+    "type-safety"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BryanCE/bend-bridge.git",
+    "directory": "packages/ts"
+  },
+  "homepage": "https://github.com/BryanCE/bend-bridge/tree/main/packages/ts#readme",
+  "bugs": {
+    "url": "https://github.com/BryanCE/bend-bridge/issues"
+  },
   "type": "module",
   "sideEffects": false,
   "bin": {
@@ -20,7 +37,12 @@
     },
     "./package.json": "./package.json"
   },
-  "files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
   "engines": {
     "node": ">=20"
   },

@@ -20,7 +20,7 @@ usage:
   bend-ts --version
   bend-ts --help
 
-docs: https://www.npmjs.com/package/@bend-bridge/ts`;
+docs: https://github.com/BryanCE/bend-bridge/tree/main/packages/ts#readme`;
 
 const version = (): string =>
   (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;

@@ -19,5 +19,4 @@ and follow semver. While a package is 0.x, a minor bump may break things; say so
 
 Before the first publish:
 - create the npm org for the scope (or rename the scope: `bun scripts/rename-scope.ts <scope>`),
-- add `repository`, `homepage` and `bugs` to each package.json once the repo has a public URL,
 - enable 2FA on the npm account and consider `--provenance` from CI.
