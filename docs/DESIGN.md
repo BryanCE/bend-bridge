@@ -16,7 +16,7 @@ native compiler API, `typescript/async`), Bun 1.4.4, in WSL.
 | `examples/payments` | The example app, a private workspace package. The end-to-end tests build fresh copies of it. |
 | `experiments/` | How we got here (01–06). Not part of the workspace, nothing ships from it. |
 
-Versioning: changesets, independent semver per package (RELEASING.md). Published with
+Versioning: changesets, independent semver per package. Published with
 `bun publish`, which rewrites `workspace:^` to the real version, as `bun pm pack` does. A future
 Go or Rust target is `packages/<lang>` on top of core. Its host runtime ships through that
 language's registry (Go modules, crates.io), and its generator CLI through npm.

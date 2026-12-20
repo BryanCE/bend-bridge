@@ -23,5 +23,8 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 
+# maintainer-only notes, kept out of git
+*.local.md
+
 # logs
 *.log

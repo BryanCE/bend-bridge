@@ -35,4 +35,4 @@ coverage table are in [docs/DESIGN.md](docs/DESIGN.md).
 bun install && bun run test    # needs Bun 1.4+ and the bend binary (Linux/macOS/WSL)
 ```
 
-[CONTRIBUTING.md](CONTRIBUTING.md) · [RELEASING.md](RELEASING.md) · MIT License
+[CONTRIBUTING.md](CONTRIBUTING.md) · MIT License

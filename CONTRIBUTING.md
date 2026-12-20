@@ -35,5 +35,5 @@ Use `packages/ts` as the reference. Its tests show what a target must guarantee.
 
 ## Changes
 
-Every user-visible change needs a changeset: `bun changeset`. See RELEASING.md.
+Every user-visible change needs a changeset: `bun changeset`.
 Keep sources LF (`.gitattributes` enforces it): Bend and the generator's readers expect LF.
