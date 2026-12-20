@@ -1,0 +1,119 @@
+/**
+ * The type description every target shares.
+ *
+ * A language target (TypeScript today) reads the app's own types into this IR;
+ * core turns the IR into Bend types, and reads compiled Bend modules back into
+ * bindings described in the same IR, which the target turns into typed code.
+ * Nothing here knows about any host language.
+ *
+ * @module
+ */
+
+/** Bend number kinds a host number can map to. `Int` is bend-bridge's own (see bend/int.bend). */
+export type NumKind = "Nat" | "U32" | "F32" | "Int";
+
+/** The type of one value crossing the boundary. */
+export type K =
+  | { readonly k: "bool" }
+  | { readonly k: "string" }
+  | { readonly k: "num"; readonly bend: NumKind }
+  /** A point in time, as a Bend Nat of milliseconds since 1970. */
+  | { readonly k: "date" }
+  | { readonly k: "array"; readonly item: K }
+  /** `style` records how the host spells "absent" (TS: `null` or a missing field). */
+  | { readonly k: "maybe"; readonly inner: K; readonly style: "null" | "undefined" }
+  /** A string-keyed map. `style` is the host shape; `helper` names its Bend builder def. */
+  | { readonly k: "map"; readonly value: K; readonly style: "record" | "map"; readonly helper: string }
+  /** A named declaration (see {@link Decl}). */
+  | { readonly k: "ref"; readonly name: string };
+
+/** One field: its host name, its Bend name (sanitized), and its type. */
+export type Field = { readonly ts: string; readonly bend: string; readonly type: K };
+
+/**
+ * A named type. `name` is the host-side name, `bendName` the Bend type name
+ * (renamed when it would collide with Bend's Base library), and `tsExpr` how
+ * generated host code refers to the type.
+ */
+export type Decl =
+  | {
+      readonly kind: "union";
+      readonly name: string;
+      readonly bendName: string;
+      readonly tsExpr: string;
+      /** The host field that tells the cases apart, e.g. `type` or `status`. */
+      readonly tagKey: string;
+      readonly cases: readonly { readonly tag: string; readonly ctor: string; readonly fields: readonly Field[] }[];
+    }
+  | {
+      readonly kind: "enum";
+      readonly name: string;
+      readonly bendName: string;
+      readonly tsExpr: string;
+      readonly values: readonly { readonly value: string; readonly ctor: string }[];
+    }
+  | {
+      readonly kind: "record";
+      readonly name: string;
+      readonly bendName: string;
+      readonly tsExpr: string;
+      readonly ctor: string;
+      readonly fields: readonly Field[];
+    }
+  | {
+      /** A fixed-length tuple, as a Bend record with fields v0, v1, ... */
+      readonly kind: "tuple";
+      readonly name: string;
+      readonly bendName: string;
+      readonly tsExpr: string;
+      readonly ctor: string;
+      readonly items: readonly K[];
+    };
+
+/** A Bend def that builds a Map with Bend's own Map.from_list, one per map value type. */
+export type MapHelper = { readonly helper: string; readonly value: K };
+
+/** A problem in the app's types, with where it is and how to fix it. */
+export type Problem = { readonly where: string; readonly problem: string; readonly fix: string };
+
+/** What a target's type reader produces. */
+export type TypeSet = {
+  readonly decls: readonly Decl[];
+  readonly problems: readonly Problem[];
+  /** Human-readable notes about names changed to avoid Bend's own names. */
+  readonly renames: readonly string[];
+  readonly maps: readonly MapHelper[];
+};
+
+/** Words Bend reserves; never used as generated names. */
+export const BEND_KEYWORDS: ReadonlySet<string> = new Set([
+  "import", "type", "def", "law", "for", "exs", "where", "match", "case", "do", "return",
+  "is", "as", "let", "in", "Data", "Type", "Kind", "Quant", "True", "False",
+]);
+
+/** Names declared by bend-bridge's own Bend library (bend/int.bend). */
+export const BRIDGE_BEND_NAMES: readonly string[] = ["Int", "IntPos", "IntNeg"];
+
+/** `"pay-later"` -> `"PayLater"`; always starts with a letter. */
+export const pascal = (s: string): string => {
+  const p = s.split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w[0]!.toUpperCase() + w.slice(1)).join("");
+  return /^[A-Za-z]/.test(p) ? p : `V${p}`;
+};
+
+/** The direct children of a type. */
+export const childrenOf = (k: K): readonly K[] =>
+  k.k === "array" ? [k.item] : k.k === "maybe" ? [k.inner] : k.k === "map" ? [k.value] : [];
+
+/** True if `k` or anything inside it satisfies `p`. */
+export const someK = (k: K, p: (k: K) => boolean): boolean => p(k) || childrenOf(k).some((c) => someK(c, p));
+
+/** Every field/item type a declaration contains (one level). */
+export const typesIn = (d: Decl): readonly K[] =>
+  d.kind === "record" ? d.fields.map((f) => f.type)
+  : d.kind === "union" ? d.cases.flatMap((c) => c.fields.map((f) => f.type))
+  : d.kind === "tuple" ? d.items
+  : [];
+
+/** True if any type in the set uses bend-bridge's Int (so int.bend must ship with it). */
+export const usesInt = (t: TypeSet): boolean =>
+  [...t.decls.flatMap(typesIn), ...t.maps.map((m) => m.value)].some((k) => someK(k, (x) => x.k === "num" && x.bend === "Int"));

@@ -1,0 +1,28 @@
+{
+  "name": "@bend-bridge/core",
+  "version": "0.1.0",
+  "description": "Language-neutral core of bend-bridge: the shared type description, Bend code generation, and the prove/compile steps for calling proven Bend code from other languages.",
+  "keywords": ["bend", "bend2", "formal-verification", "proofs", "codegen", "ffi"],
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./int.bend": "./bend/int.bend",
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "bend", "README.md", "LICENSE", "CHANGELOG.md"],
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "bun test test"
+  }
+}

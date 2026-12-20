@@ -1,0 +1,119 @@
+#!/usr/bin/env bun
+// bend-ts build [config]   (default config: ./bend-ts.json)
+//
+//   1. read your TS types (TS 7 native API) -> bend/types.bend + types.gen.ts
+//   2. prove: bend LAWS.bend (each law with its proof under it; also --verdict);
+//      the build stops if any law fails
+//   3. compile each Bend module with Bend's own compiler (unmodified) -> .mjs
+//   4. write <module>.gen.ts: the proven functions, typed with your types
+import { bendBaseNames, runBend } from "./bend.ts";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
+import { emitBend, emitBindings, emitCodecs, genBindings, usesInt } from "./gen.ts";
+import { genTypes } from "./read-types.ts";
+
+type Config = {
+  types: string;
+  bendTypes: string;
+  codecs: string;
+  /** Laws, each followed by its proof. Proven before anything TS-side is written. */
+  laws?: string;
+  verdict?: boolean;
+  modules: { bend: string; out: string }[];
+};
+
+const RUNTIME = resolve(import.meta.dir, "runtime.ts");
+const INT_BEND = resolve(import.meta.dir, "int.bend");
+const bend = runBend;
+
+const write = (file: string, text: string) => {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, text);
+};
+
+const step = (n: number, msg: string) => console.log(`\n[${n}] ${msg}`);
+const die = (msg: string): never => {
+  console.error(`\nbend-ts: ${msg}`);
+  process.exit(1);
+};
+
+async function build(configPath: string) {
+  const root = dirname(resolve(configPath));
+  const cfg = JSON.parse(readFileSync(configPath, "utf8")) as Config;
+  const p = (x: string) => resolve(root, x);
+  const show = (x: string) => relative(process.cwd(), x) || ".";
+
+  const baseNames = bendBaseNames(root);
+
+  step(1, `reading TS types from ${show(p(cfg.types))}`);
+  const r = await genTypes(p(cfg.types), baseNames);
+  if (r.problems.length) {
+    console.error(`\n${r.problems.length} type(s) can't cross into Bend:\n`);
+    for (const x of r.problems) console.error(`  ✗ ${x.where}\n      ${x.problem}\n      fix: ${x.fix}\n`);
+    die("fix the types above and rebuild (nothing was written)");
+  }
+  write(p(cfg.bendTypes), emitBend(r, relative(dirname(p(cfg.bendTypes)), p(cfg.types)).replace(/\\/g, "/")));
+  console.log(`    ${r.decls.length} Bend types${r.maps.length ? `, ${r.maps.length} map builder(s)` : ""} -> ${show(p(cfg.bendTypes))}`);
+  if (usesInt(r)) {
+    // bend-ts's Int (with its proven laws), next to types.bend so your Bend code can `import ./int.bend as I`.
+    copyFileSync(INT_BEND, resolve(dirname(p(cfg.bendTypes)), "int.bend"));
+    console.log(`    Int -> ${show(resolve(dirname(p(cfg.bendTypes)), "int.bend"))}`);
+  }
+  for (const x of r.renames) console.log(`    renamed: ${x}`);
+
+  let proofStatus = "no laws file configured (functions are compiled but nothing was proven)";
+  if (cfg.laws) {
+    step(2, `proving ${show(p(cfg.laws))}`);
+    // Bend reports a law without a proof only as "1 TODO found"; name them.
+    const lawsSrc = readFileSync(p(cfg.laws), "utf8");
+    const proofs = new Set([...lawsSrc.matchAll(/^def\s+([\w.]+)\s*\(/gm)].map((m) => m[1]!));
+    const unproven = [...lawsSrc.matchAll(/^law\s+([\w.]+)\s*:/gm)].map((m) => m[1]!).filter((n) => !proofs.has(n));
+    if (unproven.length)
+      die(`${unproven.length === 1 ? "this law has" : "these laws have"} no proof: ${unproven.join(", ")}\n  write \`def <law name>(<its for-parameters>):\` with the proof right under each law`);
+    const res = bend([basename(cfg.laws)], dirname(p(cfg.laws)));
+    console.log(res.out.split("\n").map((l) => `    ${l}`).join("\n"));
+    if (!res.ok || !/ALL PROOFS CHECK/.test(res.out)) die("some laws are not proven; the build stops here");
+    proofStatus = "ALL PROOFS CHECK";
+    if (cfg.verdict) {
+      const v = bend([basename(cfg.laws), "--verdict"], dirname(p(cfg.laws)));
+      console.log(`    --verdict (kernel proven in Lean): ${v.out.split("\n").pop()}`);
+      if (!v.ok || !/ALL PROOFS CHECK/.test(v.out)) die("--verdict rejected the proofs");
+      proofStatus += " (also --verdict, the Lean-proven kernel)";
+    }
+  }
+
+  // TS-side files are written only once the laws hold, so the app never
+  // compiles against types whose Bend code failed its proofs.
+  const stem = basename(cfg.bendTypes).replace(/\.bend$/, "");
+  write(p(cfg.codecs), emitCodecs(r, p(cfg.codecs), p(cfg.types), RUNTIME, stem));
+  console.log(`    codecs -> ${show(p(cfg.codecs))}`);
+
+  for (const m of cfg.modules) {
+    const src = p(m.bend);
+    const mjs = `${p(m.out)}.mjs`;
+    const gen = `${p(m.out)}.gen.ts`;
+    step(3, `compiling ${show(src)} with Bend's own compiler`);
+    mkdirSync(dirname(mjs), { recursive: true });
+    const c = bend([basename(src), "-o", relative(dirname(src), mjs)], dirname(src));
+    if (!c.ok || !existsSync(mjs)) die(`bend could not compile ${show(src)}:\n${c.out}`);
+    write(`${p(m.out)}.d.mts`, "// Generated by bend-ts: the raw module, untyped. Import the .gen.ts instead.\ndeclare const core: Record<string, unknown>;\nexport default core;\n");
+    console.log(`    -> ${show(mjs)}`);
+
+    step(4, `generating typed bindings`);
+    const { bindings, skipped } = genBindings(
+      readFileSync(src, "utf8"),
+      cfg.laws ? readFileSync(p(cfg.laws), "utf8") : undefined,
+      readFileSync(mjs, "utf8"),
+      r,
+    );
+    const name = basename(m.out);
+    write(gen, emitBindings(name, bindings, r.decls, gen, mjs, p(cfg.codecs), RUNTIME, proofStatus, p(cfg.types), stem));
+    console.log(`    -> ${show(gen)}: ${bindings.map((b) => `${b.def}${b.laws.length ? ` (${b.laws.length} law${b.laws.length > 1 ? "s" : ""})` : ""}`).join(", ")}`);
+    for (const s of skipped) console.log(`    not exported to TS: ${s.def}: ${s.why}`);
+  }
+  console.log(`\nbend-ts: done. ${proofStatus}.`);
+}
+
+const [cmd = "build", config = "bend-ts.json"] = process.argv.slice(2);
+if (cmd !== "build") die(`unknown command ${cmd}; usage: bend-ts build [config.json]`);
+await build(config);

@@ -1,0 +1,26 @@
+{
+  "name": "bend-bridge",
+  "private": true,
+  "description": "Call formally proven Bend code from TypeScript (and later other languages) without losing your types.",
+  "license": "MIT",
+  "type": "module",
+  "workspaces": ["packages/*", "examples/*"],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "bun scripts/clean.ts",
+    "check:lf": "bun scripts/check-lf.ts",
+    "test": "bun run build && bun test packages",
+    "typecheck": "tsc -b && bun --filter '*' typecheck",
+    "pack": "bun run build && bun scripts/pack.ts",
+    "changeset": "changeset",
+    "version": "changeset version"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.29.0",
+    "@types/node": "^22.0.0",
+    "typescript": "7.1.2"
+  },
+  "engines": {
+    "bun": ">=1.4"
+  }
+}

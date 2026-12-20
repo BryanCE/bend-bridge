@@ -1,0 +1,9 @@
+{
+  "name": "bend-emit-trial",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "bend-emit": "0.5.2",
+    "typescript": "^7.1.2"
+  }
+}

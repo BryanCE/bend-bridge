@@ -1,0 +1,48 @@
+#!/usr/bin/env node
+/**
+ * bend-ts: build proven Bend code into typed TypeScript.
+ *
+ *   bend-ts build [config]    default config: ./bend-ts.json
+ *   bend-ts --version
+ *   bend-ts --help
+ *
+ * @module
+ */
+import { readFileSync } from "node:fs";
+import { BendNotFoundError } from "@bend-bridge/core";
+import { build, BuildError } from "./generator/build.ts";
+
+const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your own types.
+
+usage:
+  bend-ts build [config]   read your TS types, prove the laws, compile, write typed bindings
+                           (config defaults to ./bend-ts.json)
+  bend-ts --version
+  bend-ts --help
+
+docs: https://www.npmjs.com/package/@bend-bridge/ts`;
+
+const version = (): string =>
+  (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
+
+async function main(argv: string[]): Promise<number> {
+  const [cmd, config = "bend-ts.json", ...rest] = argv;
+  if (cmd === "--version" || cmd === "-v") return console.log(version()), 0;
+  if (!cmd || cmd === "--help" || cmd === "-h") return console.log(HELP), cmd ? 0 : 1;
+  if (cmd !== "build" || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;
+  try {
+    const r = await build(config, (l) => console.log(l));
+    console.log(`\nbend-ts: done. ${r.proofStatus}.`);
+    return 0;
+  } catch (e) {
+    if (e instanceof BuildError) {
+      if (e.details) console.error(`\n${e.details}`);
+      console.error(`\nbend-ts: ${e.message}`);
+      return 1;
+    }
+    if (e instanceof BendNotFoundError) return console.error(e.message), 1;
+    throw e;
+  }
+}
+
+process.exitCode = await main(process.argv.slice(2));

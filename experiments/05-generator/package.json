@@ -1,0 +1,8 @@
+{
+  "name": "bend-ts-generator-proto",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "typescript": "7.1.2"
+  }
+}

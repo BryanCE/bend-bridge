@@ -1,0 +1,175 @@
+// End to end, on fresh copies of the example: the build proves, compiles and
+// generates; tsc accepts the result; the generated functions run real Bend.
+// And every way the build must STOP does stop, without touching the TS side.
+import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { join } from "node:path";
+// Same module instance as the generated code (it imports the package by name).
+import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
+import { build, cli, edit, generated, tsc, workCopy } from "./helpers.ts";
+
+const T = { timeout: 120_000 };
+const MAX = 2 ** 48 - 1;
+
+/** The TS side of the generated output (everything under src/bend). */
+const tsSide = (dir: string) => Object.fromEntries(Object.entries(generated(dir)).filter(([k]) => k.startsWith("src/")));
+
+describe("the example builds and runs", () => {
+  const dir = workCopy("example");
+  const b = build(dir);
+
+  test("build proves every law (also --verdict) and writes everything", () => {
+    expect(b.code).toBe(0);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    for (const f of ["bend/types.bend", "bend/int.bend", "src/bend/types.gen.ts", "src/bend/payment.mjs", "src/bend/payment.d.mts", "src/bend/payment.gen.ts"])
+      expect(existsSync(join(dir, f))).toBe(true);
+  }, T);
+
+  test("tsc (TypeScript 7) accepts the app, including the @ts-expect-error misuse checks", () => {
+    const r = tsc(dir);
+    expect(r.out).toBe("");
+    expect(r.code).toBe(0);
+  }, T);
+
+  test("each binding carries the laws proven about it", () => {
+    const gen = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
+    expect(b.out).toContain("step (1 law), replay (3 laws), refundable (1 law), subtotal (2 laws), order_total, net (2 laws), balance_of, apply_adjustment");
+    expect(gen).toContain("law refunded_is_final:");
+    expect(gen).toContain("law charge_and_reversal_cancel:");
+    expect(gen).toContain("// Proof status at build time: ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
+  test("calls run the compiled Bend with the app's own types", async () => {
+    const { payment } = await import(join(dir, "src/bend/payment.gen.ts"));
+    // state machine
+    const paid = payment.replay([{ type: "pay", amountCents: 1999 }, { type: "pay", amountCents: 1 }], { status: "pending" });
+    expect(paid).toEqual({ status: "paid", amountCents: 1999 });
+    expect(payment.replay([{ type: "refund" }, { type: "pay", amountCents: 7 }], paid)).toEqual({ status: "refunded", amountCents: 1999 });
+    // nested objects, enum, optional, null, Date
+    const order = {
+      id: "o", currency: "usd", giftNote: null, createdAt: new Date("2026-12-20"), expedited: true,
+      items: [{ sku: "tee", priceCents: 2500, qty: 2 }, { sku: "mug", priceCents: 1200, qty: 1 }],
+    };
+    expect(payment.order_total(order)).toBe(6200);
+    expect(payment.order_total({ ...order, coupon: { code: "X", percentOff: 10 } })).toBe(6200);
+    // Int, tuple, Record and Map, through Bend's real Map
+    expect(payment.net([300, -500, -1])).toBe(-201);
+    expect(payment.net([-MAX, MAX])).toBe(0);
+    const ledger = { balances: { alice: 500, bob: -200 }, limits: new Map([["bob", 1000]]) };
+    const after = payment.apply_adjustment(ledger, ["alice", -750]);
+    expect(after.balances).toEqual({ alice: -250, bob: -200 });
+    expect(after.limits).toEqual(new Map([["bob", 1000]]));
+    expect(payment.balance_of(after, "nobody")).toBe(0);
+    expect(Object.keys(payment.apply_adjustment(after, ["carol", 42]).balances).sort()).toEqual(["alice", "bob", "carol"]);
+    // the caller's value is never changed
+    expect(ledger.balances).toEqual({ alice: 500, bob: -200 });
+  }, T);
+
+  test("bad input is a BridgeError with the path; overflow is a BendRuntimeError", async () => {
+    const { payment } = await import(join(dir, "src/bend/payment.gen.ts"));
+    const thrown = (f: () => unknown) => { try { f(); } catch (e) { return e as Error; } throw new Error("did not throw"); };
+    const e1 = thrown(() => payment.replay([{ type: "refnud" }], { status: "pending" }));
+    expect(e1).toBeInstanceOf(BridgeError);
+    expect(e1.message).toBe('replay(arg 0)[0].type: expected one of "pay", "refund", "decline", got string "refnud"');
+    const e2 = thrown(() => payment.balance_of({ balances: { alice: 1.5 }, limits: new Map() }, "alice"));
+    expect(e2.message).toBe('balance_of(arg 0).balances["alice"]: expected a whole number for Int, got 1.5');
+    const e3 = thrown(() => payment.net([MAX, 1]));
+    expect(e3).toBeInstanceOf(BendRuntimeError);
+    expect(e3.message).toBe("net: Bend stopped: a Nat past the largest immediate 2^48-1");
+  }, T);
+});
+
+describe("the build stops", () => {
+  const addDisputed = (dir: string) => edit(join(dir, "src/types.ts"), '  | { status: "failed" };', '  | { status: "failed" }\n  | { status: "disputed" };');
+
+  test("TS types changed but not rebuilt: tsc fails in the generated codecs", () => {
+    const dir = workCopy("drift-no-rebuild");
+    expect(build(dir).code).toBe(0);
+    addDisputed(dir);
+    const r = tsc(dir);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("src/bend/types.gen.ts");
+    expect(r.out).toContain("Property 'disputed' is missing");
+  }, T);
+
+  test("TS types changed and rebuilt: Bend refuses until the Bend code handles the new case", () => {
+    const dir = workCopy("drift-rebuild");
+    expect(build(dir).code).toBe(0);
+    const before = tsSide(dir);
+    addDisputed(dir);
+    const r = build(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("Disputed");
+    expect(r.out).toContain("some laws are not proven; the build stops here");
+    expect(tsSide(dir)).toEqual(before);
+  }, T);
+
+  test("a code change breaks a law: the failing proof is shown, the TS side is untouched", () => {
+    const dir = workCopy("broken-law");
+    expect(build(dir).code).toBe(0);
+    const before = tsSide(dir);
+    // A refunded payment can now go back to pending, which breaks refunded_is_final.
+    edit(join(dir, "bend/payment.bend"), "    case T.Refunded{amt}: T.Refunded{amt}", "    case T.Refunded{amt}: T.Pending{}");
+    const r = build(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("SOME PROOFS FAIL");
+    expect(r.out).toContain("refunded_is_final");
+    expect(tsSide(dir)).toEqual(before);
+  }, T);
+
+  test("first run, before any Bend code exists: writes the Bend types and says what to write next", () => {
+    const dir = workCopy("first-run");
+    rmSync(join(dir, "bend/payment.bend"));
+    rmSync(join(dir, "bend/LAWS.bend"));
+    const r = build(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("bend-ts: your Bend types are ready in bend/types.bend; now write bend/LAWS.bend and bend/payment.bend");
+    expect(r.out).toContain("import ./types.bend as T");
+    expect(existsSync(join(dir, "bend/types.bend"))).toBe(true);
+    expect(existsSync(join(dir, "src/bend"))).toBe(false);
+  }, T);
+
+  test("a law with no proof stops the build", () => {
+    const dir = workCopy("missing-proof");
+    edit(join(dir, "bend/LAWS.bend"), "def first_pay_wins(a, b):\n  {==}\n", "");
+    const r = build(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("this law has no proof: first_pay_wins");
+    expect(existsSync(join(dir, "src/bend/payment.gen.ts"))).toBe(false);
+  }, T);
+});
+
+describe("the CLI", () => {
+  const dir = workCopy("cli");
+  const pkg = JSON.parse(readFileSync(join(import.meta.dir, "..", "package.json"), "utf8")) as { version: string };
+
+  test("--version and --help", () => {
+    expect(cli(["--version"], dir)).toEqual({ code: 0, out: `${pkg.version}\n` });
+    const h = cli(["--help"], dir);
+    expect(h.code).toBe(0);
+    expect(h.out).toContain("bend-ts build [config]");
+  });
+
+  test("unknown arguments exit 2 with the usage", () => {
+    const r = cli(["biuld"], dir);
+    expect(r.code).toBe(2);
+    expect(r.out).toContain("bend-ts: unknown arguments: biuld");
+  });
+
+  test("a missing config says what's missing", () => {
+    const r = cli(["build", "nope.json"], dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("bend-ts: no config at nope.json");
+  });
+
+  test("generated code imports the runtime by package name, relative files with .js", () => {
+    expect(build(dir).code).toBe(0);
+    const codecs = readFileSync(join(dir, "src/bend/types.gen.ts"), "utf8");
+    const bindings = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
+    expect(codecs).toContain('import * as rt from "@bend-bridge/ts";');
+    expect(codecs).toContain('import type * as App from "../types.js";');
+    expect(bindings).toContain('import * as T from "./types.gen.js";');
+    expect(bindings).toContain('import Core from "./payment.mjs";');
+    expect(bindings).toMatch(/Proof status at build time: .*; Bend \d+\.\d+\.\d+/);
+  }, T);
+});

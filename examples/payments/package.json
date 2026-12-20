@@ -1,0 +1,19 @@
+{
+  "name": "@bend-bridge/example-payments",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Example app: a payment state machine, an order total and a ledger, proven in Bend and called from TypeScript.",
+  "type": "module",
+  "scripts": {
+    "build": "bend-ts build",
+    "typecheck": "tsc -p .",
+    "start": "bun src/server.ts"
+  },
+  "dependencies": {
+    "@bend-bridge/ts": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "7.1.2"
+  }
+}

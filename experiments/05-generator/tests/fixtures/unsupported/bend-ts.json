@@ -1,0 +1,1 @@
+{ "types": "src/types.ts", "bendTypes": "bend/types.bend", "codecs": "src/bend/types.gen.ts", "modules": [] }

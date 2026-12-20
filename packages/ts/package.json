@@ -1,0 +1,45 @@
+{
+  "name": "@bend-bridge/ts",
+  "version": "0.1.0",
+  "description": "Call formally proven Bend code from TypeScript with your own types: generates Bend types from your TS types, proves the laws, and gives you typed, runtime-checked functions.",
+  "keywords": ["bend", "bend2", "typescript", "formal-verification", "proofs", "codegen", "type-safety"],
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "bin": {
+    "bend-ts": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/runtime/index.d.ts",
+      "default": "./dist/runtime/index.js"
+    },
+    "./generator": {
+      "types": "./dist/generator/index.d.ts",
+      "default": "./dist/generator/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": ["dist", "README.md", "LICENSE", "CHANGELOG.md"],
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@bend-bridge/core": "workspace:^"
+  },
+  "peerDependencies": {
+    "typescript": ">=7.1.0 <8"
+  },
+  "peerDependenciesMeta": {
+    "typescript": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -b",
+    "test": "bun test test"
+  }
+}

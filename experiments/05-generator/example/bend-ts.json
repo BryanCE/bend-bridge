@@ -1,0 +1,8 @@
+{
+  "types": "src/types.ts",
+  "bendTypes": "bend/types.bend",
+  "codecs": "src/bend/types.gen.ts",
+  "laws": "bend/LAWS.bend",
+  "verdict": true,
+  "modules": [{ "bend": "bend/payment.bend", "out": "src/bend/payment" }]
+}

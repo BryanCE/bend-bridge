@@ -1,0 +1,14 @@
+{
+  "name": "consumer",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@bend-bridge/ts": "file:../../.pack/bend-bridge-ts-0.1.0.tgz"
+  },
+  "devDependencies": {
+    "typescript": "7.1.2"
+  },
+  "overrides": {
+    "@bend-bridge/core": "file:../../.pack/bend-bridge-core-0.1.0.tgz"
+  }
+}

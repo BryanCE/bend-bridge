@@ -1,0 +1,203 @@
+// The runtime codecs on their own: what each accepts, what it builds for Bend,
+// what comes back out, and the exact message for each kind of bad input.
+import { describe, expect, test } from "bun:test";
+import * as rt from "../src/runtime/index.ts";
+
+const MAX = rt.NAT_MAX;
+
+/** toBend's error message, or "ok" when it accepted. */
+const err = (c: rt.Codec<any, any>, v: unknown, ctx?: rt.Ctx): string => {
+  try {
+    c.toBend(v, "$", ctx);
+    return "ok";
+  } catch (e) {
+    expect(e).toBeInstanceOf(rt.BridgeError);
+    return (e as Error).message;
+  }
+};
+
+describe("numbers", () => {
+  test("Nat accepts 0..2^48-1 whole numbers only", () => {
+    expect(rt.nat().toBend(0)).toBe(0);
+    expect(rt.nat().toBend(MAX)).toBe(MAX);
+    expect(err(rt.nat(), -1)).toBe("$: Nat must be 0..281474976710655, got -1");
+    expect(err(rt.nat(), MAX + 1)).toBe("$: Nat must be 0..281474976710655, got 281474976710656");
+    expect(err(rt.nat(), 1.5)).toBe("$: expected a whole number for Nat, got 1.5");
+    expect(err(rt.nat(), NaN)).toBe("$: expected a whole number for Nat, got NaN");
+    expect(err(rt.nat(), "1")).toBe('$: expected a Nat (number), got string "1"');
+  });
+
+  test("U32 stops at 2^32-1", () => {
+    expect(rt.u32().toBend(2 ** 32 - 1)).toBe(2 ** 32 - 1);
+    expect(err(rt.u32(), 2 ** 32)).toBe("$: U32 must be 0..4294967295, got 4294967296");
+  });
+
+  test("F32 rounds to single precision", () => {
+    expect(rt.f32().toBend(0.1)).toBe(Math.fround(0.1));
+  });
+
+  test("Int: sign + magnitude, one form per number, symmetric range", () => {
+    const int = rt.int();
+    expect(int.toBend(0)).toEqual({ $: "IntPos", n: 0 });
+    expect(int.toBend(5)).toEqual({ $: "IntPos", n: 5 });
+    expect(int.toBend(-1)).toEqual({ $: "IntNeg", n: 0 });
+    expect(int.toBend(-MAX)).toEqual({ $: "IntNeg", n: MAX - 1 });
+    for (const v of [0, 1, -1, 42, -42, MAX, -MAX]) expect(int.fromBend(int.toBend(v))).toBe(v);
+    expect(Object.is(int.fromBend(int.toBend(-0)), 0)).toBe(true); // no -0 comes back
+    expect(err(int, -MAX - 1)).toBe("$: Int must be -281474976710655..281474976710655, got -281474976710656");
+    expect(err(int, MAX + 1)).toBe("$: Int must be -281474976710655..281474976710655, got 281474976710656");
+    expect(err(int, -0.5)).toBe("$: expected a whole number for Int, got -0.5");
+    expect(err(int, null)).toBe("$: expected an Int (number), got null");
+  });
+});
+
+describe("strings, booleans, dates", () => {
+  test("messages name what arrived", () => {
+    expect(err(rt.string(), 5)).toBe("$: expected a string, got number 5");
+    expect(err(rt.bool(), "true")).toBe('$: expected a boolean, got string "true"');
+    expect(err(rt.string(), undefined)).toBe("$: expected a string, got nothing (field missing)");
+    expect(err(rt.string(), { a: 1, b: 2 })).toBe("$: expected a string, got an object with keys a, b");
+    expect(err(rt.string(), [])).toBe("$: expected a string, got an array");
+  });
+
+  test("Date <-> milliseconds since 1970", () => {
+    const d = new Date("2026-12-20T10:00:00Z");
+    expect(rt.date().toBend(d)).toBe(d.getTime());
+    expect(rt.date().fromBend(d.getTime())).toEqual(d);
+    expect(err(rt.date(), new Date("1960-01-01"))).toBe("$: dates before 1970 cannot be a Bend Nat, got 1960-01-01T00:00:00.000Z");
+    expect(err(rt.date(), "not a date")).toBe('$: expected a Date or ISO date string, got string "not a date"');
+  });
+});
+
+describe("arrays and optional values", () => {
+  test("array <-> List, with the failing index in the path", () => {
+    const a = rt.array(rt.nat());
+    expect(a.toBend([1, 2])).toEqual({ $: "Con", head: 1, tail: { $: "Con", head: 2, tail: { $: "Nil" } } });
+    expect(a.fromBend(a.toBend([3, 4, 5]))).toEqual([3, 4, 5]);
+    expect(err(a, [1, -2])).toBe("$[1]: Nat must be 0..281474976710655, got -2");
+    expect(err(a, { length: 0 })).toBe("$: expected an array, got an object with keys length");
+  });
+
+  test("nullable comes back as null, optional as undefined", () => {
+    expect(rt.nullable(rt.nat()).fromBend({ $: "None" })).toBeNull();
+    expect(rt.optional(rt.nat()).fromBend({ $: "None" })).toBeUndefined();
+    expect(rt.nullable(rt.nat()).toBend(7)).toEqual({ $: "Some", value: 7 });
+  });
+});
+
+describe("tuples", () => {
+  type Adj = [account: string, delta: rt.Int];
+  type B = { $: "Adj"; v0: string; v1: rt.BendInt };
+  const adj = rt.tuple<Adj, B>()("Adj", [rt.string(), rt.int()]);
+
+  test("round trip", () => {
+    expect(adj.toBend(["alice", -750])).toEqual({ $: "Adj", v0: "alice", v1: { $: "IntNeg", n: 749 } });
+    expect(adj.fromBend(adj.toBend(["bob", 3]))).toEqual(["bob", 3]);
+  });
+
+  test("exact length, array only, item paths", () => {
+    expect(err(adj, ["alice"])).toBe("$: expected exactly 2 items, got 1");
+    expect(err(adj, ["alice", 1, 2])).toBe("$: expected exactly 2 items, got 3");
+    expect(err(adj, [7, 1])).toBe("$[0]: expected a string, got number 7");
+    expect(err(adj, { 0: "a", 1: 1 })).toBe("$: expected a 2-item array, got an object with keys 0, 1");
+  });
+});
+
+describe("maps", () => {
+  // A stand-in for the compiled module's Map builder: any tree shape works for the
+  // codec, which only reads leaves. Real Bend Maps are covered by the build tests.
+  const calls: string[] = [];
+  const fakeCtx: rt.Ctx = {
+    call: (helper, list) => {
+      calls.push(helper);
+      const leaves: rt.BendMap<unknown>[] = [];
+      for (let l = list as rt.BendList<{ fst: string; snd: unknown }>; l.$ === "Con"; l = l.tail) leaves.push({ $: "MLeaf", key: l.head.fst, val: l.head.snd });
+      return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
+    },
+  };
+
+  test("Record <-> Bend Map, built by the named helper", () => {
+    const m = rt.record_map(rt.int(), "types:bendts.map_from0");
+    const b = m.toBend({ alice: -5, bob: 7 }, "$", fakeCtx);
+    expect(calls.at(-1)).toBe("types:bendts.map_from0");
+    expect(m.fromBend(b)).toEqual({ alice: -5, bob: 7 });
+  });
+
+  test("__proto__ is an ordinary key on the way back", () => {
+    const m = rt.record_map(rt.nat(), "h");
+    const out = m.fromBend({ $: "MLeaf", key: "__proto__", val: 1 });
+    expect(Object.keys(out)).toEqual(["__proto__"]);
+    expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
+  });
+
+  test("Map <-> Bend Map comes back as a Map", () => {
+    const m = rt.js_map(rt.nat(), "h");
+    const back = m.fromBend(m.toBend(new Map([["a", 1]]), "$", fakeCtx));
+    expect(back).toBeInstanceOf(Map);
+    expect([...back]).toEqual([["a", 1]]);
+  });
+
+  test("messages", () => {
+    const rec = rt.record_map(rt.int(), "h");
+    const map = rt.js_map(rt.nat(), "h");
+    expect(err(rec, new Map(), fakeCtx)).toBe("$: expected a plain object of string keys, got a Map");
+    expect(err(rec, [], fakeCtx)).toBe("$: expected a plain object of string keys, got an array");
+    expect(err(rec, { alice: "5" }, fakeCtx)).toBe('$["alice"]: expected an Int (number), got string "5"');
+    expect(err(map, { bob: 1 }, fakeCtx)).toBe("$: expected a Map, got an object with keys bob");
+    expect(err(map, new Map([[1, 1]]), fakeCtx)).toBe("$.keys: Map keys must be strings, got number 1");
+    expect(err(map, new Map([["bob", -1]]), fakeCtx)).toBe('$["bob"]: Nat must be 0..281474976710655, got -1');
+  });
+
+  test("a map outside a bound function says why it can't be built", () => {
+    expect(() => rt.record_map(rt.nat(), "h").toBend({})).toThrow("a Map can only be built inside a bound Bend function");
+  });
+});
+
+describe("unions, records, enums", () => {
+  type Ev = { type: "pay"; amountCents: rt.Nat } | { type: "refund" };
+  type BEv = { $: "Pay"; amountCents: number } | { $: "Refund" };
+  const ev = rt.union<Ev, BEv>()("type", {
+    pay: { ctor: "Pay", fields: { amountCents: ["amountCents", rt.nat()] } },
+    refund: { ctor: "Refund" },
+  });
+
+  test("round trip, extra properties dropped", () => {
+    expect(ev.toBend({ type: "pay", amountCents: 5, extra: true })).toEqual({ $: "Pay", amountCents: 5 });
+    expect(ev.fromBend({ $: "Refund" })).toEqual({ type: "refund" });
+  });
+
+  test("messages", () => {
+    expect(err(ev, { type: "refnud" })).toBe('$.type: expected one of "pay", "refund", got string "refnud"');
+    expect(err(ev, { type: "pay" })).toBe("$.amountCents: expected a Nat (number), got nothing (field missing)");
+    expect(err(ev, "pay")).toBe('$: expected an object, got string "pay"');
+  });
+
+  test("enum", () => {
+    type Cur = "usd" | "eur";
+    const cur = rt.enumOf<Cur, { $: "Usd" } | { $: "Eur" }>()({ usd: "Usd", eur: "Eur" });
+    expect(cur.toBend("eur")).toEqual({ $: "Eur" });
+    expect(cur.fromBend({ $: "Usd" })).toBe("usd");
+    expect(err(cur, "jpy")).toBe('$: expected one of "usd", "eur", got string "jpy"');
+  });
+});
+
+describe("bind", () => {
+  const double = rt.bind("double", (n: number) => n * 2, [rt.nat()], rt.nat());
+
+  test("checks every argument and the count", () => {
+    expect(double(21)).toBe(42);
+    expect(() => double(-1)).toThrow("double(arg 0): Nat must be 0..281474976710655, got -1");
+    expect(() => (double as (...a: unknown[]) => unknown)(1, 2)).toThrow("double: expected 1 arguments, got 2");
+  });
+
+  test("a string thrown by Bend's runtime becomes BendRuntimeError", () => {
+    const f = rt.bind("big", (_n: number): number => { throw "bend: a Nat past the largest immediate 2^48-1"; }, [rt.nat()], rt.nat());
+    try {
+      f(1);
+      throw new Error("expected a throw");
+    } catch (e) {
+      expect(e).toBeInstanceOf(rt.BendRuntimeError);
+      expect((e as Error).message).toBe("big: Bend stopped: a Nat past the largest immediate 2^48-1");
+    }
+  });
+});
