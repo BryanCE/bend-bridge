@@ -238,17 +238,17 @@ describe("with the bend binary", () => {
 
   test("the payment laws are found by computation, in one attempt each", () => {
     expect(lowered.problems).toEqual([]);
-    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
+    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
   }, T);
 
   test("a law over every event is found by one split, when computation is stuck on the event", () => {
     // step matches the state first and never looks at the event of a refunded payment, so this one only computes.
     const final = law("refunded_is_final", { n: NAT, e: EVENT }, after(refunded(v("n")), v("e")), refunded(v("n")));
-    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
+    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
 
     const refundable = law("paid_stays_refundable", { n: NAT, e: EVENT }, after(after(paid(v("n")), v("e")), refund), refunded(v("n")));
     const body = ["  match e:", "    case T.Pay{e_amountCents}: {==}", "    case T.Refund{}: {==}", "    case T.Decline{}: {==}"];
-    expect(search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], open: [], attempts: 2, printed: [] });
+    expect(search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], refuted: [], open: [], attempts: 2, printed: [] });
   }, T);
 
   test("a law over every state and event is found by a split on both", () => {
@@ -268,10 +268,16 @@ describe("with the bend binary", () => {
     }
   }, T);
 
-  test("a false law stays open, with Bend's output", () => {
+  test("a law that is false with no split is refuted at the first attempt, with no case to name", () => {
+    const l = law("pay_fails", { a: NAT }, after(pending, pay(v("a"))), make(STATE, "failed"));
+    expect(search([l])).toEqual({ found: [], refuted: [{ law: l, when: [], left: "T.Paid{a}", right: "T.Failed{}" }], open: [], attempts: 1, printed: [] });
+  }, T);
+
+  test("a law that is false only for unequal numbers stays open, with Bend's output", () => {
     const l = law("last_pay_wins", { a: NAT, b: NAT }, after(paid(v("a")), pay(v("b"))), paid(v("b")));
     const r = search([l], 3);
     expect(r.found).toEqual([]);
+    expect(r.refuted).toEqual([]);
     expect(r.open.map((x) => x.law)).toEqual([l]);
     expect(r.open[0]!.output).toContain("expected");
     expect(r.open[0]!.output).toContain("observed");
@@ -329,12 +335,30 @@ describe("with the bend binary", () => {
       expect(only(never)).toEqual(["  match state:", ...refuted("T.Pending{}", "h1", never), ...refuted("T.Paid{state_amountCents}", "h2", never), ...refuted("T.Refunded{state_amountCents}", "h1", never), ...refuted("T.Failed{}", "h1", never)]);
     }, T);
 
-    test("a false law with a condition stays open, with Bend's output", () => {
-      const l = law("refund_of_paid_keeps_it", one, refundOf, v("state"), [of(isPaid, v("state"))]);
-      const { found, open } = search([l]);
+    test("a refund of a paid payment gives back a pending payment: refuted at the paid case, and not tried again", () => {
+      const l = law("refund_gives_pending", one, refundOf, pending, [of(isPaid, v("state"))]);
+      const { found, refuted: disproved, open, attempts } = search([l, refundOfPaid]);
+      expect(disproved).toEqual([{ law: l, when: [{ param: "state", value: "T.Paid{state_amountCents}" }], left: "T.Refunded{state_amountCents}", right: "T.Pending{}" }]);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.law)).toEqual([refundOfPaid]);
+      expect(attempts).toBe(search([l]).attempts + search([refundOfPaid]).attempts);
+    }, T);
+
+    test("a case the condition rules out doesn't refute a law: the first one it allows does", () => {
+      // A paid payment breaks the claim too, and comes first, but this law isn't about one.
+      const l = law("refund_of_refunded_gives_pending", one, refundOf, pending, [of(isRefunded, v("state"))]);
+      const { found, refuted: disproved, open } = search([l]);
       expect(found).toEqual([]);
+      expect(open).toEqual([]);
+      expect(disproved.map((r) => r.when)).toEqual([[{ param: "state", value: "T.Refunded{state_amountCents}" }]]);
+    }, T);
+
+    test("a condition Bend can't settle refutes nothing", () => {
+      const l = law("over_limit_fails", { a: NAT, b: NAT }, pending, make(STATE, "failed"), [{ v: "op", op: "nat.gt", args: [v("a"), v("b")], at }]);
+      const { found, refuted: disproved, open } = search([l], 3);
+      expect(found).toEqual([]);
+      expect(disproved).toEqual([]);
       expect(open.map((r) => r.law)).toEqual([l]);
-      expect(open[0]!.output).toContain("observed");
     }, T);
 
     test("the proofs check in the files the gate reads, also with --verdict", () => {
@@ -391,7 +415,7 @@ describe("with the bend binary", () => {
       const someStays = law("some_stays", { events: EVENTS }, of(countFrom, v("events"), some), some, [], COUNT);
 
       test("an empty list gives none, by computation", () => {
-        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
+        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
       }, T);
 
       test("only matching items never give none: found with a helper law, what the loop does once it has seen one", () => {
@@ -407,8 +431,9 @@ describe("with the bend binary", () => {
 
       test("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", () => {
         const paysGiveNone = law("pays_give_none", { events: EVENTS }, of(count, v("events")), none, [of(onlyPays, v("events"))], COUNT);
-        const { found, open, attempts } = search([paysGiveNone], 40);
+        const { found, refuted, open, attempts } = search([paysGiveNone], 40);
         expect(found).toEqual([]);
+        expect(refuted).toEqual([]);
         expect(open.map((o) => o.law)).toEqual([paysGiveNone]);
         // A turn for the law, one for each of three helper laws, and one more for the law after each that is found.
         expect(attempts).toBeLessThanOrEqual(40 * 7);
@@ -493,6 +518,15 @@ def drains(fast: Bool, events: List<&2, T.PaymentEvent>) -> Bool:
       match events:
         case Nil{}: True{}
         case Con{event, rest}: drains(False{}, rest)
+
+def no_pay_first(events: List<&2, T.PaymentEvent>) -> Bool:
+  match events:
+    case Nil{}: True{}
+    case Con{event, rest}:
+      match event:
+        case T.Pay{cents}: False{}
+        case T.Refund{}: True{}
+        case T.Decline{}: True{}
 `;
     const x = (name: string): Expr => ({ t: "var", name });
     const call = (fn: string, ...args: Expr[]): Expr => ({ t: "call", fn, args });
@@ -563,10 +597,22 @@ def drains(fast: Bool, events: List<&2, T.PaymentEvent>) -> Bool:
       expect(proofOf(drainsLast)).toContain("case False{}: L.drains_last(events_tail, False{})");
     }, T);
 
-    test("a false law stays open", () => {
-      const l = stays("ends_paid", [events, n], state("Paid", x("n")));
-      const { found, open } = search([l], LIMIT, module);
+    test.each([
+      [holds("only_zero", [{ name: "a", type: "Nat" }], call("P.is_eq", x("a"), { t: "lit", text: "0n" })), "a", "1n+a_pred"],
+      [holds("never_pays_first", [events], call("P.no_pay_first", x("events"))), "events", "T.Pay{events_head_amountCents} <> events_tail"],
+      [{ ...holds("nothing_drains", [events], call("P.drains", yes, x("events"))), rhs: { t: "lit", text: "False{}" } } satisfies BendLaw, "events", "[]"],
+    ])("a false law is refuted by an arm of an induction, with the value as Bend prints it: %#", (l, param, value) => {
+      const { found, refuted, open } = search([l], LIMIT, module);
       expect(found).toEqual([]);
+      expect(open).toEqual([]);
+      expect(refuted.map((r) => [r.law, r.when])).toEqual([[l, [{ param, value }]]]);
+    }, T);
+
+    test("a false law stays open when a call is left in every case", () => {
+      const l = stays("ends_paid", [events, n], state("Paid", x("n")));
+      const { found, refuted, open } = search([l], LIMIT, module);
+      expect(found).toEqual([]);
+      expect(refuted).toEqual([]);
       expect(open.map((o) => o.law)).toEqual([l]);
     }, T);
 
@@ -631,7 +677,8 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
     }, T);
 
     test("every law here is found, and each lemma is printed at most once over all of them", () => {
-      const { open, printed } = all();
+      const { refuted, open, printed } = all();
+      expect(refuted).toEqual([]);
       expect(open).toEqual([]);
       expect(printed).toContain("N.Nat.lemma.gt_self");
       expect(printed).toEqual([...new Set(printed)]);

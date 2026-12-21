@@ -149,8 +149,8 @@ export function showTerm(x: Term): string {
 
 // --- rewriting -----------------------------------------------------------------
 
-/** The value of a `Nat` literal. */
-const natOf = (x: Term): number | undefined => (x.t === "lit" && /^\d+n$/.test(x.text) ? Number.parseInt(x.text, 10) : undefined);
+/** The value of a `Nat` literal; undefined for any other term. */
+export const natOf = (x: Term): number | undefined => (x.t === "lit" && /^\d+n$/.test(x.text) ? Number.parseInt(x.text, 10) : undefined);
 
 /** `x` plus `n`, as one literal or one `succ`. */
 function plus(n: number, x: Term): Term {
@@ -168,7 +168,8 @@ function minus(n: number, x: Term): Term | undefined {
   return nat !== undefined && nat >= n ? { t: "lit", text: `${nat - n}n` } : undefined;
 }
 
-function childrenOf(x: Term): readonly Term[] {
+/** The terms right inside `x`, left to right. */
+export function childrenOf(x: Term): readonly Term[] {
   switch (x.t) {
     case "call":
     case "ctor": return x.args;
@@ -214,7 +215,7 @@ function matches(pattern: Term, x: Term, params: ReadonlySet<string>, bound: Map
 }
 
 /** `x` with each bound variable replaced by its value. */
-const substitute = (x: Term, bound: ReadonlyMap<string, Term>): Term =>
+export const substitute = (x: Term, bound: ReadonlyMap<string, Term>): Term =>
   x.t === "var" ? (bound.get(x.name) ?? x) : mapChildren(x, (child) => substitute(child, bound));
 
 /** Bend type text with each bound variable replaced by its value. */

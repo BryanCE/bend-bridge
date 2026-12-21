@@ -169,9 +169,9 @@ The build does this:
 
 1. Runs each law as a property test against your TS. A counterexample stops the build, shrunk, with `BEND_TS_SEED` to replay it.
 2. Translates `step` to Bend in `bend-ts/proven-ts.bend`, and states each law about the translation in `bend-ts/laws-ts.bend`.
-3. Finds a proof of each law. It tries computation, then a split on one parameter, then on two. The proofs it finds go in `bend-ts/proofs-ts.bend`.
+3. Finds a proof of each law. It tries computation, case splits, induction, the lemmas in `bend-ts/nat.bend`, and your other proved laws. The proofs it finds go in `bend-ts/proofs-ts.bend`.
 4. Has Bend check every proof through `bend-ts/check-ts.bend`, also with `--verdict`.
-5. Compares the translation with your TS on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
+5. Compares your TS with bend-ts's reading of it and with the compiled translation, on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
 
 In [`examples/payments`](../../examples/payments), bend-ts proves both laws about `step` by
 computation, and `step` agrees with its translation on 200 of 200 inputs, 12 of 12 case pairs.
@@ -307,7 +307,7 @@ Every other form it can't translate is refused the same way, with where, why and
 | A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
 | A selected function has no law, a selection rule is broken, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
 | bend-ts can't find a proof of a TS law | The law, Bend's last output, and the stub to prove by hand. No TS file is written. |
-| The translation disagrees with your TS | The input and both results. The TS side is put back as it was. |
+| bend-ts's reading or its translation disagrees with your TS | The input, both results, and which of the two is wrong. The TS side is put back as it was. |
 | You added a case to a TS type | Bend refuses until your Bend code handles it (`this match doesn't cover …`) |
 | You changed TS types but didn't rebuild | `tsc` fails in `types.gen.ts` |
 | A type can't cross into Bend | Every such type listed at once, each with a fix. Nothing is written. |

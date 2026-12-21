@@ -26,6 +26,7 @@ describe("an existing TS function, proven end to end", () => {
       "  proven for its Bend translation: 2 laws",
       "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 200 sampled inputs, 9 of 9 case pairs",
       "    refund_returns_the_amount (src/payments.laws.ts:13): proven by bend-ts, by computation; held on 200 sampled inputs, 3 of 3 case pairs",
+      "  compared with bend-ts's reading: agreed on 200 of 200 inputs",
       "  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs",
       "  changes no law catches: ",
     ].join("\n"));
@@ -164,7 +165,7 @@ describe("the bridge stops", () => {
     edit(join(dir, "src/payments.ts"), "    case \"paid\":\n", "    case \"paid\":\n      if (event.type === \"pay\") return { status: \"paid\", amountCents: event.amountCents };\n");
     const r = build(dir);
     expect(r.out).toContain("1 law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=");
-    expect(r.out).toMatch(/- first_pay_wins: left side \{ "status": "paid", "amountCents": \d+ \} isn't the right side \{ "status": "paid", "amountCents": \d+ \}\n {6}on: \d+, \d+/);
+    expect(r.out).toMatch(/- first_pay_wins \(src\/payments\.laws\.ts:8\): left side \{ "status": "paid", "amountCents": \d+ \} isn't the right side \{ "status": "paid", "amountCents": \d+ \}\n {6}on: \d+, \d+/);
     expect(r.code).toBe(1);
     unchanged(dir, before);
   }, T);

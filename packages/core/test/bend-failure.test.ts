@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeBend } from "../src/bend.ts";
-import { readBendOutcome } from "../src/bend-failure.ts";
+import { neverEqual, readBendOutcome } from "../src/bend-failure.ts";
 
 const T = { timeout: 120_000 };
 
@@ -43,6 +43,35 @@ describe("Bend's output as text", () => {
       expect(readBendOutcome(text)).toEqual({ kind: "other", text });
     }
   });
+});
+
+describe("two sides that can never be equal", () => {
+  /** Whether the sides can never be equal, whichever is first. */
+  const never = (a: string, b: string): boolean => {
+    expect(neverEqual(b, a)).toBe(neverEqual(a, b));
+    return neverEqual(a, b);
+  };
+
+  test.each([
+    ["two constructors", "Paid{a}", "Refunded{a}"],
+    ["two constructors inside one", "Full{Red{}, a}", "Full{Green{}, b}"],
+    ["two literals", "Paid{1n}", "Paid{2n}"],
+    ["two texts", `"a"`, `"b"`],
+    ["a list and one with an item more", "[a]", "[a, b]"],
+    ["zero and a successor", "0n", "1n+a"],
+    ["a number below the least the other can be", "Paid{2n}", "Paid{3n+a}"],
+  ])("%s", (_, a, b) => expect(never(a, b)).toBe(true));
+
+  test.each([
+    ["two variables may be the same", "Paid{a}", "Paid{b}"],
+    ["a variable may be the constructor", "Paid{a}", "b"],
+    ["a call left", "Nat.add(a, 0n)", "a"],
+    ["a call left beside two constructors", "Full{Red{}, Nat.add(a, 0n)}", "Full{Green{}, a}"],
+    ["a number the other can reach", "3n", "3n+a"],
+    ["two successors", "1n+a", "2n+b"],
+    ["equal sides", "Paid{1n}", "Paid{1n}"],
+    ["text no term is read from", "a => Red{}", "Green{}"],
+  ])("not for %s", (_, a, b) => expect(never(a, b)).toBe(false));
 });
 
 describe("with the bend binary", () => {

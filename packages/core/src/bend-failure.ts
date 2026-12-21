@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { childrenOf, natOf, readTerm, type Term } from "./bend-read.ts";
 
 /** What Bend wanted and what it got, the variables in scope, and where: the def, and the line of the file. */
 export type Refusal = { readonly expected: string; readonly observed: string; readonly context: readonly { readonly name: string; readonly type: string }[]; readonly def: string; readonly line: number };
@@ -63,4 +64,47 @@ export function readBendOutcome(output: string): BendOutcome {
   const todos = TODOS.exec(text)?.[1];
   if (todos !== undefined) return { kind: "todo", count: Number(todos) };
   return readRefusal(text) ?? { kind: "other", text: output };
+}
+
+// --- values that can't be equal --------------------------------------------------
+
+/** Whether Bend finished computing `x`: no call is left in it. */
+const isFinished = (x: Term): boolean => x.t !== "call" && childrenOf(x).every(isFinished);
+
+/** The least a `Nat` can be, and whether it is exactly that; undefined for a term that doesn't show it is a `Nat`. */
+function boundOf(x: Term): { readonly least: number; readonly exact: boolean } | undefined {
+  if (x.t === "succ") {
+    const { least, exact } = boundOf(x.rest) ?? { least: 0, exact: false };
+    return { least: least + x.n, exact };
+  }
+  const nat = natOf(x);
+  return nat === undefined ? undefined : { least: nat, exact: true };
+}
+
+/** The constructor a value starts with; undefined for a variable, a call and a literal. */
+const headOf = (x: Term): string | undefined => (x.t === "ctor" ? x.ctor : x.t === "cons" ? "Con" : undefined);
+
+/** Whether two finished terms differ at a place where both have a constructor or a literal. */
+function differ(a: Term, b: Term): boolean {
+  const [m, n] = [boundOf(a), boundOf(b)];
+  if (m && n) return (m.exact && m.least < n.least) || (n.exact && n.least < m.least);
+  // Bend prints one value one way, so literals that read differently are different values.
+  if (a.t === "lit" && b.t === "lit") return a.text !== b.text;
+  const [head, other] = [headOf(a), headOf(b)];
+  if (head === undefined || other === undefined) return false;
+  const others = childrenOf(b);
+  return head !== other || childrenOf(a).some((x, i) => {
+    const y = others[i];
+    return y !== undefined && differ(x, y);
+  });
+}
+
+/**
+ * Whether the two sides of a refused `{==}`, as Bend prints them, are unequal for every value of their variables, which disproves
+ * the equality. `T.Paid{a}` and `T.Refunded{a}` are; `T.Paid{a}` and `T.Paid{b}` aren't, as `a` may be `b`. False when a call is
+ * left in either side, or when a side is text {@link readTerm} doesn't cover: neither says what the value is.
+ */
+export function neverEqual(expected: string, observed: string): boolean {
+  const [a, b] = [readTerm(expected), readTerm(observed)];
+  return a !== undefined && b !== undefined && isFinished(a) && isFinished(b) && differ(a, b);
 }

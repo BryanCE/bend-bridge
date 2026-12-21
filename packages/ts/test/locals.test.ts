@@ -189,7 +189,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
     ["let x: Nat; x = 1; return a > x;", "`x` has no value", "give the local its value where it is declared"],
-    ["const { count } = flags; return a > count;", "destructuring isn't translated yet", "bind one name at a time"],
     ["return a == b;", "this operator (`==`) isn't translated yet", "use === or !=="],
     ["return a != b;", "this operator (`!=`) isn't translated yet", "use === or !=="],
     ["return name < other;", `< on string ${only}`, NOT_COMPARED],
@@ -197,7 +196,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return small > a;", "> compares a U32 with a Nat", "compare two values of the same type"],
     ["if (a) return true; return false;", "`a` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return !name;", "`name` is used as a condition, and it is a string, not a boolean", "write the comparison, e.g. `amount !== 0`"],
-    ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a local of this function", "use only the function's parameters and the locals declared before this line (module constants aren't translated yet)"],
+    ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a local of this function", "use only the function's parameters, the locals declared before this line, and top-level constants set to a literal"],
   ];
   const params = "a: Nat, b: Nat, small: U32, name: string, other: string, flags: Flags, state: PaymentState";
   const { problems, fns } = await read(LOCALS, "locals-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));

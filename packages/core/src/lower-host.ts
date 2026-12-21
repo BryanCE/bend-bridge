@@ -17,6 +17,14 @@
  *   helper returns the function's.
  * - An `is` is a call of a helper def `f.is_a_b`, named after the variables the value it tests reads,
  *   which matches that value and returns a Bool. Tests that would write the same def share one.
+ * - An `over` is a call of a helper def named after its item, which takes the list first, then the
+ *   variables its body reads, and recurses on the rest of the list: `f.some_x`, `f.every_x`,
+ *   `f.filter_x`, `f.map_x`; a count is `f.count_a_b`, named after the variables its list reads.
+ *   `some` and `every` take the rest as a function (Base's `List.any.if` and `List.all.if`), which
+ *   runs only when the item doesn't settle the answer, so they end in a `Unit`. The others end in
+ *   `done`, what the items so far gave: compiled Bend runs out of stack on a long list when the
+ *   work is left for after the recursion. A list is built backwards and reversed at the end.
+ *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
  * - A field of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
  * - A `set` gives the local a new binding on its path. A local copied from a variable takes the
@@ -43,7 +51,7 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { callsOf, direct, kindOf, looksInside, mapOwnValue, mapParts, ownValue, partsOf, readsOf, reboundIn, setIn, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { callsOf, direct, kindOf, looksInside, mapOwnValue, mapParts, overKind, ownValue, partsOf, readsOf, reboundIn, setIn, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
@@ -103,13 +111,14 @@ type Branch = Extract<Stmt, { s: "branch" }>;
 type Each = Extract<Stmt, { s: "each" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Is = Extract<Value, { v: "is" }>;
+type Over = Extract<Value, { v: "over" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
 
-/** Lowers the values that need a helper def to a call of it: a `pick` of type `want`, and an `is`. */
-type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr };
+/** Lowers the values that need a helper def to a call of it: a `pick` of type `want`, an `is`, and an `over`. */
+type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.is_a_b`, `f.for_x`, `f.body_x`, `f.end_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "is" | "for" | "body" | "end";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.is_a_b`, `f.for_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.count_a_b`, `f.each_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "is" | "for" | "body" | "end" | Over["how"] | "each";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
 const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
@@ -122,6 +131,54 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   for: { doc: (on) => `its loop over each ${on}`, needs: "loop" },
   body: { doc: (on) => `what its loop does with each ${on}`, needs: "loop" },
   end: { doc: (on) => `after its loop over each ${on}`, needs: "loop" },
+  some: { doc: (on) => `whether some ${on} passes its test`, needs: "loop" },
+  every: { doc: (on) => `whether every ${on} passes its test`, needs: "loop" },
+  filter: { doc: (on) => `each ${on} that passes its test`, needs: "loop" },
+  map: { doc: (on) => `the list it makes from each ${on}`, needs: "loop" },
+  count: { doc: (on) => `how many items there are in ${on}`, needs: "loop" },
+  each: { doc: (on) => `what it computes from each ${on}`, needs: "loop" },
+};
+
+const calling = (fn: string, ...args: readonly Expr[]): Expr => ({ t: "call", fn, args });
+const text = (bend: string): Expr => ({ t: "lit", text: bend });
+const UNIT = text("Unit{}");
+const NO_ITEMS: Expr = { t: "ctor", ctor: LIST.empty, args: [] };
+const itemBefore = (head: Expr, tail: Expr): Expr => ({ t: "ctor", ctor: LIST.item, args: [head, tail] });
+
+/**
+ * How the def of an `over` goes through its list. Its last parameter is named after `last`, and the first call passes it `start`.
+ * It returns `ends` of that parameter for no items, and `goOn` for an item, where `again` calls the def on the rest of the list
+ * and `step` is what {@link stepOf} makes of the item.
+ */
+type Fold = {
+  readonly last: string;
+  readonly type: string;
+  readonly start: Expr;
+  readonly ends: (last: Expr) => Expr;
+  readonly goOn: (again: (...last: readonly Expr[]) => Expr, step: Expr) => Expr;
+};
+
+/** The {@link Fold} of `how`, whose def returns the Bend type `ret`. `made` is the type of the items it returns, for a list. */
+const foldOf = (how: Over["how"], ret: string, made: string): Fold => {
+  const settledBy = (base: string, none: string): Fold => ({ last: "unit", type: "Unit", start: UNIT, ends: () => text(none), goOn: (again, step) => calling(base, again(), step) });
+  const adding = (start: Expr, ends: Fold["ends"]): Fold => ({ last: "done", type: ret, start, ends, goOn: (again, step) => again(step) });
+  switch (how) {
+    case "some": return settledBy("List.any.if", "False{}");
+    case "every": return settledBy("List.all.if", "True{}");
+    case "filter":
+    case "map": return adding(NO_ITEMS, (done) => calling("List.reverse", text("&2"), text(made), done));
+    case "count": return adding(text("0n"), (done) => done);
+  }
+};
+
+/** What an `over` makes of one item, whose body is `body`: the answer it gives, or `done` with it added. `type` is the item's Bend type. */
+const stepOf = (how: Exclude<Over["how"], "count">, type: string, item: Expr, body: Expr, done: Expr): Expr => {
+  switch (how) {
+    case "some":
+    case "every": return body;
+    case "filter": return calling("List.filter.put", text(type), item, done, body);
+    case "map": return itemBefore(body, done);
+  }
 };
 
 /** Where a path goes when its statements run out: on to a helper, or nowhere (the host function doesn't return). */
@@ -218,6 +275,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return lifted ? lifted.pick(v, want, scope) : undefinable(v.at);
       case "is":
         return lifted ? lifted.is(v, scope) : undefinable(v.at);
+      case "over":
+        return lifted ? lifted.over(v, scope) : undefinable(v.at);
       case "make": {
         const decl = declOf(v.type);
         if (!decl) return problem(v.at, "this value's type isn't one of your declared types", "give the value a declared record or union type");
@@ -243,7 +302,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return { t: "call", fn: op.bend, args: v.args.map((a, i) => value(a, op.args[i]!, scope)) };
       }
       case "list":
-        return v.items.map((x) => value(x, v.k, scope)).reduceRight<Expr>((tail, head) => ({ t: "ctor", ctor: LIST.item, args: [head, tail] }), { t: "ctor", ctor: LIST.empty, args: [] });
+        return v.items.map((x) => value(x, v.k, scope)).reduceRight<Expr>((tail, head) => itemBefore(head, tail), NO_ITEMS);
       case "lit":
         return literal(v, want);
     }
@@ -293,8 +352,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   return { problems, problem, value, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
 }
 
-/** The values inside `v` that are computed where `v` is: a `pick`'s sides are computed in its helper. */
-const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : partsOf(v));
+/** The values inside `v` that are computed where `v` is: a `pick`'s sides and an `over`'s body are computed in its helper. */
+const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? [v.list] : partsOf(v));
 
 /** The first read of a field of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
 const unnamed = (v: Value): FieldRead | undefined => {
@@ -305,8 +364,8 @@ const unnamed = (v: Value): FieldRead | undefined => {
   return v.v === "field" && v.of.v !== "var" ? v : undefined;
 };
 
-/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag and to read a field, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || partsOf(v).some(needsDef);
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field and to go through a list, and only a def's body holds a `match`. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || v.v === "over" || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]))].map(bendName).join("_") || "literal";
@@ -324,11 +383,12 @@ const unopened = (v: Value, scope: Scope, declOf: (k: K) => Decl | undefined): s
   return undefined;
 };
 
+/** `x` with each result replaced by what `to` makes of it. */
+const mapResults = (x: Tail, to: (result: Expr) => Expr): Tail =>
+  x.t === "match" ? { ...x, arms: x.arms.map((a) => ({ ...a, body: mapResults(a.body, to) })), ...(x.rest && { rest: mapResults(x.rest, to) }) } : to(x);
+
 /** `x` with each result that calls `fn` replaced by what `to` makes of the arguments. */
-const replaceCalls = (x: Tail, fn: string, to: (args: readonly Expr[]) => Expr): Tail =>
-  x.t === "match" ? { ...x, arms: x.arms.map((a) => ({ ...a, body: replaceCalls(a.body, fn, to) })), ...(x.rest && { rest: replaceCalls(x.rest, fn, to) }) }
-  : x.t === "call" && x.fn === fn ? to(x.args)
-  : x;
+const replaceCalls = (x: Tail, fn: string, to: (args: readonly Expr[]) => Expr): Tail => mapResults(x, (result) => (result.t === "call" && result.fn === fn ? to(result.args) : result));
 
 /** Whether some result of `x` calls `fn`. */
 const resultCalls = (x: Tail, fn: string): boolean => (x.t === "match" ? x.arms.some((a) => resultCalls(a.body, fn)) || (x.rest !== undefined && resultCalls(x.rest, fn)) : x.t === "call" && x.fn === fn);
@@ -357,8 +417,14 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick` or `is` as a call of its helper. */
-type Paths = { readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail; readonly pick: (v: Pick, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr };
+/** Lowers what a def returns: a statement list, or one `pick`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
+type Paths = {
+  readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
+  readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
+  readonly pick: (v: Pick, scope: Scope) => Expr;
+  readonly is: (v: Is, scope: Scope) => Expr;
+  readonly over: (v: Over, scope: Scope) => Expr;
+};
 
 /** The lowering of paths of `fn` that return a `returns`; the defs they need are added to `helpers`. */
 function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: (k: K) => string, helpers: BendDef[]): Paths {
@@ -410,26 +476,30 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
         case "host": return p.host === local?.host ? local.value : l.value({ v: "var", name: p.host, at: fn.at }, p.k, scope);
         case "field":
         case "next": return { t: "var", name: p.name };
-        case "unit": return { t: "lit", text: "Unit{}" };
+        case "unit": return UNIT;
       }
     }),
   });
+
+  /** Open each record whose field `v` reads by a `match`, and go on with `use`; or with `closed`, at the first one (Bend variable `bend`) no `match` here can open. */
+  const opening = (v: Value, scope: Scope, closed: (bend: string, scope: Scope) => Tail, use: (scope: Scope) => Tail): Tail => {
+    const on = unopened(v, scope, l.declOf);
+    const b = on === undefined ? undefined : scope.vars.get(on);
+    const decl = b?.kind === "plain" ? l.declOf(b.k) : undefined;
+    if (on === undefined || b?.kind !== "plain" || !decl) return use(scope);
+    if (!scope.matchable.includes(b.bend)) return closed(b.bend, scope);
+    const [c] = casesOf(decl);
+    const opened = l.open(scope, b, c!);
+    return { t: "match", on: b.bend, arms: [{ ctor: l.ctor(c!), binds: opened.binds, body: opening(v, opened.scope, closed, use) }] };
+  };
 
   /**
    * Compute `v`, the value the first of `stmts` needs, and go on with `use`: a record whose field it reads is opened by a
    * `match` first. `use` lowers `v` by calling `x`, after the statements that follow it, so a `pick` added above another
    * takes the later name.
    */
-  const computed = (v: Value, k: K, stmts: readonly Stmt[], scope: Scope, then: Then, use: (x: () => Expr, scope: Scope) => Tail): Tail => {
-    const on = unopened(v, scope, l.declOf);
-    const b = on === undefined ? undefined : scope.vars.get(on);
-    const decl = b?.kind === "plain" ? l.declOf(b.k) : undefined;
-    if (on === undefined || b?.kind !== "plain" || !decl) return use(() => l.value(v, k, scope), scope);
-    if (!scope.matchable.includes(b.bend)) return call(lift("on", b.bend, stmts, scope, then, b.bend), scope);
-    const [c] = casesOf(decl);
-    const opened = l.open(scope, b, c!);
-    return { t: "match", on: b.bend, arms: [{ ctor: l.ctor(c!), binds: opened.binds, body: computed(v, k, stmts, opened.scope, then, use) }] };
-  };
+  const computed = (v: Value, k: K, stmts: readonly Stmt[], scope: Scope, then: Then, use: (x: () => Expr, scope: Scope) => Tail): Tail =>
+    opening(v, scope, (bend, at) => call(lift("on", bend, stmts, at, then, bend), at), (at) => use(() => l.value(v, k, at), at));
 
   /** `scope` with host variable `name` bound to Bend variable `bend`. */
   const withLocal = (scope: Scope, name: string, bend: string, k: K): Scope => ({ ...scope, vars: new Map(scope.vars).set(name, { kind: "plain", bend, k }) });
@@ -555,6 +625,44 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return { t: "call", fn: test, args: [l.value(v.of, v.type, scope)] };
   };
 
+  /** Return `v` from a def of its own; and the call of it. */
+  const once = (role: Role, on: string, v: Value, scope: Scope): Expr => call(lift(role, on, [{ s: "return", value: v, at: v.at }], scope, { go: "nowhere", at: v.at }), scope);
+
+  /** Go through the list of `v` in a helper that takes the list first, then the variables the body reads; and the call of it. */
+  const over = (v: Over, scope: Scope): Expr => {
+    const reads = new Set(v.how === "count" ? [] : readsOf(v.body));
+    const inner: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
+    const list = l.fresh(v.list.v === "var" ? v.list.name : "items", inner);
+    const item = l.fresh(v.how === "count" ? "item" : v.item, inner, [list]);
+    const left = l.fresh("rest", inner, [list, item]);
+    const type = typeOf(v.k);
+    const fold = foldOf(v.how, ret, v.how === "map" ? typeOf(v.to) : type);
+    const last = l.fresh(fold.last, inner, [list, item, left]);
+    const done: Expr = { t: "var", name: last };
+
+    const params = unique(carriable(inner));
+    const eachItem = (x: Exclude<Over, { how: "count" }>): Tail => {
+      refuseSelfCall(x.how, [{ s: "return", value: x.body, at: x.at }]);
+      const bodyKind: K = x.how === "map" ? x.to : { k: "bool" };
+      const step = (body: Expr, at: Scope): Expr => stepOf(x.how, type, l.value({ v: "var", name: x.item, at: x.at }, x.k, at), body, done);
+      const inDef = (at: Scope): Tail => step(pathsTo(bodyKind, fn, name, l, typeOf, helpers).once("each", item, x.body, at), at);
+      const inBody: Scope = { ...withLocal(inner, x.item, item, x.k), matchable: [item, ...params.map((p) => p.name)] };
+      return unnamed(x.body) ? inDef(inBody) : opening(x.body, inBody, (_, at) => inDef(at), (at) => step(l.value(x.body, bodyKind, at), at));
+    };
+    // The body is lowered before the def is named, so an `over` inside it takes the earlier name.
+    const steps = v.how === "count" ? calling("Nat.add", text("1n"), done) : eachItem(v);
+    const carried = params.filter((p) => takes(steps, p.name));
+    const passed = carried.map((p): Expr => ({ t: "var", name: p.name }));
+    const listType = typeOf({ k: "array", item: v.k });
+    const own = define(v.how, v.how === "count" ? readNames(v.list, scope) : item, [{ name: list, type: listType }, ...carried, { name: last, type: fold.type }], (self) => ({
+      t: "match", on: list, arms: [
+        { ctor: LIST.empty, binds: [], body: fold.ends(done) },
+        { ctor: LIST.item, binds: [item, left], body: mapResults(steps, (step) => fold.goOn((...then) => calling(self, { t: "var", name: left }, ...passed, ...then), step)) },
+      ],
+    }));
+    return calling(own, l.value(v.list, { k: "array", item: v.k }, scope), ...call({ name: own, params: carried }, scope).args, fold.start);
+  };
+
   /** Whether some path through `stmts` runs past their end. */
   const falls = (stmts: readonly Stmt[], scope: Scope): boolean => {
     const [s, ...rest] = stmts;
@@ -626,7 +734,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }
   };
 
-  return { block, pick, is };
+  return { block, once, pick, is, over };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
@@ -636,6 +744,7 @@ function lowerFunction(fn: HostFn, name: string, lowererWith: (lifted: LiftedVal
   const l: ValueLowerer = lowererWith({
     pick: (v, want, scope) => pathsOf(want).pick(v, scope),
     is: (v, scope) => pathsOf({ k: "bool" }).is(v, scope),
+    over: (v, scope) => pathsOf(overKind(v)).over(v, scope),
   });
 
   const { scope, params } = l.bindParams(fn.params);

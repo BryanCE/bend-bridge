@@ -36,6 +36,15 @@ export type Value =
   | { readonly v: "op"; readonly op: OpName; readonly args: readonly Value[]; readonly at: Where }
   /** A list of `k` items, in order. `[]` has no items. */
   | { readonly v: "list"; readonly k: K; readonly items: readonly Value[]; readonly at: Where }
+  /**
+   * A value computed from every item of `list`, in order. `item` names the current item (of type `k`) inside `body`, and never
+   * shadows a name `body` can see.
+   * `some`: whether `body` (a bool) holds for an item. `every`: whether it holds for all. `filter`: the items it holds for.
+   * `map`: `body` of each item, a list of `to`. `count`: how many items; it has no `item`, `body` or `to`.
+   */
+  | { readonly v: "over"; readonly how: "some" | "every" | "filter"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
   /** A literal of type `k`. */
   | { readonly v: "lit"; readonly k: K; readonly value: string | number | boolean; readonly at: Where };
 
@@ -90,6 +99,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "call":
     case "op": return v.args;
     case "list": return v.items;
+    case "over": return v.how === "count" ? [v.list] : [v.list, v.body];
     case "var":
     case "lit": return [];
   }
@@ -105,8 +115,20 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "call":
     case "op": return { ...v, args: v.args.map(to) };
     case "list": return { ...v, items: v.items.map(to) };
+    case "over": return v.how === "count" ? { ...v, list: to(v.list, 0) } : { ...v, list: to(v.list, 0), body: to(v.body, 1) };
     case "var":
     case "lit": return v;
+  }
+};
+
+/** The type of an `over`'s value. */
+export const overKind = (v: Extract<Value, { v: "over" }>): K => {
+  switch (v.how) {
+    case "some":
+    case "every": return { k: "bool" };
+    case "filter": return { k: "array", item: v.k };
+    case "map": return { k: "array", item: v.to };
+    case "count": return { k: "num", bend: "Nat" };
   }
 };
 
@@ -128,6 +150,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "call": return kinds.result(v.fn);
     case "op": return OPS[v.op].ret;
     case "list": return { k: "array", item: v.k };
+    case "over": return overKind(v);
     case "lit": return v.k;
   }
 };
@@ -177,9 +200,13 @@ const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap(
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValue);
 
-/** What `v` reads of its variables, in order: all of one, or only its `field`. */
-const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] =>
-  v.v === "var" ? [{ name: v.name }] : v.v === "field" && v.of.v === "var" ? [{ name: v.of.name, field: v.field }] : partsOf(v).flatMap(readsIn);
+/** What `v` reads of its variables, in order: all of one, or only its `field`. An `over`'s item is its own, so it is left out. */
+const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
+  if (v.v === "var") return [{ name: v.name }];
+  if (v.v === "field" && v.of.v === "var") return [{ name: v.of.name, field: v.field }];
+  if (v.v === "over" && v.how !== "count") return [...readsIn(v.list), ...readsIn(v.body).filter((r) => r.name !== v.item)];
+  return partsOf(v).flatMap(readsIn);
+};
 
 /** The ids of the functions `values` call, at any depth. */
 export const callsIn = (...values: readonly Value[]): readonly string[] => values.flatMap(within).flatMap((v) => (v.v === "call" ? [v.fn] : []));
@@ -214,17 +241,27 @@ export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
   return [...holders].some((n) => branchesOn(n, stmts)) || valuesOf(stmts).flatMap(readsIn).some((r) => r.field !== undefined && holders.has(r.name));
 };
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, or as a loop's item. */
-export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly { readonly name: string; readonly at: Where }[] => {
+/** A name bound where it is already visible, and where. */
+type Rebound = { readonly name: string; readonly at: Where };
+
+/** Every `over` in `v` whose item has a name already visible there: one of `visible`, or the item of an `over` around it. */
+const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Rebound[] => {
+  if (v.v !== "over" || v.how === "count") return partsOf(v).flatMap((part) => reboundInValue(visible, part));
+  return [...reboundInValue(visible, v.list), ...(visible.has(v.item) ? [{ name: v.item, at: v.at }] : []), ...reboundInValue(new Set([...visible, v.item]), v.body)];
+};
+
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, or as the item of a loop or an `over`. */
+export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {
+    const inValue = ownValue(s).flatMap((v) => reboundInValue(seen, v));
     if (s.s === "let") {
-      if (seen.has(s.name)) return [{ name: s.name, at: s.at }];
+      if (seen.has(s.name)) return [...inValue, { name: s.name, at: s.at }];
       seen.add(s.name);
-      return [];
+      return inValue;
     }
-    if (s.s === "each") return [...(seen.has(s.item) ? [{ name: s.item, at: s.at }] : []), ...reboundIn([...seen, s.item], s.body)];
-    return sidesOf(s).flatMap((side) => reboundIn([...seen], side));
+    if (s.s === "each") return [...inValue, ...(seen.has(s.item) ? [{ name: s.item, at: s.at }] : []), ...reboundIn([...seen, s.item], s.body)];
+    return [...inValue, ...sidesOf(s).flatMap((side) => reboundIn([...seen], side))];
   });
 };
 
