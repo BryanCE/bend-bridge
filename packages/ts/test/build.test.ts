@@ -239,7 +239,7 @@ describe("the CLI", () => {
     const bindings = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
     expect(codecs).toContain('import * as $rt from "@bend-bridge/ts";');
     expect(codecs).toContain('import type * as $App from "../types.js";');
-    expect(codecs).toContain('import Builders from "./types.mjs";');
+    expect(codecs).toContain('import $Builders from "./types.mjs";');
     expect(bindings).toContain('import * as $T from "./types.gen.js";');
     expect(bindings).toContain('import $Core from "./payment.mjs";');
     expect(bindings).not.toContain("moduleCtx");
@@ -310,9 +310,11 @@ describe("R3: paths and generated code", () => {
     edit(join(dir, "bend-ts.json"), '"out": "src/bend/payment"', '"out": "src/bend/core"');
     appendFileSync(join(dir, "src/types.ts"), '\nexport type Mode = "__proto__" | "cash";\nexport type Basket = { items: readonly string[]; mode: Mode };\n');
     edit(join(dir, "bend/LAWS.bend"), "# Once refunded, no later event of any kind changes the payment.\n", "# Once refunded, no later event of any kind changes the payment.\n# Applies to paths matching */orders\n");
-    edit(join(dir, "src/server.ts"), './bend/payment.gen.ts', './bend/core.gen.ts');
-    const server = join(dir, "src/server.ts");
-    writeFileSync(server, readFileSync(server, "utf8").replaceAll("payment.", "core."));
+    for (const file of ["server.ts", "neg-ledger.ts"]) {
+      const source = join(dir, "src", file);
+      const updated = readFileSync(source, "utf8").replace('./bend/payment.gen.ts', './bend/core.gen.ts').replaceAll("payment", "core");
+      writeFileSync(source, updated);
+    }
     const b = build(dir);
     expect(b.out).toContain("bend-ts: done.");
     const t = tsc(dir);

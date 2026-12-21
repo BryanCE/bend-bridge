@@ -8,7 +8,7 @@ or listed in the next brief as known.
 |---|---|---|
 | R1 | 9 | f078875 |
 | R2 | 10 | ea7ef56 |
-| R3 | 25 | (in progress; how, by cause: R3-fixes/) |
+| R3 | 25 | 8008a14 and the next commit (how, by cause: R3-fixes/) |
 | R4 | | brief ready |
 
 To run the next one: copy the latest brief to `R<n+1>-brief.md`, point it at every earlier report,
