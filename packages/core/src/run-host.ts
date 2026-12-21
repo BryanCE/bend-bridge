@@ -6,8 +6,9 @@
  *
  * @module
  */
-import type { HostFn, Stmt, Value } from "./host-ir.ts";
+import { armOf, opened, presentOf, type HostFn, type Stmt, type Value } from "./host-ir.ts";
 import type { Decl, K } from "./ir.ts";
+import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
 
 /** The result of running a host function: its value, or why it has none. */
@@ -26,7 +27,8 @@ const stuck = (why: string): never => {
 type Call = { readonly fn: string; readonly args: readonly unknown[] };
 type Running<T> = Generator<Call, T, unknown>;
 
-type Program = { readonly fns: ReadonlyMap<string, HostFn>; readonly decls: ReadonlyMap<string, Decl> };
+/** `ready` has each function run so far, in the form {@link opened} gives. */
+type Program = { readonly fns: ReadonlyMap<string, HostFn>; readonly decls: ReadonlyMap<string, Decl>; readonly ready: Map<string, HostFn> };
 
 /** The variables of one call: their values, and their types for a branch to read the tag by. */
 type Frame = { readonly vars: Map<string, unknown>; readonly kinds: Map<string, K> };
@@ -55,8 +57,12 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
 /** `list` as an array; `what` names it when it isn't one. */
 const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
 
-/** The tag a branch picks its arm by, and an `is` tests: a union's tag key, else (an enum or a bool) the value itself. */
+/** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
+const isAbsent = (value: unknown): boolean => value === undefined || value === null;
+
+/** The tag a branch picks its arm by, and an `is` tests: whether an optional is there, a union's tag key, else (an enum or a bool) the value itself. */
 const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
+  if (k?.k === "maybe") return isAbsent(on) ? "none" : "some";
   const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
   return String(decl?.kind === "union" ? fieldOf(on, decl.tagKey) : on);
 };
@@ -116,6 +122,14 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield* evaluateAll(value.items, vars, decls);
     case "over":
       return yield* over(value, vars, decls);
+    case "none":
+      return value.k.k === "maybe" && value.k.style === "null" ? null : undefined;
+    case "some":
+      return yield* evaluate(value.value, vars, decls);
+    case "or": {
+      const of = yield* evaluate(value.of, vars, decls);
+      return isAbsent(of) ? yield* evaluate(value.otherwise, vars, decls) : of;
+    }
     case "lit":
       return value.value;
     case "op":
@@ -154,8 +168,14 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
         flow = yield* loop(s, frame, decls);
         break;
       case "branch": {
-        const tag = tagOf(read(frame.vars, s.on, s.at), frame.kinds.get(s.on), decls);
-        flow = yield* block(s.arms.find((a) => a.tags.includes(tag))?.body ?? s.otherwise, frame, decls);
+        const on = read(frame.vars, s.on, s.at);
+        const k = frame.kinds.get(s.on);
+        const tag = tagOf(on, k, decls);
+        if (k?.k === "maybe" && tag === "some") {
+          frame.vars.set(presentOf(s.on), on);
+          frame.kinds.set(presentOf(s.on), k.inner);
+        }
+        flow = yield* block(armOf(s, tag), frame, decls);
         break;
       }
       case "if":
@@ -169,12 +189,19 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
   return undefined;
 }
 
-function* invoke({ fns, decls }: Program, id: string, args: readonly unknown[]): Running<unknown> {
-  const fn = fns.get(id) ?? stuck(`no function \`${id}\``);
+/** Function `id`, ready to run. */
+const readied = ({ fns, decls, ready }: Program, id: string): HostFn => {
+  const fn = ready.get(id) ?? opened(fns.get(id) ?? stuck(`no function \`${id}\``), (k) => tagsOf(k, decls));
+  ready.set(id, fn);
+  return fn;
+};
+
+function* invoke(program: Program, id: string, args: readonly unknown[]): Running<unknown> {
+  const fn = readied(program, id);
   // A parameter given no argument stays unbound.
   const given = fn.params.slice(0, args.length);
   const frame: Frame = { vars: new Map(given.map((p, i) => [p.name, args[i]])), kinds: new Map(given.map((p) => [p.name, p.k])) };
-  const flow = yield* block(fn.body, frame, decls);
+  const flow = yield* block(fn.body, frame, program.decls);
   return flow ? flow.returned : stuck(`${fn.name} reaches its end without returning (${fn.at})`);
 }
 
@@ -205,14 +232,15 @@ function drive(program: Program, first: Running<unknown>): HostRun {
 
 /**
  * Run host function `id` on host values, the same values the app's own function takes:
- * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string.
+ * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string,
+ * an absent optional `undefined` or `null`.
  */
 export function runHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, id: string, args: readonly unknown[]): HostRun {
-  const program = { fns, decls };
+  const program: Program = { fns, decls, ready: new Map() };
   return drive(program, invoke(program, id, args));
 }
 
 /** A host value expression, evaluated with `vars` in scope. Laws are checked with it. */
 export function evalHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, value: Value, vars: ReadonlyMap<string, unknown>): HostRun {
-  return drive({ fns, decls }, evaluate(value, vars, decls));
+  return drive({ fns, decls, ready: new Map() }, evaluate(value, vars, decls));
 }

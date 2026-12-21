@@ -184,8 +184,8 @@ export const no_eq = law((a: Nat) => implies(a > 0, () => plain_law.holds(a)));
 }, T);
 
 test("every form Bend can't keep is refused, with its fix", async () => {
-  const NOT_COMPARED = "compare Nat or U32 values, or branch on a tag";
-  const only = "isn't translated yet (only Nat and U32 are, and string with === and !==)";
+  const NOT_COMPARED = "compare Nat, U32 or Int values, or branch on a tag";
+  const only = "isn't translated yet (only Nat, U32 and Int are, and string with === and !==)";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
     ["let x: Nat; x = 1; return a > x;", "`x` has no value", "give the local its value where it is declared"],

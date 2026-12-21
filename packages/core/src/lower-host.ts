@@ -17,6 +17,11 @@
  *   helper returns the function's.
  * - An `is` is a call of a helper def `f.is_a_b`, named after the variables the value it tests reads,
  *   which matches that value and returns a Bool. Tests that would write the same def share one.
+ * - An optional value is Base's `Maybe`. A branch on an optional variable matches `None{}` and `Some{x}`, where `x` has the
+ *   variable's own Bend name and is its inner value.
+ * - An `or` is Base's `Maybe.default` (`Maybe.or` when its fallback may be absent too) when the fallback is a variable or a
+ *   literal. Any other fallback is computed only where it is needed: in the `None{}` arm of a helper def `f.or_a_b`, named after
+ *   the variables the optional value reads.
  * - An `over` is a call of a helper def named after its item, which takes the list first, then the
  *   variables its body reads, and recurses on the rest of the list: `f.some_x`, `f.every_x`,
  *   `f.filter_x`, `f.map_x`; a count is `f.count_a_b`, named after the variables its list reads.
@@ -38,7 +43,7 @@
  * - Bend reads a file top down, so a function is written after those it calls.
  * - Inside an arm the variable is known: its fields are the arm's binders, and the variable
  *   itself is rebuilt from them (Bend's `match` consumes what it opens).
- * - A side or condition of a law that holds a `pick`, an `is` or a field is a call of a def of its own,
+ * - A side or condition of a law that holds a `pick`, an `is`, a field or an `or` with a helper is a call of a def of its own,
  *   `law.<law>.left`, `law.<law>.right` or `law.<law>.given1`: the function of the law's parameters
  *   that returns it, lowered as any other. Every other side is written in the law itself.
  * - A field read of a record variable opens it with a `match` first, where the read is returned.
@@ -51,7 +56,7 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { callsOf, direct, kindOf, looksInside, mapOwnValue, mapParts, overKind, ownValue, partsOf, readsOf, reboundIn, setIn, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsOf, direct, innerOf, kindOf, looksInside, mapOwnValue, mapParts, opened, overKind, ownValue, partsOf, presentOf, readsOf, reboundIn, setIn, sourceName, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
@@ -70,10 +75,13 @@ export type Case = { readonly ctor: string; readonly tag: string | undefined; re
 /** What a branch can match: a type's name for messages, and its cases in declared order. */
 type Tagged = { readonly name: string; readonly cases: readonly Case[] };
 
-const BOOL: Tagged = { name: "boolean", cases: [{ ctor: "True", tag: "true", fields: [], base: true }, { ctor: "False", tag: "false", fields: [], base: true }] };
+const BOOL: readonly Case[] = [{ ctor: "True", tag: "true", fields: [], base: true }, { ctor: "False", tag: "false", fields: [], base: true }];
 
 /** The constructors of Bend's own List: no items, and an item before the rest. */
 const LIST = { empty: "Nil", item: "Con" } as const;
+
+/** The constructors of Bend's own Maybe: an absent value, and a present one. */
+const MAYBE = { none: "None", some: "Some" } as const;
 
 /** What a host variable is at one point of a path: a Bend variable, or a known case whose fields are bound. */
 type Bound =
@@ -112,13 +120,14 @@ type Each = Extract<Stmt, { s: "each" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Is = Extract<Value, { v: "is" }>;
 type Over = Extract<Value, { v: "over" }>;
+type Or = Extract<Value, { v: "or" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
 
-/** Lowers the values that need a helper def to a call of it: a `pick` of type `want`, an `is`, and an `over`. */
-type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
+/** Lowers the values that need a helper def to a call of it: a `pick` or an `or` of type `want`, an `is`, and an `over`. */
+type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly or: (v: Or, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.is_a_b`, `f.for_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.count_a_b`, `f.each_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "is" | "for" | "body" | "end" | Over["how"] | "each";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.or_a_b`, `f.is_a_b`, `f.for_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.count_a_b`, `f.each_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "or" | "is" | "for" | "body" | "end" | Over["how"] | "each";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
 const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
@@ -127,6 +136,7 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   let: { doc: (on) => `after its local ${on}`, needs: "local" },
   if: { doc: (on) => `from its if on ${on}`, needs: "condition" },
   pick: { doc: (on) => `the value it picks by ${on}`, needs: "condition" },
+  or: { doc: (on) => `its fallback for ${on}`, needs: "fallback" },
   is: { doc: (on) => `its tag test on ${on}`, needs: "tag test" },
   for: { doc: (on) => `its loop over each ${on}`, needs: "loop" },
   body: { doc: (on) => `what its loop does with each ${on}`, needs: "loop" },
@@ -191,6 +201,17 @@ export const casesOf = (d: Decl): readonly Case[] =>
   : d.kind === "record" ? [{ ctor: d.ctor, tag: undefined, fields: d.fields }]
   : [{ ctor: d.ctor, tag: undefined, fields: d.items.map((k, i) => ({ ts: String(i), bend: `v${i}`, type: k })) }];
 
+/** The cases a value of type `k` can be, in declared order; none for one that isn't a bool, an optional or a declared type. */
+export const casesOfType = (k: K | undefined, decls: ReadonlyMap<string, Decl>): readonly Case[] => {
+  if (k?.k === "bool") return BOOL;
+  if (k?.k === "maybe") return [{ ctor: MAYBE.none, tag: "none", fields: [], base: true }, { ctor: MAYBE.some, tag: "some", fields: [{ ts: "value", bend: "value", type: k.inner }], base: true }];
+  const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
+  return decl ? casesOf(decl) : [];
+};
+
+/** The tags a branch on a value of type `k` can pick an arm by; none for a type that has no tag. */
+export const tagsOf = (k: K | undefined, decls: ReadonlyMap<string, Decl>): readonly string[] => casesOfType(k, decls).flatMap((c) => c.tag ?? []);
+
 /** A case's constructor as Bend code names it; `types` qualifies the types file, e.g. `T.`. */
 export const ctorOf = (types: string, c: Case): string => (c.base ? c.ctor : `${types}${c.ctor}`);
 
@@ -198,7 +219,10 @@ export const ctorOf = (types: string, c: Case): string => (c.base ? c.ctor : `${
 export const isBendName = (name: string): boolean => /^[a-z_][A-Za-z0-9_]*$/.test(name) && !BEND_KEYWORDS.has(name);
 
 /** A host name as a Bend variable name. */
-const bendName = (host: string): string => (isBendName(host) ? host : `v_${host.replace(/[^A-Za-z0-9_]/g, "_")}`);
+const bendName = (host: string): string => {
+  const name = sourceName(host);
+  return isBendName(name) ? name : `v_${name.replace(/[^A-Za-z0-9_]/g, "_")}`;
+};
 
 /** A Bend variable name for `hint` that isn't in `visible`. */
 export const freshName = (hint: string, visible: ReadonlySet<string>): string => {
@@ -235,9 +259,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   const ctor = (c: Case) => ctorOf(names.types, c);
   /** What a branch on a value of type `k` can match; undefined when the type has no tag. */
   const tagged = (k: K): Tagged | undefined => {
-    if (k.k === "bool") return BOOL;
-    const decl = declOf(k);
-    return decl?.kind === "union" || decl?.kind === "enum" ? { name: decl.name, cases: casesOf(decl) } : undefined;
+    if (!tagsOf(k, decls).length) return undefined;
+    return { name: k.k === "bool" ? "boolean" : k.k === "ref" ? k.name : "an optional value", cases: casesOfType(k, decls) };
   };
 
   const rebuild = (b: Extract<Bound, { kind: "case" }>): Expr => ({ t: "ctor", ctor: ctor(b.c), args: b.binds.map((name) => ({ t: "var", name })) });
@@ -248,7 +271,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   /** Open a known case of Bend variable `b` in `scope`: every host variable bound to it is that case. */
   const open = (scope: Scope, b: Extract<Bound, { kind: "plain" }>, c: Case): { binds: string[]; scope: Scope } => {
     const binds: string[] = [];
-    for (const f of c.fields) binds.push(fresh(`${b.bend}_${f.bend}`, scope, binds));
+    // The inner value of an optional takes the optional's own name, which nothing can read once it is matched.
+    for (const f of c.fields) binds.push(b.k.k === "maybe" ? b.bend : fresh(`${b.bend}_${f.bend}`, scope, binds));
     const vars = new Map([...scope.vars].map(([host, x]): [string, Bound] => [host, x.kind === "plain" && x.bend === b.bend ? { kind: "case", k: b.k, c, binds } : x]));
     return { binds, scope: { ...scope, vars, matchable: [...binds, ...after(scope, b.bend)] } };
   };
@@ -257,14 +281,14 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     switch (v.v) {
       case "var": {
         const b = scope.vars.get(v.name);
-        if (!b) return problem(v.at, `\`${v.name}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
+        if (!b) return problem(v.at, `\`${sourceName(v.name)}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
         return b.kind === "plain" ? { t: "var", name: b.bend } : rebuild(b);
       }
       case "field": {
         // A function binds the value to a local before it gets here.
         if (v.of.v !== "var") return undefinable(v.at);
-        const of = v.of.name;
-        const b = scope.vars.get(of);
+        const of = sourceName(v.of.name);
+        const b = scope.vars.get(v.of.name);
         if (!b) return problem(v.at, `\`${of}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
         if (b.kind === "plain") return problem(v.at, `\`${of}.${v.field}\` is read where ${of}'s case isn't known`, `branch on ${of}'s tag first, and read the field inside the branch`);
         const i = b.c.fields.findIndex((f) => f.ts === v.field);
@@ -285,7 +309,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         for (const name of v.fields.keys()) if (!c.fields.some((f) => f.ts === name)) problem(v.at, `${decl.name} ${c.tag === undefined ? "" : `case ${JSON.stringify(c.tag)} `}has no field ${name}`, "remove the field: only declared fields cross into Bend");
         const args = c.fields.map((f) => {
           const given = v.fields.get(f.ts);
-          return given ? value(given, f.type, scope) : problem(v.at, `field ${f.ts} isn't given`, `write ${f.ts} in the object (an absent optional field isn't translated yet)`);
+          return given ? value(given, f.type, scope) : problem(v.at, `field ${f.ts} isn't given`, `write ${f.ts} in the object`);
         });
         return { t: "ctor", ctor: ctor(c), args };
       }
@@ -303,6 +327,15 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       }
       case "list":
         return v.items.map((x) => value(x, v.k, scope)).reduceRight<Expr>((tail, head) => itemBefore(head, tail), NO_ITEMS);
+      case "none":
+        return { t: "ctor", ctor: MAYBE.none, args: [] };
+      case "some":
+        return { t: "ctor", ctor: MAYBE.some, args: [value(v.value, innerOf(v.k), scope)] };
+      case "or": {
+        if (!isCheap(v.otherwise)) return lifted ? lifted.or(v, want, scope) : undefinable(v.at);
+        const inner = innerOf(want);
+        return calling(want.k === "maybe" ? "Maybe.or" : "Maybe.default", text("&2"), text(bendTypeOf(inner, decls, names.types)), value(v.of, optionalOf(inner), scope), value(v.otherwise, want, scope));
+      }
       case "lit":
         return literal(v, want);
     }
@@ -352,8 +385,14 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   return { problems, problem, value, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
 }
 
-/** The values inside `v` that are computed where `v` is: a `pick`'s sides and an `over`'s body are computed in its helper. */
-const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? [v.list] : partsOf(v));
+/** The type of an optional `inner`. Bend has one Maybe, so the host's spelling of absent doesn't matter here. */
+const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+
+/** Whether computing `v` costs nothing, so it can be computed where it might not be needed: a variable or a literal (an enum's is a `make`). */
+const isCheap = (v: Value): boolean => v.v === "var" || v.v === "lit" || v.v === "none" || (v.v === "make" && v.fields.size === 0);
+
+/** The values inside `v` that are computed where `v` is: a `pick`'s sides, an `or`'s fallback and an `over`'s body are computed in its helper. */
+const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? [v.list] : v.v === "or" ? [v.of] : partsOf(v));
 
 /** The first read of a field of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
 const unnamed = (v: Value): FieldRead | undefined => {
@@ -364,11 +403,11 @@ const unnamed = (v: Value): FieldRead | undefined => {
   return v.v === "field" && v.of.v !== "var" ? v : undefined;
 };
 
-/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field and to go through a list, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || v.v === "over" || partsOf(v).some(needsDef);
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field, to compute a fallback and to go through a list, and only a def's body holds a `match`. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || v.v === "over" || (v.v === "or" && !isCheap(v.otherwise)) || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
-const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]))].map(bendName).join("_") || "literal";
+const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]).map(bendName))].join("_") || "literal";
 
 /** The first record variable whose field `v` reads before it is opened. */
 const unopened = (v: Value, scope: Scope, declOf: (k: K) => Decl | undefined): string | undefined => {
@@ -417,11 +456,12 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
+/** Lowers what a def returns: a statement list, or one `pick`, `or`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
 type Paths = {
   readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
   readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
   readonly pick: (v: Pick, scope: Scope) => Expr;
+  readonly or: (v: Or, scope: Scope) => Expr;
   readonly is: (v: Is, scope: Scope) => Expr;
   readonly over: (v: Over, scope: Scope) => Expr;
 };
@@ -610,6 +650,21 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return call(chooses, scope, { host: cond, value: l.value(v.cond, { k: "bool" }, scope) });
   };
 
+  /** Return what `v` gives, from a helper that takes the optional value first and computes the fallback where it is absent; and the call of it. */
+  const or = (v: Or, scope: Scope): Expr => {
+    const reads = readNames(v.of, scope);
+    const bend = l.fresh(`or_${reads}`, scope);
+    // No host variable has a space in its name, so the optional's can't clash with one.
+    const tested = `or ${bend}`;
+    const k = optionalOf(innerOf(returns));
+    const inner: Value = { v: "var", name: presentOf(tested), at: v.at };
+    const side = (value: Value): readonly Stmt[] => [{ s: "return", value, at: v.at }];
+    const present: Value = returns.k === "maybe" ? { v: "some", value: inner, k: returns, at: v.at } : inner;
+    const on: Branch = { s: "branch", on: tested, arms: [{ tags: ["some"], body: side(present) }], otherwise: side(v.otherwise), at: v.at };
+    const chooses = lift("or", reads, [on], withLocal(scope, tested, bend, k), { go: "nowhere", at: v.at }, bend);
+    return call(chooses, scope, { host: tested, value: l.value(v.of, k, scope) });
+  };
+
   /** Match the value `v` tests over every case of its type, in a helper that returns whether it is one of the tags; and the call of it. */
   const is = (v: Is, scope: Scope): Expr => {
     if (!l.tagged(v.type)) return l.problem(v.at, "the value tested here isn't a union, a set of string literals or a boolean, so it has no tag to test", "test a tagged union's tag");
@@ -663,6 +718,16 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return calling(own, l.value(v.list, { k: "array", item: v.k }, scope), ...call({ name: own, params: carried }, scope).args, fold.start);
   };
 
+  /** `scope` where variable `on` is case `c`, whose first field is Bend variable `bend`: the inner value of an optional has a name of its own there. */
+  const inCase = (scope: Scope, on: string, c: Case, bend: string | undefined): Scope => {
+    const [inner] = c.fields;
+    if (c.ctor !== MAYBE.some || !c.base || !inner || bend === undefined) return scope;
+    const vars = new Map(scope.vars);
+    vars.delete(presentOf(on));
+    // It comes before the optional, which holds the same Bend variable, so a helper takes it by the name its statements read.
+    return { ...scope, vars: new Map<string, Bound>([[presentOf(on), { kind: "plain", bend, k: inner.type }], ...vars]) };
+  };
+
   /** Whether some path through `stmts` runs past their end. */
   const falls = (stmts: readonly Stmt[], scope: Scope): boolean => {
     const [s, ...rest] = stmts;
@@ -676,7 +741,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       case "branch": {
         const b = scope.vars.get(s.on);
         const cases = b?.kind === "case" ? [b.c] : ((b && l.tagged(b.k)?.cases) ?? []);
-        return cases.some((c) => falls(armOf(s, c.tag), scope)) && falls(rest, scope);
+        return cases.some((c) => falls(armOf(s, c.tag), inCase(scope, s.on, c, s.on))) && falls(rest, scope);
       }
     }
   };
@@ -684,9 +749,9 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
   /** What a branch matches on: its variable and that variable's cases, or the hole left by a problem. */
   const scrutinee = (s: Branch, scope: Scope): { readonly ok: true; readonly b: Bound; readonly cases: readonly Case[] } | { readonly ok: false; readonly hole: Expr } => {
     const b = scope.vars.get(s.on);
-    if (!b) return { ok: false, hole: l.problem(s.at, `\`${s.on}\` isn't a parameter or local of this function`, "branch on a parameter's or local's tag") };
+    if (!b) return { ok: false, hole: l.problem(s.at, `\`${sourceName(s.on)}\` isn't a parameter or local of this function`, "branch on a parameter's or local's tag") };
     const type = l.tagged(b.k);
-    if (!type) return { ok: false, hole: l.problem(s.at, `\`${s.on}\` isn't a union, a set of string literals or a boolean, so it has no tag to branch on`, "branch on a tagged union's tag") };
+    if (!type) return { ok: false, hole: l.problem(s.at, `\`${sourceName(s.on)}\` isn't a union, a set of string literals or a boolean, so it has no tag to branch on`, "branch on a tagged union's tag") };
     const { cases } = type;
     for (const tag of s.arms.flatMap((a) => a.tags)) if (!cases.some((c) => c.tag === tag)) l.problem(s.at, `${type.name} has no case ${JSON.stringify(tag)}`, `use one of ${cases.map((c) => JSON.stringify(c.tag)).join(", ")}`);
     return { ok: true, b, cases };
@@ -697,14 +762,14 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     if (!on.ok) return on.hole;
     const { b, cases } = on;
     // A case already known on this path takes its arm with no match.
-    if (b.kind === "case") return block([...armOf(first, b.c.tag), ...rest], scope, then);
+    if (b.kind === "case") return block([...armOf(first, b.c.tag), ...rest], inCase(scope, first.on, b.c, b.binds[0]), then);
     if (!scope.matchable.includes(b.bend)) return call(lift("on", b.bend, stmts, scope, then, b.bend), scope);
 
     const arm = (c: Case, body: readonly Stmt[], next: Then): Arm => {
       const opened = l.open(scope, b, c);
-      return { ctor: l.ctor(c), binds: opened.binds, body: block(body, opened.scope, next) };
+      return { ctor: l.ctor(c), binds: opened.binds, body: block(body, inCase(opened.scope, first.on, c, opened.binds[0]), next) };
     };
-    const falling = cases.filter((c) => falls(armOf(first, c.tag), scope));
+    const falling = cases.filter((c) => falls(armOf(first, c.tag), inCase(scope, first.on, c, b.bend)));
     const sets = setIn(falling.flatMap((c) => armOf(first, c.tag)));
     if (falling.length < 2 || !rest[0] || rest[0].s === "return" || (looksInside(first.on, rest) && !sets.includes(first.on)))
       return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
@@ -734,27 +799,25 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }
   };
 
-  return { block, once, pick, is, over };
+  return { block, once, pick, or, is, over };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
-function lowerFunction(fn: HostFn, name: string, lowererWith: (lifted: LiftedValues) => ValueLowerer, typeOf: (k: K) => string): LoweredDefs {
+function lowerFunction(fn: HostFn, name: string, decls: ReadonlyMap<string, Decl>, lowererWith: (lifted: LiftedValues) => ValueLowerer, typeOf: (k: K) => string): LoweredDefs {
   const helpers: BendDef[] = [];
   const pathsOf = (returns: K): Paths => pathsTo(returns, fn, name, l, typeOf, helpers);
   const l: ValueLowerer = lowererWith({
     pick: (v, want, scope) => pathsOf(want).pick(v, scope),
+    or: (v, want, scope) => pathsOf(want).or(v, scope),
     is: (v, scope) => pathsOf({ k: "bool" }).is(v, scope),
     over: (v, scope) => pathsOf(overKind(v)).over(v, scope),
   });
 
   const { scope, params } = l.bindParams(fn.params);
   for (const s of reboundIn(fn.params.map((p) => p.name), fn.body)) l.problem(s.at, `\`${s.name}\` is bound again where it already has a value`, "give each local a name of its own");
-  const body = pathsOf(fn.ret).block(direct(fn.body), scope, { go: "nowhere", at: fn.at });
+  const body = pathsOf(fn.ret).block(direct(opened(fn, (k) => tagsOf(k, decls)).body), scope, { go: "nowhere", at: fn.at });
   return { defs: [...helpers, { doc: fn.doc, name, params: params.map((p) => ({ name: p.name, type: typeOf(p.k) })), ret: typeOf(fn.ret), body }], problems: l.problems };
 }
-
-/** What a branch runs for a case's tag. */
-const armOf = (s: Branch, tag: string | undefined): readonly Stmt[] => s.arms.find((a) => tag !== undefined && a.tags.includes(tag))?.body ?? s.otherwise;
 
 /** `fns` with each after those it calls, else in source order; functions that call each other in a ring are a problem. */
 function inCallOrder(fns: readonly HostFn[]): { readonly ordered: readonly HostFn[]; readonly problems: readonly Problem[] } {
@@ -786,7 +849,7 @@ type LoweredDefs = { readonly defs: readonly BendDef[]; readonly problems: reado
 const moduleLowerer = (sigs: ReadonlyMap<string, Signature>, decls: ReadonlyMap<string, Decl>, defName: DefName): ((fn: HostFn, name: string) => LoweredDefs) => {
   const names: Names = { types: `${TRANSLATION_ALIASES.types}.`, fn: defName };
   const taken = new Set([...sigs.keys()].flatMap((id) => defName(id) ?? []));
-  return (fn, name) => lowerFunction(fn, name, (lifted) => valueLowerer(decls, names, sigs, taken, lifted), (k) => bendTypeOf(k, decls, names.types));
+  return (fn, name) => lowerFunction(fn, name, decls, (lifted) => valueLowerer(decls, names, sigs, taken, lifted), (k) => bendTypeOf(k, decls, names.types));
 };
 
 /**

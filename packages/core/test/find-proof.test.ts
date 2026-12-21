@@ -781,6 +781,13 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
       expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.gt_self", "N.Nat.lemma.zero_gt"] }]);
     }, T);
 
+    test("a lemma that applies and doesn't close the goal gives way to the next one that applies to the same goal", () => {
+      const l: BendLaw = { doc: [], name: "less_is_no_more", params: nats("a", "b"), given: [], lhs: { t: "lit", text: "Nat.is_le(Nat.sub(a, b), a)" }, rhs: { t: "lit", text: "True{}" }, type: "Bool" };
+      const { found, open } = find([l]);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.sub_le"] }]);
+    }, T);
+
     test("a false law stays open", () => {
       const l = small("always_small", nats("a", "b"), "tier", "a", "b");
       const { found, open, attempts } = find([l]);

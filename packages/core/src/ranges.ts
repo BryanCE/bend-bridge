@@ -9,15 +9,15 @@
  * Each function is walked with its parameters over their types' whole ranges, following what the
  * conditions on each path say. What is known is about values, not names: two expressions that
  * compute the same thing from the same values are one value, and a name given a new value leaves
- * what was known of the old one behind. A loop is walked until what its locals can hold stops
+ * what was known of the old one behind. An optional number has the range of the number it may hold. A loop is walked until what its locals can hold stops
  * growing. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
  * callee again with that wider range.
  *
  * @module
  */
-import { kindOf, overKind, partsOf, setIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { innerOf, kindOf, opened, overKind, partsOf, presentOf, setIn, sourceName, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, K, NumKind } from "./ir.ts";
-import { casesOf } from "./lower-host.ts";
+import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
 
 /** A range of whole numbers, both ends included. */
@@ -128,14 +128,20 @@ const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
 /** How many items a list can have: a JavaScript array holds no more. */
 const COUNT: Range = { lo: 0n, hi: 2n ** 32n - 1n };
 
-/** What a value of type `k` holds; undefined for a type that isn't a whole number. */
-const rangeOf = (k: K): Range | undefined => (k.k === "num" ? HELD[k.bend] : undefined);
+/** What a value of type `k` holds, where it is present; undefined for a type that isn't a whole number. */
+const rangeOf = (k: K): Range | undefined => {
+  const inner = innerOf(k);
+  return inner.k === "num" ? HELD[inner.bend] : undefined;
+};
 
 /** Any value of type `k`. */
 const ofType = (k: K): Reach => ({ range: rangeOf(k), over: NOTHING_OVER });
 
 /** The place in {@link PastType} of a list's items of type `k`; undefined when they aren't whole numbers. */
-const itemsOf = (k: K): string | undefined => (k.k === "num" && rangeOf(k) ? `${k.bend}[]` : undefined);
+const itemsOf = (k: K): string | undefined => {
+  const inner = innerOf(k);
+  return inner.k === "num" && rangeOf(inner) ? `${inner.bend}[]` : undefined;
+};
 
 /** How far an item of type `k` of a list reaching `list` reaches. */
 const itemReach = (list: Reach, k: K): Reach => {
@@ -184,14 +190,6 @@ const LOOP_ROUNDS = 3;
 
 const fact = (big: string, small: string): string => `${big} >= ${small}`;
 
-/** Whether the value of key `big` is shown to be at least that of `small` on `path`. */
-const isAtLeast = (path: Path, big: string, small: string): boolean => {
-  if (big === small || path.atLeast.has(fact(big, small))) return true;
-  const a = path.ranges.get(big);
-  const b = path.ranges.get(small);
-  return a !== undefined && b !== undefined && a.lo >= b.hi;
-};
-
 /** The operations in `v`, in the order they run. */
 const opsIn = (v: Value): readonly OpValue[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" ? [v] : [])];
 
@@ -229,6 +227,25 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return key;
   };
 
+  /** `a >= b`, for the keys of two values where one is computed as the lower or the higher of itself and others: true on every path. */
+  const byDefinition = new Set<string>();
+
+  /** Whether the value of key `big` is shown to be at least that of `small` on `path`. */
+  const isAtLeast = (path: Path, big: string, small: string): boolean => {
+    if (big === small || path.atLeast.has(fact(big, small)) || byDefinition.has(fact(big, small))) return true;
+    const a = path.ranges.get(big);
+    const b = path.ranges.get(small);
+    return a !== undefined && b !== undefined && a.lo >= b.hi;
+  };
+
+  /** The key of `v`, a minimum or a maximum, once what it says of its operands is known: a minimum is at most each, a maximum at least each. */
+  const extremeKey = (path: Path, v: OpValue): string => {
+    const operands = v.args.map((x) => keyOf(path, x));
+    const key = keyFor(`op ${v.op} ${operands.join(",")}`);
+    for (const operand of operands) byDefinition.add(v.op === "nat.min" ? fact(operand, key) : fact(key, operand));
+    return key;
+  };
+
   /** A key for a value nothing else is known to equal. */
   const newKey = (): string => keyFor(`new ${keys.size}`);
 
@@ -263,7 +280,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "pick": return keyFor(`pick ${inner()}`);
       case "is": return keyFor(`is ${JSON.stringify([v.type, v.tags])} ${inner()}`);
       case "lit": return keyFor(`lit ${JSON.stringify(v.value)}`);
-      case "op": return keyFor(`op ${v.op} ${inner()}`);
+      case "op": return v.op === "nat.min" || v.op === "nat.max" ? extremeKey(path, v) : keyFor(`op ${v.op} ${inner()}`);
+      case "none": return keyFor("none");
+      // A present value and the optional that holds it are one number.
+      case "some": return keyOf(path, v.value);
+      case "or": return keyFor(`or ${inner()}`);
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
       case "list": return keyFor(`list ${JSON.stringify(v.k)} ${inner()}`);
       case "over": {
@@ -279,7 +300,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** How far `v` reaches by how it is computed, before what the path's conditions say of it. */
   const computed = (path: Path, v: Value): Reach => {
     switch (v.v) {
-      case "is": return UNKNOWN;
+      case "is":
+      case "none": return UNKNOWN;
+      case "some": return reachOf(path, v.value);
+      case "or": return either(reachOf(path, v.of), reachOf(path, v.otherwise));
       case "var": return { range: undefined, over: path.names.get(v.name)?.over ?? NOTHING_OVER };
       case "lit": return typeof v.value === "number" && Number.isInteger(v.value) ? { range: { lo: BigInt(v.value), hi: BigInt(v.value) }, over: NOTHING_OVER } : UNKNOWN;
       case "op": {
@@ -403,6 +427,13 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `v`, an `is` on `of`, as the host spells it: one comparison for each tag. */
   const spelledTest = (v: Extract<Value, { v: "is" }>, of: string): string => {
+    if (v.type.k === "maybe") {
+      const { style } = v.type;
+      // `== null` is true of both spellings of absent.
+      const equals = style === "nullish" ? "=" : "==";
+      const absent = style === "undefined" ? "undefined" : "null";
+      return v.tags.map((t) => `${of} ${t === "none" ? "=" : "!"}${equals} ${absent}`).join(" || ");
+    }
     const decl = declOf(v.type);
     const tag = decl?.kind === "union" ? `${of}.${decl.tagKey}` : of;
     return v.tags.map((t) => `${tag} === ${v.type.k === "bool" ? t : JSON.stringify(t)}`).join(" || ");
@@ -410,9 +441,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `v` as the host spells it. */
   const spelled = (v: Value): string => {
-    const operand = (x: Value): string => (x.v === "pick" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x));
+    const operand = (x: Value): string => (x.v === "some" ? operand(x.value) : x.v === "pick" || x.v === "or" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x));
     switch (v.v) {
-      case "var": return v.name;
+      case "var": return sourceName(v.name);
+      case "none": return v.k.k === "maybe" && v.k.style === "null" ? "null" : "undefined";
+      case "some": return spelled(v.value);
+      case "or": return `${operand(v.of)} ?? ${operand(v.otherwise)}`;
       case "field": return `${operand(v.of)}.${v.field}`;
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
       case "is": return spelledTest(v, operand(v.of));
@@ -547,14 +581,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** `path` where the variable `s` branches on has one of `tags`; undefined when there are none. */
   const tagged = (path: Path, s: Branch, tags: readonly string[]): Path | undefined => {
     if (!tags.length) return undefined;
-    const settled = tags.length === 1 && path.names.get(s.on)?.k.k === "bool";
+    const on = path.names.get(s.on);
+    if (on?.k.k === "maybe" && tags.includes("some")) return { ...path, names: new Map(path.names).set(presentOf(s.on), { ...on, k: on.k.inner, from: undefined }) };
+    const settled = tags.length === 1 && on?.k.k === "bool";
     return settled ? assume(path, { v: "var", name: s.on, at: s.at }, tags[0] === "true") : path;
   };
 
   const branched = (path: Path, s: Branch): Path | undefined => {
-    const k = path.names.get(s.on)?.k;
-    const decl = declOf(k);
-    const tags = k?.k === "bool" ? ["true", "false"] : decl ? casesOf(decl).map((c) => c.tag).filter((tag) => tag !== undefined) : [];
+    const tags = tagsOf(path.names.get(s.on)?.k, decls);
     // A type with no known tags can take any side.
     if (!tags.length) return joined(path, [...s.arms.map((a) => a.body), s.otherwise].map((side) => walk(side, path)));
     let left = tags;
@@ -699,6 +733,9 @@ function startCheck(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): C
   };
 }
 
+/** `fns` as they are walked: the operations found are those of these functions, so one check opens them once. */
+const openedAll = (fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): readonly HostFn[] => fns.map((fn) => opened(fn, (k) => tagsOf(k, decls)));
+
 const checkFns = (fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): Check => {
   const check = startCheck(fns, decls);
   fns.forEach(check.walkFn);
@@ -707,8 +744,9 @@ const checkFns = (fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): Che
 
 /** Every operation in `fns` that JavaScript and Bend could compute differently. Empty when all arithmetic is exact for every input that fits the types. */
 export function checkRanges(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): readonly RangeFinding[] {
-  const { found } = checkFns(fns, decls);
-  return fns.flatMap((fn) => opsOf(fn.body)).flatMap((op) => found.get(op) ?? []);
+  const ready = openedAll(fns, decls);
+  const { found } = checkFns(ready, decls);
+  return ready.flatMap((fn) => opsOf(fn.body)).flatMap((op) => found.get(op) ?? []);
 }
 
 /**
@@ -717,10 +755,11 @@ export function checkRanges(fns: readonly HostFn[], decls: ReadonlyMap<string, D
  * go past a parameter's type. What {@link checkRanges} finds in `fns` on their own is left to it.
  */
 export function checkLawRanges(laws: readonly HostLaw[], fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): readonly RangeFinding[] {
-  const alone = checkFns(fns, decls).found;
-  const inFns = fns.flatMap((fn) => opsOf(fn.body)).filter((op) => !alone.has(op));
+  const ready = openedAll(fns, decls);
+  const alone = checkFns(ready, decls).found;
+  const inFns = ready.flatMap((fn) => opsOf(fn.body)).filter((op) => !alone.has(op));
   return laws.flatMap((law) => {
-    const { found, walkLaw } = startCheck(fns, decls);
+    const { found, walkLaw } = startCheck(ready, decls);
     walkLaw(law);
     return [...opsOf(lawBody(law)), ...inFns].flatMap((op) => {
       const finding = found.get(op);

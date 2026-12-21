@@ -254,6 +254,9 @@ function refutationOf(law: BendLaw): Rewrites {
   };
 }
 
+/** The two sides of a refused goal, as one text. */
+const goalOf = ({ expected, observed }: Refusal): string => `${expected} == ${observed}`;
+
 /**
  * The endings to try for an arm, in order: the law on the smaller value where there is one, computation, then computation after
  * rewrites. Each `yield` hands one over, and resumes with why Bend refused it.
@@ -265,22 +268,21 @@ function refutationOf(law: BendLaw): Rewrites {
 function* endingsOf(arm: Arm, rewrites: Rewrites): Generator<Ending, undefined, BendOutcome> {
   if (arm.smaller && (yield { by: "smaller" }).kind !== "wrong-proof") return undefined;
   const refused = new Set<string>();
-  let at: { readonly steps: readonly Step[]; readonly outcome: BendOutcome } | undefined = { steps: [], outcome: yield { by: "computation", steps: [] } };
-  while (at?.outcome.kind === "mismatch" && at.steps.length < MAX_REWRITES) {
-    const { steps, outcome }: { readonly steps: readonly Step[]; readonly outcome: Refusal } = { steps: at.steps, outcome: at.outcome };
-    refused.add(goalOf(outcome));
-    at = undefined;
-    for (const step of rewrites(outcome)) {
+  let steps: readonly Step[] = [];
+  let goal: BendOutcome = yield { by: "computation", steps };
+  while (goal.kind === "mismatch" && steps.length < MAX_REWRITES) {
+    refused.add(goalOf(goal));
+    let deeper: { readonly steps: readonly Step[]; readonly goal: BendOutcome } | undefined;
+    for (const step of rewrites(goal)) {
       const longer = [...steps, step];
       const left: BendOutcome = yield { by: "computation", steps: longer };
-      if (left.kind === "mismatch" && !refused.has(goalOf(left))) at ??= { steps: longer, outcome: left };
+      if (left.kind === "mismatch" && !refused.has(goalOf(left))) deeper ??= { steps: longer, goal: left };
     }
+    if (!deeper) return undefined;
+    ({ steps, goal } = deeper);
   }
   return undefined;
 }
-
-/** The two sides of a refused goal, as one text. */
-const goalOf = ({ expected, observed }: Refusal): string => `${expected} == ${observed}`;
 
 /** The shapes of a proof of `law`, simplest first. */
 function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
@@ -306,11 +308,11 @@ function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
 type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined };
 
 /**
- * The proofs of `law` to try in one turn, in order: for each of `ways`, every shape by computation and induction, where that way
- * rewrites the arms Bend refuses. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
+ * The proofs of `law` to try in one turn, in order: for each of `passes`, every shape by computation and induction, where that
+ * pass rewrites the arms Bend refuses. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
  * since then doesn't change what Bend says of a proof that doesn't name it. The first refusal that shows `law` is false ends them.
  */
-function* attempts(law: BendLaw, shapes: readonly Shape[], ways: readonly Rewrites[], answers: Map<string, Answer>): Attempts {
+function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Rewrites[], answers: Map<string, Answer>): Attempts {
   // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
   const bare = proofWith(law, [], [{ by: "computation", steps: [] }]);
   const refusal = yield bare;
@@ -341,7 +343,7 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], ways: readonly Rewrit
       endings[at] = next.value;
     }
   };
-  for (const rewrites of ways) {
+  for (const rewrites of passes) {
     for (const shape of shapes) {
       const disproof = yield* settle(shape, rewrites);
       if (disproof) return disproof;
@@ -617,9 +619,9 @@ export function findProofs(input: SearchInput): Search {
       };
     };
     const withFound = refuteOr({ facts: [...facts, ...lemmas], sides: ["lhs", "rhs"] });
-    const ways =open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
+    const passes = open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
     open.facts = facts.length;
-    const search = attempts(law, open.shapes, ways, answers);
+    const search = attempts(law, open.shapes, passes, answers);
     let next = search.next();
     for (let tried = 0; !next.done && tried < limit; tried++) {
       const refused = accepts(law, next.value.bodyAs(law.name).lines, found);

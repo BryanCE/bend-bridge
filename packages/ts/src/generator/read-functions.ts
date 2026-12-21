@@ -56,7 +56,7 @@ import {
   isNoSubstitutionTemplateLiteral,
   isImportDeclaration,
 } from "typescript/ast/is";
-import { bendTypeOf, checkLawRanges, checkRanges, OPS, SAFE_MAX } from "@bend-bridge/core";
+import { bendTypeOf, checkLawRanges, checkRanges, OPS, overKind, SAFE_MAX } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, K, OpName, Problem, RangeFinding, Stmt, Value, Where } from "@bend-bridge/core";
 import type { KindOf } from "./read-types.ts";
 import { isLawsFile, listed, type ProveEntry } from "./select.ts";
@@ -302,14 +302,17 @@ const noArithmetic = (token: string, k: K): Advice => [
 
 /** Why `token` on values of types `left` and `right` is refused: they are different, and one is an Int. Undefined when that isn't so. */
 const mixing = (token: string, left: K, right: K): Advice | undefined =>
-  left.k === "num" && right.k === "num" && left.bend !== right.bend && (isInt(left) || isInt(right)) ? [`${token} mixes ${left.bend} and ${right.bend}`, "convert with a typed local"] : undefined;
+  left.k === "num" && right.k === "num" && left.bend !== right.bend && (isInt(left) || isInt(right)) ? [`${token} mixes ${left.bend} and ${right.bend}`, "keep the two apart: bend-ts has no conversion yet"] : undefined;
 
 /** Why comparing a `left` with a `right` by `token` is refused; undefined when they are one type. */
 const unlike = (token: string, left: K, right: K): Advice | undefined =>
   kindName(left) === kindName(right) ? undefined : (mixing(token, left, right) ?? [`${token} compares a ${kindName(left)} with a ${kindName(right)}`, "compare two values of the same type"]);
 
+/** The numbers with operations of their own, joined by `word`, as a message lists them. */
+const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(", ").replace(/, (?=\w+$)/, ` ${word} `);
+
 /** Why comparing two values of type `k` by `token` is refused, when no operation does it. */
-const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only Nat and U32 are, and string with === and !==)`, "compare Nat or U32 values, or branch on a tag"];
+const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
 
 /** Why comparing two values of union type `k` by `token` is refused, when neither is a literal. */
 const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
@@ -817,17 +820,6 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
     return { v: "list", k: want.item, items, at: where(e) };
   };
 
-  /** The type of an `over`'s value. */
-  const kindOver = (v: Extract<Value, { v: "over" }>): K => {
-    switch (v.how) {
-      case "some":
-      case "every": return BOOL;
-      case "filter": return { k: "array", item: v.k };
-      case "map": return { k: "array", item: v.to };
-      case "count": return NAT;
-    }
-  };
-
   /** The type of `v`, which was read from `e`; undefined when it has none (already reported). */
   const kindOf = async (v: Value, e: Expression, scope: Scope): Promise<K | undefined> => {
     switch (v.v) {
@@ -839,7 +831,7 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
       }
       case "is": return BOOL;
       case "make": return v.type;
-      case "over": return kindOver(v);
+      case "over": return overKind(v);
       case "list": return { k: "array", item: v.k };
       case "call": return signatures.get(v.fn)?.ret;
       case "op": return OPS[v.op].ret;

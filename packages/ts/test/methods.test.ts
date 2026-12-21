@@ -158,7 +158,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const WRITE = "write the callback as (x) => <expression>";
   const OUTSIDE = "compute it outside the proven function and pass the result in";
   const CONVERT = "convert it outside the proven function";
-  const TYPED = "convert with a typed local";
+  const APART = "keep the two apart: bend-ts has no conversion yet";
   const LOOP = "write a for...of loop";
   const SAME = "compare two values of the same type";
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
@@ -187,10 +187,10 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const label = a + name; return on;", "+ joins a Nat and a string, and only two strings can be joined", CONVERT],
     ["return name.length > 1;", units("name.length"), OUTSIDE],
     ["return role.length > 1;", units("role.length"), OUTSIDE],
-    ["return i + a > 0;", "+ mixes Int and Nat", TYPED],
-    ["return a - i > 0;", "- mixes Nat and Int", TYPED],
-    ["return i < a;", "< mixes Int and Nat", TYPED],
-    ["return ns.includes(i);", "`includes` mixes Nat and Int", TYPED],
+    ["return i + a > 0;", "+ mixes Int and Nat", APART],
+    ["return a - i > 0;", "- mixes Nat and Int", APART],
+    ["return i < a;", "< mixes Int and Nat", APART],
+    ["return ns.includes(i);", "`includes` mixes Nat and Int", APART],
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
   ];
   const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[]";
@@ -201,5 +201,5 @@ test("every form Bend can't keep is refused, with its fix", async () => {
 
 test("a law that says an Int equals a Nat is refused", async () => {
   const refused = await read(METHODS, "methods-mixed-law", "export function same(a: Int): Int { return a; }\n", 'import { eq, law, type Int, type Nat } from "@bend-bridge/ts";\nimport { same } from "./methods.ts";\nexport const mixed = law((a: Int, b: Nat) => eq(same(a), b + 0));\n');
-  expect(refused.problems).toEqual([{ where: "src/methods.laws.ts:3", problem: "eq mixes Int and Nat", fix: "convert with a typed local" }]);
+  expect(refused.problems).toEqual([{ where: "src/methods.laws.ts:3", problem: "eq mixes Int and Nat", fix: "keep the two apart: bend-ts has no conversion yet" }]);
 }, T);

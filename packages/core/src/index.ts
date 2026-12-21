@@ -24,7 +24,7 @@ export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, Files } from "./workspace.ts";
 export { checkText, compileModule, INT_BEND_PATH, intBendFile, NAT_BEND_PATH, natBendFile, proveLaws,type CompileResult, type ProveResult } from "./steps.ts";
-export { callsIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+export { callsIn, overKind, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { hostFromJson, hostToJson } from "./host-json.ts";
 export { OPS, type Op, type OpName } from "./ops.ts";
 export { checkLawRanges, checkRanges, SAFE_MAX, type Range, type RangeFinding } from "./ranges.ts";
