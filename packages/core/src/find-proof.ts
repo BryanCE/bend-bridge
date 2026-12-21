@@ -90,8 +90,8 @@ type Proof = { readonly how: How; readonly bodyAs: (self: string) => Body };
 /** The proofs to try, in order. Each `yield` hands one over, and resumes with Bend's output when Bend refuses it. A refusal that shows the law is false ends them, with the case. */
 type Attempts = Generator<Proof, Disproof | undefined, string>;
 
-/** The next step for an arm whose `{==}` Bend refused: one that rewrites its goal, or undefined when there is none to try. */
-type Rewrite = (refused: Refusal) => Step | undefined;
+/** The steps that rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. */
+type Rewrites = (refused: Refusal) => Iterable<Step>;
 
 /** The most rewrites in one arm. */
 const MAX_REWRITES = 3;
@@ -184,9 +184,6 @@ function armsIn(law: BendLaw, shape: Shape): readonly Arm[] {
   return arms;
 }
 
-/** How an arm is first proven: by the law on the smaller value where there is one, else by computation. */
-const firstEnding = (arm: Arm): Ending => (arm.smaller ? { by: "smaller" } : { by: "computation", steps: [] });
-
 /**
  * The case that makes `law` false, when Bend's refusal in `arm` shows one: the sides can never be equal there, and each of the
  * law's conditions is true. The steps before a refused `{==}` rewrite with proven equalities, so its sides are as good as the law's.
@@ -247,23 +244,43 @@ function proofWith(law: BendLaw, shape: Shape, endings: readonly Ending[]): Proo
  * The step that closes an arm of `law` where one of its conditions is false. It rewrites `False{}` to `True{}` with that
  * hypothesis, through a goal that is the law's own for `True{}` and `rhs == rhs` for `False{}`: `{==}` then proves it.
  */
-function refutationOf(law: BendLaw): Rewrite {
+function refutationOf(law: BendLaw): Rewrites {
   const hypotheses = new Set(hypothesesOf(law.given));
   const rhs = printExpr(law.rhs);
   const goal = `{Bool.pick(${law.type}, _, ${printExpr(law.lhs)}, ${rhs}) == ${rhs} : ${law.type}}`;
   return ({ context }) => {
     const clash = context.find((c) => hypotheses.has(c.name) && c.type === CLASH);
-    return clash && { line: `%${clash.name} : ${goal}`, uses: undefined };
+    return clash ? [{ line: `%${clash.name} : ${goal}`, uses: undefined }] : [];
   };
 }
 
-/** What an arm does once Bend refused `ending`: the law's call becomes computation, and computation takes one more rewrite. Undefined when nothing is left to try. */
-function nextEnding(ending: Ending, outcome: BendOutcome, rewrite: Rewrite): Ending | undefined {
-  if (ending.by === "smaller") return outcome.kind === "wrong-proof" ? { by: "computation", steps: [] } : undefined;
-  if (outcome.kind !== "mismatch" || ending.steps.length === MAX_REWRITES) return undefined;
-  const step = rewrite(outcome);
-  return step === undefined ? undefined : { by: "computation", steps: [...ending.steps, step] };
+/**
+ * The endings to try for an arm, in order: the law on the smaller value where there is one, computation, then computation after
+ * rewrites. Each `yield` hands one over, and resumes with why Bend refused it.
+ *
+ * Every step that rewrites a goal is tried on it before any goal gets a second one. When none closes the arm, the search goes deeper
+ * from the goal the first of them left, and only from that: a branch per step would use up the law's attempts in one arm. A goal
+ * refused before isn't gone back to.
+ */
+function* endingsOf(arm: Arm, rewrites: Rewrites): Generator<Ending, undefined, BendOutcome> {
+  if (arm.smaller && (yield { by: "smaller" }).kind !== "wrong-proof") return undefined;
+  const refused = new Set<string>();
+  let at: { readonly steps: readonly Step[]; readonly outcome: BendOutcome } | undefined = { steps: [], outcome: yield { by: "computation", steps: [] } };
+  while (at?.outcome.kind === "mismatch" && at.steps.length < MAX_REWRITES) {
+    const { steps, outcome }: { readonly steps: readonly Step[]; readonly outcome: Refusal } = { steps: at.steps, outcome: at.outcome };
+    refused.add(goalOf(outcome));
+    at = undefined;
+    for (const step of rewrites(outcome)) {
+      const longer = [...steps, step];
+      const left: BendOutcome = yield { by: "computation", steps: longer };
+      if (left.kind === "mismatch" && !refused.has(goalOf(left))) at ??= { steps: longer, outcome: left };
+    }
+  }
+  return undefined;
 }
+
+/** The two sides of a refused goal, as one text. */
+const goalOf = ({ expected, observed }: Refusal): string => `${expected} == ${observed}`;
 
 /** The shapes of a proof of `law`, simplest first. */
 function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
@@ -289,13 +306,13 @@ function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
 type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined };
 
 /**
- * The proofs of `law` to try in one turn, in order: for each of `steps`, every shape by computation and induction, where that step
+ * The proofs of `law` to try in one turn, in order: for each of `ways`, every shape by computation and induction, where that way
  * rewrites the arms Bend refuses. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
  * since then doesn't change what Bend says of a proof that doesn't name it. The first refusal that shows `law` is false ends them.
  */
-function* attempts(law: BendLaw, shapes: readonly Shape[], steps: readonly Rewrite[], answers: Map<string, Answer>): Attempts {
+function* attempts(law: BendLaw, shapes: readonly Shape[], ways: readonly Rewrites[], answers: Map<string, Answer>): Attempts {
   // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
-  const bare = proofWith(law, [], armsIn(law, []).map(firstEnding));
+  const bare = proofWith(law, [], [{ by: "computation", steps: [] }]);
   const refusal = yield bare;
   const computed = readBendOutcome(refusal);
   const start = computed.kind === "mismatch" ? computed.line : 0;
@@ -309,24 +326,24 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], steps: readonly Rewri
   };
   answered(bare, refusal);
   /** Proofs of one shape: each arm Bend refuses changes its ending, until none is refused, one has nothing left, or one shows the law is false. */
-  const settle = function* (shape: Shape, step: Rewrite): Attempts {
-    const arms = armsIn(law, shape);
-    const endings = arms.map(firstEnding);
+  const settle = function* (shape: Shape, rewrites: Rewrites): Attempts {
+    const arms = armsIn(law, shape).map((arm) => ({ arm, left: endingsOf(arm, rewrites) }));
+    const endings = arms.flatMap(({ left }) => left.next().value ?? []);
     for (;;) {
       const proof = proofWith(law, shape, endings);
       const { outcome, arm: at } = answers.get(proof.bodyAs(law.name).lines.join("\n")) ?? answered(proof, yield proof);
-      const [arm, ending] = at === undefined ? [] : [arms[at], endings[at]];
-      if (at === undefined || !arm || !ending) return undefined;
-      const disproof = disproofOf(law, arm, outcome);
+      const refused = at === undefined ? undefined : arms[at];
+      if (at === undefined || !refused) return undefined;
+      const disproof = disproofOf(law, refused.arm, outcome);
       if (disproof) return disproof;
-      const next = nextEnding(ending, outcome, step);
-      if (!next) return undefined;
-      endings[at] = next;
+      const next = refused.left.next(outcome);
+      if (next.done) return undefined;
+      endings[at] = next.value;
     }
   };
-  for (const step of steps) {
+  for (const rewrites of ways) {
     for (const shape of shapes) {
-      const disproof = yield* settle(shape, step);
+      const disproof = yield* settle(shape, rewrites);
       if (disproof) return disproof;
     }
   }
@@ -368,27 +385,26 @@ function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): Type
 }
 
 /**
- * The step that rewrites a refused goal of `law` with the first fact that applies. Bend prints a goal with its defs unfolded, so
- * a fact is matched in the form Bend prints it, asked for when a goal first gets to it.
+ * The steps that rewrite a refused goal of `law`, one for each fact that applies and each side it applies to. Bend prints a goal with
+ * its defs unfolded, so a fact is matched in the form Bend prints it, asked for when a goal first gets to it.
  */
-function rewriterOf(typeOf: TypeOf): (law: BendLaw, by: Rewriting) => Rewrite {
+function rewriterOf(typeOf: TypeOf): (law: BendLaw, by: Rewriting) => Rewrites {
   const inPrintedForm = (fact: Lemma, law: BendLaw): Lemma | undefined => {
     const statement = typeOf(fact.name, law);
     return statement === undefined ? undefined : printedLemma(fact.name, statement);
   };
-  return (law, { facts, sides }) => ({ expected, observed }) => {
+  return (law, { facts, sides }) => function* ({ expected, observed }) {
     const lhs = readTerm(expected);
     const rhs = readTerm(observed);
-    if (!lhs || !rhs) return undefined;
+    if (!lhs || !rhs) return;
     for (const fact of facts) {
       const known = inPrintedForm(fact, law);
       if (!known) continue;
       for (const side of sides) {
         const step = rewriteWith(known, { lhs, rhs, type: law.type }, side);
-        if (step) return { line: step.line, uses: fact.name };
+        if (step) yield { line: step.line, uses: fact.name };
       }
     }
-    return undefined;
   };
 }
 
@@ -563,6 +579,8 @@ const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.va
  * 5. all of these again, where an arm whose `{==}` is refused rewrites its goal's left side with a lemma first, up to three times
  * 6. all of these again, where the rewrite is with a law found before this one, else a lemma, on either side
  *
+ * Where several lemmas or laws apply to a goal, each is tried on it before a rewrite is added after the first.
+ *
  * An induction arm calls the law on the smaller value, passing the law's hypotheses on, or is `{==}` when Bend refuses that.
  * An arm whose `{==}` is refused where one of the law's conditions is false is closed by refuting that hypothesis. A condition
  * that is neither true nor false in an arm doesn't help there.
@@ -591,14 +609,17 @@ export function findProofs(input: SearchInput): Search {
     const { law, answers } = open;
     if (open.facts === facts.length) return false;
     const refute = refutationOf(law);
-    const refuteOr = (by: Rewriting): Rewrite => {
-      const rewrite = rewriter(law, by);
-      return (refused) => refute(refused) ?? rewrite(refused);
+    const refuteOr = (by: Rewriting): Rewrites => {
+      const rewrites = rewriter(law, by);
+      return (refused) => {
+        const refutation = [...refute(refused)];
+        return refutation.length ? refutation : rewrites(refused);
+      };
     };
     const withFound = refuteOr({ facts: [...facts, ...lemmas], sides: ["lhs", "rhs"] });
-    const steps = open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
+    const ways =open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
     open.facts = facts.length;
-    const search = attempts(law, open.shapes, steps, answers);
+    const search = attempts(law, open.shapes, ways, answers);
     let next = search.next();
     for (let tried = 0; !next.done && tried < limit; tried++) {
       const refused = accepts(law, next.value.bodyAs(law.name).lines, found);

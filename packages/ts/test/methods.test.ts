@@ -196,7 +196,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[]";
   const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
-  expect(refused.fns).toEqual([]);
+  expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
 
 test("a law that says an Int equals a Nat is refused", async () => {

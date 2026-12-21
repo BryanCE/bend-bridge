@@ -267,8 +267,8 @@ describe("the bridge stops", () => {
       "",
       "/** @bend-ts */",
       "export function ship(from: Zone, to: Zone, grams: Nat, fragile: boolean): Parcel {",
-      '  if (from === "east") {',
-      '    if (to === "island") return { status: "refused" };',
+      '  if (from === "north") {',
+      '    if (to === "east") return { status: "refused" };',
       "  }",
       '  return { status: "sent", grams, fragile };',
       "}",
@@ -283,8 +283,8 @@ describe("the bridge stops", () => {
       ");",
       "",
     ].join("\n"));
-    // The parameters have 384 combinations of cases, more than the 200 runs, so the rows are random. Seed 1 never pairs "east" with "island".
-    process.env.BEND_TS_SEED = "1";
+    // The parameters have 384 combinations of cases, more than the 200 runs, so the rows are random. Seed 2 never pairs "north" with "east".
+    process.env.BEND_TS_SEED = "2";
     const r = build(dir);
     delete process.env.BEND_TS_SEED;
     // Step [4] runs only after every law held on its generated inputs.
@@ -292,8 +292,8 @@ describe("the bridge stops", () => {
     expect(r.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
     expect(r.out).toContain([
       "bend-ts: this law is false: every_parcel_is_sent (src/shipping.laws.ts:4)",
-      "  when from is T.East{}",
-      "  when to is T.Island{}",
+      "  when from is T.North{}",
+      "  when to is T.East{}",
       "  the left side is T.Refused{}",
       "  the right side is T.Sent{grams, fragile}",
       "  fix the function or the law",
