@@ -72,7 +72,7 @@ describe("reportLines", () => {
 
   test("counts the inputs past compiled Bend's limit apart from the agreed ones", () => {
     const line = (agreed: number, beyondBend: number) => reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, agreed, beyondBend } }] }).find((l) => l.includes("compared with the translation"));
-    const limit = "past what compiled Bend can hold (2^48 - 1)";
+    const limit = "past the whole numbers compiled Bend can hold (2^48 - 1)";
     expect(line(200, 0)).toBe("  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs");
     expect(line(180, 20)).toBe(`  compared with the translation: agreed on 180 of 200 inputs, 12 of 12 case pairs; 20 inputs were ${limit} and were not compared`);
     expect(line(199, 1)).toBe(`  compared with the translation: agreed on 199 of 200 inputs, 12 of 12 case pairs; 1 input was ${limit} and was not compared`);

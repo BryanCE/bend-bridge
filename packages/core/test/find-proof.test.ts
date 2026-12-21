@@ -509,7 +509,7 @@ describe("with the bend binary", () => {
       expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1`, l.name], [l.name, undefined]]);
       const [helper, proof] = found;
       expect(helper!.law.params[0]).toEqual({ name: "b", type: "Bool" });
-      expect(helper!.law.params.slice(1).map((p) => p.name).toSorted()).toEqual(others);
+      expect(helper!.law.params.slice(1).map((p) => p.name).toSorted()).toEqual([...others]);
       expect(helper!.how.on[0]).toBe("b");
       expect(proof!.how.uses).toContain(`L.${l.name}.helper1`);
       expect(gate([l], found)).toBe(PROVEN);

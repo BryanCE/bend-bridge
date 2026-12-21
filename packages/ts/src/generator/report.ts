@@ -7,7 +7,7 @@
  * @module
  */
 import { TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
-import { PAST_BEND_NAT, type Pairs } from "../runtime/check.ts";
+import { PAST_BEND_WHOLE, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
 export const REPORT_FILE = "bend-ts.report.json";
@@ -33,7 +33,7 @@ export type FunctionReport = {
   readonly laws: readonly string[];
   /**
    * `reading`: how many inputs bend-ts's reading agreed with the original on. `agreed`: how many the translation did.
-   * `beyondBend`: how many were past compiled Bend's Nat limit, so were not compared with the translation.
+   * `beyondBend`: how many were past compiled Bend's whole-number limit, so were not compared with the translation.
    */
   readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
@@ -90,7 +90,7 @@ const readingText = ({ cases, reading }: FunctionReport["compared"]): string => 
 const translationText = ({ cases, agreed, beyondBend, pairs }: FunctionReport["compared"]): string => {
   const agreement = `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`;
   if (beyondBend === 0) return agreement;
-  return `${agreement}; ${count(beyondBend, "input")} ${beyondBend === 1 ? "was" : "were"} ${PAST_BEND_NAT} and ${beyondBend === 1 ? "was" : "were"} not compared`;
+  return `${agreement}; ${count(beyondBend, "input")} ${beyondBend === 1 ? "was" : "were"} ${PAST_BEND_WHOLE} and ${beyondBend === 1 ? "was" : "were"} not compared`;
 };
 
 const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] => {

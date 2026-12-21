@@ -261,7 +261,7 @@ export const show = (v: unknown): string =>
   : JSON.stringify(v);
 
 /** What an input past compiled Bend's whole-number limit is, as messages say it. */
-export const PAST_BEND_NAT = "past what compiled Bend can hold (2^48 - 1)";
+export const PAST_BEND_WHOLE = "past the whole numbers compiled Bend can hold (2^48 - 1)";
 
 /** How a Bend stop at that limit is worded: by Bend's runtime for a Nat, and by the `int` codec for an Int result one below its lowest. */
 const LIMIT_STOPS: readonly RegExp[] = [/a Nat past the largest immediate/, /^an Int result -\d+ is past -\d+$/];

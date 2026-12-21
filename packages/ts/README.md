@@ -126,8 +126,8 @@ It does not say your TypeScript is proven. JavaScript and Bend differ, and no th
 The comparison ties the two on 200 generated inputs per function, and the report says how many of the
 combinations of cases those covered.
 
-Compiled Bend holds whole numbers up to 2^48 - 1. An input that takes a `Nat` result past that is
-compared with bend-ts's reading of your code only, and the report counts those inputs.
+Compiled Bend holds whole numbers up to 2^48 - 1, and `Int` down to -(2^48 - 1). An input that takes a
+result past that is compared with bend-ts's reading of your code only, and the report counts those inputs.
 
 You trust these parts, and nothing proves them:
 
@@ -153,10 +153,20 @@ You trust these parts, and nothing proves them:
 | `for...of` over an array | `for (const x of xs) last = x;` |
 | `some`, `every`, `filter`, `map`, `includes` | `xs.some((x) => x > 5)` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
+| `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
 | strings: `===`, `!==`, `+`, templates | `` `${first} ${last}` `` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
+
+bend-ts doesn't find proofs that need a fact about `Int` arithmetic yet, not even that `a + 0` is `a`.
+Write those in `bend/proofs.bend` with the lemmas in the generated `int.bend`. For
+`law((a: Int) => eq(add(a, 0), a))`, named `add_zero`, the proof is:
+
+```
+def L.add_zero(a):
+  BendBridgeInt.Int.lemma.add_zero_right(a)
+```
 
 A function that a selected function calls is translated with it and needs no tag. Export every type
 your functions use, because the generated code names it.
@@ -174,7 +184,6 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
-| `Int` literals and arithmetic | Not ready. `Int` literals are refused, and `+`, `-` or `*` on `Int` can stop the build at the comparison. | Use `Nat`. |
 | `while`, `for (;;)`, `break`, `continue`, `xs[0]`, `reduce`, `find`, `??`, `?.`, `as`, array spread, changing a field in place, generics, optional parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
