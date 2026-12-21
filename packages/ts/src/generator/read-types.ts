@@ -6,10 +6,10 @@
  *
  * @module
  */
-import { API, ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
-import type { Checker, Program, Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
-import { dirname } from "node:path";
+import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
+import type { Checker, Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import { APP, RT } from "./names.ts";
+import type { TsProject } from "./ts-project.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
@@ -19,38 +19,42 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
 const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
 
+/** A type of a signature read into the IR, or why it can't cross. */
+export type KindOf = (t: Type, where: string) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
+
+/** The app's types, and how any other type (a translated function's parameter, a law's variable) reads in their terms. */
+export type TypeReading = { readonly types: TypeSet; readonly kOf: KindOf };
+
 /**
- * Read every exported type alias and interface of `typesFile` (resolved with the tsconfig that contains it).
- * @param tsc the TypeScript binary to read with (`projectTsc`); default: the one next to the typescript package bend-ts imports
+ * Read every exported type alias and interface of `typesFile` in the open `project`.
+ * `kOf` then reads a further type over the same tables: it names only types `typesFile` declares.
  */
-export async function readTypes(typesFile: string, baseNames: Set<string>, tsc?: string): Promise<TypeSet> {
-  const api = new API({ cwd: dirname(typesFile), tsserverPath: tsc });
-  try {
-    const snapshot = await api.createSnapshot({ openFiles: [typesFile] });
-    const project = await snapshot.getDefaultProjectForFile(typesFile);
-    if (!project) throw new Error(`bend-ts: no TS project contains ${typesFile}`);
-    const o = project.program.getCompilerOptions();
-    // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
-    if ((o.strictNullChecks ?? o.strict) === false)
-      return { decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] };
-    return await walk(project.checker, (f) => project.program.isSourceFileDefaultLibrary(f), typesFile, baseNames);
-  } finally {
-    await api.close();
-  }
+export async function readTypes(project: TsProject, typesFile: string, baseNames: Set<string>): Promise<TypeReading> {
+  const o = project.program.getCompilerOptions();
+  // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
+  if ((o.strictNullChecks ?? o.strict) === false)
+    return {
+      types: { decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] },
+      kOf: () => Promise.resolve({ problems: [] }),
+    };
+  return await walk(project.checker, project.isLib, typesFile, baseNames);
 }
 
 /** @param isLib whether a source file is one of TypeScript's own lib files (where Date, Map and the rest are declared) */
-async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary"], typesFile: string, baseNames: Set<string>): Promise<TypeSet> {
-  const problems: Problem[] = [];
+async function walk(checker: Checker, isLib: TsProject["isLib"], typesFile: string, baseNames: Set<string>): Promise<TypeReading> {
+  let problems: Problem[] = [];
+  /** Set once the types file is read: from then on a type it doesn't declare is a problem, not a new declaration. */
+  let sealed = false;
   const renames: string[] = [];
   const decls: Decl[] = [];
   const maps: { helper: string; value: K; styles: MapStyle[] }[] = [];
   const inline: K[] = [];
   const aliases: { name: string; of: string }[] = [];
   // One Bend builder per map value type, with every host shape it is used with.
-  const mapHelper = (value: K, style: MapStyle): string => {
+  const mapHelper = (value: K, style: MapStyle): string | undefined => {
     const key = JSON.stringify(value);
     let found = maps.find((m) => JSON.stringify(m.value) === key);
+    if (sealed && !found?.styles.includes(style)) return undefined;
     if (!found) maps.push((found = { helper: `bendts.map_from${maps.length}`, value, styles: [] }));
     if (!found.styles.includes(style)) found.styles.push(style);
     return found.helper;
@@ -103,6 +107,11 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
     return { k: "string" }; // placeholder so the walk continues and reports everything
   };
 
+  const mapOf = (value: K, style: MapStyle, where: string): K => {
+    const helper = mapHelper(value, style);
+    return helper ? { k: "map", value, style, helper } : problem(where, `this ${style === "map" ? "Map" : "Record"} isn't one your types file uses`, `use it in a type exported from ${typesFile}`);
+  };
+
   const isBoolean = async (t: Type) =>
     has(t, TypeFlags.Boolean) ||
     (has(t, TypeFlags.Union) && (await membersOf(t)).length === 2 && (await membersOf(t)).every((x) => has(x, TypeFlags.BooleanLiteral)));
@@ -150,6 +159,7 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
   // Give `t` its own Bend type. An exported type keeps its own name and App.<name>, whichever field reaches it first.
   const declare = async (t: Type, expr: string, where: string, hint: string): Promise<K> => {
     const exported = exportNames.get(t.id);
+    if (sealed) return problem(where, `type ${await checker.typeToString(t)} isn't one of the types bend-ts reads`, `export it by name from ${typesFile}`);
     const name = exported ?? uniqueDeclName(hint);
     named.set(t.id, name);
     const outer = [...inlineActive]; inlineActive.clear();
@@ -221,7 +231,7 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
         const [kt, vt] = await checker.getTypeArguments(t as never);
         if (!kt || !has(kt, TypeFlags.String)) return problem(where, `Map keys must be string (Bend maps are keyed by String), got ${kt ? await checker.typeToString(kt) : "?"}`, "key the map by a string, e.g. String(id)");
         const value = await convert(vt!, `${RT}.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
-        return { k: "map", value, style: "map", helper: mapHelper(value, "map") };
+        return mapOf(value, "map", where);
       }
       const indexes = await checker.getIndexInfosOfType(t);
       if (indexes.length > 0) {
@@ -230,7 +240,7 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
           return problem(where, `index signatures must be keyed by string (got ${await checker.typeToString(indexes[0]!.keyType)})`, "use Record<string, V>; for number keys, use String(n) as the key");
         if (props.length) return problem(where, "an object with both named fields and an index signature can't be one Bend type", "move the dynamic keys into their own field, e.g. extras: Record<string, V>");
         const value = await convert(indexes[0]!.valueType, `${RT}.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
-        return { k: "map", value, style: "record", helper: mapHelper(value, "record") };
+        return mapOf(value, "record", where);
       }
       if ((await checker.getSignaturesOfType(t, SignatureKind.Call)).length > 0) return problem(where, "functions can't cross into Bend", "pass data; write the logic in Bend");
       if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${sym.name} instances can't cross yet`, "use a plain object type with the same fields");
@@ -320,5 +330,13 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
   };
 
   for (const { name, type } of pending) { const k = await convert(type, `${APP}.${name}`, name, name); if (k.k !== "ref") inline.push(k); }
-  return { decls, problems, renames, maps, inline, aliases };
+  const types: TypeSet = { decls, problems, renames, maps, inline, aliases };
+  sealed = true;
+  const kOf: KindOf = async (t, where) => {
+    const own: Problem[] = [];
+    problems = own;
+    const k = await convert(t, "", where, "");
+    return own.length ? { problems: own } : { k };
+  };
+  return { types, kOf };
 }

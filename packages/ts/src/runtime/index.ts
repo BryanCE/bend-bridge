@@ -682,3 +682,7 @@ export const js_map = <V, BV>(value: Codec<V, BV>, build: MapBuilder): Codec<Map
 
 /** The value type of a Map or Record type, for generated code. */
 export type MapValue<M> = M extends ReadonlyMap<string, infer V> ? V : M extends Record<string, infer V> ? V : never;
+
+// ---------------------------------------------------------------------------
+// Laws in TypeScript (see laws.ts)
+export { eq, isLaw, law, type Claim, type Law } from "./laws.ts";

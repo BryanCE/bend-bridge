@@ -4,11 +4,11 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bendBaseNames } from "@bend-bridge/core";
-import { readTypes } from "../src/generator/read-types.ts";
+import { typesOf } from "./read.ts";
 import { BEND, build, WORK } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
-const r = await readTypes(join(FIXTURE, "src", "types.ts"), bendBaseNames(BEND, FIXTURE));
+const r = await typesOf(join(FIXTURE, "src", "types.ts"), bendBaseNames(BEND, FIXTURE));
 
 describe("unsupported types", () => {
 
@@ -64,7 +64,7 @@ test("a type TS itself can't resolve is reported, not guessed", async () => {
   mkdirSync(join(dir, "src"), { recursive: true });
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ["src"] }));
   writeFileSync(join(dir, "src", "types.ts"), 'import type { Nat } from "./missing.ts";\nexport interface A { n: Nat }\n');
-  const r = await readTypes(join(dir, "src", "types.ts"), new Set());
+  const r = await typesOf(join(dir, "src", "types.ts"), new Set());
   expect(r.problems.map((p) => [p.where, p.problem])).toEqual([
     ["A.n", "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)"],
   ]);

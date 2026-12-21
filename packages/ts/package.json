@@ -31,6 +31,10 @@
       "types": "./dist/runtime/index.d.ts",
       "default": "./dist/runtime/index.js"
     },
+    "./check": {
+      "types": "./dist/runtime/check.d.ts",
+      "default": "./dist/runtime/check.js"
+    },
     "./generator": {
       "types": "./dist/generator/index.d.ts",
       "default": "./dist/generator/index.js"

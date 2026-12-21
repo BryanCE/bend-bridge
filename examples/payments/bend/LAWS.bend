@@ -1,5 +1,6 @@
-# Each law, with its proof right under it. `bend LAWS.bend` checks them all;
-# bend-ts runs that (and --verdict) before writing any TS code.
+# Laws about the hand-written Bend functions, each with its proof right under it. `bend LAWS.bend`
+# checks them all; bend-ts runs that (and --verdict) before writing any TS code. The laws about the
+# TypeScript `step` are in src/payments.laws.ts.
 import Base
 import ./types.bend as T
 import ./int.bend as I
@@ -25,15 +26,6 @@ def failed_is_final(events):
   match events:
     case Nil{}: {==}
     case e <> rest: failed_is_final(rest)
-
-# A second pay never overwrites the first amount.
-law first_pay_wins:
-  for a: Nat
-  for b: Nat
-  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}
-
-def first_pay_wins(a, b):
-  {==}
 
 # After a refund, nothing is left to refund.
 law nothing_left_after_refund:

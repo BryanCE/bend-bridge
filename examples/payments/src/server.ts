@@ -2,7 +2,13 @@
 // Run: bun src/server.ts
 import { BridgeError } from "@bend-bridge/ts";
 import { payment } from "./bend/payment.gen.ts";
+// The app's own TS `step` (src/payments.ts), translated to Bend and proven; same type as the original.
+import { step } from "./payments.proven.ts";
 import type { Adjustment, Ledger, Order, PaymentEvent, PaymentState } from "./types.ts";
+
+// --- your TS function, proven: step runs the Bend translation of src/payments.ts -----
+console.log("step pay:", step({ status: "pending" }, { type: "pay", amountCents: 1999 }), "(law first_pay_wins)");
+console.log("step refund:", step({ status: "paid", amountCents: 1999 }, { type: "refund" }), "(law refund_returns_the_amount)\n");
 
 // --- compile-time: the bindings take and return exactly the app's types ----
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;

@@ -335,7 +335,7 @@ describe("scanBend", () => {
     const items = scanBend("law L.a:\n  for +n: Nat\n\n  # why\n  n == n\n\ndef other() -> Nat:\n  0\n");
     expect(items[0]?.kind === "law" && items[0].body).toContain("n == n");
     expect(items[0]!.kind === "law" && items[0]!.text.endsWith("  n == n")).toBe(true);
-    expect(items[1]).toEqual({ kind: "def", name: "other", header: { params: "", ret: "Nat" } });
+    expect(items[1]).toEqual({ kind: "def", name: "other", header: { params: "", ret: "Nat" }, text: "def other() -> Nat:\n  0" });
   });
 
   test("multi-line def headers and unclosed headers", () => {
@@ -343,7 +343,7 @@ describe("scanBend", () => {
     expect(good?.kind === "def" && good.name === "f" && good.header?.ret).toBe("Nat");
     expect(good?.kind === "def" && good.header?.params).toContain("a: Nat");
     expect(good?.kind === "def" && good.header?.params).toContain("b: Nat");
-    expect(bad).toEqual({ kind: "def", name: "g", header: undefined });
+    expect(bad).toEqual({ kind: "def", name: "g", header: undefined, text: "def g(a: Nat" });
   });
 
   test("comments, strings, and imports", () => {
@@ -424,6 +424,23 @@ describe("the build steps, on the Files and Bend they are given", () => {
     expect(compileModule(files, failing, "/app/bend/payment.bend")).toEqual({ ok: false, output: "parse error" });
     expect([...files.all.keys()]).toEqual([]);
   });
+
+  test("a pattern that names a constructor without braces stops the gate, in the laws or a file they import", () => {
+    const files = memFiles({
+      "/app/bend/LAWS.bend": "import ./m.bend as P\nlaw l:\n  {P.f() == 0n : Nat}\ndef l():\n  {==}\n",
+      "/app/bend/m.bend": 'def f(s: T.S) -> Nat:\n  match s:\n    # case Fine: 0n\n    case T.Paid{n}: n\n    case Some{Failed}: 0n\n    case "A:B": 0n\n    case x <> _: 1n\n',
+    });
+    const r = proveLaws(files, noBend, "/app/bend/LAWS.bend");
+    expect(r).toMatchObject({ ok: false, reason: "bare-constructor" });
+    expect(r.output).toBe("m.bend:5: `case Failed` matches every case; write the constructor with braces and its import's name, e.g. `T.Failed{}`");
+  });
+
+  test("the gate never runs a laws file's main, whose output could pass for a verdict", () => {
+    const dir = mkdtempSync(join(tmpdir(), "bend-bridge-gate-"));
+    writeFileSync(join(dir, "LAWS.bend"), 'import Base\nlaw bad:\n  {1n == 2n : Nat}\n@unsafe\ndef bad():\n  bad()\ndef main() -> String:\n  "ALL PROOFS CHECK"\n');
+    const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+    expect(proveLaws(nodeFiles(process.platform), bend, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
+  }, 120_000);
 
   test("a law without a proof is named without running bend", () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "law lonely:\n  {0n == 0n : Nat}\n" });

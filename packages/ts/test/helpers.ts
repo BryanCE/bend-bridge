@@ -36,7 +36,11 @@ export function workCopy(name: string): string {
   cpSync(EXAMPLE, dir, {
     recursive: true,
     filter: (src) =>
-      !/[\\/]node_modules([\\/]|$)/.test(src) && !/[\\/]src[\\/]bend([\\/]|$)/.test(src) && !/[\\/]bend[\\/](types|int)\.bend$/.test(src),
+      !/[\\/]node_modules([\\/]|$)/.test(src) &&
+      !/[\\/]src[\\/]bend([\\/]|$)/.test(src) &&
+      !/[\\/]bend[\\/](types|int|proven-ts|laws-ts)\.bend$/.test(src) &&
+      !src.endsWith(".proven.ts") &&
+      !src.endsWith("bend-ts.lock.json"),
   });
   // The copy sits elsewhere, so repoint its tsconfig at the repo's base config.
   const ts = join(dir, "tsconfig.json");
@@ -82,7 +86,8 @@ export function edit(file: string, from: string, to: string): void {
 
 /** Path -> contents of every generated file, to compare before and after a build. */
 export function generated(dir: string): Record<string, string> {
-  const files = [join(dir, "bend", "types.bend"), join(dir, "bend", "int.bend")];
+  const files = ["types", "int", "proven-ts", "laws-ts"].map((n) => join(dir, "bend", `${n}.bend`));
+  files.push(join(dir, "bend-ts.lock.json"), ...walk(join(dir, "src")).filter((f) => f.endsWith(".proven.ts")));
   if (existsSync(join(dir, "src", "bend"))) files.push(...walk(join(dir, "src", "bend")));
   const out: Record<string, string> = {};
   for (const f of files) if (existsSync(f)) out[relative(dir, f).replace(/\\/g, "/")] = readFileSync(f, "utf8");

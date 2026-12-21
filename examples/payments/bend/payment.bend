@@ -1,28 +1,15 @@
-# The functions that must be right, written over the types generated from
-# src/types.ts (bend/types.bend). Everything else stays in TypeScript.
+# Functions written in Bend by hand, over the types generated from src/types.ts (bend/types.bend).
+# replay runs the translated step from src/payments.ts.
 import Base
 import ./types.bend as T
 import ./int.bend as I
-
-def step(state: T.PaymentState, event: T.PaymentEvent) -> T.PaymentState:
-  match state:
-    case T.Pending{}:
-      match event:
-        case T.Pay{amt}: T.Paid{amt}
-        case T.Refund{}: T.Pending{}
-        case T.Decline{}: T.Failed{}
-    case T.Paid{+amt}:
-      match event:
-        case T.Pay{x}: T.Paid{amt}
-        case T.Refund{}: T.Refunded{amt}
-        case T.Decline{}: T.Paid{amt}
-    case T.Refunded{amt}: T.Refunded{amt}
-    case T.Failed{}: T.Failed{}
+# The state machine `step` is the app's own TypeScript (src/payments.ts), translated by bend-ts.
+import ./proven-ts.bend as S
 
 def replay(events: List<&2, T.PaymentEvent>, state: T.PaymentState) -> T.PaymentState:
   match events:
     case Nil{}: state
-    case e <> rest: replay(rest, step(state, e))
+    case e <> rest: replay(rest, S.step(state, e))
 
 def refundable(state: T.PaymentState) -> Nat:
   match state:

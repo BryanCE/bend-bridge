@@ -45,7 +45,8 @@ describe("the example builds and runs", () => {
 
   test("each binding carries the laws proven about it", () => {
     const gen = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
-    expect(b.out).toContain("step (1 law), replay (3 laws), refundable (1 law), subtotal (2 laws), order_total, net (2 laws), balance_of, apply_adjustment");
+    expect(b.out).toContain("replay (3 laws), refundable (1 law), subtotal (2 laws), order_total, net (2 laws), balance_of, apply_adjustment");
+    expect(b.out).toContain("-> src/payments.proven.ts: step (2 laws)");
     expect(gen).toContain("law refunded_is_final:");
     expect(gen).toContain("law charge_and_reversal_cancel:");
     expect(gen).toContain("// Proof status at build time: ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
@@ -155,15 +156,15 @@ describe("the build stops", () => {
     for (const what of ["values", "tags", "fields"]) expect(r.out).toContain(`ERROR: these ${what} are not in the TS type (rebuild)`);
   }, T);
 
-  test("TS types changed and rebuilt: Bend refuses until the Bend code handles the new case", () => {
+  test("TS types changed and rebuilt: the build refuses until the code handles the new case", () => {
     const dir = workCopy("drift-rebuild");
     expect(build(dir).code).toBe(0);
     const before = tsSide(dir);
     addDisputed(dir);
     const r = build(dir);
     expect(r.code).toBe(1);
-    expect(r.out).toContain("Disputed");
-    expect(r.out).toContain("some laws are not proven; the build stops here");
+    // The TS step's switch doesn't handle "disputed", so the translation has a path with no result.
+    expect(r.out).toContain("a path through this function reaches its end without returning");
     expect(tsSide(dir)).toEqual(before);
   }, T);
 
@@ -171,12 +172,12 @@ describe("the build stops", () => {
     const dir = workCopy("broken-law");
     expect(build(dir).code).toBe(0);
     const before = tsSide(dir);
-    // A refunded payment can now go back to pending, which breaks refunded_is_final.
-    edit(join(dir, "bend/payment.bend"), "    case T.Refunded{amt}: T.Refunded{amt}", "    case T.Refunded{amt}: T.Pending{}");
+    // A refunded payment can now be refunded again, which breaks nothing_left_after_refund.
+    edit(join(dir, "bend/payment.bend"), "    case T.Refunded{amt}: 0n", "    case T.Refunded{amt}: amt");
     const r = build(dir);
     expect(r.code).toBe(1);
     expect(r.out).toContain("SOME PROOFS FAIL");
-    expect(r.out).toContain("refunded_is_final");
+    expect(r.out).toContain("nothing_left_after_refund");
     expect(tsSide(dir)).toEqual(before);
   }, T);
 
@@ -194,10 +195,10 @@ describe("the build stops", () => {
 
   test("a law with no proof stops the build", () => {
     const dir = workCopy("missing-proof");
-    edit(join(dir, "bend/LAWS.bend"), "def first_pay_wins(a, b):\n  {==}\n", "");
+    edit(join(dir, "bend/LAWS.bend"), "def empty_cart_is_free():\n  {==}\n", "");
     const r = build(dir);
     expect(r.code).toBe(1);
-    expect(r.out).toContain("this law has no proof: first_pay_wins");
+    expect(r.out).toContain("this law has no proof: empty_cart_is_free");
     expect(existsSync(join(dir, "src/bend/payment.gen.ts"))).toBe(false);
   }, T);
 });
@@ -334,7 +335,7 @@ describe("R3: paths and generated code", () => {
     edit(join(dir, "bend/LAWS.bend"), "# Once refunded, no later event of any kind changes the payment.\n", "# Once refunded, no later event of any kind changes the payment.\n# Applies to paths matching */orders\n");
     for (const file of ["server.ts", "neg-ledger.ts"]) {
       const source = join(dir, "src", file);
-      const updated = readFileSync(source, "utf8").replace('./bend/payment.gen.ts', './bend/core.gen.ts').replaceAll("payment", "core");
+      const updated = readFileSync(source, "utf8").replace('./bend/payment.gen.ts', './bend/core.gen.ts').replaceAll(/\bpayment\b/g, "core");
       writeFileSync(source, updated);
     }
     const b = build(dir);

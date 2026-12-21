@@ -2,9 +2,9 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { usesInt } from "@bend-bridge/core";
-import { readTypes } from "../src/generator/read-types.ts";
+import { typesOf } from "./read.ts";
 
-const r = await readTypes(join(import.meta.dir, "fixtures", "shapes", "src", "types.ts"), new Set());
+const r = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "types.ts"), new Set());
 
 test("one map builder per value type, with every host shape it is used with", () => {
   expect(r.problems).toEqual([]);
@@ -33,7 +33,7 @@ test("readonly arrays and optional keys are recorded (#16, #3)", () => {
 });
 
 test("cycles through arrays, plain number aliases and $ names are refused; colliding constructors get fresh names (#8, #24, #11, #15)", async () => {
-  const bad = await readTypes(join(import.meta.dir, "fixtures", "shapes", "src", "bad.ts"), new Set());
+  const bad = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "bad.ts"), new Set());
   expect(bad.problems.map((p) => [p.where, p.problem])).toEqual([
     ["$Bad", "names starting with $ are reserved for the code bend-ts generates"],
     ["Nest[]", "this type contains itself only through arrays, maps or null, so it has no Bend type"],
@@ -45,12 +45,12 @@ test("cycles through arrays, plain number aliases and $ names are refused; colli
 }, 30_000);
 
 test("strictNullChecks off is one clear problem (#17)", async () => {
-  const loose = await readTypes(join(import.meta.dir, "fixtures", "loose", "src", "types.ts"), new Set());
+  const loose = await typesOf(join(import.meta.dir, "fixtures", "loose", "src", "types.ts"), new Set());
   expect(loose.problems).toEqual([{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }]);
 }, 30_000);
 
 test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
-  const r4 = await readTypes(join(import.meta.dir, "fixtures", "shapes", "src", "r4.ts"), new Set());
+  const r4 = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "r4.ts"), new Set());
   expect(r4.problems.map((p) => [p.where, p.problem])).toEqual([
     ["Invoice", "class Invoice instances can't cross yet"],
     ["default", "a default export has no name for its Bend type"],

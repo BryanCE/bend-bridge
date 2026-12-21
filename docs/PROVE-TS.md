@@ -1,27 +1,52 @@
 # Proving existing TypeScript
 
 bend-bridge's purpose: a developer with an existing TypeScript project points it at the functions
-that must be right, writes laws about those functions in TypeScript, and gets back code that is
-proven to obey them, with the same types they started with.
+that must be right and writes laws that name them. The function is written once, in TypeScript, and the
+app keeps running it. A change that breaks a law fails the build.
 
 ## Where it stands
 
-What works today is the bottom half:
+Slice 1 works end to end (docs/slices/S1-step.md). Mark an existing TS function `/** @bend-ts */`,
+write its laws in TS with `law((a: Nat) => eq(lhs, rhs))`, and put each proof in `bend/proofs.bend`.
+`bend-ts build` then:
 
-- **Types cross automatically.** TS types are read with TypeScript 7's own API and become Bend
-  types (`bend-ts build`).
-- **The boundary is checked.** Every call into Bend checks its input against the TS type and
-  reads the result back as that type (`BridgeError`, `BendRuntimeError`).
-- **The build stops on a failed proof**, and TS code is regenerated only once the laws hold.
-- **Bindings are typed.** The generated `.gen.ts` runs the compiled Bend, typed with the app's
-  own types, with each proven law in its doc comment.
+- runs the laws as property tests against your TS;
+- translates the function to Bend through core's language-neutral host IR;
+- proves the laws about the translation, also with `--verdict`;
+- compares the translation with your TS on generated inputs;
+- writes `src/<file>.proven.ts`, with the original's exact type, which the app imports.
 
-What's missing is the top half, the part a TypeScript developer would actually use. Today the
-functions to prove have to be rewritten in Bend by hand, and the laws are written in Bend about that
-copy. Nothing ties a law to the TypeScript function the developer cared about.
+A reference to the original outside the laws fails the build, and `bend-ts check` fails once any
+input or output changes after the build.
 
-**The gap:** proving a TS function needs a translator from TS function bodies to Bend in
-`packages/ts`. It doesn't exist yet.
+The translator (core `lower-host.ts`) owns the rules every frontend shares. The TS frontend
+(`read-functions.ts`) only reads TypeScript into the host IR and refuses what JavaScript means
+differently. So far it reads branches on tags (`switch`, `if`), `return`, field reads, object
+literals, calls between translated functions, and literals. The next lowerings (locals, arithmetic,
+lists and loops) and the host-neutral cleanup of the type IR are in S1-step.md under Next, from
+docs/research/language-neutral-bridge.md.
+
+## The design
+
+One way to do each thing. The build fails on anything else.
+
+1. **One function is selected by the JSDoc tag `@bend-ts`. A whole file or folder is selected in
+   `bend-ts.json`:** `{ "prove": ["src/payments.ts", "src/billing/**"] }`. That covers every exported
+   function in it, with no tags. A tag inside a listed file fails the build, so each function is selected
+   in one place.
+2. **Every selected function has at least one law, and a law names only selected functions.** The build
+   fails otherwise, with the file and line.
+3. **Helpers need no selecting.** What a selected function calls is translated with it.
+4. **Laws are TypeScript, in `<file>.laws.ts` beside `<file>.ts`.** They import the real functions.
+5. **The app always runs the original function.** Until bend-ts checks number ranges it refuses arithmetic,
+   because `a < a + 1` is provable in Bend and false in JS at 2^53.
+6. **npm code is not proven.** A proven function takes a package's result as a parameter.
+7. **bend-ts finds the proofs** by computation, case splits, induction and rewriting, and commits them as
+   generated files. When it is stuck it asks for a helper law. A handwritten Bend proof is the last resort.
+
+The build under "Where it stands" still needs a handwritten proof and the `.proven.ts` import.
+The tasks that move it to this design are in docs/slices/S1-step.md, under "Move to the direct tie".
+The evidence is in WebResearch/ (start with its README).
 
 ## What gets claimed
 
@@ -34,23 +59,20 @@ assumptions and what is trusted (the translator, the codecs, Bend), side by side
 ## The first slice: one real export, end to end
 
 P1's verdict: pilot one pure function and carry it all the way to production before widening the subset.
-Slice 1 takes the example's state machine. Today it exists only as hand-written Bend
-(`examples/payments/bend/payment.bend`), so the slice first writes it the way an app would: a
-`step(state, event)` exported from `examples/payments/src/payments.ts`. Then:
+Slice 1 takes the example's state machine, `step(state, event)`, exported from
+`examples/payments/src/payments.ts`:
 
-1. **Select** `src/payments.ts#step` in `bend-ts.json`. A no-write readiness scan follows its resolved
+1. **Select** `step`, by its tag or its file in `bend-ts.json`. A no-write readiness scan follows its resolved
    dependencies in the app's real tsconfig and lists what blocks it, as the shortest path from the export.
 2. **Run its laws in TS first.** `first_pay_wins` runs as a property test against the original, with
    values generated from the type IR (plus the project's fixtures), shrunk and printed with a replay seed.
    This works on day one, before any Bend is written.
 3. **Translate** `step` to generated Bend; refusals name where, why and the fix.
-4. **Prove** through one generated entry point that imports the exact statements and the owned proofs,
-   checked by Bend and `--verdict`.
+4. **Prove** the exact statements, with proofs bend-ts finds or the developer's own, checked by Bend and
+   `--verdict`.
 5. **Compare** the staged candidate against the original in an isolated runner, on the same generated
    and fixture inputs, including the law's own TS predicate on both.
-6. **Route production to it.** The public `step` is generated from the original's resolved signature; the
-   app's imports switch to it, and a resolved-reference check fails the build on any path that still
-   reaches the original (an old barrel, a same-file call).
+6. **Leave the app alone.** It keeps importing and running the original `step`.
 7. **Stay fresh.** A fingerprint of the resolved sources, laws, proofs, config, tools and outputs; the app's
    build fails when any of them changed since the last bend-ts build.
 8. **Prove it catches mistakes.** The slice's own tests include a deliberately broken transition (the law
@@ -64,11 +86,9 @@ in, expected Bend out, Bend compiles) and a comparison test.
 
 These are P1's findings, grouped by cause. Each is built once and used by every slice.
 
-**Production runs the checked code** (P1 #1, #16, #17).
-- One public entry point per selected export, backed by the checked implementation. The original stays
-  private to translation, tests and law imports.
-- The wrapper and codecs are generated from the original's resolved signature. Parameters and result are
-  checked for equality, not assignability (`satisfies typeof original` is only one-way). Optional
+**The law is tied to the code that runs** (P1 #1, #16, #17).
+- The original runs, and the comparison ties it to the proven translation. The report says so.
+- The codecs the comparison uses are generated from the original's resolved signature. Optional
   arguments and defaults follow JS call semantics, or are refused. Overloads, assertion signatures and
   type predicates are refused.
 - Comparisons and property runs execute in an isolated runner with the app's module resolution. A module
@@ -82,8 +102,8 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
 - `implies(pre, post)` evaluates `post` lazily. A property run reports how many cases met `pre`; a law
   with no applicable case fails. Enforced function requirements are kept apart from one law's hypotheses,
   and a hypothesis never justifies arithmetic in the exported function.
-- Statements and proofs are joined by one generated entry point (today's gate reads one file), so
-  statements can be regenerated without touching the owned proofs.
+- Statements, generated proofs and the developer's own proofs are separate files. A proof is
+  `def Laws.name(..)`, which Bend checks against the law it imports.
 
 **What runs is what was checked** (P1 #5, partly built in R4).
 - R4 already stages compiles and writes every TS-side file only after every proof and compile passed.
@@ -102,7 +122,7 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
   Sampled-only code is never exported as proven.
 - Checked recipes for reflexivity, finite switches, list induction and common fold and Int lemmas. A TS
   invariant (a strengthened helper law) is written in TS. The failing goal is shown with its source branch
-  and hypotheses. Helper names stay stable across unrelated edits. An AI may edit owned proofs, against
+  and hypotheses. Helper names stay stable across unrelated edits. An AI may write proofs, against
   fixed statements, through the normal kernel check.
 
 **Scope comes from the selected signatures** (P1 #15). The type root is the selected exports and their
@@ -211,6 +231,8 @@ units or locale, so they are refused; the fix is to normalize outside the proven
 2. Done: research on how existing translators do this (docs/research/ts-to-bend-translation.md),
    folded in above. Still to check there: Creusot, Verus, Prusti, and translation validation work.
 3. Done: the product review (docs/reviews/P1-report.md), folded in above.
-4. Slice 1, as above: `step`, end to end.
-5. `replay`; then `quote`, grants and the ledger, each lowering with its three tests.
-6. The same product review again, on the built slices.
+4. Done: slice 1, `step`, end to end (docs/slices/S1-step.md).
+5. Next: move slice 1 to the design above (docs/slices/S1-step.md, "Move to the direct tie").
+6. Number ranges, so proven functions can do arithmetic.
+7. `replay`; then `quote`, grants and the ledger, each lowering with its three tests.
+8. The same product review again, on the built slices.

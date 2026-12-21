@@ -1,0 +1,92 @@
+/**
+ * Bend code a target translates host functions and laws into, and its printer. Language neutral:
+ * a target lowers its own syntax to these terms; this module owns how they read as Bend.
+ *
+ * A `match` only takes a variable and only sits where a result is returned (a {@link Tail}), as
+ * Bend requires, so an {@link Expr} never holds one.
+ *
+ * @module
+ */
+
+/** A Bend expression: a variable, a constructor, a call, or a literal written as Bend text. */
+export type Expr =
+  | { readonly t: "var"; readonly name: string }
+  /** `ctor` is the qualified constructor, e.g. `T.Paid`; `args` follow the declared field order. */
+  | { readonly t: "ctor"; readonly ctor: string; readonly args: readonly Expr[] }
+  | { readonly t: "call"; readonly fn: string; readonly args: readonly Expr[] }
+  /** Literal Bend text, such as `0n`, `"abc"` or `True{}`. */
+  | { readonly t: "lit"; readonly text: string };
+
+/** What a def body returns: an expression, or a match on a variable whose arms are tails. `rest`, when given, is the `_` arm: every constructor no arm lists. */
+export type Tail = Expr | { readonly t: "match"; readonly on: string; readonly arms: readonly Arm[]; readonly rest?: Tail };
+
+/** One match arm: the constructor, the names bound to its fields in order, and its result. */
+export type Arm = { readonly ctor: string; readonly binds: readonly string[]; readonly body: Tail };
+
+/** A typed name: a def parameter or a law's `for` variable. `type` is Bend type text. */
+export type Param = { readonly name: string; readonly type: string };
+
+/** A def: its doc lines (printed as `#` comments), name, parameters, result type and body. */
+export type BendDef = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail };
+
+/** A law: `lhs == rhs` of Bend type `type`, for every value of its parameters. */
+export type BendLaw = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly lhs: Expr; readonly rhs: Expr; readonly type: string };
+
+const exprUses = (e: Expr, name: string): number =>
+  e.t === "var" ? (e.name === name ? 1 : 0) : e.t === "lit" ? 0 : e.args.reduce((n, a) => n + exprUses(a, name), 0);
+
+/** How many times one path through `x` uses `name`: arms are separate paths, and an arm that rebinds the name hides it. */
+export const usesOf = (x: Tail, name: string): number =>
+  x.t === "match" ? (x.on === name ? 1 : 0) + Math.max(0, ...x.arms.map((a) => (a.binds.includes(name) ? 0 : usesOf(a.body, name))), x.rest ? usesOf(x.rest, name) : 0) : exprUses(x, name);
+
+/** `name`, marked `+` (reusable) when one path uses it more than once; Bend is affine. */
+const binder = (name: string, uses: number): string => (uses > 1 ? `+${name}` : name);
+
+/** An expression as Bend text. */
+export const printExpr = (e: Expr): string => {
+  switch (e.t) {
+    case "var": return e.name;
+    case "lit": return e.text;
+    case "ctor": return `${e.ctor}{${e.args.map(printExpr).join(", ")}}`;
+    case "call": return `${e.fn}(${e.args.map(printExpr).join(", ")})`;
+  }
+};
+
+const printTail = (x: Tail, indent: string): string[] => {
+  if (x.t !== "match") return [`${indent}${printExpr(x)}`];
+  const arm = (pattern: string, body: Tail): string[] => {
+    const head = `${indent}  case ${pattern}:`;
+    return body.t === "match" ? [head, ...printTail(body, `${indent}    `)] : [`${head} ${printExpr(body)}`];
+  };
+  return [
+    `${indent}match ${x.on}:`,
+    ...x.arms.flatMap((a) => arm(`${a.ctor}{${a.binds.map((b) => binder(b, usesOf(a.body, b))).join(", ")}}`, a.body)),
+    ...(x.rest ? arm("_", x.rest) : []),
+  ];
+};
+
+/** User text inside a Bend line comment: a line break would end the comment, so it is written escaped. The one writer of comment text. */
+export const oneLine = (s: string): string => s.replace(/\r\n|[\r\n\u2028\u2029]/g, (c) => JSON.stringify(c).slice(1, -1));
+
+const comments = (doc: readonly string[]): string[] => doc.map((l) => `# ${oneLine(l)}`.trimEnd());
+
+/** A def as Bend source lines. */
+export const printDef = (d: BendDef): string[] => [
+  ...comments(d.doc),
+  `def ${d.name}(${d.params.map((p) => `${binder(p.name, usesOf(d.body, p.name))}: ${p.type}`).join(", ")}) -> ${d.ret}:`,
+  ...printTail(d.body, "  "),
+];
+
+/**
+ * A law as Bend source lines (its proof is a def of the same name, written by the developer).
+ * Every variable is reusable (`+`): the proof, not the statement, decides how often it is used.
+ */
+export const printLaw = (l: BendLaw): string[] => [
+  ...comments(l.doc),
+  `law ${l.name}:`,
+  ...l.params.map((p) => `  for +${p.name}: ${p.type}`),
+  `  {${printExpr(l.lhs)} == ${printExpr(l.rhs)} : ${l.type}}`,
+];
+
+/** The stub of a law's proof: the def a developer writes under the law, with its parameters. */
+export const proofStub = (l: BendLaw): string[] => [`def ${l.name}(${l.params.map((p) => p.name).join(", ")}):`, "  {==}"];

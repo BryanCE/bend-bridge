@@ -3,10 +3,11 @@
 Call **formally proven [Bend 2](https://github.com/bendlang/bend) code** from TypeScript, using
 **your own TypeScript types**.
 
-You keep your types in TypeScript. bend-ts generates the matching Bend types; you write the
-functions that must be right in Bend and prove laws about them. One command proves the laws,
-compiles the Bend code, and gives you typed TypeScript functions that run exactly that proven
-code, with every value checked at the boundary.
+You keep your types and your functions in TypeScript. Mark a function `/** @bend-ts */` and write
+laws about it in TypeScript: bend-ts translates it to Bend, proves the laws about the translation,
+checks it against your function, and gives you the proven version with the original's exact type
+(see [Prove an existing TS function](#prove-an-existing-ts-function)). You can also write
+functions in Bend by hand over the generated Bend types. Every value is checked at the boundary.
 
 ```ts
 import { payment } from "./bend/payment.gen.js";
@@ -132,6 +133,54 @@ A complete app (state machine, order totals with nested objects, dates and optio
 ledger with signed numbers, maps and tuples, 8 proven laws) is in
 [`examples/payments`](../../examples/payments).
 
+## Prove an existing TS function
+
+Mark the function, write its laws in TypeScript, and prove them in `bend/proofs.bend`:
+
+```ts
+// src/payments.ts: your code, as it is
+/** @bend-ts */
+export function step(state: PaymentState, event: PaymentEvent): PaymentState {
+  switch (state.status) { /* ... */ }
+}
+
+// src/payments.laws.ts: laws about the real function
+import { eq, law, type Nat } from "@bend-bridge/ts";
+import { step } from "./payments.ts";
+export const first_pay_wins = law((a: Nat, b: Nat) =>
+  eq(step(step({ status: "pending" }, { type: "pay", amountCents: a }), { type: "pay", amountCents: b }),
+     { status: "paid", amountCents: a }));
+```
+
+```
+# bend/proofs.bend: the proof of each law, by name (the build prints the stub to paste)
+def first_pay_wins(a, b):
+  {==}
+```
+
+Then `bend-ts build`:
+
+1. Runs each law as a property test against your TS. A counterexample stops the build, shrunk, with `BEND_TS_SEED` to replay it.
+2. Translates `step` to Bend (`bend/proven-ts.bend`), and each law to a Bend law about the translation (`bend/laws-ts.bend`).
+3. Proves the laws, also with `--verdict`. A marked function with no law fails the build.
+4. Compares the translation with your TS on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
+5. Writes `src/payments.proven.ts`. Its `step` has the original's exact type, checked by `tsc`, and runs the proven translation:
+
+```ts
+import { step } from "./payments.proven.js"; // in place of "./payments.js"
+```
+
+Any code that still imports the original fails the build, with its file and line. `bend-ts check`
+exits 1 once a source, law, proof or output changes after the build (`bend-ts.lock.json`), so put
+it in your app's build or CI.
+
+What is claimed: the Bend translation is proven to obey the laws, and it agreed with your TS on
+every input it was compared on. It is not a proof about JavaScript itself.
+
+The translator reads `switch` and `if` on a union's tag, `return`, field reads, object literals,
+literals, and calls between `@bend-ts` functions. Anything else is refused with where, why and the
+fix. Locals, arithmetic, lists and loops come next.
+
 ## What goes in, what comes out
 
 - **In:** your TS types. At run time each argument is treated as untrusted and checked
@@ -151,6 +200,10 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 |---|---|
 | A law isn't proven, or a change broke a proof | The failing proof step. No TS file is written. |
 | A law has no proof at all | `this law has no proof: <name>` |
+| A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
+| A `@bend-ts` function has no law, a proof is missing, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
+| The translation disagrees with your TS | The input and both results. The TS side is put back as it was. |
+| App code calls the original instead of `.proven.ts` | The file and line of each call. |
 | You added a case to a TS type | Bend refuses until your Bend code handles it (`this match doesn't cover …`) |
 | You changed TS types but didn't rebuild | `tsc` fails in `types.gen.ts` |
 | A type can't cross into Bend | Every such type listed at once, each with a fix. Nothing is written. |
@@ -179,7 +232,8 @@ Bend types. A type may refer to itself (`children: TreeNode[]`).
 
 ```ts
 import { BridgeError, BendRuntimeError, type Nat, type Int, type U32, type F32 } from "@bend-bridge/ts";
-import { build, BuildError, readTypes } from "@bend-bridge/ts/generator"; // run a build from code
+import { eq, law, type Claim, type Law } from "@bend-bridge/ts"; // laws in TypeScript
+import { build, BuildError, buildProject, checkProject } from "@bend-bridge/ts/generator"; // run a build or a check from code
 ```
 
 Generated files import the runtime by package name and each other with `.js` extensions
@@ -192,8 +246,9 @@ not copy it. Copy each generated `.mjs` next to its compiled binding after `tsc`
 
 ## Limits
 
-- Bend proves **Bend** code. The function you want proven is written in Bend; the generated
-  binding is what runs, so the proven code is the code in production.
+- Bend proves **Bend** code. A `@bend-ts` function is translated to Bend, which is what is proven and
+  what `.proven.ts` runs; the comparison ties it to your TS on generated inputs, not on all of them.
+  A function written in Bend by hand runs as written.
 - A def is exposed to TS only if every parameter and its return type have a TS type, and no
   parameter is erased (`-x`) or a template (`~x`). The build lists every def it skipped, and why.
 - Bend's compiled JS runs well for business logic. Very large strings and lists are slower than

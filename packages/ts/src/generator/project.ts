@@ -5,14 +5,16 @@
  *
  * @module
  */
+import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { nodeBend, nodeFiles } from "@bend-bridge/core";
-import { build, BuildError, parseConfig, type BuildResult } from "./build.ts";
+import { build, BuildError, checkBuild, parseConfig, type BuildResult, type CheckInput } from "./build.ts";
+import type { RunTs } from "./checks.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 
-/** Build the project whose bend-ts.json is at `configPath`. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
-export async function buildProject(configPath: string, log: (line: string) => void = () => undefined): Promise<BuildResult> {
+/** The disk, the config, the app's TypeScript and bend, for the project whose bend-ts.json is at `configPath`. */
+function projectAt(configPath: string): CheckInput {
   const files = nodeFiles(process.platform);
   const path = resolve(configPath);
   const text = files.read(path);
@@ -21,5 +23,31 @@ export async function buildProject(configPath: string, log: (line: string) => vo
   const tsc = projectTsc(resolve(dirname(path), config.types));
   if (!tsc) throw new BuildError(NO_TYPESCRIPT);
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  return build({ config, configPath: path, files, bend, tsc, log });
+  return { config, configPath: path, files, bend, tsc };
+}
+
+/** Every change since the last build of the project at `configPath` (empty when it is current). Throws {@link BuildError} when the config can't be read. */
+export const checkProject = (configPath: string): Promise<string[]> => checkBuild(projectAt(configPath));
+
+/** Build the project whose bend-ts.json is at `configPath`. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
+export async function buildProject(configPath: string, log: (line: string) => void = () => undefined): Promise<BuildResult> {
+  const project = projectAt(configPath);
+  const seedText = process.env.BEND_TS_SEED;
+  const seed = seedText !== undefined && /^\d+$/.test(seedText) ? Number(seedText) : Math.floor(Math.random() * 2 ** 31);
+  return build({ ...project, runTs: tsRunner(), seed, log });
+}
+
+/**
+ * Runs the property runner the way the app runs TypeScript: under Bun when bend-ts runs under Bun
+ * (a compiled bend-ts is Bun too, so BUN_BE_BUN makes it act as `bun`), else `bun` from PATH, else
+ * Node (22.18 or newer runs .ts files; then generated imports need "importExtension": ".ts").
+ */
+function tsRunner(): RunTs {
+  const viaBun = process.versions.bun !== undefined;
+  const hasBun = viaBun || !spawnSync("bun", ["--version"], { encoding: "utf8" }).error;
+  const exe = viaBun ? process.execPath : hasBun ? "bun" : "node";
+  return (file, cwd) => {
+    const r = spawnSync(exe, [file], { cwd, encoding: "utf8", env: { ...process.env, BUN_BE_BUN: "1" }, maxBuffer: 64 * 1024 * 1024 });
+    return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
+  };
 }

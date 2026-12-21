@@ -5,15 +5,27 @@
  * @module
  */
 
-/** A top-level item of a Bend file. `def.header` is undefined when the header can't be read. */
+/** A top-level item of a Bend file. `def.header` is undefined when the header can't be read; `text` is an item's source, leading comments included. */
 export type BendItem =
   | { readonly kind: "import"; readonly path: string; readonly alias: string | undefined }
   | { readonly kind: "type"; readonly name: string }
-  | { readonly kind: "def"; readonly name: string; readonly header: { readonly params: string; readonly ret: string } | undefined }
+  | { readonly kind: "def"; readonly name: string; readonly header: { readonly params: string; readonly ret: string } | undefined; readonly text: string }
   | { readonly kind: "law"; readonly name: string; readonly text: string; readonly body: string };
 
 /** `source` with every `#` comment blanked to spaces (strings kept), so offsets and lines match the original. */
 const codeOf = (source: string): string => source.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, (m) => (m.startsWith("#") ? " ".repeat(m.length) : m));
+
+/**
+ * Constructors a `case` pattern names without braces, e.g. `Paid` for `T.Paid{}`. Bend reads one of an
+ * imported type as a new variable, which matches every case, so a law that uses it can hold of the wrong thing.
+ */
+export function bareConstructors(source: string): { readonly line: number; readonly name: string }[] {
+  const code = codeOf(source.replace(/\r\n/g, "\n")).replace(/"(?:[^"\\\n]|\\.)*"/g, (m) => " ".repeat(m.length));
+  return code.split("\n").flatMap((text, i) => {
+    const pattern = /^[ \t]*case[ \t]([^:]*):/.exec(text)?.[1] ?? "";
+    return [...pattern.matchAll(/(?<![\w.])[A-Z]\w*(?![\w.{])/g)].map((m) => ({ line: i + 1, name: m[0] }));
+  });
+}
 
 /** Every top-level item of a Bend source, in order. */
 export function scanBend(source: string): BendItem[] {
@@ -27,6 +39,15 @@ export function scanBend(source: string): BendItem[] {
     starts.push(offset);
     offset += line.length + 1;
   }
+  /** The lines of the item that starts at `line`: its leading `#` comments, then its indented block, through blank and comment-only lines. */
+  const blockOf = (line: number): { start: number; end: number } => {
+    let end = line + 1;
+    while (end < lines.length && (!codeLines[end]!.trim() || /^[ \t]/.test(codeLines[end]!))) end++;
+    while (end > line + 1 && lines[end - 1]!.trim() === "") end--;
+    let start = line;
+    while (start > 0 && lines[start - 1]!.startsWith("#")) start--;
+    return { start, end };
+  };
   const items: BendItem[] = [];
   for (let line = 0; line < lines.length; line++) {
     const text = codeLines[line]!;
@@ -50,16 +71,13 @@ export function scanBend(source: string): BendItem[] {
       const tail = /[ \t]*->[ \t]*([^\n]*?)[ \t]*:[ \t]*$/my;
       tail.lastIndex = i;
       const result = depth === 0 ? tail.exec(code) : null;
-      items.push({ kind: "def", name: m[1]!, header: result ? { params: code.slice(open + 1, i - 1), ret: result[1]! } : undefined });
+      const { start, end } = blockOf(line);
+      items.push({ kind: "def", name: m[1]!, header: result ? { params: code.slice(open + 1, i - 1), ret: result[1]! } : undefined, text: lines.slice(start, end).join("\n").trimEnd() });
       continue;
     }
     m = /^law[ \t]+([\w.]+)[ \t]*:[ \t]*$/.exec(text);
     if (m) {
-      let end = line + 1;
-      while (end < lines.length && (!codeLines[end]!.trim() || /^[ \t]/.test(codeLines[end]!))) end++;
-      while (end > line + 1 && lines[end - 1]!.trim() === "") end--;
-      let start = line;
-      while (start > 0 && lines[start - 1]!.startsWith("#")) start--;
+      const { start, end } = blockOf(line);
       items.push({
         kind: "law",
         name: m[1]!,

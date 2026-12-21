@@ -15,6 +15,10 @@ target for another language, or tooling on top of bend-bridge.
 |---|---|
 | `TypeSet`, `Decl`, `K`, `Field`, `Problem` | The type description. A target reads host types into it; everything else works from it. |
 | `emitBend(types, label)` | `TypeSet` → Bend source: data types plus Map builder defs. |
+| `HostFn`, `HostLaw`, `Stmt`, `Value` | The language-neutral host IR. Each language's frontend reads its functions and laws into it, and core owns what it means in Bend. |
+| `lowerFunctions(fns, decls, defName)`, `lowerLaws(laws, sigs, decls, defName)` | Host IR → Bend defs and laws. A branch on a tag becomes a `match` in declared order, the code after it is carried into every arm, and every problem names where, why and the fix. |
+| `emitTranslatedModule(defs, source, imports)`, `emitLawsEntry(laws, proofs, source, module, imports)` | The translated module, and the laws entry the gate proves: each generated statement with the developer's proof of it, or the stubs of the missing proofs. |
+| `printDef`, `printLaw`, `printExpr`, `BendDef`, `BendLaw`, `Expr`, `Tail` | Bend terms and their printer. A variable one path uses more than once is marked `+`. |
 | `readBindings(module, laws, mjsSrc, types, typesBend, identity)` | A compiled Bend module (`module` and `laws` are `{ path, source }`; `typesBend` is the generated Bend types file, the only place its types resolve; `identity` is `Files.identity`, so an import matches its file however it is spelled) → the defs a host can call, typed in the IR, each with the laws proven about it, plus every skipped def with the reason. |
 | `Files`, `Bend` | What a build needs from the outside world: read, write, remove and file identity; running bend. Every step takes them as parameters. |
 | `nodeFiles(platform)`, `nodeBend({ bendBin, home, platform })` | The real disk and the real `bend` binary (found via `BEND_BIN`, PATH, then `~/.bend/bin/bend`; on Windows, the one in WSL). Build them once, at your composition root. |

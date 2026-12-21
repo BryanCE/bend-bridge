@@ -5,9 +5,10 @@
  *
  * @module
  */
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { intBendFor } from "./ir.ts";
+import { bareConstructors, scanBend } from "./bend-source.ts";
 import { unprovenLaws } from "./read-module.ts";
 import type { Bend, Files } from "./workspace.ts";
 
@@ -32,10 +33,26 @@ export function intBendFile(files: Files, typesBendFile: string): { readonly pat
 export type ProveResult =
   | { readonly ok: true; readonly status: string; readonly output: string }
   | { readonly ok: false; readonly reason: "unproven"; readonly unproven: readonly string[]; readonly output: string }
-  | { readonly ok: false; readonly reason: "failed" | "verdict-failed"; readonly output: string };
+  | { readonly ok: false; readonly reason: "bare-constructor" | "failed" | "verdict-failed"; readonly output: string };
+
+/** `file` and every Bend file it imports, at any depth, with its source. */
+function withImports(files: Files, file: string): ReadonlyMap<string, string> {
+  const found = new Map<string, string>();
+  const visit = (path: string): void => {
+    const source = found.has(path) ? undefined : files.read(path);
+    if (source === undefined) return;
+    found.set(path, source);
+    for (const item of scanBend(source)) if (item.kind === "import") visit(resolve(dirname(path), item.path));
+  };
+  visit(resolve(file));
+  return found;
+}
+
+/** Bend's own verdict line, first in its output, so text a program prints is never taken for it. */
+const allCheck = (r: { readonly ok: boolean; readonly out: string }): boolean => r.ok && r.out.split("\n", 1)[0]!.trim() === "ALL PROOFS CHECK";
 
 /**
- * Check every law in a laws file (each law followed by its proof).
+ * Check every law in a laws file (each law followed by its proof), without running its `main`.
  * With `verdict`, also recheck with Bend's Lean-proven kernel.
  */
 export function proveLaws(files: Files, bend: Bend, lawsFile: string, opts: { readonly verdict?: boolean } = {}): ProveResult {
@@ -43,14 +60,18 @@ export function proveLaws(files: Files, bend: Bend, lawsFile: string, opts: { re
   const unproven = unprovenLaws(files.read(lawsFile) ?? "");
   if (unproven.length) return { ok: false, reason: "unproven", unproven, output: "" };
   const cwd = dirname(lawsFile);
-  const res = bend([basename(lawsFile)], cwd);
-  if (!res.ok || !res.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "failed", output: res.out };
+  const bare = [...withImports(files, lawsFile)].flatMap(([path, source]) =>
+    bareConstructors(source).map((b) => `${relative(cwd, path)}:${b.line}: \`case ${b.name}\` matches every case; write the constructor with braces and its import's name, e.g. \`T.${b.name}{}\``),
+  );
+  if (bare.length) return { ok: false, reason: "bare-constructor", output: bare.join("\n") };
+  const res = bend([basename(lawsFile), "--check-only"], cwd);
+  if (!allCheck(res)) return { ok: false, reason: "failed", output: res.out };
   let status = "ALL PROOFS CHECK";
   let output = res.out;
   if (opts.verdict) {
     const v = bend([basename(lawsFile), "--verdict"], cwd);
     output += `\n${v.out}`;
-    if (!v.ok || !v.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "verdict-failed", output };
+    if (!allCheck(v)) return { ok: false, reason: "verdict-failed", output };
     status += " (also --verdict, the Lean-proven kernel)";
   }
   return { ok: true, status, output };

@@ -3,6 +3,7 @@
  * bend-ts: build proven Bend code into typed TypeScript.
  *
  *   bend-ts build [config]    default config: ./bend-ts.json
+ *   bend-ts check [config]    fails when anything changed since the last build
  *   bend-ts --version
  *   bend-ts --help
  *
@@ -16,8 +17,11 @@ import type * as Pipeline from "./generator/index.ts";
 const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your own types.
 
 usage:
-  bend-ts build [config]   read your TS types, prove the laws, compile, write typed bindings
+  bend-ts build [config]   read your TS types and @bend-ts functions, translate them to Bend,
+                           prove the laws, compile, write typed bindings and proven entries
                            (config defaults to ./bend-ts.json)
+  bend-ts check [config]   exit 1 when a source, law, proof or output changed since the last
+                           build (run it in your app's build or CI)
   bend-ts --version
   bend-ts --help
 
@@ -40,11 +44,17 @@ async function main(argv: string[]): Promise<number> {
   const [cmd, config = "bend-ts.json", ...rest] = argv;
   if (cmd === "--version" || cmd === "-v") return console.log(version()), 0;
   if (!cmd || cmd === "--help" || cmd === "-h") return console.log(HELP), cmd ? 0 : 1;
-  if (cmd !== "build" || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;
+  if ((cmd !== "build" && cmd !== "check") || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;
   const pipeline = await loadBuild();
   if (!pipeline) return console.error(`bend-ts: ${NO_TYPESCRIPT}`), 1;
-  const { buildProject, BuildError } = pipeline;
+  const { buildProject, checkProject, BuildError } = pipeline;
   try {
+    if (cmd === "check") {
+      const changes = await checkProject(config);
+      if (!changes.length) return console.log("bend-ts: the build is current."), 0;
+      console.error(`${changes.map((c) => `  - ${c}`).join("\n")}\n\nbend-ts: ${changes.length} change(s) since the last build; run bend-ts build`);
+      return 1;
+    }
     const r = await buildProject(config, (l) => console.log(l));
     console.log(`\nbend-ts: done. ${r.proofStatus}.`);
     return 0;

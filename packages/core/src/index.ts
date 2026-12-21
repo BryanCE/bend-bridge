@@ -3,6 +3,8 @@
  *
  * - `ir`: the type description targets read host types into
  * - `emitBend`: IR -> Bend data types (+ Map builders)
+ * - host IR (`HostFn`, `HostLaw`) -> Bend: `lowerFunctions` / `lowerLaws`, printed by `emitTranslatedModule`
+ *   and `emitLawsEntry`; every language frontend reads its functions into the same host IR
  * - `readBindings`: compiled Bend module -> callable defs typed in the IR, with their laws
  * - `proveLaws` / `compileModule` / `intBendFile`: the build steps every target runs, on the
  *   `Files` and `Bend` they are given
@@ -12,10 +14,14 @@
  * @module
  */
 export * from "./ir.ts";
-export { scanBend, type BendItem } from "./bend-source.ts";
+export { bareConstructors, scanBend, type BendItem } from "./bend-source.ts";
+export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
 export { bendTypeOf, declsByName, emitBend, INT_ALIAS } from "./emit-bend.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
 export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, Files } from "./workspace.ts";
 export { compileModule, INT_BEND_PATH, intBendFile, proveLaws, type CompileResult, type ProveResult } from "./steps.ts";
+export { callsIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+export { isBendName, lowerFunctions, lowerLaws, type DefName, type Signature } from "./lower-host.ts";
+export { emitLawsEntry, emitTranslatedModule, TRANSLATED_MARK, TRANSLATION_ALIASES, type LawsEntry, type TranslationImports } from "./emit-translation.ts";

@@ -4,28 +4,26 @@
  *
  * @module
  */
+import { oneLine } from "./bend-term.ts";
 import { usesInt, type Decl, type Field, type K, type TypeSet } from "./ir.ts";
-
-/** User text inside a Bend line comment: a line break would end the comment, so it is written escaped. */
-const oneLine = (s: string): string => s.replace(/\r\n|[\r\n\u2028\u2029]/g, (c) => JSON.stringify(c).slice(1, -1));
 
 /** The alias the generated types file imports int.bend under. */
 export const INT_ALIAS = "BendBridgeInt";
 
-/** The Bend type expression for `k`. */
-export const bendTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
+/** The Bend type expression for `k`. `types` qualifies a declared type, e.g. `T.` in a module that imports the types file as T. */
+export const bendTypeOf = (k: K, decls: ReadonlyMap<string, Decl>, types = ""): string => {
   switch (k.k) {
     case "bool": return "Bool";
     case "string": return "String";
     case "num": return k.bend === "Int" ? `${INT_ALIAS}.Int` : k.bend;
     case "date": return "Nat";
-    case "array": return `List<&2, ${bendTypeOf(k.item, decls)}>`;
-    case "maybe": return `Maybe<&2, ${bendTypeOf(k.inner, decls)}>`;
-    case "map": return `Map<&2, ${bendTypeOf(k.value, decls)}>`;
+    case "array": return `List<&2, ${bendTypeOf(k.item, decls, types)}>`;
+    case "maybe": return `Maybe<&2, ${bendTypeOf(k.inner, decls, types)}>`;
+    case "map": return `Map<&2, ${bendTypeOf(k.value, decls, types)}>`;
     case "ref": {
       const d = decls.get(k.name);
       if (!d) throw new Error(`bend-bridge: reference to unknown type ${k.name}`);
-      return d.bendName;
+      return `${types}${d.bendName}`;
     }
   }
 };
