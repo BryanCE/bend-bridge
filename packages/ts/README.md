@@ -138,8 +138,7 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 - **Out:** a fresh value of your TS type. It never shares memory with what you passed in.
 - **Bad input:** throws `BridgeError` with the exact path, for example
   `replay(arg 0)[2].amountCents: expected a Nat (number), got nothing (field missing)`.
-- **A result too big for Bend's numbers** (past 2^48−1): throws `BendRuntimeError`. Bend
-  stops; it never returns a wrapped or wrong value.
+- **A result too big for Bend's numbers** (past 2^48−1): throws `BendRuntimeError`. Bend stops; for Nat and Int it never returns a wrapped or wrong value. `U32` is Bend's 32-bit unsigned number and wraps on overflow, like C's `uint32_t`: use `Nat` when wrapping would be wrong.
 - **Guarantee:** if a call returns, the proven Bend function ran on valid inputs, so every
   law proven about it holds for this call.
 
@@ -158,7 +157,7 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 | TypeScript | Bend | Notes |
 |---|---|---|
 | `boolean`, `string` | `Bool`, `String` | |
-| `Nat` / `U32` / `F32` / `Int` | `Nat` / `U32` / `F32` / `Int` | Plain `number` is an error that asks which. `Int` is a signed whole number from −(2^48−1) to 2^48−1, with arithmetic and proven laws (`import ./int.bend as I`). Nothing can be proven about `F32`. |
+| `Nat` / `U32` / `F32` / `Int` | `Nat` / `U32` / `F32` / `Int` | Plain `number` is an error that asks which. `Int` is a signed whole number from −(2^48−1) to 2^48−1, with arithmetic and proven laws (`import ./int.bend as I`). `U32` wraps on overflow. Nothing can be proven about `F32`. |
 | `"a" \| "b"` | one constructor per value | |
 | objects, interfaces | a record type | Nested anonymous objects get named types. |
 | discriminated unions | one constructor per case | Any tag field: `type`, `kind`, `status`… |

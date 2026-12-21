@@ -6,6 +6,15 @@
  */
 import { dirname, relative } from "node:path";
 import { declsByName, type Binding, type Decl, type Field, type K, type TypeSet } from "@bend-bridge/core";
+import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, MAP_BUILDERS, RT } from "./names.ts";
+
+const RESERVED = new Set("break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with yield let static implements interface package private protected public await".split(" "));
+/** A module's export name: word characters, not starting with a digit, never a reserved word (and never `$`, so never a generated name). */
+const exportName = (moduleName: string): string => {
+  const n = moduleName.replace(/\W/g, "_").replace(/^(?=\d)/, "_");
+  return RESERVED.has(n) ? `${n}_` : n;
+};
+const docText = (s: string): string => s.replace(/\*\//g, "*\\/");
 
 /** How generated files import things. */
 export type EmitOptions = {
@@ -19,11 +28,11 @@ const shapeOf = (k: K): string => {
   switch (k.k) {
     case "bool": return "boolean";
     case "string": return "string";
-    case "num": return k.bend === "Int" ? "rt.BendInt" : "number";
+    case "num": return k.bend === "Int" ? `${RT}.BendInt` : "number";
     case "date": return "number";
-    case "array": return `rt.BendList<${shapeOf(k.item)}>`;
-    case "maybe": return `rt.BendMaybe<${shapeOf(k.inner)}>`;
-    case "map": return `rt.BendMap<${shapeOf(k.value)}>`;
+    case "array": return `${RT}.BendList<${shapeOf(k.item)}>`;
+    case "maybe": return `${RT}.BendMaybe<${shapeOf(k.inner)}>`;
+    case "map": return `${RT}.BendMap<${shapeOf(k.value)}>`;
     case "ref": return `B_${k.name}`;
   }
 };
@@ -32,14 +41,14 @@ const shapeOf = (k: K): string => {
 const codecOf = (k: K, refPrefix = ""): string => {
   const c = (x: K) => codecOf(x, refPrefix);
   switch (k.k) {
-    case "bool": return "rt.bool()";
-    case "string": return "rt.string()";
-    case "num": return `rt.${k.bend.toLowerCase()}()`;
-    case "date": return "rt.date()";
-    case "array": return `rt.array(${c(k.item)})`;
-    case "maybe": return `rt.${k.style === "null" ? "nullable" : k.style === "nullish" ? "nullish" : "optional"}(${c(k.inner)})`;
-    case "map": return `rt.${k.style === "map" ? "js_map" : "record_map"}(${c(k.value)}, ${refPrefix}mapBuilders[${JSON.stringify(k.helper)}])`;
-    case "ref": return refPrefix ? `${refPrefix}${k.name}` : `rt.lazy(() => ${k.name})`;
+    case "bool": return `${RT}.bool()`;
+    case "string": return `${RT}.string()`;
+    case "num": return `${RT}.${k.bend.toLowerCase()}()`;
+    case "date": return `${RT}.date()`;
+    case "array": return `${RT}.${k.readonly ? "readonly_array" : "array"}(${c(k.item)})`;
+    case "maybe": return `${RT}.${k.style === "null" ? "nullable" : k.style === "nullish" ? "nullish" : "optional"}(${c(k.inner)})`;
+    case "map": return `${RT}.${k.style === "map" ? "js_map" : "record_map"}(${c(k.value)}, ${refPrefix}${MAP_BUILDERS}[${JSON.stringify(k.helper)}])`;
+    case "ref": return refPrefix ? `${refPrefix}${k.name}` : `${RT}.lazy(() => ${k.name})`;
   }
 };
 
@@ -49,17 +58,28 @@ const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
     case "string": return "string";
     case "num": return k.bend;
     case "date": return "Date";
-    case "array": return `${tsTypeOf(k.item, decls)}[]`;
+    case "array": {
+      const item = tsTypeOf(k.item, decls);
+      return `${k.readonly ? "readonly " : ""}${/[| ]/.test(item) ? `(${item})` : item}[]`;
+    }
     case "maybe": return `${tsTypeOf(k.inner, decls)} | ${k.style === "undefined" ? "undefined" : k.style === "nullish" ? "null | undefined" : "null"}`;
     case "map": return k.style === "map" ? `Map<string, ${tsTypeOf(k.value, decls)}>` : `Record<string, ${tsTypeOf(k.value, decls)}>`;
-    case "ref": return decls.get(k.name)?.tsExpr.replace(/^App\./, "") ?? k.name;
+    case "ref": {
+      const expr = decls.get(k.name)?.tsExpr ?? k.name;
+      return expr.startsWith(`${APP}.`) ? expr.slice(APP.length + 1) : expr;
+    }
   }
 };
 
-/** A relative import specifier from `from` to `to`, with the chosen extension for .ts targets. */
+/** A relative import specifier from the file `from` to `to` (`./x`, `../x`, `./.hidden/x`), as both TS and Bend imports spell it. */
+export const relativeSpecifier = (from: string, to: string): string => {
+  const r = relative(dirname(from), to).replace(/\\/g, "/");
+  return /^\.\.?\//.test(r) ? r : `./${r}`;
+};
+
+/** A relative TS import specifier, with the chosen extension for .ts targets. */
 const rel = (from: string, to: string, ext?: ".js" | ".ts"): string => {
-  let r = relative(dirname(from), to).replace(/\\/g, "/");
-  if (!r.startsWith(".")) r = `./${r}`;
+  const r = relativeSpecifier(from, to);
   return ext && r.endsWith(".ts") ? r.replace(/\.ts$/, ext) : r;
 };
 
@@ -68,40 +88,40 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string, build
   const out = [
     `// Generated by @bend-bridge/ts from ${rel(outFile, typesFile)}. Do not edit: change your TS types and rebuild.`,
     `// If tsc reports an error in this file, your TS types changed since the last build: rebuild.`,
-    `import * as rt from ${JSON.stringify(o.runtime)};`,
-    `import type * as App from ${JSON.stringify(rel(outFile, typesFile, o.importExtension))};`,
+    `import * as ${RT} from ${JSON.stringify(o.runtime)};`,
+    `import type * as ${APP} from ${JSON.stringify(rel(outFile, typesFile, o.importExtension))};`,
     ...(builders
       ? [
-          `import Builders from ${JSON.stringify(rel(outFile, builders))};`,
+          `import ${BUILDERS_MODULE} from ${JSON.stringify(rel(outFile, builders))};`,
           "",
           "/** Bend's own Map builders, compiled from the Bend types file. */",
-          `export const mapBuilders = { ${t.maps.map((m) => `${JSON.stringify(m.helper)}: (Builders as Record<string, unknown>)[${JSON.stringify(m.helper)}] as rt.MapBuilder`).join(", ")} };`,
+          `export const ${MAP_BUILDERS} = { ${t.maps.map((m) => `[${JSON.stringify(m.helper)}]: (${BUILDERS_MODULE} as Record<string, unknown>)[${JSON.stringify(m.helper)}] as ${RT}.MapBuilder`).join(", ")} };`,
         ]
       : []),
     "",
   ];
   const fieldObj = (fs: readonly Field[]) =>
-    fs.length ? `, fields: { ${fs.map((f) => `${JSON.stringify(f.ts)}: [${JSON.stringify(f.bend)}, ${codecOf(f.type)}]`).join(", ")} }` : "";
+    fs.length ? `, fields: { ${fs.map((f) => `[${JSON.stringify(f.ts)}]: [${JSON.stringify(f.bend)}, ${codecOf(f.type)}${f.optional ? ', "optional"' : ""}]`).join(", ")} }` : "";
   const shapeFields = (fs: readonly Field[]) => fs.map((f) => `; ${JSON.stringify(f.bend)}: ${shapeOf(f.type)}`).join("");
   for (const d of t.decls) {
     const T = d.tsExpr;
     if (d.kind === "enum") {
       out.push(`export type B_${d.name} = ${d.values.map((v) => `{ $: ${JSON.stringify(v.ctor)} }`).join(" | ")};`);
-      out.push(`export const ${d.name}: rt.Codec<${T}, B_${d.name}> = rt.enumOf<${T}, B_${d.name}>()({ ${d.values.map((v) => `${JSON.stringify(v.value)}: ${JSON.stringify(v.ctor)}`).join(", ")} });`);
+      out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.enumOf<${T}, B_${d.name}>()({ ${d.values.map((v) => `[${JSON.stringify(v.value)}]: ${JSON.stringify(v.ctor)}`).join(", ")} });`);
     }
     if (d.kind === "record") {
       out.push(`export type B_${d.name} = { $: ${JSON.stringify(d.ctor)}${shapeFields(d.fields)} };`);
-      out.push(`export const ${d.name}: rt.Codec<${T}, B_${d.name}> = rt.record<${T}, B_${d.name}>()({ ctor: ${JSON.stringify(d.ctor)}${fieldObj(d.fields)} });`);
+      out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.record<${T}, B_${d.name}>()({ ctor: ${JSON.stringify(d.ctor)}${fieldObj(d.fields)} });`);
     }
     if (d.kind === "union") {
       out.push(`export type B_${d.name} = ${d.cases.map((c) => `{ $: ${JSON.stringify(c.ctor)}${shapeFields(c.fields)} }`).join(" | ")};`);
-      out.push(`export const ${d.name}: rt.Codec<${T}, B_${d.name}> = rt.union<${T}, B_${d.name}>()(${JSON.stringify(d.tagKey)}, {`);
-      for (const c of d.cases) out.push(`  ${JSON.stringify(c.tag)}: { ctor: ${JSON.stringify(c.ctor)}${fieldObj(c.fields)} },`);
+      out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.union<${T}, B_${d.name}>()(${JSON.stringify(d.tagKey)}, {`);
+      for (const c of d.cases) out.push(`  [${JSON.stringify(c.tag)}]: { ctor: ${JSON.stringify(c.ctor)}${fieldObj(c.fields)} },`);
       out.push(`});`);
     }
     if (d.kind === "tuple") {
       out.push(`export type B_${d.name} = { $: ${JSON.stringify(d.ctor)}${d.items.map((k, i) => `; "v${i}": ${shapeOf(k)}`).join("")} };`);
-      out.push(`export const ${d.name}: rt.Codec<${T}, B_${d.name}> = rt.tuple<${T}, B_${d.name}>()(${JSON.stringify(d.ctor)}, [${d.items.map((k) => codecOf(k)).join(", ")}]);`);
+      out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.tuple<${T}, B_${d.name}>()(${JSON.stringify(d.ctor)}, [${d.items.map((k) => codecOf(k)).join(", ")}]);`);
     }
     out.push("");
   }
@@ -120,33 +140,33 @@ export function emitBindings(
   const byName = declsByName(t);
   const shapeRef = (k: K): string => {
     switch (k.k) {
-      case "ref": return `T.B_${k.name}`;
-      case "array": return `rt.BendList<${shapeRef(k.item)}>`;
-      case "maybe": return `rt.BendMaybe<${shapeRef(k.inner)}>`;
-      case "map": return `rt.BendMap<${shapeRef(k.value)}>`;
+      case "ref": return `${CODECS}.B_${k.name}`;
+      case "array": return `${RT}.BendList<${shapeRef(k.item)}>`;
+      case "maybe": return `${RT}.BendMaybe<${shapeRef(k.inner)}>`;
+      case "map": return `${RT}.BendMap<${shapeRef(k.value)}>`;
       case "bool": case "date": case "num": case "string": return shapeOf(k);
     }
   };
   const out = [
     `// Generated by @bend-bridge/ts from ${moduleName}.bend. Do not edit: change the Bend code and rebuild.`,
     `// Proof status at build time: ${proofStatus}`,
-    `import * as rt from ${JSON.stringify(o.runtime)};`,
-    `import * as T from ${JSON.stringify(rel(files.out, files.codecs, o.importExtension))};`,
-    `import Core from ${JSON.stringify(rel(files.out, files.mjs))};`,
+    `import * as ${RT} from ${JSON.stringify(o.runtime)};`,
+    `import * as ${CODECS} from ${JSON.stringify(rel(files.out, files.codecs, o.importExtension))};`,
+    `import ${CORE_MODULE} from ${JSON.stringify(rel(files.out, files.mjs))};`,
     "",
-    "const core = Core as unknown as Record<string, unknown>;",
+    `const ${CORE} = ${CORE_MODULE} as unknown as Record<string, unknown>;`,
     "",
-    `export const ${moduleName.replace(/\W/g, "_")} = {`,
+    `export const ${exportName(moduleName)} = {`,
   ];
   for (const b of bindings) {
     const sig = `(${b.params.map((p) => `${p.name}: ${tsTypeOf(p.k, byName)}`).join(", ")}) => ${tsTypeOf(b.ret, byName)}`;
     const doc = [`Bend: \`${b.header.replace(/:$/, "")}\``, `TS:   \`${sig}\``];
     if (b.laws.length) doc.push("", "Proven laws about this function:", ...b.laws.flatMap((l) => ["```", ...l.split("\n"), "```"]));
     else doc.push("", "No laws mention this function.");
-    out.push(`  /**\n${doc.map((l) => `   * ${l}`.trimEnd()).join("\n")}\n   */`);
+    out.push(`  /**\n${doc.map((l) => `   * ${docText(l)}`.trimEnd()).join("\n")}\n   */`);
     const fnType = `(${b.params.map((p, i) => `a${i}: ${shapeRef(p.k)}`).join(", ")}) => ${shapeRef(b.ret)}`;
-    const args = b.params.map((p) => codecOf(p.k, "T.")).join(", ");
-    out.push(`  ${JSON.stringify(b.def)}: rt.bind(${JSON.stringify(b.def)}, core[${JSON.stringify(b.def)}] as ${fnType}, [${args}], ${codecOf(b.ret, "T.")}),`);
+    const args = b.params.map((p) => codecOf(p.k, `${CODECS}.`)).join(", ");
+    out.push(`  [${JSON.stringify(b.def)}]: ${RT}.bind(${JSON.stringify(b.def)}, ${CORE}[${JSON.stringify(b.def)}] as ${fnType}, [${args}], ${codecOf(b.ret, `${CODECS}.`)}),`);
   }
   out.push("};", "");
   return out.join("\n");

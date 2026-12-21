@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   bendBaseNames,
@@ -23,7 +23,7 @@ import {
   usesInt,
   type Problem,
 } from "@bend-bridge/core";
-import { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
+import { emitBindings, emitCodecs, relativeSpecifier, type EmitOptions } from "./emit.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 import { readTypes } from "./read-types.ts";
 
@@ -67,13 +67,29 @@ const write = (file: string, text: string, written: string[]) => {
   written.push(file);
 };
 
+/** A path's identity here: symlinks resolved through its nearest existing folder, case folded where the file system ignores case (Windows, macOS). */
+const identity = (f: string): string => {
+  let dir = resolve(f);
+  const rest: string[] = [];
+  while (!existsSync(dir) && dirname(dir) !== dir) {
+    rest.unshift(basename(dir));
+    dir = dirname(dir);
+  }
+  const real = join(realpathSync.native(dir), ...rest);
+  return process.platform === "win32" || process.platform === "darwin" ? real.toLowerCase() : real;
+};
+
 /** The first output written twice, or over an input, as a message; undefined when every path is distinct. */
 function outputCollision(outputs: readonly (readonly [string, string])[], inputs: readonly (readonly [string, string])[], show: (f: string) => string): string | undefined {
-  const seen = new Map<string, string>(inputs.map(([f, what]) => [resolve(f), `${what}, an input`]));
+  const inputAt = new Map(inputs.map(([f, what]) => [identity(f), what]));
+  const outputAt = new Map<string, string>();
   for (const [f, what] of outputs) {
-    const other = seen.get(resolve(f));
-    if (other) return `${what} and ${other} are both ${show(f)}`;
-    seen.set(resolve(f), what);
+    const id = identity(f);
+    const input = inputAt.get(id);
+    if (input) return `${show(f)} would be written as ${what}, but it is ${input}`;
+    const other = outputAt.get(id);
+    if (other) return `${other} and ${what} would both be written to ${show(f)}`;
+    outputAt.set(id, what);
   }
   return undefined;
 }
@@ -110,14 +126,14 @@ export async function build(configPath: string, log: (line: string) => void = ()
       [p(cfg.codecs), "the codecs (codecs)"],
       ...cfg.modules.flatMap((m) => [[`${p(m.out)}.mjs`, `${m.bend}'s compiled module (out)`], [`${p(m.out)}.d.mts`, `${m.bend}'s declarations (out)`], [`${p(m.out)}.gen.ts`, `${m.bend}'s bindings (out)`]] as const),
     ],
-    [[p(cfg.types), "your TS types (types)"], ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []), ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const)],
+    [[configPath, `the config (${basename(configPath)})`], [p(cfg.types), "your TS types (types)"], ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []), ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const)],
     show,
   );
   if (collision) throw new BuildError(`${collision}; give them different paths in ${basename(configPath)} (nothing was written)`);
   write(bendTypes, emitBend(types, relative(dirname(bendTypes), p(cfg.types)).replace(/\\/g, "/")), written);
   log(`    ${types.decls.length} Bend types${types.maps.length ? `, ${types.maps.length} map builder(s)` : ""} -> ${show(bendTypes)}`);
   for (const x of types.renames) log(`    renamed: ${x}`);
-  if (usesInt(types)) log(`    Int -> ${show(shipIntBend(bendTypes))}`);
+  if (usesInt(types)) { const f = shipIntBend(bendTypes); written.push(f); log(`    Int -> ${show(f)}`); }
 
   // First run: the Bend types now exist, so the developer can write the Bend side.
   const missing = [...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend))].filter((f) => !existsSync(f));
@@ -125,8 +141,11 @@ export async function build(configPath: string, log: (line: string) => void = ()
     throw new BuildError(
       `your Bend types are ready in ${show(bendTypes)}; now write ${missing.map(show).join(" and ")}`,
       [
-        `  Bend files still to write (import the generated types with \`import ./${basename(bendTypes)} as T\`):`,
-        ...missing.map((f) => `    ${show(f)}${cfg.laws && f === p(cfg.laws) ? "   (laws, each followed by its proof)" : "   (the functions to prove and call from TS)"}`),
+        "  Bend files still to write, each importing the generated types:",
+        ...missing.map((f) => {
+          const role = cfg.laws && f === p(cfg.laws) ? "laws, each followed by its proof" : "the functions to prove and call from TS";
+          return `    ${show(f)}   (${role}; \`import ${relativeSpecifier(f, bendTypes)} as T\`)`;
+        }),
       ].join("\n"),
     );
 

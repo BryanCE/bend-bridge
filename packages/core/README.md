@@ -15,7 +15,7 @@ target for another language, or tooling on top of bend-bridge.
 |---|---|
 | `TypeSet`, `Decl`, `K`, `Field`, `Problem` | The type description. A target reads host types into it; everything else works from it. |
 | `emitBend(types, label)` | `TypeSet` → Bend source: data types plus Map builder defs. |
-| `readBindings(bendSrc, lawsSrc, mjsSrc, types)` | A compiled Bend module → the defs a host can call, typed in the IR, each with the laws proven about it, plus every skipped def with the reason. |
+| `readBindings(module, laws, mjsSrc, types, typesBend)` | A compiled Bend module (`module` and `laws` are `{ path, source }`; `typesBend` is the generated Bend types file, the only place its types resolve) → the defs a host can call, typed in the IR, each with the laws proven about it, plus every skipped def with the reason. |
 | `proveLaws(file, { verdict })` | Checks a laws file (each law followed by its proof), optionally also with Bend's Lean-proven kernel. Names laws that have no proof. |
 | `compileModule(bendFile, mjsFile)` | Bend's own compiler, output unmodified. |
 | `shipIntBend(typesFile)`, `INT_BEND_PATH` | bend-bridge's signed `Int` for Bend (`bend/int.bend`, also exported as `@bend-bridge/core/int.bend`), with proven laws. |
@@ -24,13 +24,15 @@ target for another language, or tooling on top of bend-bridge.
 ## The IR
 
 ```ts
+type MapStyle = "record" | "map"
 type K =
   | { k: "bool" } | { k: "string" } | { k: "date" }
   | { k: "num"; bend: "Nat" | "U32" | "F32" | "Int" }
-  | { k: "array"; item: K }
-  | { k: "maybe"; inner: K; style: "null" | "undefined" }
-  | { k: "map"; value: K; style: "record" | "map"; helper: string }
+  | { k: "array"; item: K; readonly?: true }
+  | { k: "maybe"; inner: K; style: "null" | "undefined" | "nullish" }
+  | { k: "map"; value: K; style: MapStyle; helper: string }
   | { k: "ref"; name: string };            // a Decl: record, union, enum or tuple
+type Field = { ts: string; bend: string; type: K; optional?: true };
 ```
 
 A target's job is to read the host's types into a `TypeSet`, reporting a `Problem` with a fix

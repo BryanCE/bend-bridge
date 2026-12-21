@@ -2,10 +2,11 @@
 // generates; tsc accepts the result; the generated functions run real Bend.
 // And every way the build must STOP does stop, without touching the TS side.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
+import { build as buildApi } from "../dist/generator/build.js";
 import { build, cli, cliWithoutTypescript, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
@@ -236,11 +237,11 @@ describe("the CLI", () => {
     expect(build(dir).code).toBe(0);
     const codecs = readFileSync(join(dir, "src/bend/types.gen.ts"), "utf8");
     const bindings = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
-    expect(codecs).toContain('import * as rt from "@bend-bridge/ts";');
-    expect(codecs).toContain('import type * as App from "../types.js";');
+    expect(codecs).toContain('import * as $rt from "@bend-bridge/ts";');
+    expect(codecs).toContain('import type * as $App from "../types.js";');
     expect(codecs).toContain('import Builders from "./types.mjs";');
-    expect(bindings).toContain('import * as T from "./types.gen.js";');
-    expect(bindings).toContain('import Core from "./payment.mjs";');
+    expect(bindings).toContain('import * as $T from "./types.gen.js";');
+    expect(bindings).toContain('import $Core from "./payment.mjs";');
     expect(bindings).not.toContain("moduleCtx");
     expect(bindings).toMatch(/Proof status at build time: .*; Bend \d+\.\d+\.\d+/);
   }, T);
@@ -252,7 +253,7 @@ describe("output paths and optional nullable fields", () => {
     edit(join(dir, "bend-ts.json"), '"out": "src/bend/payment"', '"out": "src/bend/types"');
     const b = build(dir);
     expect(b.code).toBe(1);
-    expect(b.out).toContain("bend/payment.bend's compiled module (out) and the Map builders (beside codecs) are both src/bend/types.mjs; give them different paths in bend-ts.json (nothing was written)");
+    expect(b.out).toContain("the Map builders (beside codecs) and bend/payment.bend's compiled module (out) would both be written to src/bend/types.mjs; give them different paths in bend-ts.json (nothing was written)");
     expect(generated(dir)).toEqual({});
   }, T);
 
@@ -268,5 +269,60 @@ describe("output paths and optional nullable fields", () => {
     expect(Memo.fromBend(Memo.toBend({}))).toEqual({ text: null });
     expect(Memo.fromBend(Memo.toBend({ text: null }))).toEqual({ text: null });
     expect(Memo.fromBend(Memo.toBend({ text: "hi" }))).toEqual({ text: "hi" });
+  }, T);
+});
+
+describe("R3: paths and generated code", () => {
+  test("the config, a symlinked input and a case-folded input are never overwritten (#23, #1)", () => {
+    const dir = workCopy("protect");
+    edit(join(dir, "bend-ts.json"), '"bendTypes": "bend/types.bend"', '"bendTypes": "bend-ts.json"');
+    const b = build(dir);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("bend-ts.json would be written as the Bend types (bendTypes), but it is the config (bend-ts.json); give them different paths in bend-ts.json (nothing was written)");
+    edit(join(dir, "bend-ts.json"), '"bendTypes": "bend-ts.json"', '"bendTypes": "bend/types.bend"');
+    if (process.platform === "linux") {
+      symlinkSync(join(dir, "src/types.ts"), join(dir, "src/alias.ts"));
+      edit(join(dir, "bend-ts.json"), '"codecs": "src/bend/types.gen.ts"', '"codecs": "src/alias.ts"');
+      expect(build(dir).out).toContain("src/alias.ts would be written as the codecs (codecs), but it is your TS types (types)");
+    } else {
+      edit(join(dir, "bend-ts.json"), '"codecs": "src/bend/types.gen.ts"', '"codecs": "src/Types.ts"');
+      expect(build(dir).out).toContain("src/Types.ts would be written as the codecs (codecs), but it is your TS types (types)");
+    }
+  }, T);
+
+  test("first run: a module in a subfolder is told its own import path (#22)", () => {
+    const dir = workCopy("subfolder");
+    edit(join(dir, "bend-ts.json"), '"bend": "bend/payment.bend"', '"bend": "bend/payments/replay.bend"');
+    const b = build(dir);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("bend/payments/replay.bend   (the functions to prove and call from TS; `import ../types.bend as T`)");
+  }, T);
+
+  test("the build API lists int.bend among the written files (#25)", async () => {
+    const dir = workCopy("api");
+    const r = await buildApi(join(dir, "bend-ts.json"));
+    expect(r.written).toContain(join(dir, "bend", "int.bend"));
+  }, T);
+
+  test("a module named core, a hidden codecs folder, __proto__, readonly and */ in a law all build and pass strict tsc (#11, #20, #14, #16, #18)", async () => {
+    const dir = workCopy("names");
+    edit(join(dir, "bend-ts.json"), '"codecs": "src/bend/types.gen.ts"', '"codecs": "src/bend/.generated/types.gen.ts"');
+    edit(join(dir, "bend-ts.json"), '"out": "src/bend/payment"', '"out": "src/bend/core"');
+    appendFileSync(join(dir, "src/types.ts"), '\nexport type Mode = "__proto__" | "cash";\nexport type Basket = { items: readonly string[]; mode: Mode };\n');
+    edit(join(dir, "bend/LAWS.bend"), "# Once refunded, no later event of any kind changes the payment.\n", "# Once refunded, no later event of any kind changes the payment.\n# Applies to paths matching */orders\n");
+    edit(join(dir, "src/server.ts"), './bend/payment.gen.ts', './bend/core.gen.ts');
+    const server = join(dir, "src/server.ts");
+    writeFileSync(server, readFileSync(server, "utf8").replaceAll("payment.", "core."));
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done.");
+    const t = tsc(dir);
+    expect(t.out).toBe("");
+    expect(t.code).toBe(0);
+    expect(readFileSync(join(dir, "src/bend/core.gen.ts"), "utf8")).toContain("*\\/orders");
+    const C = await importGenerated<{ Mode: GeneratedCodec; Basket: GeneratedCodec }>(join(dir, "src/bend/.generated/types.gen.ts"));
+    expect(C.Mode.fromBend(C.Mode.toBend("__proto__"))).toBe("__proto__");
+    expect(C.Basket.fromBend(C.Basket.toBend({ items: ["a"], mode: "cash" }))).toEqual({ items: ["a"], mode: "cash" });
+    const { core } = await importGenerated<{ core: Pick<Payment, "net"> }>(join(dir, "src/bend/core.gen.ts"));
+    expect(core.net([1, -2])).toBe(-1);
   }, T);
 });

@@ -1,0 +1,21 @@
+/**
+ * The names generated TS files give their own imports and helpers. Each starts with `$`: a module's
+ * export name never does (it is sanitized to word characters), and the type reader refuses app
+ * types that do, so no app type or module can collide with them.
+ *
+ * @module
+ */
+
+/** The runtime (`@bend-bridge/ts`), in every generated file. */
+export const RT = "$rt";
+/** The app's own types module, in the codecs file. */
+export const APP = "$App";
+/** The codecs file, in a bindings file. */
+export const CODECS = "$T";
+/** The compiled Bend types module (its Map builders), in the codecs file. */
+export const BUILDERS_MODULE = "$Builders";
+/** The Map builders the codecs file exports for the bindings. */
+export const MAP_BUILDERS = "$mapBuilders";
+/** The compiled Bend module, in a bindings file (`$Core` as imported, `$core` as a record of defs). */
+export const CORE_MODULE = "$Core";
+export const CORE = "$core";

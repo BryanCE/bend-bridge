@@ -9,7 +9,7 @@
  */
 import { basename, dirname, resolve } from "node:path";
 import { bendTypeOf, declsByName } from "./emit-bend.ts";
-import { intBendFor } from "./ir.ts";
+import { intBendFor, usesInt } from "./ir.ts";
 import type { K, TypeSet } from "./ir.ts";
 
 /** A Bend def a host can call, typed in the IR. */
@@ -31,6 +31,9 @@ type BT = { name: string; args: BT[] };
 /** A Bend source file: where it lives (imports resolve against it) and its text. */
 export type BendFile = { readonly path: string; readonly source: string };
 
+/** `source` with every `#` comment blanked to spaces (strings kept), so offsets and lines still match the original. */
+const codeOf = (source: string): string => source.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, (m) => (m.startsWith("#") ? " ".repeat(m.length) : m));
+
 type Header = { readonly def: string } & ({ readonly ok: true; readonly params: string; readonly ret: string } | { readonly ok: false });
 
 /** Every `def` header in a source, also one split over several lines. */
@@ -43,7 +46,7 @@ const defHeaders = (source: string): Header[] =>
     const tail = /[ \t]*->[ \t]*([^\n]*?)[ \t]*:[ \t]*$/my;
     tail.lastIndex = i;
     const r = depth === 0 ? tail.exec(source) : null;
-    return r ? { def: m[1]!, ok: true, params: source.slice(open, i - 1).replace(/#[^\n]*/g, ""), ret: r[1]! } : { def: m[1]!, ok: false };
+    return r ? { def: m[1]!, ok: true, params: source.slice(open, i - 1), ret: r[1]! } : { def: m[1]!, ok: false };
   });
 
 /** How `from` names `target`'s defs and types: `P.` for `import ./m.bend as P`, "" for an import without `as`. */
@@ -87,18 +90,28 @@ const parseBendType = (s: string): BT | undefined => {
 export const exportsOfMjs = (mjsSource: string): Set<string> =>
   new Set([...mjsSource.matchAll(/^\s+"([^"]+)": run_lib\(/gm)].map((m) => m[1]!));
 
-/** `law name:` blocks (with their leading comments), from a laws file. */
-export const lawsOf = (lawsSource: string): { name: string; text: string; body: string }[] =>
-  [...lawsSource.replace(/\r\n/g, "\n").matchAll(/^((?:#[^\n]*\n)*)law\s+([\w.]+):\n((?:[ \t]+[^\n]*\n?)*)/gm)].map((m) => ({
-    name: m[2]!,
-    body: m[3]!,
-    text: `${m[1]!}law ${m[2]}:\n${m[3]!.trimEnd()}`,
-  }));
+/** `law name:` blocks, from a laws file. `text` is the original (leading comments included), `body` the code with comments blanked. */
+export const lawsOf = (lawsSource: string): { name: string; text: string; body: string }[] => {
+  const lines = lawsSource.replace(/\r\n/g, "\n").split("\n");
+  const code = codeOf(lines.join("\n")).split("\n");
+  const out: { name: string; text: string; body: string }[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const m = /^law[ \t]+([\w.]+)[ \t]*:[ \t]*$/.exec(code[i]!);
+    if (!m) continue;
+    let start = i;
+    while (start > 0 && lines[start - 1]!.startsWith("#")) start--;
+    let end = i + 1;
+    while (end < lines.length && /^[ \t]/.test(lines[end]!)) end++;
+    out.push({ name: m[1]!, body: code.slice(i + 1, end).join("\n"), text: [...lines.slice(start, i + 1).map((l) => l.trimEnd()), ...lines.slice(i + 1, end)].join("\n").trimEnd() });
+  }
+  return out;
+};
 
 /** Laws in a laws file that have no `def <same name>(...)` proof. */
 export const unprovenLaws = (lawsSource: string): string[] => {
-  const proofs = new Set([...lawsSource.matchAll(/^def\s+([\w.]+)\s*\(/gm)].map((m) => m[1]!));
-  return [...lawsSource.matchAll(/^law\s+([\w.]+)\s*:/gm)].map((m) => m[1]!).filter((n) => !proofs.has(n));
+  const code = codeOf(lawsSource.replace(/\r\n/g, "\n"));
+  const proofs = new Set([...code.matchAll(/^def\s+([\w.]+)\s*\(/gm)].map((m) => m[1]!));
+  return [...code.matchAll(/^law[ \t]+([\w.]+)[ \t]*:/gm)].map((m) => m[1]!).filter((n) => !proofs.has(n));
 };
 
 /**
@@ -110,7 +123,7 @@ export const unprovenLaws = (lawsSource: string): string[] => {
  * @param typesBend the generated Bend types file; a type resolves only through the module's import of it
  */
 export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSource: string, types: TypeSet, typesBend: string): { bindings: Binding[]; skipped: Skipped[] } {
-  const bendSource = module.source.replace(/\r\n/g, "\n");
+  const bendSource = codeOf(module.source.replace(/\r\n/g, "\n"));
   const exported = exportsOfMjs(mjsSource);
   const byBendName = new Map(types.decls.map((d) => [d.bendName, d]));
   const byName = declsByName(types);
@@ -125,7 +138,10 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
     const dot = t.name.lastIndexOf(".");
     const [q, base] = [t.name.slice(0, dot + 1), t.name.slice(dot + 1)];
     if (!t.args.length) {
-      if (base === "Int") return intPrefixes.includes(q) ? { k: "num", bend: "Int" } : `uses ${t.name}, which is not bend-bridge's Int (import ./int.bend and use its Int)`;
+      if (base === "Int") {
+        if (!usesInt(types)) return `uses ${t.name}, but no TS type uses Int, so bend-bridge's int.bend was not shipped (this Int is not bend-bridge's)`;
+        return intPrefixes.includes(q) ? { k: "num", bend: "Int" } : `uses ${t.name}, which is not bend-bridge's Int (import ./int.bend and use its Int)`;
+      }
       if (q === "" && (base === "Nat" || base === "U32" || base === "F32")) return { k: "num", bend: base };
       if (q === "" && base === "String") return { k: "string" };
       if (q === "" && base === "Bool") return { k: "bool" };
@@ -142,19 +158,20 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
     if (base === "Maybe") return { k: "maybe", inner, style: "null" };
     if (base === "Map") {
       // A Map needs a builder for its value type, and one host shape for it; both come from the host types.
-      const h = types.maps.find((m) => bendTypeOf(m.value, byName) === bendTypeOf(inner, byName));
-      if (!h) return "is a Map whose value type no map in your types uses (so it has no builder)";
-      if (h.styles.length !== 1) return "is a Map your types use both as Record and as Map, so its TS shape is ambiguous (use one of the two)";
-      return { k: "map", value: inner, style: h.styles[0]!, helper: h.helper };
+      const hs = types.maps.filter((m) => bendTypeOf(m.value, byName) === bendTypeOf(inner, byName));
+      if (!hs.length) return "is a Map whose value type no map in your types uses (so it has no builder)";
+      const styles = new Set(hs.flatMap((m) => m.styles));
+      if (styles.size !== 1) return "is a Map your types use both as Record and as Map, so its TS shape is ambiguous (use one of the two)";
+      return { k: "map", value: inner, style: [...styles][0]!, helper: hs[0]!.helper };
     }
     return NO_HOST;
   };
 
   // Every qualified name a law calls (`P.replay(`, `total(`), read once per law; strings and `#` comments don't count.
   const callsIn = (body: string): Set<string> =>
-    new Set([...body.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, "").matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!));
+    new Set([...body.replace(/"(?:[^"\\\n]|\\.)*"/g, "").matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!));
   const lawList = (laws ? lawsOf(laws.source) : []).map((l) => ({ text: l.text, calls: callsIn(l.body) }));
-  const prefixes = laws ? importPrefixes({ path: laws.path, source: laws.source.replace(/\r\n/g, "\n") }, module.path) : [];
+  const prefixes = laws ? importPrefixes({ path: laws.path, source: codeOf(laws.source.replace(/\r\n/g, "\n")) }, module.path) : [];
   const bindings: Binding[] = [];
   const skipped: Skipped[] = [];
   for (const h of defHeaders(bendSource)) {

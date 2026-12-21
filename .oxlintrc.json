@@ -143,6 +143,15 @@
         "typescript/no-unsafe-member-access": "off",
         "typescript/no-unsafe-return": "off"
       }
+    },
+    {
+      "files": [
+        "packages/ts/test/fixtures/loose/**"
+      ],
+      "rules": {
+        "typescript/no-useless-default-assignment": "off",
+        "typescript/prefer-nullish-coalescing": "off"
+      }
     }
   ],
   "ignorePatterns": [

@@ -9,6 +9,7 @@
 import { API, ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Checker, TupleTypeReference, Type } from "typescript/async";
 import { dirname } from "node:path";
+import { APP, RT } from "./names.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
@@ -27,6 +28,10 @@ export async function readTypes(typesFile: string, baseNames: Set<string>, tsc?:
     const snapshot = await api.createSnapshot({ openFiles: [typesFile] });
     const project = await snapshot.getDefaultProjectForFile(typesFile);
     if (!project) throw new Error(`bend-ts: no TS project contains ${typesFile}`);
+    const o = project.program.getCompilerOptions();
+    // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
+    if ((o.strictNullChecks ?? o.strict) === false)
+      return { decls: [], renames: [], maps: [], inline: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] };
     return await walk(project.checker, typesFile, baseNames);
   } finally {
     await api.close();
@@ -54,20 +59,26 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   const usedDeclNames = new Set<string>();
 
   const bendTypeName = (name: string): string => {
+    const taken = (n: string) => baseNames.has(n) || BEND_KEYWORDS.has(n) || BRIDGE_BEND_NAMES.includes(n) || usedTypeNames.has(n);
     let n = name;
-    if (baseNames.has(n) || BEND_KEYWORDS.has(n) || BRIDGE_BEND_NAMES.includes(n) || usedTypeNames.has(n)) {
-      n = `${name}Data`;
-      renames.push(`type ${name} is named ${n} in Bend (${name} is taken by Bend's Base library)`);
+    if (taken(n)) {
+      const base = `${name}Data`;
+      n = base;
+      for (let i = 2; taken(n); i++) n = `${base}${i}`;
+      renames.push(`type ${name} is named ${n} in Bend (${baseNames.has(name) ? `${name} is taken by Bend's Base library` : `${name} is taken`})`);
     }
     usedTypeNames.add(n);
     return n;
   };
   const ctorName = (typeName: string, raw: string, ownName = false): string => {
     let n = ownName ? raw : pascal(raw);
-    if (usedCtors.has(n) || BEND_KEYWORDS.has(n) || BRIDGE_BEND_NAMES.includes(n) || (baseNames.has(n) && !ownName)) {
-      const m = `${typeName}${pascal(raw)}`;
-      renames.push(`${typeName} "${raw}" is constructor ${m} in Bend (${n} is taken)`);
-      n = m;
+    const taken = (candidate: string) => usedCtors.has(candidate) || BEND_KEYWORDS.has(candidate) || BRIDGE_BEND_NAMES.includes(candidate) || (baseNames.has(candidate) && !ownName);
+    if (taken(n)) {
+      const first = n;
+      const base = `${typeName}${pascal(raw)}`;
+      n = base;
+      for (let i = 2; taken(n); i++) n = `${base}${i}`;
+      renames.push(`${typeName} "${raw}" is constructor ${n} in Bend (${first} is taken)`);
     }
     usedCtors.add(n);
     return n;
@@ -110,7 +121,8 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (!(s.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) || s.flags & SymbolFlags.Alias) continue;
     const t = await checker.getDeclaredTypeOfSymbol(s);
     const kind = await numberKind(t);
-    if (kind || has(t, TypeFlags.Number)) { if (kind) inline.push({ k: "num", bend: kind }); continue; } // number aliases are used inline
+    if (kind) { inline.push({ k: "num", bend: kind }); continue; }
+    if (s.name.startsWith("$")) { problem(s.name, "names starting with $ are reserved for the code bend-ts generates", "rename the type"); continue; }
     exportNames.set(t.id, s.name);
     usedDeclNames.add(s.name);
     pending.push({ name: s.name, type: t });
@@ -121,11 +133,12 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     const exported = exportNames.get(t.id);
     const name = exported ?? uniqueDeclName(hint);
     named.set(t.id, name);
-    await define(name, t, exported ? `App.${exported}` : expr, where);
+    await define(name, t, exported ? `${APP}.${exported}` : expr, where);
     return { k: "ref", name };
   };
 
   // Convert a field's type. `expr` is a TS type expression equal to `t` in the app's terms.
+  const inlineActive = new Set<number>();
   const convert = async (t: Type, expr: string, where: string, hint: string): Promise<K> => {
     if (isErrorType(t)) return problem(where, "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)", "run tsc on your project and fix that error first");
     if (has(t, TypeFlags.Any)) return problem(where, "`any` can't cross into Bend", "give it a concrete type");
@@ -134,7 +147,14 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (has(t, TypeFlags.TypeParameter)) return problem(where, "a generic type parameter can't cross into Bend", "export a concrete type, e.g. `export type BoxOfNat = Box<Nat>` (generics are planned)");
     if (has(t, TypeFlags.BigInt | TypeFlags.BigIntLiteral)) return problem(where, "bigint has no Bend type yet", "use Nat if the value stays below 2^48 (281474976710655)");
     if (has(t, TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol)) return problem(where, "symbols can't cross into Bend", "use a string");
+    const already = named.get(t.id);
+    if (already) return { k: "ref", name: already };
+    if (inlineActive.has(t.id)) return problem(where, "this type contains itself only through arrays, maps or null, so it has no Bend type", "wrap it in an object, e.g. `type Nest = { items: Nest[] }`");
+    inlineActive.add(t.id);
+    try { return await convertShape(t, expr, where, hint); } finally { inlineActive.delete(t.id); }
+  };
 
+  const convertShape = async (t: Type, expr: string, where: string, hint: string): Promise<K> => {
     if (has(t, TypeFlags.Union) && (await membersOf(t)).some(isNullish)) {
       const members = await membersOf(t);
       const hasNull = members.some((x) => has(x, TypeFlags.Null));
@@ -157,9 +177,6 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (has(t, TypeFlags.String)) return { k: "string" };
     if (has(t, TypeFlags.TemplateLiteral)) return problem(where, "template literal types aren't supported yet", "use `string` (the pattern can be stated as a law in Bend)");
 
-    const already = named.get(t.id);
-    if (already) return { k: "ref", name: already };
-
     if (has(t, TypeFlags.Union | TypeFlags.StringLiteral)) {
       return declare(t, expr, where, hint);
     }
@@ -167,7 +184,8 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (has(t, TypeFlags.Object)) {
       if (await checker.isArrayType(t)) {
         const [elem] = await checker.getTypeArguments(t as never);
-        return { k: "array", item: await convert(elem!, `${expr}[number]`, `${where}[]`, `${hint}Item`) };
+        const ro = (await t.getSymbol())?.name === "ReadonlyArray";
+        return { k: "array", item: await convert(elem!, `${expr}[number]`, `${where}[]`, `${hint}Item`), ...(ro ? { readonly: true as const } : {}) };
       }
       if (await checker.isTupleType(t)) {
         return declare(t, expr, where, hint);
@@ -181,7 +199,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       if (symName === "Map") {
         const [kt, vt] = await checker.getTypeArguments(t as never);
         if (!kt || !has(kt, TypeFlags.String)) return problem(where, `Map keys must be string (Bend maps are keyed by String), got ${kt ? await checker.typeToString(kt) : "?"}`, "key the map by a string, e.g. String(id)");
-        const value = await convert(vt!, `rt.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
+        const value = await convert(vt!, `${RT}.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
         return { k: "map", value, style: "map", helper: mapHelper(value, "map") };
       }
       const indexes = await checker.getIndexInfosOfType(t);
@@ -190,7 +208,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
         if (indexes.length > 1 || !has(indexes[0]!.keyType, TypeFlags.String))
           return problem(where, `index signatures must be keyed by string (got ${await checker.typeToString(indexes[0]!.keyType)})`, "use Record<string, V>; for number keys, use String(n) as the key");
         if (props.length) return problem(where, "an object with both named fields and an index signature can't be one Bend type", "move the dynamic keys into their own field, e.g. extras: Record<string, V>");
-        const value = await convert(indexes[0]!.valueType, `rt.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
+        const value = await convert(indexes[0]!.valueType, `${RT}.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
         return { k: "map", value, style: "record", helper: mapHelper(value, "record") };
       }
       if ((await checker.getSignaturesOfType(t, SignatureKind.Call)).length > 0) return problem(where, "functions can't cross into Bend", "pass data; write the logic in Bend");
@@ -212,7 +230,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       let type = await convert(pt, `${ownerExpr}[${JSON.stringify(p.name)}]`, `${where}.${p.name}`, `${ownerHint}${pascal(p.name)}`);
       if (optional && type.k !== "maybe") type = { k: "maybe", inner: type, style: "undefined" };
       else if (optional && type.k === "maybe" && type.style === "null") type = { ...type, style: "nullish" };
-      out.push({ ts: p.name, bend: fieldName(p.name, used), type });
+      out.push({ ts: p.name, bend: fieldName(p.name, used), type, ...(optional ? { optional: true as const } : {}) });
     }
     return out;
   };
@@ -280,6 +298,6 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     problem(where, `union ${name} mixes objects and primitives (or several primitive types)`, 'use a tagged union of objects, e.g. { type: "amount"; value: Nat } | { type: "label"; value: string }');
   };
 
-  for (const { name, type } of pending) { const k = await convert(type, `App.${name}`, name, name); if (k.k !== "ref") inline.push(k); }
+  for (const { name, type } of pending) { const k = await convert(type, `${APP}.${name}`, name, name); if (k.k !== "ref") inline.push(k); }
   return { decls, problems, renames, maps, inline };
 }

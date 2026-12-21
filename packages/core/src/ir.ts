@@ -19,7 +19,8 @@ export type K =
   | { readonly k: "num"; readonly bend: NumKind }
   /** A point in time, as a Bend Nat of milliseconds since 1970. */
   | { readonly k: "date" }
-  | { readonly k: "array"; readonly item: K }
+  /** `readonly: true` for a TS `readonly T[]` (the host shape; Bend has one List). */
+  | { readonly k: "array"; readonly item: K; readonly readonly?: true }
   /** `style` records how the host spells "absent": TS `null`, a missing field (`undefined`), or either (`nullish`, read back as `null`). */
   | { readonly k: "maybe"; readonly inner: K; readonly style: "null" | "undefined" | "nullish" }
   /** A string-keyed map. `style` is the host shape; `helper` names its Bend builder def. */
@@ -27,8 +28,8 @@ export type K =
   /** A named declaration (see {@link Decl}). */
   | { readonly k: "ref"; readonly name: string };
 
-/** One field: its host name, its Bend name (sanitized), and its type. */
-export type Field = { readonly ts: string; readonly bend: string; readonly type: K };
+/** One field: its host name, its Bend name (sanitized), its type, and `optional: true` for a TS `x?:` (the key may be absent). */
+export type Field = { readonly ts: string; readonly bend: string; readonly type: K; readonly optional?: true };
 
 /**
  * A named type. `name` is the host-side name, `bendName` the Bend type name

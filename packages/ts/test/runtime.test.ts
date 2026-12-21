@@ -99,7 +99,7 @@ describe("arrays and optional values", () => {
     expect(n.fromBend({ $: "None" })).toBeNull();
     expect(n.fromBend(n.toBend("a"))).toBe("a");
     const rec = rt.record<{ note: string | null }, { $: "R"; note: rt.BendMaybe<string> }>()({ ctor: "R", fields: { note: ["note", rt.nullable(rt.string())] } });
-    expect(err(rec, {})).toBe("$.note: expected a string, got nothing (field missing)");
+    expect(err(rec, {})).toBe("$.note: required field is missing");
   });
 
   test("a codec can refer to itself (the array is built before the codec exists)", () => {
@@ -194,7 +194,7 @@ describe("unions, records, enums", () => {
 
   test("messages", () => {
     expect(err(ev, { type: "refnud" })).toBe('$.type: expected one of "pay", "refund", got string "refnud"');
-    expect(err(ev, { type: "pay" })).toBe("$.amountCents: expected a Nat (number), got nothing (field missing)");
+    expect(err(ev, { type: "pay" })).toBe("$.amountCents: required field is missing");
     expect(err(ev, "pay")).toBe('$: expected an object, got string "pay"');
   });
 
@@ -233,5 +233,67 @@ describe("bind", () => {
     const add = rt.bind("add", (_a: rt.BendInt, _b: rt.BendInt): rt.BendInt => ({ $: "IntNeg", n: MAX }), [rt.int(), rt.int()], rt.int());
     expect(() => add(-MAX, -1)).toThrow(rt.BendRuntimeError);
     expect(() => add(-MAX, -1)).toThrow("add: Bend stopped: an Int result -281474976710656 is past -281474976710655");
+  });
+});
+
+describe("R3: only what the TS type allows crosses", () => {
+  test("decoding refuses a shape the binding doesn't declare (#2)", () => {
+    expect(() => rt.int().fromBend({ $: "Amount", value: 5 } as never)).toThrow("bend-ts: Bend returned an object with keys $, value where an Int was expected");
+    expect(() => rt.nat().fromBend(-1)).toThrow("where a Nat was expected");
+    expect(() => rt.nullable(rt.nat()).fromBend({ $: "Nope" } as never)).toThrow("where a Maybe was expected");
+    expect(() => rt.array(rt.nat()).fromBend({ $: "Con", head: 1, tail: { $: "Oops" } } as never)).toThrow("where a List was expected");
+    const r = rt.record<{ a: string }, { $: "R"; a: string }>()({ ctor: "R", fields: { a: ["a", rt.string()] } });
+    expect(() => r.fromBend({ $: "S", a: "x" } as never)).toThrow("where R was expected");
+  });
+
+  test("a required key must be present; an optional one may be absent (#3)", () => {
+    const req = rt.record<{ text: string | undefined }, { $: "M"; text: rt.BendMaybe<string> }>()({ ctor: "M", fields: { text: ["text", rt.optional(rt.string())] } });
+    expect(err(req, {})).toBe("$.text: required field is missing");
+    const back = req.fromBend(req.toBend({ text: undefined }));
+    expect(Object.hasOwn(back, "text")).toBe(true);
+    const opt = rt.record<{ text?: string }, { $: "M"; text: rt.BendMaybe<string> }>()({ ctor: "M", fields: { text: ["text", rt.optional(rt.string()), "optional"] } });
+    expect(Object.hasOwn(opt.fromBend(opt.toBend({})), "text")).toBe(false);
+  });
+
+  test("dates must exist, and a Date's own timestamp is used (#6, #7)", () => {
+    expect(err(rt.date(), "2025-02-29")).toBe('$: expected a Date or ISO date string, got string "2025-02-29"');
+    expect(err(rt.date(), "2026-13-01")).toBe('$: expected a Date or ISO date string, got string "2026-13-01"');
+    expect(err(rt.date(), "2026-01-01T24:00")).toBe('$: expected a Date or ISO date string, got string "2026-01-01T24:00"');
+    expect(rt.date().toBend("2024-02-29")).toBe(Date.UTC(2024, 1, 29));
+    expect(rt.date().toBend(Object.assign(new Date(0), { getTime: () => 1.5 }))).toBe(0);
+    expect(err(rt.date(), Object.create(Date.prototype))).toBe("$: expected a Date or ISO date string, got a Date");
+  });
+
+  test("a value that contains itself is refused with its path; a shared subtree is fine (#9)", () => {
+    const loop: unknown[] = [];
+    loop.push(loop);
+    expect(err(rt.array(rt.array(rt.nat())), loop)).toBe("$[0]: this value contains itself (a cycle); Bend values can't");
+    type Node = { children: Node[] };
+    const node: rt.Codec<Node, { $: "N"; children: rt.BendList<unknown> }> = rt.record<Node, { $: "N"; children: rt.BendList<unknown> }>()({ ctor: "N", fields: { children: ["children", rt.array(rt.lazy(() => node)) as never] } });
+    const n: Node = { children: [] };
+    n.children.push(n);
+    expect(err(node, n)).toBe("$.children[0]: this value contains itself (a cycle); Bend values can't");
+    const leaf: Node = { children: [] };
+    expect(node.fromBend(node.toBend({ children: [leaf, leaf] }))).toEqual({ children: [{ children: [] }, { children: [] }] });
+  });
+
+  test("__proto__ is ordinary data: enum values, fields and tags (#14)", () => {
+    const mode = rt.enumOf<"__proto__" | "cash", { $: "Proto" } | { $: "Cash" }>()({ ["__proto__"]: "Proto", cash: "Cash" });
+    expect(mode.fromBend(mode.toBend("__proto__"))).toBe("__proto__");
+    const r = rt.record<{ __proto__: string }, { $: "R"; p: string }>()({ ctor: "R", fields: { ["__proto__"]: ["p", rt.string()] } });
+    const back = r.fromBend({ $: "R", p: "x" });
+    expect(Object.hasOwn(back, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(back)).toBe(Object.prototype);
+  });
+
+  test("readonly arrays round-trip (#16)", () => {
+    const ro: rt.Codec<readonly string[], rt.BendList<string>> = rt.readonly_array(rt.string());
+    expect(ro.fromBend(ro.toBend(["a", "b"]))).toEqual(["a", "b"]);
+  });
+
+  test("a tuple spec whose items don't match the tuple fails tsc (#10)", () => {
+    // @ts-expect-error: the second item is Int | null now, and an Int codec no longer fits it
+    rt.tuple<[string, rt.Int | null], { $: "A"; v0: string; v1: rt.BendInt }>()("A", [rt.string(), rt.int()]);
+    expect(true).toBe(true);
   });
 });

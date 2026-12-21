@@ -4,6 +4,7 @@
 //   2. A value toBend accepts comes back from fromBend as the value the TS type promises.
 //   3. Every valid value is accepted (no false rejects).
 //   4. Nothing outside the TS type is accepted (`domain` is the TS type, written out as a check).
+//   5. fromBend on a value of the wrong Bend shape throws, or returns something inside the TS type.
 // A failure prints the seed and the input, so it can be replayed exactly.
 import { describe, expect, test } from "bun:test";
 import * as rt from "../src/runtime/index.ts";
@@ -29,8 +30,17 @@ const build: rt.MapBuilder = (list) => {
   return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
 };
 
-const STRINGS = ["", "a", "__proto__", "constructor", "toString", "2026-01-01", "1", "NaN", "\u0000", "é", "😀", "\ud800", " ", "null"];
+const STRINGS = ["", "a", "__proto__", "constructor", "toString", "2026-01-01", "1", "NaN", "\u0000", "é", "😀", "\ud800", " ", "null", "2024-02-29", "2025-02-29", "2026-13-01", "2026-04-31", "2026-01-01T24:00", "2026-01-01T23:59:59.999Z", "0050-01-01"];
 const NUMBERS = [0, -0, 1, -1, 1.5, -1.5, NaN, Infinity, -Infinity, MAX, MAX + 1, -MAX, -MAX - 1, 2 ** 32 - 1, 2 ** 32, 2 ** 53, Number.MIN_VALUE, Number.EPSILON];
+
+/** A value that contains itself: an array in itself, or a tree node among its own children. */
+const cyclic = (r: Rand): object => {
+  const a: unknown[] = [];
+  a.push(a);
+  const n: { label: string; children: unknown[] } = { label: "loop", children: [] };
+  n.children.push(n);
+  return r() < 0.5 ? n : a;
+};
 
 /** Any JS value, biased toward the edges codecs get wrong. */
 const junk = (r: Rand, depth = 0): unknown => {
@@ -42,7 +52,7 @@ const junk = (r: Rand, depth = 0): unknown => {
     case 3: return pick(r, NUMBERS);
     case 4: return (r() - 0.5) * 2 ** int(r, 0, 60);
     case 5: return pick(r, STRINGS);
-    case 6: return pick(r, [Symbol("s"), 10n, () => 1, new Date(NaN)]);
+    case 6: return pick(r, [Symbol("s"), 10n, () => 1, new Date(NaN), Object.assign(new Date(0), { getTime: () => 1.5 }), Object.create(Date.prototype) as object, cyclic(r)]);
     case 7: return new Date(int(r, -1, 2) * 2 ** int(r, 0, 50));
     case 8: return Array.from({ length: int(r, 0, 3) }, () => junk(r, depth + 1));
     case 9: return Object.fromEntries(Array.from({ length: int(r, 0, 3) }, () => [pick(r, STRINGS), junk(r, depth + 1)]));
@@ -79,10 +89,28 @@ const isPlain = (v: unknown): v is Record<string, unknown> => {
   return proto === Object.prototype || proto === null;
 };
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const ISO = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
-const msOf = (v: unknown) => (v instanceof Date ? v.getTime() : typeof v === "string" && ISO.test(v) ? Date.parse(v) : NaN);
+// An oracle written apart from the runtime: real field ranges and real days of the month.
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(T(\d{2}):(\d{2})(:(\d{2})(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+const DAYS = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+const realIso = (s: string): boolean => {
+  const m = ISO.exec(s);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const ok = mo >= 1 && mo <= 12 && d >= 1 && d <= (mo === 2 && leap ? 29 : DAYS[mo - 1]!);
+  return ok && (m[4] === undefined || (Number(m[5]) < 24 && Number(m[6]) < 60 && (m[8] === undefined || Number(m[8]) < 60)));
+};
+/** A real Date's own timestamp, never an overridden getTime. */
+const ownMs = (v: object): number => {
+  try {
+    return Date.prototype.getTime.call(v);
+  } catch {
+    return NaN;
+  }
+};
+const msOf = (v: unknown) => (typeof v === "string" ? (realIso(v) ? Date.parse(v) : NaN) : typeof v === "object" && v !== null ? ownMs(v) : NaN);
 const isNode = (v: unknown): boolean => isObject(v) && isString(v.label) && Array.isArray(v.children) && v.children.every(isNode);
-const asDate = (v: unknown) => new Date(v instanceof Date ? v.getTime() : Date.parse(v as string));
+const asDate = (v: unknown) => new Date(msOf(v));
 
 const CASES: readonly Case[] = [
   { name: "nat", codec: rt.nat(), domain: isNat, valid: (r) => pick(r, [0, 1, MAX, int(r, 0, MAX)]), back: same },
@@ -92,6 +120,7 @@ const CASES: readonly Case[] = [
   { name: "string", codec: rt.string(), domain: isString, valid: (r) => pick(r, STRINGS), back: same },
   { name: "bool", codec: rt.bool(), domain: (v) => typeof v === "boolean", valid: (r) => r() < 0.5, back: same },
   { name: "date", codec: rt.date(), domain: (v) => isNat(msOf(v)), valid: (r) => new Date(int(r, 0, MAX)), back: asDate },
+  { name: "readonly_array(string)", codec: rt.readonly_array(rt.string()), domain: (v) => Array.isArray(v) && v.every(isString), valid: (r) => Array.from({ length: int(r, 0, 3) }, () => pick(r, STRINGS)), back: same },
   { name: "array(nat)", codec: rt.array(rt.nat()), domain: (v) => Array.isArray(v) && v.every(isNat), valid: (r) => Array.from({ length: int(r, 0, 5) }, () => int(r, 0, MAX)), back: same },
   { name: "nullable(string)", codec: rt.nullable(rt.string()), domain: (v) => v === null || isString(v), valid: (r) => (r() < 0.3 ? null : pick(r, STRINGS)), back: same },
   { name: "optional(nat)", codec: rt.optional(rt.nat()), domain: (v) => v === undefined || isNat(v), valid: (r) => (r() < 0.3 ? undefined : int(r, 0, MAX)), back: same },
@@ -148,6 +177,29 @@ const check = (c: Case, v: unknown, mustAccept: boolean): string | undefined => 
   return Bun.deepEquals(out, c.back(v), true) ? undefined : `read back ${Bun.inspect(out)}, expected ${Bun.inspect(c.back(v))}`;
 };
 
+/** A Bend-side value: junk, or a Bend constructor shape with junk inside (what a mismatched binding could get back). */
+const bendJunk = (r: Rand): unknown =>
+  r() < 0.4
+    ? junk(r)
+    : pick(r, [
+        { $: "IntPos", n: junk(r) }, { $: "IntNeg", n: pick(r, NUMBERS) }, { $: "Con", head: junk(r), tail: pick(r, [{ $: "Nil" }, { $: "Oops" }, null]) },
+        { $: "Some", value: junk(r) }, { $: "None" }, { $: "MLeaf", key: junk(r), val: junk(r) }, { $: "MNode", pos: 0, lo: { $: "MTip" }, hi: junk(r) },
+        { $: "Node", label: junk(r), children: { $: "Nil" } }, { $: "Pay", amount: junk(r) }, { $: "Usd" }, { $: "Adj", v0: junk(r), v1: junk(r) }, { $: pick(r, STRINGS) },
+      ]);
+
+/** Decode a Bend-side value; a broken property comes back as a message. */
+const checkDecode = (c: Case, b: unknown): string | undefined => {
+  let out: unknown;
+  try {
+    out = c.codec.fromBend(b);
+  } catch (e) {
+    // A refusal: the wrong shape, or an Int past its range (bind reports that one as BendRuntimeError).
+    const refused = e instanceof Error && (e.message.startsWith("bend-ts: Bend returned") || e.message.startsWith("an Int result"));
+    return refused ? undefined : `fromBend threw ${String(e)} (not a refusal)`;
+  }
+  return c.domain(out) ? undefined : `fromBend returned ${Bun.inspect(out)}, outside its TS type`;
+};
+
 describe("fuzz: every codec, valid and hostile input", () => {
   for (const [i, c] of CASES.entries()) {
     test(c.name, () => {
@@ -159,6 +211,9 @@ describe("fuzz: every codec, valid and hostile input", () => {
         const v = hostile ? junk(r) : c.valid(r);
         const why = check(c, v, !hostile);
         if (why) failures.push(`seed ${seed}, input ${Bun.inspect(v)}: ${why}`);
+        const b = bendJunk(r);
+        const whyDecode = checkDecode(c, b);
+        if (whyDecode) failures.push(`seed ${seed}, Bend value ${Bun.inspect(b)}: ${whyDecode}`);
       }
       expect(failures).toEqual([]);
     });
