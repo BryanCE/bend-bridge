@@ -395,6 +395,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
+        if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(spelled).join(", ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
   };

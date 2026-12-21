@@ -144,7 +144,7 @@ describe("host IR -> Bend", () => {
     const imports = ["import Base", "import ./types.bend as T", "import ./payments-ts.bend as P"];
     const statement = ["law first_pay_wins:", "  for +a: Nat", "  for +b: Nat", "  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}"];
     const statements = emitLawStatements(laws, "../src/payments.laws.ts", "./payments-ts.bend", o);
-    const found = emitFoundProofs([{ law: law!, body: ["  {==}"] }], "./payments-laws.bend", "./payments-ts.bend", o);
+    const found = emitFoundProofs([{ law: law!, body: ["  {==}"], how: { method: "computation", on: [], uses: [] } }], "./payments-laws.bend", "./payments-ts.bend", o);
     const entry = emitProofsEntry("./payments-found.bend", "./payments-proofs.bend");
     const attempt = emitAttempt(law!, ["  {==}"], "./payments-ts.bend", o);
     for (const text of [statements, found, entry, attempt]) expect(text.startsWith(`${TRANSLATED_MARK} `)).toBe(true);
@@ -635,8 +635,8 @@ describe("host IR -> Bend", () => {
         ({ name, doc: [], at, k, given, lhs, rhs, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })) });
       const lowerLaw = (l: HostLaw) => lowerLaws([l], new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }])), declsByName(ways), (id) => fns.find((f) => f.id === id)?.name);
 
-      /** What `l` lowers to, once Bend accepts `proof` of its statement, with `above` before it, and refuses `{==}` alone when `splits`. */
-      const provenLaw = (l: HostLaw, proof: string[], splits: boolean, above: string[] = []): { law: string[]; defs: string[] } => {
+      /** What `l` lowers to, once Bend accepts `proof` of its statement, with `above` before it, and refuses `{==}` alone. */
+      const provenLaw = (l: HostLaw, proof: string[], above: string[] = []): { law: string[]; defs: string[] } => {
         const { laws, defs, problems } = lowerLaw(l);
         expect(problems).toEqual([]);
         const dir = mkdtempSync(join(tmpdir(), "bend-bridge-law-"));
@@ -650,14 +650,14 @@ describe("host IR -> Bend", () => {
         };
         const r = prove(proof);
         expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
-        if (splits) expect(prove(["  {==}"]).ok).toBe(false);
+        expect(prove(["  {==}"]).ok).toBe(false);
         return { law: printLaw(laws[0]!), defs: defs.map((d) => d.name) };
       };
       const split = (...arms: string[]) => ["  match state:", ...["T.Placed{n}", "T.Shipped{n}", "T.Cancelled{}"].map((c, i) => `    case ${c}: ${arms[i] ?? "{==}"}`)];
 
       test("a field of a call's result on the left is a call of the side's def, proved by a split", () => {
         const points = field(field(callOf("orderOf", v("state"), v("points")), "customer"), "points");
-        const { law: text, defs } = provenLaw(law("keeps_points", { state: SHIPMENT, points: NAT }, NAT, points, v("points")), split(), true);
+        const { law: text, defs } = provenLaw(law("keeps_points", { state: SHIPMENT, points: NAT }, NAT, points, v("points")), split());
         expect(text).toEqual([
           "law keeps_points:",
           "  for +state: T.Shipment",
@@ -669,7 +669,7 @@ describe("host IR -> Bend", () => {
       }, T);
 
       test("a tag test on the right over a union's cases, proved by a split", () => {
-        const { law: text, defs } = provenLaw(law("final_tags", { state: SHIPMENT }, BOOL, callOf("isFinal", v("state")), op("bool.or", is(v("state"), "shipped"), is(v("state"), "cancelled"))), split(), true);
+        const { law: text, defs } = provenLaw(law("final_tags", { state: SHIPMENT }, BOOL, callOf("isFinal", v("state")), op("bool.or", is(v("state"), "shipped"), is(v("state"), "cancelled"))), split());
         expect(text.at(-1)).toBe("  {P.isFinal(state) == P.law.final_tags.right(state) : Bool}");
         expect(defs).toEqual(["law.final_tags.right.is_state", "law.final_tags.right.is_state2", "law.final_tags.right"]);
       }, T);
@@ -679,7 +679,7 @@ describe("host IR -> Bend", () => {
         const given: Value = { v: "pick", cond: callOf("isFinal", v("state")), yes: is(v("state"), "cancelled"), no: { ...yes, value: false }, at };
         const { law: text, defs } = provenLaw(
           law("cancelled_is_free", { state: SHIPMENT }, NAT, callOf("totalOf", v("state")), nat(0), yes, given),
-          split("refuted(clash(h2), n, 0n)", "refuted(clash(h2), n, 0n)"), true,
+          split("refuted(clash(h2), n, 0n)", "refuted(clash(h2), n, 0n)"),
           [
             "def disc(b: Bool) -> Type:", "  match b:", "    case True{}: Empty", "    case False{}: Unit", "",
             "def clash(h: {False{} == True{} : Bool}) -> Empty:", "  %h : disc(_)", "  Unit{}", "",
@@ -695,7 +695,7 @@ describe("host IR -> Bend", () => {
       }, T);
 
       test("a field of a record parameter is read in the side's def, whose names clash with no function or hypothesis", () => {
-        const { law: text, defs } = provenLaw(law("same_total", { h1: ORDER, same: ORDER }, NAT, field(callOf("same", v("h1")), "total"), field(v("h1"), "total"), { v: "lit", k: BOOL, value: true, at }), ["  {==}"], false);
+        const { law: text, defs } = provenLaw(law("same_total", { h1: ORDER, same: ORDER }, NAT, field(callOf("same", v("h1")), "total"), field(v("h1"), "total"), { v: "lit", k: BOOL, value: true, at }), ["  match h12:", "    case T.Order{c, t}: {==}"]);
         expect(text.at(-1)).toBe("  {P.law.same_total.left(h12, same) == P.law.same_total.right(h12, same) : Nat}");
         expect(defs).toEqual(["law.same_total.left.let_of_total", "law.same_total.left", "law.same_total.right"]);
       }, T);

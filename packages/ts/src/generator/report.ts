@@ -28,8 +28,11 @@ export type FunctionReport = {
   readonly name: string;
   readonly at: string;
   readonly laws: readonly string[];
-  /** `beyondBend`: how many inputs were past compiled Bend's Nat limit, so were not compared. */
-  readonly compared: { readonly cases: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs };
+  /**
+   * `reading`: how many inputs bend-ts's reading agreed with the original on. `agreed`: how many the translation did.
+   * `beyondBend`: how many were past compiled Bend's Nat limit, so were not compared with the translation.
+   */
+  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
   readonly uncaught: readonly string[] | undefined;
 };
@@ -77,7 +80,9 @@ const uncaughtLines = (uncaught: FunctionReport["uncaught"]): string[] => {
   return [`  changes no law catches: ${uncaught.length}`, ...uncaught.map((change) => `    ${change}`)];
 };
 
-const comparedText = ({ cases, agreed, beyondBend, pairs }: FunctionReport["compared"]): string => {
+const readingText = ({ cases, reading }: FunctionReport["compared"]): string => `agreed on ${reading} of ${count(cases, "input")}`;
+
+const translationText = ({ cases, agreed, beyondBend, pairs }: FunctionReport["compared"]): string => {
   const agreement = `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`;
   if (beyondBend === 0) return agreement;
   return `${agreement}; ${count(beyondBend, "input")} ${beyondBend === 1 ? "was" : "were"} ${PAST_BEND_NAT} and ${beyondBend === 1 ? "was" : "were"} not compared`;
@@ -90,7 +95,8 @@ const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] 
     "  runs: your original TypeScript",
     `  proven for its Bend translation: ${count(own.length, "law")}`,
     ...own.map(lawLine),
-    `  compared with the translation: ${comparedText(f.compared)}`,
+    `  compared with bend-ts's reading: ${readingText(f.compared)}`,
+    `  compared with the translation: ${translationText(f.compared)}`,
     ...uncaughtLines(f.uncaught),
   ];
 };

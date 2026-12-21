@@ -242,6 +242,7 @@ def Nat.lemma.zero_sub(a):
   {==}
 
 # Adding b and taking it away again gives a back.
+
 law Nat.lemma.add_sub:
   for a: Nat
   for b: Nat
@@ -287,6 +288,60 @@ def Nat.lemma.mul_one(a):
     case 1n+p:
       %Nat.lemma.mul_one(p) : {1n+Nat.mul(p, 1n) == 1n+_ : Nat}
       {==}
+
+# --- minimum and maximum -------------------------------------------------------
+
+law Nat.lemma.min_self:
+  for a: Nat
+  {Nat.min(a, a) == a : Nat}
+
+def Nat.lemma.min_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.min(p, p), p, Nat.lemma.min_self(p))
+
+law Nat.lemma.max_self:
+  for a: Nat
+  {Nat.max(a, a) == a : Nat}
+
+def Nat.lemma.max_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.max(p, p), p, Nat.lemma.max_self(p))
+
+law Nat.lemma.min_zero:
+  for a: Nat
+  {Nat.min(a, 0n) == 0n : Nat}
+
+def Nat.lemma.min_zero(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: {==}
+
+law Nat.lemma.zero_min:
+  for a: Nat
+  {Nat.min(0n, a) == 0n : Nat}
+
+def Nat.lemma.zero_min(a):
+  {==}
+
+law Nat.lemma.max_zero:
+  for a: Nat
+  {Nat.max(a, 0n) == a : Nat}
+
+def Nat.lemma.max_zero(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: {==}
+
+law Nat.lemma.zero_max:
+  for a: Nat
+  {Nat.max(0n, a) == a : Nat}
+
+def Nat.lemma.zero_max(a):
+  {==}
 
 # --- booleans ------------------------------------------------------------------
 

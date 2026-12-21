@@ -9,8 +9,8 @@
  *      unproven, and no TS file is written.
  *   5. write types.gen.ts, compile each Bend module with Bend's own compiler -> .mjs, and write
  *      <module>.gen.ts: its functions, typed with your types
- *   6. compare the translation with your functions, find the changes no law catches, then report
- *      what was shown, law by law
+ *   6. compare your functions with bend-ts's reading of them and with the translation, find the
+ *      changes no law catches, then report what was shown, law by law
  *
  * @module
  */
@@ -277,16 +277,19 @@ const openLaws = (open: Search["open"], proofs: string, header: readonly string[
 /** Problems as a build error's details. */
 const listed = (problems: readonly Problem[]): string => problems.map((x) => `  - ${x.where}\n      ${x.problem}\n      fix: ${x.fix}`).join("\n\n");
 
-/** A failed check entry, as the build reports it. */
-const failedLines = (report: CheckReport, what: "laws" | "compared"): string[] =>
-  report[what].flatMap((e) => (e.ok ? [] : [`  - ${e.name}: ${e.why}\n      on: ${e.args}`]));
-
 /** What the property runner reported about `name`. */
 const entryOf = <E extends { readonly name: string }>(entries: readonly E[], name: string): E => {
   const entry = entries.find((e) => e.name === name);
   if (!entry) throw new BuildError(`the property runner reported nothing about ${name}`);
   return entry;
 };
+
+/** The entries of `checked` that failed, as the build reports them, each under what `label` calls it. */
+const failedLines = <C extends { readonly name: string }>(checked: readonly C[], entries: CheckReport["laws"] | CheckReport["compared"], label: (c: C) => string): string[] =>
+  checked.flatMap((c) => {
+    const e = entryOf<(typeof entries)[number]>(entries, c.name);
+    return e.ok ? [] : [`  - ${label(c)}: ${e.why}\n      on: ${e.args}`];
+  });
 
 /** What a build's steps showed: the laws' runs, the proofs found (every other law is proven in `own`, the developer's proofs file), the comparison, and the changes no law catches. */
 type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["found"]; readonly own: string; readonly compared: CheckReport["compared"]; readonly uncaught: WeakLaws["uncaught"] };
@@ -305,8 +308,8 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
     return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), sampled: { cases, applied, pairs } };
   });
   const functions = selected.map((f) => {
-    const { cases, agreed, beyondBend, pairs } = entryOf(compared, f.name);
-    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, agreed, beyondBend, pairs }, uncaught: uncaught.get(f.id) };
+    const { cases, reading, agreed, beyondBend, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, pairs }, uncaught: uncaught.get(f.id) };
   });
   return { ...tools, laws: lawReports, functions };
 }
@@ -352,7 +355,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   // The laws hold for the original TS before any Bend is written: a counterexample is cheapest here.
   const run = (compare: Run["compare"]): CheckReport => {
     const runner = join(root, ".bend-ts-check.ts");
-    files.write(runner, emitRunner({ runner, runtime: pkg.name, decls: types.decls, seed, runs: RUNS, laws: frontend.laws.map((l) => ({ name: l.name, params: l.params.map((x) => x.k), law: { file: l.file, name: l.name } })), compare }));
+    files.write(runner, emitRunner({ runner, runtime: pkg.name, decls: types.decls, reading: frontend.fns, seed, runs: RUNS, laws: frontend.laws.map((l) => ({ name: l.name, params: l.params.map((x) => x.k), law: { file: l.file, name: l.name } })), compare }));
     try {
       const r = runTs(runner, root);
       const report = parseReport(r.out);
@@ -366,7 +369,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   if (translation) {
     log(`[2] running ${frontend.laws.length} law(s) against your TS, ${RUNS} cases each (seed ${seed})`);
     const report = run([]);
-    const failed = failedLines(report, "laws");
+    const failed = failedLines(frontend.laws, report.laws, (l) => `${l.name} (${l.at})`);
     if (failed.length) throw new BuildError(`${failed.length} law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
     sampled = report.laws;
   }
@@ -514,14 +517,16 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     log(`    codecs -> ${show(p(cfg.codecs))}`);
     if (!translation) return undefined;
     log(`[6] comparing the translation with your TS on ${RUNS} generated inputs each`);
-    const report = run(selectedFns(frontend).map(({ fn, target }) => ({
+    const selected = selectedFns(frontend);
+    const report = run(selected.map(({ fn, target }) => ({
       name: fn.name,
+      fn: fn.id,
       params: fn.params.map((x) => x.k),
       original: { file: target.file, name: fn.name },
       candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: fn.name },
     })));
-    const failed = failedLines(report, "compared");
-    if (failed.length) throw new BuildError(`the translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+    const failed = failedLines(selected.map(({ fn }) => fn), report.compared, (f) => f.name);
+    if (failed.length) throw new BuildError(`bend-ts's reading or translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
     const { uncaught, misread } = weakLaws({ fns: frontend.fns, laws: frontend.laws, decls: types.decls, seed, runs: RUNS });
     if (misread.length)
       throw new BuildError(`bend-ts read ${misread.length} law(s) differently from your TypeScript; this is a bug in bend-ts, please report it`, misread.map((m) => `  - ${m.law}: ${m.why}\n      on: ${m.args}`).join("\n\n"));

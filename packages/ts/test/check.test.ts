@@ -1,6 +1,6 @@
-// The property runner: laws against the original, the original against its candidate, shrunk and seeded.
+// The property runner: laws against the original, the original against its reading and its candidate, shrunk and seeded.
 import { describe, expect, mock, test } from "bun:test";
-import type { Decl, K } from "@bend-bridge/core";
+import { hostToJson, type Decl, type HostFn, type K, type Value } from "@bend-bridge/core";
 import { BendRuntimeError, eq, implies, law, NAT_MAX, type Nat } from "../src/runtime/index.ts";
 import { generator, runChecks, same } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
@@ -13,7 +13,20 @@ const decls: Decl[] = [{
 }];
 type S = { status: "open" } | { status: "paid"; cents: Nat };
 const pay = (s: S, n: Nat): S => (s.status === "open" ? { status: "paid", cents: n } : s);
-const base = { decls, seed: 7, runs: 200 };
+
+const at = "pay.ts:1";
+const read = (name: string): Value => ({ v: "var", name, at });
+/** The reading of a function `name` that returns `value`. */
+const reads = (name: string, params: HostFn["params"], ret: K, value: Value): HostFn => ({ id: `pay.ts#${name}`, name, doc: [], params, ret, body: [{ s: "return", value, at }], at });
+/** `pay` as bend-ts reads it. */
+const payRead: HostFn = {
+  ...reads("pay", [{ name: "s", k: STATE }, { name: "n", k: NAT }], STATE, read("s")),
+  body: [
+    { s: "branch", on: "s", arms: [{ tags: ["open"], body: [{ s: "return", value: { v: "make", type: STATE, tag: "paid", fields: new Map([["cents", read("n")]]), at }, at }] }], otherwise: [], at },
+    { s: "return", value: read("s"), at },
+  ],
+};
+const base = { decls, reading: hostToJson([payRead]), seed: 7, runs: 200 };
 
 const tagged = (name: string, tags: readonly string[]): Decl => ({
   kind: "union", name, bendName: name, tsExpr: `App.${name}`, tagKey: "tag",
@@ -24,12 +37,14 @@ const LEFT = ["a", "b", "c", "d"];
 const RIGHT = ["x", "y", "z"];
 const UNIONS = [tagged("L", LEFT), tagged("R", RIGHT)];
 const PAIR: K[] = [{ k: "ref", name: "L" }, { k: "ref", name: "R" }];
+/** The reading of a function of `PAIR` that always returns 0. */
+const zero = reads("f", PAIR.map((k, i) => ({ name: `p${i}`, k })), NAT, { v: "lit", k: NAT, value: 0, at });
 
 /** Compare two unions with a spy original: the entry, and the tag pairs the spy saw. */
 const spyOnPairs = (runs: number) => {
   const seen: [string, string][] = [];
   const original = (l: Tagged, r: Tagged): number => { seen.push([l.tag, r.tag]); return 0; };
-  const report = runChecks({ decls: UNIONS, seed: 7, runs, laws: [], compare: [{ name: "f", params: PAIR, original, candidate: () => 0 }] });
+  const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed: 7, runs, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR, original, candidate: () => 0 }] });
   return { entry: report.compared[0]!, seen };
 };
 
@@ -49,10 +64,11 @@ describe("runChecks on every case", () => {
   });
 
   test("a Nat parameter always sees 0, 1 and the largest", () => {
+    const id = reads("id", [{ name: "n", k: NAT }], NAT, read("n"));
     for (const [seed, runs] of [[1, 1], [2, 200], [3, 3]] as const) {
       const seen = new Set<number>();
       const original = (n: number): number => { seen.add(n); return n; };
-      runChecks({ decls: [], seed, runs, laws: [], compare: [{ name: "id", params: [NAT], original, candidate: (n: number) => n }] });
+      runChecks({ decls: [], reading: hostToJson([id]), seed, runs, laws: [], compare: [{ name: "id", fn: id.id, params: [NAT], original, candidate: (n: number) => n }] });
       expect([0, 1, NAT_MAX].filter((n) => seen.has(n))).toEqual([0, 1, NAT_MAX]);
     }
   });
@@ -61,7 +77,7 @@ describe("runChecks on every case", () => {
     const original = (_l: Tagged, _r: Tagged): number => 0;
     const candidate = (l: Tagged, r: Tagged): number => (l.tag === "c" && r.tag === "y" ? 1 : 0);
     for (let seed = 1; seed <= 20; seed++) {
-      const report = runChecks({ decls: UNIONS, seed, runs: 12, laws: [], compare: [{ name: "f", params: PAIR, original, candidate }] });
+      const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed, runs: 12, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR, original, candidate }] });
       expect(report.compared[0]).toMatchObject({ ok: false, args: '{ "tag": "c" }, { "tag": "y" }' });
     }
   });
@@ -111,44 +127,70 @@ describe("runChecks", () => {
     expect(entry).toMatchObject({ ok: false, args: "6" });
   });
 
-  test("a candidate that disagrees with the original is caught, shrunk to the smallest disagreement", () => {
+  /** `pay` compared with its reading and `candidate`: its report entry. */
+  const comparePay = (candidate: (s: S, n: Nat) => S, original = pay, read = payRead) =>
+    runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name: "pay", fn: read.id, params: [STATE, NAT], original, candidate }] }).compared[0]!;
+
+  test("a translation that differs from a reading that agrees is the translator's mistake, shrunk to the smallest disagreement", () => {
     const wrong = (s: S, n: Nat): S => (s.status === "open" ? { status: "paid", cents: n > 10 ? n - 1 : n } : s);
-    const r = runChecks({ ...base, laws: [], compare: [{ name: "pay", params: [STATE, NAT], original: pay, candidate: wrong }] });
-    expect(r.compared[0]).toMatchObject({ name: "pay", ok: false, args: '{ "status": "open" }, 11', why: 'your TS returned { "status": "paid", "cents": 11 }, the translation { "status": "paid", "cents": 10 }' });
+    expect(comparePay(wrong)).toMatchObject({
+      name: "pay", ok: false, args: '{ "status": "open" }, 11',
+      why: 'the Bend translation of pay differs from bend-ts\'s reading of it: the reading returned { "status": "paid", "cents": 11 }, the translation returned { "status": "paid", "cents": 10 }; this is a bug in bend-ts\'s translator, please report it',
+    });
+  });
+
+  /** A TS function `payRead` misreads: on every `n` above 1000 it pays one less. */
+  const paysLess = (s: S, n: Nat): S => (n > 1000 ? pay(s, n - 1) : pay(s, n));
+  const MISREAD = {
+    ok: false, args: '{ "status": "open" }, 1001',
+    why: 'bend-ts read pay differently from your TypeScript: your TypeScript returned { "status": "paid", "cents": 1000 }, the reading returned { "status": "paid", "cents": 1001 }; this is a bug in bend-ts\'s TypeScript reader, please report it',
+  };
+
+  test("a reading that differs from the original is the reader's mistake, whatever the translation gives", () => {
+    const entry = comparePay(pay, paysLess);
+    expect(entry).toMatchObject(MISREAD);
+    expect(entry.reading).toBeLessThan(entry.cases);
+    expect(comparePay(paysLess, paysLess)).toMatchObject(MISREAD);
+  });
+
+  test("a reading with no value where the original has one, or the other way round, differs", () => {
+    const stuck: HostFn = { ...payRead, body: [] };
+    const noValue = comparePay(pay, pay, stuck);
+    expect(noValue.ok === false && noValue.why).toStartWith('bend-ts read pay differently from your TypeScript: your TypeScript returned { "status": "paid", "cents": 0 }, the reading stopped (pay reaches its end without returning');
+    const throws = (): S => { throw new Error("no"); };
+    const onlyRead = comparePay(pay, throws);
+    expect(onlyRead.ok === false && onlyRead.why).toStartWith('bend-ts read pay differently from your TypeScript: your TypeScript threw (no), the reading returned { "status": "paid", "cents": 0 }');
+  });
+
+  test("a throw in the original matches a reading that stops, and nothing is asked of the translation there", () => {
+    const openOnly = (s: S, n: Nat): S => { if (s.status !== "open") throw new Error("already paid"); return pay(s, n); };
+    const entry = comparePay(pay, openOnly, { ...payRead, body: payRead.body.slice(0, 1) });
+    expect(entry).toMatchObject({ ok: true, cases: 200, reading: 200, beyondBend: 0 });
+    expect(entry.agreed).toBeGreaterThan(0);
+    expect(entry.agreed).toBeLessThan(200);
   });
 
   const NAT_LIMIT = "bend: a Nat past the largest immediate 2^48-1";
 
-  /** `pay` compared with a translation that stops with `reason` on every `n` above `above`: its report entry. */
-  const runStopping = (reason: string, above: number, original = pay) => {
-    const candidate = (s: S, n: Nat): S => { if (n > above) throw new BendRuntimeError("pay", reason, n); return pay(s, n); };
-    return runChecks({ ...base, laws: [], compare: [{ name: "pay", params: [STATE, NAT], original, candidate }] }).compared[0]!;
-  };
+  /** A translation of `pay` that stops with `reason` on every `n` above `above`. */
+  const stopping = (reason: string, above: number) => (s: S, n: Nat): S => { if (n > above) throw new BendRuntimeError("pay", reason, n); return pay(s, n); };
 
   test("a Bend stop where the TS returned is a disagreement, never agreement", () => {
-    const entry = runStopping("bend: stack overflow", 1000);
+    const entry = comparePay(stopping("bend: stack overflow", 1000));
     expect(entry).toMatchObject({ ok: false, args: '{ "status": "open" }, 1001', beyondBend: 0 });
-    expect(entry.ok === false && entry.why).toStartWith("the translation stopped where your TS returned");
+    expect(entry.ok === false && entry.why).toContain('the reading returned { "status": "paid", "cents": 1001 }, the translation stopped (');
   });
 
-  test("an input past compiled Bend's Nat limit is counted apart: neither agreed nor failed", () => {
-    const entry = runStopping(NAT_LIMIT, 1000);
-    expect(entry.ok).toBe(true);
+  test("an input past compiled Bend's Nat limit is compared with the reading, and counted apart from the translation's", () => {
+    const entry = comparePay(stopping(NAT_LIMIT, 1000));
+    expect(entry).toMatchObject({ ok: true, cases: 200, reading: 200 });
     expect(entry.beyondBend).toBeGreaterThan(0);
-    expect(entry.agreed).toBeLessThan(entry.cases);
-    expect(entry.agreed + entry.beyondBend).toBe(entry.cases);
+    expect(entry.agreed + entry.beyondBend).toBe(200);
+    expect(comparePay(stopping(NAT_LIMIT, 1000), paysLess)).toMatchObject(MISREAD);
   });
 
-  test("a function with every input past the limit fails: nothing was compared", () => {
-    expect(runStopping(NAT_LIMIT, -1)).toMatchObject({ ok: false, agreed: 0, beyondBend: 200, args: "(every case)", why: "every input was past what compiled Bend can hold (2^48 - 1), so nothing was compared" });
-  });
-
-  test("when the TS throws on some inputs and the rest are past the limit, the reason names both", () => {
-    const throwsOnSmall = (s: S, n: Nat): S => { if (n < 100) throw new Error("small"); return pay(s, n); };
-    const entry = runStopping(NAT_LIMIT, -1, throwsOnSmall);
-    expect(entry.beyondBend).toBeGreaterThan(0);
-    expect(entry.beyondBend).toBeLessThan(entry.cases);
-    expect(entry.ok === false && entry.why).toBe(`your TS threw on ${entry.cases - entry.beyondBend} of 200 inputs, and every other input was past what compiled Bend can hold (2^48 - 1), so nothing was compared`);
+  test("a function with every input past the limit passes when the reading agreed on all of them", () => {
+    expect(comparePay(stopping(NAT_LIMIT, -1))).toEqual({ name: "pay", cases: 200, pairs: { covered: 6, of: 6 }, reading: 200, agreed: 0, beyondBend: 200, ok: true });
   });
 
   test("the same seed gives the same cases", () => {
@@ -169,10 +211,10 @@ describe("runChecks", () => {
 
   test("the report is parsed at the boundary: app output around it is ignored, a bad report is refused", () => {
     const paidOnce = law((n: Nat) => implies(n > 0, () => eq(pay({ status: "open" }, n), { status: "paid", cents: n })));
-    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [NAT], law: paidOnce }], compare: [{ name: "pay", params: [STATE, NAT], original: pay, candidate: pay }] });
+    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [NAT], law: paidOnce }], compare: [{ name: "pay", fn: payRead.id, params: [STATE, NAT], original: pay, candidate: pay }] });
     expect(parseReport(`app log line\nbend-ts-report ${JSON.stringify(r)}\nmore output`)).toEqual(r);
     expect(parseReport("no report here")).toBe("the property runner printed no report");
     expect(parseReport('bend-ts-report {"seed":1,"laws":[{"name":1}],"compared":[]}')).toBe("a law in the report has the wrong shape");
-    expect(parseReport('bend-ts-report {"seed":1,"laws":[],"compared":[{"name":"pay","cases":1,"agreed":1,"ok":true}]}')).toBe("a comparison in the report has the wrong shape");
+    expect(parseReport('bend-ts-report {"seed":1,"laws":[],"compared":[{"name":"pay","cases":1,"pairs":{"covered":1,"of":1},"agreed":1,"beyondBend":0,"ok":true}]}')).toBe("a comparison in the report has the wrong shape");
   });
 });

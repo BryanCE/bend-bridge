@@ -5,7 +5,7 @@
  *
  * @module
  */
-import type { Decl, K } from "@bend-bridge/core";
+import { hostToJson, type Decl, type HostFn, type K } from "@bend-bridge/core";
 import type { CheckReport, Pairs } from "../runtime/check.ts";
 import { relativeSpecifier } from "./ts-text.ts";
 
@@ -23,10 +23,13 @@ export type Run = {
   readonly runner: string;
   readonly runtime: string;
   readonly decls: readonly Decl[];
+  /** The functions as bend-ts read them: each one compared, and every function it calls. */
+  readonly reading: readonly HostFn[];
   readonly seed: number;
   readonly runs: number;
   readonly laws: readonly { readonly name: string; readonly params: readonly K[]; readonly law: Ref }[];
-  readonly compare: readonly { readonly name: string; readonly params: readonly K[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
+  /** `fn`: the function's id in `reading`. */
+  readonly compare: readonly { readonly name: string; readonly fn: string; readonly params: readonly K[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
 };
 
 /** The runner script for `run`. */
@@ -40,10 +43,11 @@ export function emitRunner(run: Run): string {
     ...modules.map((f) => `import * as ${alias(f)} from ${JSON.stringify(relativeSpecifier(run.runner, f))};`),
     "const report = runChecks({",
     `  decls: ${JSON.stringify(run.decls)},`,
+    `  reading: ${JSON.stringify(hostToJson(run.reading))},`,
     `  seed: ${run.seed},`,
     `  runs: ${run.runs},`,
     `  laws: [${run.laws.map((l) => `{ name: ${JSON.stringify(l.name)}, params: ${JSON.stringify(l.params)}, law: ${read(l.law)} }`).join(", ")}],`,
-    `  compare: [${run.compare.map((c) => `{ name: ${JSON.stringify(c.name)}, params: ${JSON.stringify(c.params)}, original: ${read(c.original)}, candidate: ${read(c.candidate)}[${JSON.stringify(c.candidate.key)}] }`).join(", ")}],`,
+    `  compare: [${run.compare.map((c) => `{ name: ${JSON.stringify(c.name)}, fn: ${JSON.stringify(c.fn)}, params: ${JSON.stringify(c.params)}, original: ${read(c.original)}, candidate: ${read(c.candidate)}[${JSON.stringify(c.candidate.key)}] }`).join(", ")}],`,
     "});",
     `console.log(${JSON.stringify(REPORT)} + JSON.stringify(report));`,
     "",
@@ -80,8 +84,8 @@ export function parseReport(out: string): CheckReport | string {
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;
     const pairs = isRecord(c) ? pairsOf(c.pairs) : undefined;
-    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.agreed !== "number" || typeof c.beyondBend !== "number") return "a comparison in the report has the wrong shape";
-    compared.push({ name: c.name, cases: c.cases, pairs, agreed: c.agreed, beyondBend: c.beyondBend, ...outcome });
+    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.reading !== "number" || typeof c.agreed !== "number" || typeof c.beyondBend !== "number") return "a comparison in the report has the wrong shape";
+    compared.push({ name: c.name, cases: c.cases, pairs, reading: c.reading, agreed: c.agreed, beyondBend: c.beyondBend, ...outcome });
   }
   return { seed: raw.seed, laws, compared };
 }

@@ -37,6 +37,12 @@ const LAWS: Readonly<Record<string, string>> = {
   mul_zero: "Nat.mul(a, 0n) == 0n : Nat",
   one_mul: "Nat.mul(1n, a) == a : Nat",
   mul_one: "Nat.mul(a, 1n) == a : Nat",
+  min_self: "Nat.min(a, a) == a : Nat",
+  max_self: "Nat.max(a, a) == a : Nat",
+  min_zero: "Nat.min(a, 0n) == 0n : Nat",
+  zero_min: "Nat.min(0n, a) == 0n : Nat",
+  max_zero: "Nat.max(a, 0n) == a : Nat",
+  zero_max: "Nat.max(0n, a) == a : Nat",
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
 };
 

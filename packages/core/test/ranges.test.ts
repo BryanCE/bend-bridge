@@ -174,6 +174,20 @@ describe("subtraction needs a >= b", () => {
   });
 });
 
+describe("minimum and maximum", () => {
+  test("their ranges use the lower or higher end of each operand", () => {
+    expect(f(iff(op("nat.le", "a", 10), [ret(op("nat.min", "a", "b"))]), ret(0))).toEqual([]);
+    expect(f(iff(op("bool.and", op("nat.le", "a", 10), op("nat.le", "b", 20)), [ret(op("nat.max", "a", "b"))]), ret(0))).toEqual([]);
+  });
+
+  test("their conditions prove the corresponding subtractions safe", () => {
+    const minimum = op("nat.min", "a", "b");
+    const maximum = op("nat.max", "a", "b");
+    expect(f(iff(op("nat.ge", "a", minimum), [ret(op("nat.sub", "a", minimum))]), ret(0))).toEqual([]);
+    expect(f(iff(op("nat.ge", maximum, "a"), [ret(op("nat.sub", maximum, "a"))]), ret(0))).toEqual([]);
+  });
+});
+
 describe("division and remainder need b !== 0", () => {
   test("unguarded", () => {
     expect(f(ret(over))).toEqual([guard("nat.div", "a", "b")]);

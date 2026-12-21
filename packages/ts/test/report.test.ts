@@ -21,7 +21,7 @@ const step: FunctionReport = {
   name: "step",
   at: "src/payments.ts:10",
   laws: ["first_pay_wins", "refund_returns_the_amount"],
-  compared: { cases: 200, agreed: 200, beyondBend: 0, pairs: { covered: 12, of: 12 } },
+  compared: { cases: 200, reading: 200, agreed: 200, beyondBend: 0, pairs: { covered: 12, of: 12 } },
   uncaught: [`returns state where it returned { status: "failed" }`, "takes the other side of the if"],
 };
 const report: BuildReport = { bend: "2.0.41", bendTs: "0.1.0", verdict: true, laws: [firstPayWins, refundReturns], functions: [step] };
@@ -34,6 +34,7 @@ describe("reportLines", () => {
       "  proven for its Bend translation: 2 laws",
       "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 200 sampled inputs, 9 of 9 case pairs",
       "    refund_returns_the_amount (src/payments.laws.ts:13): proven by your proof in bend/proofs.bend; held on 200 sampled inputs, 3 of 3 case pairs",
+      "  compared with bend-ts's reading: agreed on 200 of 200 inputs",
       "  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs",
       "  changes no law catches: 2",
       `    returns state where it returned { status: "failed" }`,
@@ -61,7 +62,7 @@ describe("reportLines", () => {
   });
 
   test("counts the inputs past compiled Bend's limit apart from the agreed ones", () => {
-    const line = (agreed: number, beyondBend: number) => reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, agreed, beyondBend } }] }).find((l) => l.includes("compared with"));
+    const line = (agreed: number, beyondBend: number) => reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, agreed, beyondBend } }] }).find((l) => l.includes("compared with the translation"));
     const limit = "past what compiled Bend can hold (2^48 - 1)";
     expect(line(200, 0)).toBe("  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs");
     expect(line(180, 20)).toBe(`  compared with the translation: agreed on 180 of 200 inputs, 12 of 12 case pairs; 20 inputs were ${limit} and were not compared`);
@@ -81,13 +82,14 @@ describe("reportLines", () => {
 
   test("lists a law about two functions under each", () => {
     const shared: LawReport = { ...firstPayWins, about: ["step", "replay"], sampled: { cases: 1, applied: 1, pairs: { covered: 1, of: 1 } } };
-    const one = { cases: 1, agreed: 1, beyondBend: 0, pairs: { covered: 1, of: 1 } };
+    const one = { cases: 1, reading: 1, agreed: 1, beyondBend: 0, pairs: { covered: 1, of: 1 } };
     const fn = (name: string): FunctionReport => ({ name, at: "src/payments.ts:10", laws: [shared.name], compared: one, uncaught: undefined });
     const block = (name: string): string[] => [
       `${name} (src/payments.ts:10)`,
       "  runs: your original TypeScript",
       "  proven for its Bend translation: 1 law",
       "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 1 sampled input, 1 of 1 case pair",
+      "  compared with bend-ts's reading: agreed on 1 of 1 input",
       "  compared with the translation: agreed on 1 of 1 input, 1 of 1 case pair",
     ];
     expect(reportLines({ ...report, laws: [shared], functions: [fn("step"), fn("replay")] }).slice(0, -1)).toEqual([...block("step"), ...block("replay")]);

@@ -38,6 +38,12 @@ describe("the example builds and runs", () => {
       expect(existsSync(join(dir, f))).toBe(true);
   }, T);
 
+  test("the report says bend-ts's reading agreed with the original on every input", () => {
+    const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as { functions: { compared: { cases: number; reading: number } }[] };
+    expect(functions.map((f) => f.compared.reading)).toEqual(functions.map((f) => f.compared.cases));
+    expect(functions.length).toBeGreaterThan(0);
+  });
+
   test("tsc (TypeScript 7) accepts the app, including the @ts-expect-error misuse checks", () => {
     const r = tsc(dir);
     expect(r.out).toBe("");
@@ -287,6 +293,14 @@ describe("the build stops", () => {
     expect(r.out).toContain("SOME PROOFS FAIL");
     expect(r.out).toContain("nothing_left_after_refund");
     expect(tsSide(dir)).toEqual(before);
+  }, T);
+
+  test("a law that doesn't hold for the TS is named with its file and line", () => {
+    const dir = workCopy("law-place-in-failure");
+    edit(join(dir, "src/payments.ts"), '    case "paid":\n', '    case "paid":\n      if (event.type === "pay") return { status: "paid", amountCents: event.amountCents };\n');
+    const r = build(dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("  - first_pay_wins (src/payments.laws.ts:8): left side ");
   }, T);
 
   test("first run, before any Bend code exists: writes the Bend types and says what to write next", () => {

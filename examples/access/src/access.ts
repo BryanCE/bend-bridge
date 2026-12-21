@@ -12,11 +12,9 @@ export function roleAllows(role: Role, action: Action): boolean {
     case "owner":
       return true;
     case "editor":
-      if (action === "delete") return false;
-      return true;
+      return action !== "delete";
     case "viewer":
-      if (action === "read") return true;
-      return false;
+      return action === "read";
   }
 }
 

@@ -197,7 +197,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return small > a;", "> compares a U32 with a Nat", "compare two values of the same type"],
     ["if (a) return true; return false;", "`a` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return !name;", "`name` is used as a condition, and it is a string, not a boolean", "write the comparison, e.g. `amount !== 0`"],
-    ['return state.status === "paid" && a > b;', "`state.status` is a union's tag, and it is read here as a value", "test the tag in an `if` or `switch` of its own, and put the rest inside it"],
     ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a local of this function", "use only the function's parameters and the locals declared before this line (module constants aren't translated yet)"],
   ];
   const params = "a: Nat, b: Nat, small: U32, name: string, other: string, flags: Flags, state: PaymentState";

@@ -2,15 +2,16 @@
  * `@bend-bridge/ts/check`: the property runner `bend-ts build` starts in a child process.
  *
  * It generates values of each law's parameter types (from bend-bridge's type IR), seeded so a
- * failure replays, runs the law against the app's original TS function, and runs each original
- * against its translated candidate on the same inputs. Every combination of the parameters' top-level
+ * failure replays, and runs the law against the app's original TS function. It runs each original,
+ * bend-ts's reading of it (the host IR) and its translated candidate on the same inputs, so a
+ * disagreement names the step that is wrong. Every combination of the parameters' top-level
  * cases runs before the random inputs. A failing case is shrunk before it is reported. An input past
- * compiled Bend's Nat limit compares nothing, and is counted on its own. Nothing here reads files or
- * the clock: the seed and the inputs come in.
+ * compiled Bend's Nat limit is compared with the reading only, and is counted on its own. Nothing
+ * here reads files or the clock: the seed and the inputs come in.
  *
  * @module
  */
-import type { Decl, K } from "@bend-bridge/core";
+import { hostFromJson, runHost, type Decl, type HostRun, type K } from "@bend-bridge/core";
 import { isClaim, isLaw } from "./laws.ts";
 import { BendRuntimeError, NAT_MAX, U32_MAX } from "./index.ts";
 
@@ -279,9 +280,11 @@ const attempt = <T>(f: () => T): Outcome<T> => {
 
 /** One law to run against the original: its name, parameter types, and the exported `law(...)`. */
 export type LawCase = { readonly name: string; readonly params: readonly K[]; readonly law: unknown };
-/** One translated function: the original TS and the candidate (the bound Bend translation). */
+/** One translated function: the original TS, its reading and the candidate (the bound Bend translation). */
 export type CompareCase = {
   readonly name: string;
+  /** The function's id in the reading. */
+  readonly fn: string;
   readonly params: readonly K[];
   /** Methods, so any function with typed parameters is one (the generated inputs are of those types). */
   original(...args: unknown[]): unknown;
@@ -296,8 +299,11 @@ export type CheckReport = {
   readonly seed: number;
   /** `applied`: how many of the cases run met every condition of the law, so reached an `eq`. */
   readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly pairs: Pairs } &({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
-  /** `beyondBend`: how many inputs were past compiled Bend's Nat limit, so neither agreed nor failed. */
-  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly agreed: number; readonly beyondBend: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  /**
+   * `reading`: how many inputs the reading agreed with the original on. `agreed`: how many the translation did.
+   * `beyondBend`: how many were past compiled Bend's Nat limit, so the translation neither agreed nor failed.
+   */
+  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly reading: number; readonly agreed: number; readonly beyondBend: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };
 
 /** A failing case, shrunk while it still fails (a bounded number of steps): its arguments as shown, and why it fails. */
@@ -345,38 +351,55 @@ const lawFailure = (law: unknown, args: unknown[]): string | undefined => {
   return verdict.kind === "failed" ? verdict.why : undefined;
 };
 
-/** One input run through both: they agreed, the original has no value there, compiled Bend can't hold it, or they differ. */
-type Comparison = { readonly kind: "agreed" | "outside" | "beyond-bend" } | { readonly kind: "differs"; readonly why: string };
-const differs = (why: string): Comparison => ({ kind: "differs", why });
+/** Runs bend-ts's reading of the function with this id. */
+type Reading = (fn: string, args: readonly unknown[]) => HostRun;
 
-const compareOn = (c: CompareCase, args: unknown[]): Comparison => {
-  const [o, t] = [attempt(() => c.original(...args)), attempt(() => c.candidate(...args))];
-  if (o.kind !== "value") return { kind: "outside" };
-  switch (t.kind) {
-    case "value": return same(o.value, t.value) ? { kind: "agreed" } : differs(`your TS returned ${show(o.value)}, the translation ${show(t.value)}`);
+/** The step that got a function wrong: bend-ts reading its TypeScript, or translating that reading to Bend. */
+type Culprit = "reader" | "translator";
+
+/** One input run through all three: they agreed, the original has no value there and neither does its reading, compiled Bend can't hold it, or one differs. */
+type Comparison = { readonly kind: "agreed" | "outside" | "beyond-bend" } | { readonly kind: "differs"; readonly culprit: Culprit; readonly why: string };
+
+/** `ours`: what the original did. `reading`: what its reading did. */
+const misread = (c: CompareCase, ours: string, reading: string): Comparison => ({
+  kind: "differs",
+  culprit: "reader",
+  why: `bend-ts read ${c.name} differently from your TypeScript: your TypeScript ${ours}, the reading ${reading}; this is a bug in bend-ts's TypeScript reader, please report it`,
+});
+
+/** `value`: what the original and its reading returned. `translation`: what the translation did. */
+const mistranslated = (c: CompareCase, value: unknown, translation: string): Comparison => ({
+  kind: "differs",
+  culprit: "translator",
+  why: `the Bend translation of ${c.name} differs from bend-ts's reading of it: the reading returned ${show(value)}, the translation ${translation}; this is a bug in bend-ts's translator, please report it`,
+});
+
+const compareOn = (c: CompareCase, reading: Reading, args: unknown[]): Comparison => {
+  const original = attempt(() => c.original(...args));
+  const read = reading(c.fn, args);
+  if (original.kind !== "value") return read.kind === "stuck" ? { kind: "outside" } : misread(c, `threw (${original.message})`, `returned ${show(read.value)}`);
+  if (read.kind === "stuck") return misread(c, `returned ${show(original.value)}`, `stopped (${read.why})`);
+  if (!same(original.value, read.value)) return misread(c, `returned ${show(original.value)}`, `returned ${show(read.value)}`);
+  const translation = attempt(() => c.candidate(...args));
+  switch (translation.kind) {
+    case "value": return same(read.value, translation.value) ? { kind: "agreed" } : mistranslated(c, read.value, `returned ${show(translation.value)}`);
     case "beyond-bend": return { kind: "beyond-bend" };
-    case "stop": return differs(`the translation stopped where your TS returned ${show(o.value)}: ${t.message}`);
-    case "threw": return differs(`the translation threw where your TS returned ${show(o.value)}: ${t.message}`);
+    case "stop": return mistranslated(c, read.value, `stopped (${translation.message})`);
+    case "threw": return mistranslated(c, read.value, `threw (${translation.message})`);
   }
 };
 
-/** Why the candidate disagrees with the original on one input, or undefined when it doesn't (so a shrunk case still compares). */
-const disagreement = (c: CompareCase, args: unknown[]): string | undefined => {
-  const comparison = compareOn(c, args);
-  return comparison.kind === "differs" ? comparison.why : undefined;
+/** Why `culprit` is wrong on one input, or undefined when it isn't (so a shrunk case still shows the same mistake). */
+const mistakeOf = (culprit: Culprit, c: CompareCase, reading: Reading, args: unknown[]): string | undefined => {
+  const comparison = compareOn(c, reading, args);
+  return comparison.kind === "differs" && comparison.culprit === culprit ? comparison.why : undefined;
 };
 
-/** Why a function none of whose `cases` inputs agreed or differed has nothing to show for them. */
-const nothingCompared = (cases: number, beyondBend: number): string => {
-  const limit = `${PAST_BEND_NAT}, so nothing was compared`;
-  if (beyondBend === 0) return "your TS threw on every generated input, so nothing was compared";
-  if (beyondBend === cases) return `every input was ${limit}`;
-  return `your TS threw on ${cases - beyondBend} of ${cases} inputs, and every other input was ${limit}`;
-};
-
-/** Run every law against the originals and compare every original with its candidate, on `runs` cases each. */
-export function runChecks(input: { readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
+/** Run every law against the originals, and compare every original with its reading and its candidate, on `runs` cases each. `reading` is the functions as bend-ts read them, written by `hostToJson`. */
+export function runChecks(input: { readonly decls: readonly Decl[]; readonly reading: string; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
   const decls = new Map(input.decls.map((d) => [d.name, d]));
+  const fns = new Map(hostFromJson(input.reading).map((f) => [f.id, f]));
+  const reading: Reading = (fn, args) => runHost(fns, decls, fn, args);
   const gen = generator(decls);
   /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover. */
   const cases = (params: readonly K[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
@@ -401,21 +424,23 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly see
   });
   const compared = input.compare.map((c, i) => {
     const { rows, pairs } = cases(c.params, 1000 + i);
+    let read = 0;
     let agreed = 0;
     let beyondBend = 0;
     for (const [n, args] of rows.entries()) {
-      const comparison = compareOn(c, args);
+      const comparison = compareOn(c, reading, args);
+      if (comparison.kind !== "differs" || comparison.culprit !== "reader") read++;
       switch (comparison.kind) {
-        case "differs": return { name: c.name, cases: rows.length, pairs: pairs(n + 1), agreed, beyondBend, ok: false as const, ...shrink(args, comparison.why, (a) => disagreement(c, a), c.params, gen.smaller) };
+        case "differs": {
+          const { culprit, why } = comparison;
+          return { name: c.name, cases: rows.length, pairs: pairs(n + 1), reading: read, agreed, beyondBend, ok: false as const, ...shrink(args, why, (a) => mistakeOf(culprit, c, reading, a), c.params, gen.smaller) };
+        }
         case "agreed": agreed++; break;
         case "beyond-bend": beyondBend++; break;
         case "outside": break;
       }
     }
-    const ran = { name: c.name, cases: rows.length, pairs: pairs(rows.length), agreed, beyondBend };
-    return agreed === 0
-      ? { ...ran, ok: false as const, args: "(every case)", why: nothingCompared(rows.length, beyondBend) }
-      : { ...ran, ok: true as const };
+    return { name: c.name, cases: rows.length, pairs: pairs(rows.length), reading: read, agreed, beyondBend, ok: true as const };
   });
   return { seed: input.seed, laws, compared };
 }

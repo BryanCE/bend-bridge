@@ -24,8 +24,7 @@ export function next(state: OrderState, event: OrderEvent): OrderState {
 
 /** Whether no event can change the order any more. */
 export function isFinal(state: OrderState): boolean {
-  if (state.status === "shipped" || state.status === "cancelled") return true;
-  return false;
+  return state.status === "shipped" || state.status === "cancelled";
 }
 
 /** An order over the limit is large. */
@@ -37,9 +36,7 @@ export function tier(totalCents: Nat, limit: Nat): Tier {
 /** A placed, large order waits for a person to look at it. */
 export function needsReview(state: OrderState, limit: Nat): boolean {
   if (state.status !== "placed") return false;
-  const size = tier(state.totalCents, limit);
-  if (size === "large") return true;
-  return false;
+  return tier(state.totalCents, limit) === "large";
 }
 
 /** The order after a whole history of events, starting from `start`. */

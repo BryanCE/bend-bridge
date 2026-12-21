@@ -24,23 +24,13 @@ functions to Bend and proves the laws. It fails when a function breaks a law.
 
 | Function | File | Forms |
 |---|---|---|
-| `roleAllows` | access.ts | `switch` on a string-literal union, `if` on a tag |
+| `roleAllows` | access.ts | `switch` on a string-literal union, a tag test as a value (`action !== "delete"`) |
 | `isLive` | access.ts | `switch` on a union's tag, field read, `<` on `Nat` |
 | `decide` | access.ts | `if` on a tag, `const`, calls, field read, `&&` |
 | `next` | orders.ts | `switch` and `if` on a tag, object literals, field reads |
-| `isFinal` | orders.ts | `if` on two tags joined by `\|\|` |
+| `isFinal` | orders.ts | two tag tests joined by `\|\|`, returned as a value |
 | `tier` | orders.ts | `>` on `Nat`, string-literal results |
-| `needsReview` | orders.ts | `if` on a tag (`!==`), field read, call, `const`, `if` on the result's tag |
+| `needsReview` | orders.ts | `if` on a tag (`!==`), field read, a tag test on a call's result |
 | `replay` | orders.ts | `let`, `for...of` over an array, assignment in the loop |
 | `withFee` | orders.ts | `+` on `Nat` |
 | `refundDue` | orders.ts | `>=` guard, then `-` on `Nat` |
-
-## Forms written around
-
-A developer would often write these. The code above uses a longer form instead:
-
-| Shorter form | Written as |
-|---|---|
-| `return action !== "delete";` (a string compared as a value) | `if (action === "delete") return false; return true;` |
-| `return state.status === "shipped" \|\| state.status === "cancelled";` (a tag test as a value) | `if (...) return true; return false;` |
-| `if (tier(total, limit) === "large")` (a tag test on a call) | `const size = tier(total, limit); if (size === "large")` |

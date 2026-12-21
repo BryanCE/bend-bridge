@@ -9,7 +9,6 @@ import { dirname, join } from "node:path";
 import {
   callsIn,
   declsByName,
-  isBendName,
   lowerFunctions,
   lowerLaws,
   printDef,
@@ -69,7 +68,7 @@ export const selectedFns = ({ targets, fns }: Pick<Frontend, "targets" | "fns">)
     return target ? [{ fn, target }] : [];
   });
 
-/** Lower the frontend's functions and laws over `types`; a target with no law is a problem, and so is a target or helper with no plain name of its own. */
+/** Lower the frontend's functions and laws over `types`; a target with no law is a problem, and so are two translated functions with one name. */
 export function translate(frontend: Frontend, types: TypeSet): { readonly ok: true; readonly translation: Translation } | { readonly ok: false; readonly problems: readonly Problem[] } {
   const decls = declsByName(types);
   const problems: Problem[] = [];
@@ -77,7 +76,6 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
   const translated = [...frontend.targets, ...frontend.helpers];
   for (const t of translated) {
     const where = `${t.id}`;
-    if (!isBendName(t.name)) problems.push({ where, problem: `${t.name} isn't a plain Bend name`, fix: "name it with lowercase letters, digits and _ (Bend def names)" });
     const other = byName.get(t.name);
     if (other) problems.push({ where, problem: `${other.id} is translated too, and also named ${t.name}`, fix: "give translated functions distinct names (they share one Bend module)" });
     byName.set(t.name, t);
@@ -101,5 +99,5 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
     return d ? [{ def: d.name, params: f.params, ret: f.ret, laws: lawsAbout(f.id), header: printDef(d).find((l) => l.startsWith("def ")) ?? "" }] : [];
   });
   const sources = [...new Set(translated.map((t) => t.file))];
-  return { ok: true, translation: { defs: lowered.defs, laws: lawsOut.laws, bindings, sources } };
+  return { ok: true, translation: { defs: [...lowered.defs, ...lawsOut.defs], laws: lawsOut.laws, bindings, sources } };
 }

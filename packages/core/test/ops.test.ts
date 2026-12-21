@@ -80,6 +80,7 @@ const inputsOf = (name: string, args: readonly K[]): readonly (readonly Sample[]
 /** A result type as a compiled program's list: its Bend element type, and how one element prints. */
 const listOf = (ret: K): { readonly type: string; readonly print: (x: unknown) => string } =>
   ret.k === "bool" ? { type: "Bool", print: boolInBend }
+  : ret.k === "string" ? { type: "String", print: (x) => JSON.stringify(x) }
   : isInt(ret) ? { type: `${INT_ALIAS}.Int`, print: intPrinted }
   : { type: "Nat", print: (x) => `${String(x)}n` };
 
