@@ -23,15 +23,17 @@ export type TsProject = {
 };
 
 /**
- * Open the TS project that contains `file` (with the tsconfig that contains it), run `read` on it, and close it.
+ * Open a TS project, run `read` on it, and close it.
+ * @param at a source file, for the project whose tsconfig contains it, or a tsconfig.json, for its own
  * @param tsc the TypeScript binary to read with (`projectTsc`); default: the one next to the typescript package bend-ts imports
  */
-export async function withProject<R>(file: string, tsc: string | undefined, read: (project: TsProject) => Promise<R>): Promise<R> {
-  const api = new API({ cwd: dirname(file), tsserverPath: tsc });
+export async function withProject<R>(at: string, tsc: string | undefined, read: (project: TsProject) => Promise<R>): Promise<R> {
+  const api = new API({ cwd: dirname(at), tsserverPath: tsc });
   try {
-    const snapshot = await api.createSnapshot({ openFiles: [file] });
-    const project = await snapshot.getDefaultProjectForFile(file);
-    if (!project) throw new Error(`bend-ts: no TS project contains ${file}`);
+    const isConfig = at.endsWith(".json");
+    const snapshot = await api.createSnapshot(isConfig ? { openProjects: [at] } : { openFiles: [at] });
+    const project = isConfig ? snapshot.getConfiguredProject(at) : await snapshot.getDefaultProjectForFile(at);
+    if (!project) throw new Error(isConfig ? `bend-ts: ${at} isn't a TS project` : `bend-ts: no TS project contains ${at}`);
     const program = project.program;
     const appFiles: SourceFile[] = [];
     for (const name of await program.getSourceFileNames()) {

@@ -1,6 +1,6 @@
 /**
  * The language-neutral build steps every target runs: prove the laws, compile
- * a module, ship int.bend. Each takes the {@link Files} and {@link Bend} it uses
+ * a module, ship int.bend and nat.bend. Each takes the {@link Files} and {@link Bend} it uses
  * and returns a result; none exits the process.
  *
  * @module
@@ -16,20 +16,26 @@ import type { Bend, Files } from "./workspace.ts";
 /** Path of bend-bridge's Int library (bend/int.bend in this package). */
 export const INT_BEND_PATH: string = fileURLToPath(new URL("../bend/int.bend", import.meta.url));
 
-/** The first line of every int.bend bend-bridge ships: a file there that starts otherwise is the developer's own. */
-const INT_BEND_MARK = "# bend-bridge Int:";
+/** Path of bend-bridge's lemmas about Nat (bend/nat.bend in this package). */
+export const NAT_BEND_PATH: string = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 
-/**
- * The int.bend that goes beside the types file `typesBendFile` (see {@link intBendFor}): its path
- * and text, or its path and why it can't go there (a file of the developer's own is already there).
- */
-export function intBendFile(files: Files, typesBendFile: string): { readonly path: string; readonly text: string } | { readonly path: string; readonly taken: string } {
-  const path = intBendFor(typesBendFile);
-  const text = files.read(INT_BEND_PATH);
-  if (text === undefined) throw new Error(`bend-bridge: its own int.bend is missing at ${INT_BEND_PATH} (reinstall @bend-bridge/core)`);
+/** Where a Bend library of bend-bridge's goes: its path and text, or its path and why it can't go there (a file of the developer's own is already there). */
+type LibraryFile = { readonly path: string; readonly text: string } | { readonly path: string; readonly taken: string };
+
+/** The library bend-bridge ships at `shipped`, to go at `path`. Every version of it starts with `mark`: a file at `path` that starts otherwise is the developer's own. */
+function libraryAt(files: Files, path: string, shipped: string, mark: string): LibraryFile {
+  const name = basename(shipped);
+  const text = files.read(shipped);
+  if (text === undefined) throw new Error(`bend-bridge: its own ${name} is missing at ${shipped} (reinstall @bend-bridge/core)`);
   const there = files.read(path);
-  return there === undefined || there.startsWith(INT_BEND_MARK) ? { path, text } : { path, taken: "a file of your own is there (bend-bridge's int.bend starts with `# bend-bridge Int:`)" };
+  return there === undefined || there.startsWith(mark) ? { path, text } : { path, taken: `a file of your own is there (bend-bridge's ${name} starts with \`${mark}\`)` };
 }
+
+/** The int.bend that goes beside the types file `typesBendFile` (see {@link intBendFor}). */
+export const intBendFile = (files: Files, typesBendFile: string): LibraryFile => libraryAt(files, intBendFor(typesBendFile), INT_BEND_PATH, "# bend-bridge Int:");
+
+/** The nat.bend that goes beside the types file `typesBendFile`, for proofs to import. */
+export const natBendFile = (files: Files, typesBendFile: string): LibraryFile => libraryAt(files, join(dirname(typesBendFile), "nat.bend"), NAT_BEND_PATH, "# bend-bridge Nat:");
 
 export type ProveResult =
   | { readonly ok: true; readonly status: string; readonly output: string }

@@ -2,27 +2,14 @@
 // what a selected function calls is read with it, a law lives beside its source, and every way to get it wrong names the place and the fix.
 import { describe, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { bendBaseNames, declsByName } from "@bend-bridge/core";
-import { readFunctions, type Frontend } from "../src/generator/read-functions.ts";
-import { readTypes } from "../src/generator/read-types.ts";
+import { join } from "node:path";
+import type { Frontend } from "../src/generator/read-functions.ts";
 import { listed, proveEntries } from "../src/generator/select.ts";
-import { withProject } from "../src/generator/ts-project.ts";
-import { BEND, edit, workCopy } from "./helpers.ts";
+import { edit, workCopy } from "./helpers.ts";
+import { readProject } from "./read.ts";
 
 const T = { timeout: 60_000 };
 const SETTLE = '\nexport function settle(state: PaymentState): PaymentState {\n  return state;\n}\n';
-
-/** The functions and laws of the project in `dir`, read as a build with these "prove" patterns reads them. */
-const read = (dir: string, prove: readonly string[] = []): Promise<Frontend> => {
-  const types = join(dir, "src", "types.ts");
-  const selection = proveEntries(prove, dir);
-  if ("problem" in selection) throw new Error(selection.problem);
-  return withProject(types, undefined, async (project) => {
-    const reading = await readTypes(project, types, bendBaseNames(BEND, dir));
-    return readFunctions(project, reading.kOf, declsByName(reading.types), "@bend-bridge/ts", (f) => relative(dir, f).replace(/\\/g, "/"), selection.entries);
-  });
-};
 
 const names = (f: Frontend): string[] => f.targets.map((t) => t.name);
 /** The 1-based line of the only place `text` occurs in `file`. */
@@ -39,7 +26,7 @@ const untag = (payments: string): void => edit(payments, "\n * @bend-ts\n", "\n"
 
 describe("which functions are selected", () => {
   test("a tagged function is selected, and an untagged one beside it isn't", async () => {
-    const f = await read(withSettle("select-tag").dir);
+    const f = await readProject(withSettle("select-tag").dir);
     expect(f.problems).toEqual([]);
     expect(names(f)).toEqual(["step"]);
     expect(f.laws.map((l) => l.name)).toEqual(["first_pay_wins", "refund_returns_the_amount"]);
@@ -48,7 +35,7 @@ describe("which functions are selected", () => {
   test("a listed file selects every exported function, with no tags", async () => {
     const { dir, payments } = withSettle("select-file");
     untag(payments);
-    const f = await read(dir, ["src/payments.ts"]);
+    const f = await readProject(dir, ["src/payments.ts"]);
     expect(f.problems).toEqual([]);
     expect(names(f)).toEqual(["step", "settle"]);
     expect(f.fns.map((x) => x.name)).toEqual(["step", "settle"]);
@@ -58,19 +45,19 @@ describe("which functions are selected", () => {
     const { dir, payments } = withSettle("select-private");
     untag(payments);
     edit(payments, "export function settle", "function settle");
-    expect(names(await read(dir, ["src/payments.ts"]))).toEqual(["step"]);
+    expect(names(await readProject(dir, ["src/payments.ts"]))).toEqual(["step"]);
   }, T);
 
   test("a listed folder selects the files under it", async () => {
     const { dir, payments } = withSettle("select-folder");
     untag(payments);
-    expect(names(await read(dir, ["src/**"]))).toEqual(["step", "settle"]);
+    expect(names(await readProject(dir, ["src/**"]))).toEqual(["step", "settle"]);
   }, T);
 
   test("a tagged arrow const is selected like a function", async () => {
     const { dir, payments } = withSettle("select-arrow");
     appendFileSync(payments, "\n/**\n * Keeps the state.\n * @bend-ts\n */\nexport const keep = (state: PaymentState): PaymentState => state;\n");
-    const f = await read(dir);
+    const f = await readProject(dir);
     expect(f.problems).toEqual([]);
     expect(names(f)).toEqual(["step", "keep"]);
     expect(f.fns.find((x) => x.name === "keep")?.doc).toEqual(["Keeps the state."]);
@@ -81,7 +68,7 @@ describe("which functions are selected", () => {
     untag(payments);
     edit(payments, "export function settle", "function settle");
     appendFileSync(payments, "\nexport const LIMIT = 5;\nexport const keep = (state: PaymentState): PaymentState => settle(state);\nexport { settle };\n");
-    const f = await read(dir, ["src/payments.ts"]);
+    const f = await readProject(dir, ["src/payments.ts"]);
     expect(f.problems).toEqual([]);
     expect(names(f)).toEqual(["step", "settle", "keep"]);
     expect(f.fns.find((x) => x.name === "keep")?.body).toMatchObject([{ s: "return", value: { v: "call", fn: "src/payments.ts#settle" } }]);
@@ -92,7 +79,7 @@ describe("which functions are selected", () => {
     untag(payments);
     edit(payments, "export function settle", "function settle");
     appendFileSync(payments, "\nexport { settle as finish };\n");
-    const f = await read(dir, ["src/payments.ts"]);
+    const f = await readProject(dir, ["src/payments.ts"]);
     expect(f.problems).toEqual([
       { where: `src/payments.ts:${lineOf(payments, "function settle")}`, problem: "settle is exported only as finish, and its laws need its own name", fix: "export it as `settle`" },
     ]);
@@ -101,7 +88,7 @@ describe("which functions are selected", () => {
   test("a tag on something that isn't a function fails", async () => {
     const { dir, payments } = withSettle("select-constant");
     appendFileSync(payments, "\n/** @bend-ts */\nexport const LIMIT = 5;\n");
-    expect((await read(dir)).problems).toEqual([
+    expect((await readProject(dir)).problems).toEqual([
       { where: `src/payments.ts:${lineOf(payments, "export const LIMIT")}`, problem: "@bend-ts marks something that isn't a named function", fix: "put @bend-ts on `export function name(...)` or `export const name = (...) => ...`" },
     ]);
   }, T);
@@ -109,12 +96,12 @@ describe("which functions are selected", () => {
   test('a "prove" entry with no source file fails', async () => {
     const { dir } = withSettle("select-missing");
     const missing = (path: string) => ({ where: "bend-ts.json", problem: `"prove" lists ${path}, and no source file is there`, fix: "fix the path, or remove the entry" });
-    expect((await read(dir, ["src/paymnts.ts", "src/billing/**"])).problems).toEqual([missing("src/paymnts.ts"), missing("src/billing/**")]);
+    expect((await readProject(dir, ["src/paymnts.ts", "src/billing/**"])).problems).toEqual([missing("src/paymnts.ts"), missing("src/billing/**")]);
   }, T);
 
   test("a tag inside a listed file fails", async () => {
     const { dir, payments } = withSettle("select-both");
-    const f = await read(dir, ["src/payments.ts"]);
+    const f = await readProject(dir, ["src/payments.ts"]);
     expect(f.problems).toEqual([
       {
         where: `src/payments.ts:${lineOf(payments, "export function step")}`,
@@ -136,7 +123,7 @@ describe("what a selected function calls", () => {
       'import type { PaymentState } from "./types.ts";\nconst inner = (state: PaymentState): PaymentState => state;\nexport function waive(state: PaymentState): PaymentState {\n  return inner(state);\n}\nexport function unused(state: PaymentState): PaymentState {\n  return state;\n}\n',
     );
     appendFileSync(payments, '\nimport { waive as drop } from "./fees.ts";\n/** @bend-ts */\nexport const finish = (state: PaymentState): PaymentState => drop(settle(settle(state)));\n');
-    const f = await read(dir);
+    const f = await readProject(dir);
     // No law is about a helper, and that is no problem.
     expect(f.problems).toEqual([]);
     expect(names(f)).toEqual(["step", "finish"]);
@@ -150,7 +137,7 @@ describe("what a selected function calls", () => {
     appendFileSync(payments, "\n/** @bend-ts */\nexport const finish = (state: PaymentState): PaymentState => settle(state);\n");
     const laws = join(dir, "src", "payments.laws.ts");
     appendFileSync(laws, 'import { settle } from "./payments.ts";\nimport type { PaymentState } from "./types.ts";\nexport const settle_keeps = law((s: PaymentState) => eq(settle(s), s));\n');
-    const f = await read(dir);
+    const f = await readProject(dir);
     expect(idsOf(f)).toEqual(["src/payments.ts#settle"]);
     expect(f.problems).toEqual([
       {
@@ -165,7 +152,7 @@ describe("what a selected function calls", () => {
     const { dir, payments } = withSettle("helper-problem");
     edit(payments, "export function settle(state: PaymentState)", "async function settle(state: PaymentState)");
     appendFileSync(payments, "\n/** @bend-ts */\nexport const one = (state: PaymentState): PaymentState => settle(state);\n/** @bend-ts */\nexport const two = (state: PaymentState): PaymentState => settle(state);\n");
-    expect((await read(dir)).problems.map((p) => [p.where, p.problem])).toEqual([[`src/payments.ts:${lineOf(payments, "async function settle")}`, "settle is async or a generator"]]);
+    expect((await readProject(dir)).problems.map((p) => [p.where, p.problem])).toEqual([[`src/payments.ts:${lineOf(payments, "async function settle")}`, "settle is async or a generator"]]);
   }, T);
 
   test("a call to a package's function is refused, imported by name, whole, or through a file of the app", async () => {
@@ -175,7 +162,7 @@ describe("what a selected function calls", () => {
       payments,
       '\nimport { isLaw } from "@bend-bridge/ts";\nimport * as path from "node:path";\nimport { rooted } from "./paths.ts";\n/** @bend-ts */\nexport const named = (state: PaymentState): boolean => isLaw(state);\n/** @bend-ts */\nexport const whole = (name: string): boolean => path.isAbsolute(name);\n/** @bend-ts */\nexport const passed = (name: string): boolean => rooted(name);\n',
     );
-    const f = await read(dir);
+    const f = await readProject(dir);
     const fix = "call it outside the proven function and pass its result in";
     expect(f.problems.map((p) => [p.problem, p.fix])).toEqual([
       ["isLaw comes from @bend-bridge/ts, which bend-ts doesn't read", fix],
@@ -193,7 +180,7 @@ describe("which laws are accepted", () => {
     const { dir, payments } = withSettle("law-place");
     edit(payments, "\nexport function settle", "\n/** @bend-ts */\nexport function settle");
     appendFileSync(payments, `import { eq, law } from "@bend-bridge/ts";${LAW}`);
-    const f = await read(dir);
+    const f = await readProject(dir);
     expect(f.problems).toEqual([
       {
         where: `src/payments.ts:${lineOf(payments, "export const settle_keeps")}`,
@@ -207,7 +194,7 @@ describe("which laws are accepted", () => {
     const { dir } = withSettle("law-orphan");
     const orphan = join(dir, "src", "orphan.laws.ts");
     writeFileSync(orphan, 'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { step } from "./payments.ts";\nexport const orphan = law((a: Nat) => eq(step({ status: "paid", amountCents: a }, { type: "pay", amountCents: a }), { status: "paid", amountCents: a }));\n');
-    const f = await read(dir);
+    const f = await readProject(dir);
     expect(f.problems.map((p) => [p.where, p.problem])).toEqual([["src/orphan.laws.ts:3", "law orphan is declared in src/orphan.laws.ts; laws live in orphan.laws.ts beside orphan.ts"]]);
   }, T);
 
@@ -215,7 +202,7 @@ describe("which laws are accepted", () => {
     const { dir } = withSettle("law-unselected");
     const laws = join(dir, "src", "payments.laws.ts");
     appendFileSync(laws, `import { settle } from "./payments.ts";\nimport type { PaymentState } from "./types.ts";${LAW}`);
-    const f = await read(dir);
+    const f = await readProject(dir);
     expect(f.problems).toEqual([
       {
         where: `src/payments.laws.ts:${lineOf(laws, "export const settle_keeps")}`,

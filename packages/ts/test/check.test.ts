@@ -117,11 +117,38 @@ describe("runChecks", () => {
     expect(r.compared[0]).toMatchObject({ name: "pay", ok: false, args: '{ "status": "open" }, 11', why: 'your TS returned { "status": "paid", "cents": 11 }, the translation { "status": "paid", "cents": 10 }' });
   });
 
+  const NAT_LIMIT = "bend: a Nat past the largest immediate 2^48-1";
+
+  /** `pay` compared with a translation that stops with `reason` on every `n` above `above`: its report entry. */
+  const runStopping = (reason: string, above: number, original = pay) => {
+    const candidate = (s: S, n: Nat): S => { if (n > above) throw new BendRuntimeError("pay", reason, n); return pay(s, n); };
+    return runChecks({ ...base, laws: [], compare: [{ name: "pay", params: [STATE, NAT], original, candidate }] }).compared[0]!;
+  };
+
   test("a Bend stop where the TS returned is a disagreement, never agreement", () => {
-    const stops = (s: S, n: Nat): S => { if (n > 1000) throw new BendRuntimeError("pay", "bend: a Nat past the largest immediate 2^48-1", n); return pay(s, n); };
-    const r = runChecks({ ...base, laws: [], compare: [{ name: "pay", params: [STATE, NAT], original: pay, candidate: stops }] });
-    expect(r.compared[0]).toMatchObject({ ok: false, args: '{ "status": "open" }, 1001' });
-    expect(r.compared[0]!.ok === false && r.compared[0]!.why).toStartWith("the translation stopped where your TS returned");
+    const entry = runStopping("bend: stack overflow", 1000);
+    expect(entry).toMatchObject({ ok: false, args: '{ "status": "open" }, 1001', beyondBend: 0 });
+    expect(entry.ok === false && entry.why).toStartWith("the translation stopped where your TS returned");
+  });
+
+  test("an input past compiled Bend's Nat limit is counted apart: neither agreed nor failed", () => {
+    const entry = runStopping(NAT_LIMIT, 1000);
+    expect(entry.ok).toBe(true);
+    expect(entry.beyondBend).toBeGreaterThan(0);
+    expect(entry.agreed).toBeLessThan(entry.cases);
+    expect(entry.agreed + entry.beyondBend).toBe(entry.cases);
+  });
+
+  test("a function with every input past the limit fails: nothing was compared", () => {
+    expect(runStopping(NAT_LIMIT, -1)).toMatchObject({ ok: false, agreed: 0, beyondBend: 200, args: "(every case)", why: "every input was past what compiled Bend can hold (2^48 - 1), so nothing was compared" });
+  });
+
+  test("when the TS throws on some inputs and the rest are past the limit, the reason names both", () => {
+    const throwsOnSmall = (s: S, n: Nat): S => { if (n < 100) throw new Error("small"); return pay(s, n); };
+    const entry = runStopping(NAT_LIMIT, -1, throwsOnSmall);
+    expect(entry.beyondBend).toBeGreaterThan(0);
+    expect(entry.beyondBend).toBeLessThan(entry.cases);
+    expect(entry.ok === false && entry.why).toBe(`your TS threw on ${entry.cases - entry.beyondBend} of 200 inputs, and every other input was past what compiled Bend can hold (2^48 - 1), so nothing was compared`);
   });
 
   test("the same seed gives the same cases", () => {

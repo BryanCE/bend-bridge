@@ -1,0 +1,305 @@
+// Where JavaScript and Bend agree on arithmetic. Each function and law is host IR built in the test.
+import { describe, expect, test } from "bun:test";
+import type { HostFn, HostLaw, Stmt, Value } from "../src/host-ir.ts";
+import type { Decl, K } from "../src/ir.ts";
+import type { OpName } from "../src/ops.ts";
+import { checkLawRanges, checkRanges, SAFE_MAX, type RangeFinding } from "../src/ranges.ts";
+
+const NAT: K = { k: "num", bend: "Nat" };
+const U32: K = { k: "num", bend: "U32" };
+const BOOL: K = { k: "bool" };
+const NATS: K = { k: "array", item: NAT };
+const COUNTER: K = { k: "ref", name: "Counter" };
+const WAY: K = { k: "ref", name: "Way" };
+const NAT_TOP = 2n ** 48n - 1n;
+const decls = new Map<string, Decl>([
+  ["Counter", { kind: "record", name: "Counter", bendName: "Counter", tsExpr: "App.Counter", ctor: "Counter", fields: [{ ts: "n", bend: "n", type: NAT }] }],
+  ["Way", { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "up", ctor: "Up" }, { value: "down", ctor: "Down" }] }],
+]);
+
+const at = "app.ts";
+type Operand = Value | string | number;
+/** A variable by its name, `of.field` for a field, or a number. */
+const v = (x: Operand): Value => {
+  if (typeof x === "number") return { v: "lit", k: NAT, value: x, at };
+  if (typeof x !== "string") return x;
+  const [of = x, field] = x.split(".");
+  return field === undefined ? { v: "var", name: x, at } : { v: "field", of: { v: "var", name: of, at }, field, at };
+};
+const op = (name: OpName, ...args: Operand[]): Value => ({ v: "op", op: name, args: args.map(v), at });
+const call = (fn: string, ...args: Operand[]): Value => ({ v: "call", fn, args: args.map(v), at });
+const pick = (cond: Value, yes: Operand, no: Operand): Value => ({ v: "pick", cond, yes: v(yes), no: v(no), at });
+const counter = (n: Operand): Value => ({ v: "make", type: COUNTER, tag: undefined, fields: new Map([["n", v(n)]]), at });
+const ret = (x: Operand): Stmt => ({ s: "return", value: v(x), at });
+const local = (name: string, x: Operand, k: K = NAT): Stmt => ({ s: "let", name, k, value: v(x), at });
+const set = (name: string, x: Operand): Stmt => ({ s: "set", name, value: v(x), at });
+/** `for (const x of list) body`, over Nats. */
+const each = (list: Operand, ...body: Stmt[]): Stmt => ({ s: "each", item: "x", k: NAT, list: v(list), body, at });
+const iff = (cond: Value, yes: Stmt[], no: Stmt[] = []): Stmt => ({ s: "if", cond, yes, no, at });
+const fn = (name: string, params: Record<string, K>, body: Stmt[], r: K = NAT): HostFn => ({ id: name, name, doc: [], at, params: Object.entries(params).map(([n, k]) => ({ name: n, k })), ret: r, body });
+
+const check = (...fns: HostFn[]) => checkRanges(fns, decls);
+/** The findings on one function `f` of `Nat` parameters `a`, `b` and `c`. */
+const f = (...body: Stmt[]) => check(fn("f", { a: NAT, b: NAT, c: NAT }, body));
+const exceeds = (name: string, opName: OpName, hi: bigint, lo = 0n): RangeFinding => ({ kind: "may-exceed", fn: name, at, op: opName, range: { lo, hi } });
+const guard = (opName: OpName, left: string, right: string): RangeFinding => ({ kind: "needs-guard", fn: "f", at, op: opName, guard: opName === "nat.sub" ? `${left} >= ${right}` : `${right} !== 0`, left, right });
+
+const minus = op("nat.sub", "a", "b");
+const over = op("nat.div", "a", "b");
+const times = op("nat.mul", "a", "b");
+
+describe("results past what JavaScript holds exactly", () => {
+  test("a + b is exact; a * b may not be", () => {
+    expect(f(ret(op("nat.add", "a", "b")))).toEqual([]);
+    expect(f(ret(times))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+  });
+
+  test("the last exact result is 2^53 - 1", () => {
+    const room = Number(SAFE_MAX - NAT_TOP);
+    expect(f(ret(op("nat.add", "a", room)))).toEqual([]);
+    expect(f(ret(op("nat.add", "a", room + 1)))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, BigInt(room + 1))]);
+  });
+
+  test("a * b under a <= 1000 && b <= 1000 is exact", () => {
+    expect(f(iff(op("bool.and", op("nat.le", "a", 1000), op("nat.le", "b", 1000)), [ret(times)]), ret(0))).toEqual([]);
+  });
+
+  test("a U32 is smaller than a Nat", () => {
+    expect(check(fn("f", { a: U32, b: U32 }, [ret(op("nat.mul", "a", 2 ** 21))]))).toEqual([]);
+    expect(check(fn("f", { a: U32, b: U32 }, [ret(times)]))).toEqual([exceeds("f", "nat.mul", (2n ** 32n - 1n) ** 2n)]);
+  });
+
+  test("a local has the range of its value", () => {
+    const total = local("total", op("nat.add", "a", "b"));
+    expect(f(total, ret(op("nat.mul", "total", 2)))).toEqual([]);
+    expect(f(total, ret(op("nat.mul", "total", "total")))).toEqual([exceeds("f", "nat.mul", (2n * NAT_TOP) ** 2n)]);
+  });
+
+  test("a remainder is below its divisor", () => {
+    const small = op("nat.mod", "a", 1000);
+    expect(f(ret(op("nat.mul", small, small)))).toEqual([]);
+  });
+
+  test("findings are in source order, one per operation, the same every time", () => {
+    const body = [local("x", op("nat.sub", times, "c")), ret(op("nat.add", op("nat.mod", over, 7), 1))];
+    expect(f(...body)).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n), guard("nat.sub", "a * b", "c"), guard("nat.div", "a", "b")]);
+    expect(f(...body)).toEqual(f(...body));
+  });
+});
+
+describe("subtraction needs a >= b", () => {
+  test("unguarded", () => {
+    expect(f(ret(minus))).toEqual([guard("nat.sub", "a", "b")]);
+  });
+
+  test("guarded by the condition it is under", () => {
+    for (const cond of [op("nat.ge", "a", "b"), op("nat.gt", "a", "b"), op("nat.le", "b", "a"), op("nat.eq", "a", "b"), op("bool.not", op("nat.lt", "a", "b"))]) {
+      expect(f(iff(cond, [ret(minus)]), ret(0))).toEqual([]);
+    }
+  });
+
+  test("a condition that says something else is no guard", () => {
+    for (const cond of [op("nat.le", "a", "b"), op("nat.ne", "a", "b"), op("bool.or", op("nat.ge", "a", "b"), op("nat.ge", "c", "b"))]) {
+      expect(f(iff(cond, [ret(minus)]), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
+    }
+  });
+
+  test("guarded by an early return", () => {
+    expect(f(iff(op("nat.gt", "b", "a"), [ret(0)]), ret(minus))).toEqual([]);
+    expect(f(iff(op("bool.or", op("nat.gt", "b", "a"), op("nat.gt", "c", "a")), [ret(0)]), ret(minus))).toEqual([]);
+  });
+
+  test("a guard ends with the side it holds on", () => {
+    expect(f(iff(op("nat.ge", "a", "b"), [local("x", 1)]), ret(minus))).toEqual([guard("nat.sub", "a", "b")]);
+  });
+
+  test("a `pick` narrows each side by its condition", () => {
+    const enough = op("nat.ge", "a", "b");
+    expect(f(ret(pick(enough, minus, 0)))).toEqual([]);
+    expect(f(ret(pick(enough, 0, minus)))).toEqual([guard("nat.sub", "a", "b")]);
+    expect(f(local("ok", enough, BOOL), ret(pick(v("ok"), minus, 0)))).toEqual([]);
+  });
+
+  test("a `pick` holds what either side does", () => {
+    const small = pick(op("nat.le", "a", 1000), "a", 1000);
+    expect(f(ret(op("nat.mul", small, small)))).toEqual([]);
+    expect(f(ret(op("nat.mul", pick(op("nat.le", "a", 1000), 1000, "a"), "b")))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n, 0n)]);
+    expect(f(local("least", pick(op("nat.lt", "a", "b"), "a", "b")), ret(op("nat.sub", "a", "least")))).toEqual([]);
+  });
+
+  test("a - 1 needs a >= 1", () => {
+    expect(f(iff(op("nat.ge", "a", 1), [ret(op("nat.sub", "a", 1))]), ret(0))).toEqual([]);
+    expect(f(ret(op("nat.sub", "a", 1)))).toEqual([guard("nat.sub", "a", "1")]);
+  });
+
+  test("another name for a variable, or for a condition, says the same", () => {
+    const enough = local("enough", op("nat.ge", "a", "b"), BOOL);
+    expect(f(local("x", "a"), iff(op("nat.ge", "x", "b"), [ret(minus)]), ret(0))).toEqual([]);
+    expect(f(enough, iff(v("enough"), [ret(minus)]), ret(0))).toEqual([]);
+    expect(f(enough, { s: "branch", on: "enough", at, arms: [{ tags: ["false"], body: [ret(0)] }], otherwise: [] }, ret(minus))).toEqual([]);
+  });
+
+  test("the guard it asks for clears it, on a field and on a sum", () => {
+    const pairs: readonly (readonly [Value, Value, string])[] = [[v("s.n"), v("a"), "s.n >= a"], [op("nat.add", "a", "b"), v("s.n"), "a + b >= s.n"]];
+    for (const [big, small, condition] of pairs) {
+      const g = (...body: Stmt[]) => check(fn("f", { s: COUNTER, a: NAT, b: NAT }, body));
+      expect(g(ret(op("nat.sub", big, small)))).toEqual([guard("nat.sub", condition)]);
+      expect(g(iff(op("nat.ge", big, small), [ret(op("nat.sub", big, small))]), ret(0))).toEqual([]);
+    }
+  });
+
+  test("the second part of && and || runs where the first doesn't settle it", () => {
+    expect(f(iff(op("bool.and", op("nat.ge", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);
+    expect(f(iff(op("bool.or", op("nat.lt", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);
+  });
+
+  test("a guard in every case of a branch holds after it", () => {
+    const early = iff(op("nat.lt", "a", "b"), [ret(0)]);
+    const g = (down: Stmt[]) => check(fn("f", { way: WAY, a: NAT, b: NAT }, [{ s: "branch", on: "way", at, arms: [{ tags: ["up"], body: [early] }, { tags: ["down"], body: down }], otherwise: [] }, ret(minus)]));
+    expect(g([early])).toEqual([]);
+    expect(g([])).toEqual([guard("nat.sub", "a", "b")]);
+  });
+});
+
+describe("division and remainder need b !== 0", () => {
+  test("unguarded", () => {
+    expect(f(ret(over))).toEqual([guard("nat.div", "a", "b")]);
+    expect(f(ret(op("nat.mod", "a", "b")))).toEqual([guard("nat.mod", "a", "b")]);
+  });
+
+  test("guarded", () => {
+    for (const cond of [op("nat.ne", "b", 0), op("nat.gt", "b", 0), op("nat.gt", "b", "a")]) expect(f(iff(cond, [ret(over)]), ret(0))).toEqual([]);
+    expect(f(iff(op("nat.eq", "b", 0), [ret(0)]), ret(over))).toEqual([]);
+    expect(f(ret(op("nat.div", "a", 100)))).toEqual([]);
+  });
+});
+
+describe("calls", () => {
+  const add = fn("add", { a: NAT, b: NAT }, [ret(op("nat.add", "a", "b"))]);
+  const sum = call("add", "a", "b");
+  const caller = (body: Value) => fn("caller", { a: NAT, b: NAT }, [ret(body)]);
+
+  test("a call has the range of the function's own result", () => {
+    expect(check(add, caller(op("nat.mul", sum, call("add", "b", "a"))))).toEqual([exceeds("caller", "nat.mul", (2n * NAT_TOP) ** 2n)]);
+    expect(check(add, caller(op("nat.mul", sum, 2)))).toEqual([]);
+    expect(check(add, caller(call("add", sum, sum)))).toEqual([]);
+  });
+
+  test("an argument past its parameter's type is followed into the function", () => {
+    const scale = fn("scale", { a: NAT }, [ret(op("nat.mul", "a", 32))]);
+    expect(check(scale)).toEqual([]);
+    expect(check(caller(call("scale", op("nat.add", "a", "b"))), scale)).toEqual([exceeds("scale", "nat.mul", 64n * NAT_TOP)]);
+  });
+
+  test("a field past its type is followed through calls", () => {
+    const grow = fn("grow", { s: COUNTER }, [ret(counter(op("nat.mul", "s.n", 32)))], COUNTER);
+    expect(check(grow)).toEqual([]);
+    expect(check(grow, fn("twice", { s: COUNTER }, [ret(call("grow", call("grow", "s")))], COUNTER))).toEqual([exceeds("grow", "nat.mul", 1024n * NAT_TOP)]);
+  });
+
+  test("a field of what a call returns is followed too, and spelled in the guard", () => {
+    const grow = fn("grow", { s: COUNTER }, [ret(counter(op("nat.mul", "s.n", 32)))], COUNTER);
+    const grown: Value = { v: "field", of: call("grow", "s"), field: "n", at };
+    expect(check(grow, fn("f", { s: COUNTER }, [ret(op("nat.mul", grown, 2))]))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(check(grow, fn("f", { s: COUNTER }, [ret(op("nat.sub", grown, 1))]))).toEqual([guard("nat.sub", "grow(s).n", "1")]);
+  });
+
+  test("recursion that stays in its type is exact; recursion that adds up may not be", () => {
+    const again = (step: Value) => check(fn("f", { a: NAT, b: NAT }, [iff(op("nat.eq", "a", 0), [ret("b")]), ret(step)]));
+    const less = op("nat.sub", "a", 1);
+    expect(again(call("f", less, "b"))).toEqual([]);
+    expect(again(op("nat.add", "b", call("f", less, "b")))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
+    expect(again(call("f", less, op("nat.add", "b", 1)))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)]);
+  });
+});
+
+describe("locals given a new value", () => {
+  const n = local("n", "a");
+
+  test("a guard is about the value a name had", () => {
+    const enough = local("enough", op("nat.ge", "n", "b"), BOOL);
+    const left = op("nat.sub", "n", "b");
+    expect(f(n, iff(op("nat.ge", "n", "b"), [ret(left)]), ret(0))).toEqual([]);
+    expect(f(n, iff(op("nat.ge", "n", "b"), [set("n", "c"), ret(left)]), ret(0))).toEqual([guard("nat.sub", "n", "b")]);
+    expect(f(n, enough, set("n", "c"), iff(v("enough"), [ret(left)]), ret(0))).toEqual([guard("nat.sub", "n", "b")]);
+    expect(f(n, enough, set("n", "c"), iff(v("enough"), [ret(minus)]), ret(0))).toEqual([]);
+  });
+
+  test("after an if, a name holds what either side left in it", () => {
+    expect(f(n, iff(op("nat.lt", "n", "b"), [set("n", "b")]), ret(op("nat.sub", "n", "b")))).toEqual([]);
+    expect(f(n, iff(op("nat.eq", "n", 0), [set("n", 1)]), ret(op("nat.div", "b", "n")))).toEqual([]);
+    expect(f(local("n", 1), iff(op("nat.lt", "a", "b"), [set("n", 0)]), ret(op("nat.div", "b", "n")))).toEqual([guard("nat.div", "b", "n")]);
+  });
+});
+
+describe("loops", () => {
+  const g = (...body: Stmt[]) => check(fn("f", { xs: NATS, a: NAT, b: NAT }, body));
+  const total = local("total", 0);
+  const add = set("total", op("nat.add", "total", "x"));
+
+  test("a sum over a list may exceed; one that stops at a limit doesn't", () => {
+    expect(g(total, each("xs", add), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
+    expect(g(total, each("xs", iff(op("nat.le", "total", 1000), [add])), ret(op("nat.mul", "total", 2)))).toEqual([]);
+  });
+
+  test("a loop that only sets a local to a parameter is exact", () => {
+    expect(g(total, each("xs", set("total", "a")), ret(op("nat.add", "total", "b")))).toEqual([]);
+  });
+
+  test("a guard before the loop doesn't hold for a local the loop lowers", () => {
+    const lower = set("n", op("nat.sub", "n", "x"));
+    expect(g(local("n", "a"), iff(op("nat.lt", "n", "b"), [ret(0)]), each("xs", iff(op("nat.ge", "n", "x"), [lower])), ret(op("nat.sub", "n", "b")))).toEqual([guard("nat.sub", "n", "b")]);
+    expect(g(iff(op("nat.lt", "a", "b"), [ret(0)]), each("xs", iff(op("nat.gt", "x", 5), [ret("x")])), ret(minus))).toEqual([]);
+  });
+
+  test("an item made past its type keeps its range", () => {
+    const items: Value = { v: "list", k: NAT, items: [op("nat.mul", "a", 32)], at };
+    expect(g(each(items, ret(op("nat.mul", "x", 2))), ret(0))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(each("xs", ret(op("nat.mul", "x", 2))), ret(0))).toEqual([]);
+  });
+});
+
+describe("laws", () => {
+  const law = (lhs: Operand, rhs: Operand, ...given: Value[]): HostLaw => ({ name: "holds", doc: [], at, params: ["a", "b", "p"].map((name) => ({ name, k: NAT })), given, lhs: v(lhs), rhs: v(rhs), k: NAT });
+  const checkLaw = (l: HostLaw, ...fns: HostFn[]) => checkLawRanges([l], fns, decls);
+  const needs = (left: string, right: string): RangeFinding => ({ kind: "needs-guard", fn: "holds", at, op: "nat.sub", guard: `${left} >= ${right}`, left, right });
+  const square = op("nat.mul", "p", "p");
+
+  test("p * p may exceed, on either side; under p <= 1000 it is exact", () => {
+    expect(checkLaw(law(square, "p"))).toEqual([exceeds("holds", "nat.mul", NAT_TOP ** 2n)]);
+    expect(checkLaw(law("p", square))).toEqual([exceeds("holds", "nat.mul", NAT_TOP ** 2n)]);
+    expect(checkLaw(law(square, op("nat.mul", "p", "p"), op("nat.le", "p", 1000)))).toEqual([]);
+  });
+
+  test("a - b needs the condition a >= b", () => {
+    expect(checkLaw(law(minus, 0))).toEqual([needs("a", "b")]);
+    expect(checkLaw(law(minus, minus, op("nat.ge", "a", "b")))).toEqual([]);
+  });
+
+  test("a condition is checked under the ones before it", () => {
+    const positive = op("nat.gt", minus, 0);
+    expect(checkLaw(law("a", "a", positive))).toEqual([needs("a", "b")]);
+    expect(checkLaw(law("a", "a", op("nat.ge", "a", "b"), positive))).toEqual([]);
+  });
+
+  test("a law that only calls functions has no findings, even where a function has its own", () => {
+    const add = fn("add", { a: NAT, b: NAT }, [ret(op("nat.add", "a", "b"))]);
+    // This function has the law's name, and a finding that checkRanges reports.
+    const product = fn("holds", { a: NAT, b: NAT }, [ret(op("nat.mul", "a", "b"))]);
+    expect(checkLaw(law(call("add", "a", "b"), call("add", "b", "a")), add)).toEqual([]);
+    expect(checkLaw(law(call("holds", "a", "b"), call("holds", "b", "a")), product)).toEqual([]);
+  });
+
+  test("a call has the range of the function's result", () => {
+    const add = fn("add", { a: NAT, b: NAT }, [ret(op("nat.add", "a", "b"))]);
+    expect(checkLaw(law(op("nat.mul", call("add", "a", "b"), 32), 0), add)).toEqual([exceeds("holds", "nat.mul", 64n * NAT_TOP)]);
+  });
+
+  test("an argument past its parameter's type is found in the function, for each law that gives it", () => {
+    const scale = fn("scale", { a: NAT }, [ret(op("nat.mul", "a", 32))]);
+    const wide = law(call("scale", op("nat.add", "a", "b")), 0);
+    const found = exceeds("holds", "nat.mul", 64n * NAT_TOP);
+    expect(checkRanges([scale], decls)).toEqual([]);
+    expect(checkLawRanges([wide, { ...wide, name: "again" }], [scale], decls)).toEqual([found, { ...found, fn: "again" }]);
+  });
+});

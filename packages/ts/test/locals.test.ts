@@ -1,46 +1,28 @@
 // How a function's locals, conditions and comparisons, and a law's conditions, read into the host IR,
 // and which of them are refused because Bend can't keep what JavaScript means by them.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
-import { bendBaseNames, declsByName, type Stmt } from "@bend-bridge/core";
-import { readFunctions, type Frontend } from "../src/generator/read-functions.ts";
-import { readTypes } from "../src/generator/read-types.ts";
-import { withProject } from "../src/generator/ts-project.ts";
-import { BEND, workCopy } from "./helpers.ts";
+import type { Stmt } from "@bend-bridge/core";
+import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
 
-/** The example with these functions as its src/locals.ts, and these laws beside it, read as a build reads it. */
-const read = (name: string, functions: string, laws = ""): Promise<Frontend> => {
-  const dir = workCopy(name);
-  const types = join(dir, "src", "types.ts");
-  appendFileSync(types, '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\n');
-  const imports = 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Order, PaymentState, Size } from "./types.ts";\n';
-  writeFileSync(join(dir, "src", "locals.ts"), imports + functions.replace(/^export /gm, "/** @bend-ts */\nexport "));
-  if (laws) writeFileSync(join(dir, "src", "locals.laws.ts"), laws);
-  return withProject(types, undefined, async (project) => {
-    const reading = await readTypes(project, types, bendBaseNames(BEND, dir));
-    return readFunctions(project, reading.kOf, declsByName(reading.types), "@bend-bridge/ts", (f) => relative(dir, f).replace(/\\/g, "/"), []);
-  });
-};
-
-/** Host IR as plain data, without where each part is. */
-const plain = (x: unknown): unknown => {
-  if (x instanceof Map) return plain(Object.fromEntries(x));
-  if (Array.isArray(x)) return x.map(plain);
-  return x && typeof x === "object" ? Object.fromEntries(Object.entries(x).filter(([key]) => key !== "at").map(([key, inner]) => [key, plain(inner)])) : x;
+const LOCALS: Fixture = {
+  file: "locals",
+  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Order, PaymentState, Size } from "./types.ts";\n',
+  types: '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\n',
 };
 
 const NAT = { k: "num", bend: "Nat" };
+const U32 = { k: "num", bend: "U32" };
 const BOOL = { k: "bool" };
 const v = (name: string) => ({ v: "var", name });
 const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
 const nat = (value: number) => ({ v: "lit", k: NAT, value });
-const field = (of: string, name: string) => ({ v: "field", of, field: name });
+const field = (of: string, name: string) => ({ v: "field", of: v(of), field: name });
 const size = (tag: string) => ({ s: "return", value: { v: "make", type: { k: "ref", name: "Size" }, tag, fields: {} } });
 
 const frontend = await read(
+  LOCALS,
   "locals-read",
   `
 export function tier(amount: Nat, limit: Nat): Size {
@@ -84,6 +66,12 @@ export function short(on: boolean, count: Nat): Flags {
 export function long(on: boolean, count: Nat): Flags {
   return { on: on, count: count };
 }
+export function u32s(a: U32, b: U32): boolean {
+  return a === b || a !== b || a < b || a <= b || a > b || 1 >= b;
+}
+export function texts(name: string, other: string): boolean {
+  return name === other || name !== other || "usd" === name;
+}
 `,
 );
 const body = (name: string): readonly Stmt[] => frontend.fns.find((f) => f.name === name)?.body ?? [];
@@ -108,6 +96,18 @@ describe("what is read", () => {
     expect(plain(body("every"))).toEqual([
       { s: "return", value: op("bool.or", op("bool.or", op("nat.le", v("a"), v("b")), op("nat.ge", v("a"), v("b"))), op("nat.ne", v("a"), v("b"))) },
     ]);
+  });
+
+  test("a comparison of U32 values is a U32 op, and a literal takes the type of the other side", () => {
+    const tests = ["eq", "ne", "lt", "le", "gt"].map((by) => op(`u32.${by}`, v("a"), v("b")));
+    const last = op("u32.ge", { v: "lit", k: U32, value: 1 }, v("b"));
+    expect(plain(body("u32s"))).toEqual([{ s: "return", value: [...tests, last].reduce((l, r) => op("bool.or", l, r)) }]);
+  });
+
+  test("a comparison of strings is string.eq, negated for !==", () => {
+    const same = op("string.eq", v("name"), v("other"));
+    const usd = op("string.eq", { v: "lit", k: { k: "string" }, value: "usd" }, v("name"));
+    expect(plain(body("texts"))).toEqual([{ s: "return", value: op("bool.or", op("bool.or", same, op("bool.not", same)), usd) }]);
   });
 
   test("a test of a union's tag is still a branch", () => {
@@ -155,8 +155,9 @@ describe("what is read", () => {
   });
 });
 
-test("a law's conditions are read from the outside in, and the law is a problem until they can be proven", async () => {
+test("a law's conditions are read from the outside in, and one that isn't a boolean is refused", async () => {
   const { laws, problems } = await read(
+    LOCALS,
     "locals-implies",
     "export function over(a: Nat, b: Nat): boolean { return a > b; }\n",
     `import { eq, implies, law, type Nat } from "@bend-bridge/ts";
@@ -176,37 +177,31 @@ export const no_eq = law((a: Nat) => implies(a > 0, () => plain_law.holds(a)));
   expect(givenOf("one")).toEqual([op("nat.gt", v("a"), v("b"))]);
   expect(givenOf("two")).toEqual([v("on"), over(v("a"), v("b"))]);
   expect(plain(laws.find((l) => l.name === "two")?.lhs)).toEqual(over(v("b"), v("a")));
-  const unproven = (line: number, name: string) => ({
-    where: `src/locals.laws.ts:${line}`,
-    problem: `law ${name} has a condition (implies), which bend-ts can test but not prove yet`,
-    fix: "it is still tested on generated inputs; proving it comes next",
-  });
   expect(problems).toEqual([
-    unproven(4, "one"),
-    unproven(5, "two"),
     { where: "src/locals.laws.ts:8", problem: "`a` is used as a condition, and it is a Nat, not a boolean", fix: "write the comparison, e.g. `amount !== 0`" },
     { where: "src/locals.laws.ts:9", problem: "law no_eq doesn't return eq(lhs, rhs)", fix: "end the law with `eq(lhs, rhs)`, on its own or inside `implies(when, () => ...)`" },
   ]);
 }, T);
 
 test("every form Bend can't keep is refused, with its fix", async () => {
-  const NOT_NAT = "compare Nat values, or branch on a tag";
+  const NOT_COMPARED = "compare Nat or U32 values, or branch on a tag";
+  const only = "isn't translated yet (only Nat and U32 are, and string with === and !==)";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-    ["let x = 1; return a > x;", "a reassignable local (`let` or `var`) isn't translated yet", "declare it with const: bend-ts translates locals that are bound once"],
-    ["var x = 1; return a > x;", "a reassignable local (`let` or `var`) isn't translated yet", "declare it with const: bend-ts translates locals that are bound once"],
-    ["const { count } = flags; return a > count;", "destructuring isn't translated yet", "bind one name per const"],
+    ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
+    ["let x: Nat; x = 1; return a > x;", "`x` has no value", "give the local its value where it is declared"],
+    ["const { count } = flags; return a > count;", "destructuring isn't translated yet", "bind one name at a time"],
     ["return a == b;", "this operator (`==`) isn't translated yet", "use === or !=="],
     ["return a != b;", "this operator (`!=`) isn't translated yet", "use === or !=="],
-    ["return name < other;", "< on string isn't translated yet (only Nat is)", NOT_NAT],
-    ["return small > 1;", "> on U32 isn't translated yet (only Nat is)", NOT_NAT],
-    ["return flags.on === true;", "=== on boolean isn't translated yet (only Nat is)", NOT_NAT],
+    ["return name < other;", `< on string ${only}`, NOT_COMPARED],
+    ["return flags.on === true;", `=== on boolean ${only}`, NOT_COMPARED],
+    ["return small > a;", "> compares a U32 with a Nat", "compare two values of the same type"],
     ["if (a) return true; return false;", "`a` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return !name;", "`name` is used as a condition, and it is a string, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ['return state.status === "paid" && a > b;', "`state.status` is a union's tag, and it is read here as a value", "test the tag in an `if` or `switch` of its own, and put the rest inside it"],
-    ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a const of this function", "use only the function's parameters and the consts declared before this line (module constants aren't translated yet)"],
+    ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a local of this function", "use only the function's parameters and the locals declared before this line (module constants aren't translated yet)"],
   ];
   const params = "a: Nat, b: Nat, small: U32, name: string, other: string, flags: Flags, state: PaymentState";
-  const { problems, fns } = await read("locals-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
+  const { problems, fns } = await read(LOCALS, "locals-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, T);

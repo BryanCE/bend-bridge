@@ -29,8 +29,8 @@ export type Param = { readonly name: string; readonly type: string };
 /** A def: its doc lines (printed as `#` comments), name, parameters, result type and body. */
 export type BendDef = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail };
 
-/** A law: `lhs == rhs` of Bend type `type`, for every value of its parameters. */
-export type BendLaw = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly lhs: Expr; readonly rhs: Expr; readonly type: string };
+/** A law: `lhs == rhs` of Bend type `type`, for every value of its parameters that makes each `Bool` in `given` true. No parameter has a name in {@link hypothesesOf}. */
+export type BendLaw = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly given: readonly Expr[]; readonly lhs: Expr; readonly rhs: Expr; readonly type: string };
 
 const exprUses = (e: Expr, name: string): number =>
   e.t === "var" ? (e.name === name ? 1 : 0) : e.t === "lit" ? 0 : e.args.reduce((n, a) => n + exprUses(a, name), 0);
@@ -78,19 +78,27 @@ export const printDef = (d: BendDef): string[] => [
   ...printTail(d.body, "  "),
 ];
 
+/** The names a law's proof has for its conditions, in order: `h1`, `h2`, ... */
+export const hypothesesOf = (given: readonly unknown[]): readonly string[] => given.map((_, i) => `h${i + 1}`);
+
 /**
  * A law as Bend source lines, open: its proof is a def headed by {@link proofHead}.
  * Every variable is reusable (`+`): the proof, not the statement, decides how often it is used.
+ * Each condition is a hypothesis: a value the proof takes, which says the condition is true.
  */
-export const printLaw = (l: BendLaw): string[] => [
-  ...comments(l.doc),
-  `law ${l.name}:`,
-  ...l.params.map((p) => `  for +${p.name}: ${p.type}`),
-  `  {${printExpr(l.lhs)} == ${printExpr(l.rhs)} : ${l.type}}`,
-];
+export const printLaw = (l: BendLaw): string[] => {
+  const hypotheses = hypothesesOf(l.given);
+  return [
+    ...comments(l.doc),
+    `law ${l.name}:`,
+    ...l.params.map((p) => `  for +${p.name}: ${p.type}`),
+    ...l.given.map((when, i) => `  for ${hypotheses[i]}: {${printExpr(when)} == True{} : Bool}`),
+    `  {${printExpr(l.lhs)} == ${printExpr(l.rhs)} : ${l.type}}`,
+  ];
+};
 
 /** The first line of a law's proof. `alias` is what the proof's file imports the statements as; undefined when the law is in the same file. */
-export const proofHead = (l: BendLaw, alias: string | undefined): string => `def ${alias === undefined ? "" : `${alias}.`}${l.name}(${l.params.map((p) => p.name).join(", ")}):`;
+export const proofHead = (l: BendLaw, alias: string | undefined): string => `def ${alias === undefined ? "" : `${alias}.`}${l.name}(${[...l.params.map((p) => p.name), ...hypothesesOf(l.given)].join(", ")}):`;
 
 /** The stub of a law's proof: the def a developer writes in their proofs file, which imports the statements as `alias`. */
 export const proofStub = (l: BendLaw, alias: string): string[] => [proofHead(l, alias), "  {==}"];

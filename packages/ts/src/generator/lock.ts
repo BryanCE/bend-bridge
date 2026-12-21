@@ -1,8 +1,9 @@
 /**
  * The build's fingerprint, `bend-ts.lock.json`: a hash of every input the proof depends on (the
- * config, the types, the translated sources, the laws and proofs, the Bend modules, bend's and
- * bend-ts's versions) and of every file it wrote. `bend-ts check` fails when any of them changed
- * since the last build, so an app can't ship a proven module whose sources moved on.
+ * config, the types, the translated sources, the laws and proofs, every app file those take a
+ * declaration from, the Bend modules, bend's and bend-ts's versions) and of every file it wrote.
+ * `bend-ts check` fails when any of them changed since the last build, so an app can't ship a
+ * proven module whose sources moved on.
  *
  * @module
  */

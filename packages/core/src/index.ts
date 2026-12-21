@@ -7,8 +7,9 @@
  *   and `emitLawStatements`; every language frontend reads its functions into the same host IR
  * - `findProofs`: tries candidate proofs of each law; `emitFoundProofs` and `emitProofsEntry` write what the gate checks
  * - `readBindings`: compiled Bend module -> callable defs typed in the IR, with their laws
- * - `proveLaws` / `compileModule` / `intBendFile`: the build steps every target runs, on the
- *   `Files` and `Bend` they are given
+ * - `lemmasOf`: the laws of a Bend file, as facts `findProofs` may rewrite with
+ * - `proveLaws` / `compileModule` / `intBendFile` / `natBendFile`: the build steps every target runs,
+ *   on the `Files` and `Bend` they are given
  * - `nodeFiles` / `nodeBend`: the real disk and bend binary, for the composition root
  * - `bendVersion` / `bendBaseNames`: what bend-bridge asks bend
  *
@@ -22,12 +23,14 @@ export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type B
 export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, Files } from "./workspace.ts";
-export { checkText, compileModule, INT_BEND_PATH, intBendFile, proveLaws, type CompileResult, type ProveResult } from "./steps.ts";
+export { checkText, compileModule, INT_BEND_PATH, intBendFile, NAT_BEND_PATH, natBendFile, proveLaws,type CompileResult, type ProveResult } from "./steps.ts";
 export { callsIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { OPS, type Op, type OpName } from "./ops.ts";
+export { checkLawRanges, checkRanges, SAFE_MAX, type Range, type RangeFinding } from "./ranges.ts";
 export { isBendName, lowerFunctions, lowerLaws, type DefName, type Signature } from "./lower-host.ts";
 export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, TRANSLATED_MARK, TRANSLATION_ALIASES, type TranslationImports } from "./emit-translation.ts";
-export { findProofs, type FoundProof, type Search } from "./find-proof.ts";
+export { findProofs, type FoundProof, type Search, type SearchInput } from "./find-proof.ts";
+export { lemmasOf, type Lemma } from "./bend-read.ts";
 export { evalHost, runHost, type HostRun } from "./run-host.ts";
 export { mutantsOf, type Mutant } from "./mutate.ts";
 export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";

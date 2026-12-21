@@ -40,7 +40,7 @@ const types: TypeSet = {
 const decls = declsByName(types);
 const at = "payments.ts";
 const v = (name: string): Value => ({ v: "var", name, at });
-const field = (of: string): Value => ({ v: "field", of, field: "amountCents", at });
+const field = (of: string): Value => ({ v: "field", of: v(of), field: "amountCents", at });
 const make = (type: K, tag: string, fields: Record<string, Value> = {}): Value => ({ v: "make", type, tag, fields: new Map(Object.entries(fields)), at });
 const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
 const ret = (value: Value, line = at): Stmt => ({ s: "return", value, at: line });
@@ -68,13 +68,14 @@ const stepWith = (r: typeof returns): HostFn => ({
 const step = stepWith(returns);
 
 /** The problems lowering finds in `mutants`, and what Bend says when it refuses the module they lower to. */
-function refused(mutants: readonly Mutant[]): readonly unknown[] {
+function refused(mutants: readonly Mutant[], called: readonly HostFn[] = []): readonly unknown[] {
   const fns = mutants.map((m, i): HostFn => ({ ...m.fn, id: `m${i}`, name: `m${i}` }));
-  const { defs, problems } = lowerFunctions(fns, decls, (id) => id);
+  const all = [...called, ...fns];
+  const { defs, problems } = lowerFunctions(all, decls, (id) => all.find((f) => f.id === id)?.name);
   if (problems.length) return problems;
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-mutate-"));
   writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
-  writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int: undefined }));
+  writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int: undefined, lemmas: undefined }));
   const compiled = compileModule(nodeFiles(process.platform), nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }), join(dir, "m.bend"));
   return compiled.ok ? [] : [compiled.output];
 }
@@ -143,7 +144,83 @@ describe("mutants of the other shapes", () => {
     expect(changes(same).filter((c) => c.startsWith("returns state"))).toEqual([]);
   });
 
+  const pick = (cond: Value, yes: Value, no: Value): Value => ({ v: "pick", cond, yes, no, at });
+  const picked = fn("picked", { amount: NAT, limit: NAT }, SIZE, ret(pick(over, make(SIZE, "large"), make(SIZE, "small"))));
+  const inField = fn("inField", { amount: NAT, limit: NAT }, STATE, { s: "let", name: "fee", k: NAT, value: pick(over, v("amount"), v("limit")), at }, ret(make(STATE, "paid", { amountCents: pick(over, v("fee"), v("limit")) })));
+
+  test("a returned `pick` swaps its sides, and each side is a returned value", () => {
+    expect(changes(picked)).toEqual(["picks the other side of the condition", 'returns "small" where it returned "large"', 'returns "large" where it returned "small"']);
+    expect(mutantsOf(picked, decls)[0]?.fn.body).toEqual([ret(pick(over, make(SIZE, "small"), make(SIZE, "large")))]);
+  });
+
+  test("a `pick` anywhere in a value swaps its sides once, unless they are the same", () => {
+    expect(changes(inField).filter((c) => c.startsWith("picks"))).toHaveLength(2);
+    expect(changes(fn("same", { amount: NAT, limit: NAT }, SIZE, ret(pick(over, make(SIZE, "large"), make(SIZE, "large"))))).filter((c) => c.startsWith("picks"))).toEqual([]);
+  });
+
+  const isPaid: Value = { v: "is", of: v("state"), type: STATE, tags: ["paid"], at };
+  const not = (x: Value): Value => ({ v: "op", op: "bool.not", args: [x], at });
+  const unpaid = fn("unpaid", { state: STATE }, BOOL, ret(not(isPaid)));
+  const settled = fn("settled", { state: STATE }, STATE, iff(isPaid, [ret(v("state"))]), ret(pick(not(isPaid), v("state"), make(STATE, "failed"))));
+
+  test("a tag test is negated, once, wherever it is", () => {
+    expect(mutantsOf(unpaid, decls)).toEqual([{ fn: { ...unpaid, body: [ret(not(not(isPaid)))] }, at, change: "tests for the other tags" }]);
+    expect(changes(settled).filter((c) => c === "tests for the other tags")).toHaveLength(2);
+  });
+
+  test("a tag test narrows its variable on each side, and its fields still aren't read", () => {
+    // `state` is paid in the `if`, so the amount a refunded one needs isn't known to be there.
+    expect(changes(settled).filter((c) => c.endsWith("it returned state"))).toEqual([
+      'returns { status: "pending" } where it returned state',
+      'returns { status: "failed" } where it returned state',
+      'returns { status: "pending" } where it returned state',
+      'returns { status: "failed" } where it returned state',
+    ]);
+  });
+
   test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([size, flag, guard].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(refused([size, flag, guard, picked, inField, unpaid, settled].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
+});
+
+describe("mutants of loops", () => {
+  const events: K = { k: "array", item: EVENT };
+  const call = (state: string): Value => ({ v: "call", fn: step.id, args: [v(state), v("e")], at });
+  const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+  const each = (...body: Stmt[]): Stmt => ({ s: "each", item: "e", k: EVENT, list: v("events"), body, at });
+  const local = (name: string, value: Value): Stmt => ({ s: "let", name, k: STATE, value, at });
+  const replayWith = (...body: Stmt[]): HostFn => fn("replay", { events, start: STATE }, STATE, local("state", v("start")), each(...body), ret(v("state")));
+  const replay = replayWith(set("state", call("state")));
+  const anyRefund = fn("anyRefund", { events }, BOOL, each(on("e", { refund: [ret(bool(true))] })), ret(bool(false)));
+  const kept = fn("kept", { state: STATE }, STATE, local("was", v("state")), set("state", make(STATE, "failed")), ret(v("was")));
+  const stays = fn("stays", { state: STATE }, STATE, local("end", make(STATE, "failed")), set("end", make(STATE, "failed")), ret(v("end")));
+  const moved = fn("moved", { events }, STATE, local("state", make(STATE, "pending")), each(set("state", make(STATE, "failed"))), ret(v("state")));
+
+  test("a `set` of a call can be left out", () => {
+    expect(changes(replay)[0]).toBe("leaves state unchanged where it was set");
+    expect(mutantsOf(replay, decls)[0]?.fn).toEqual(replayWith(set("state", v("state"))));
+  });
+
+  test("a `return` inside a loop body is mutated", () => {
+    expect(changes(anyRefund)).toEqual(["returns false where it returned true", "returns true where it returned false"]);
+  });
+
+  test("a local that went by a variable keeps the old value when the variable is set", () => {
+    expect(changes(kept)).toContain("returns state where it returned was");
+  });
+
+  test("a `set` of what the local already is gives no mutant, and its case is known after it", () => {
+    expect(changes(stays)).toEqual(['returns { status: "pending" } where it returned end', "returns state where it returned end"]);
+  });
+
+  test("after a loop, a local it sets can be what any number of passes left", () => {
+    expect(changes(moved).filter((c) => c.startsWith("returns"))).toEqual([
+      'returns { status: "pending" } where it returned state',
+      'returns { status: "failed" } where it returned state',
+    ]);
+  });
+
+  test("every one of them lowers and Bend accepts it", () => {
+    expect(refused([replay, anyRefund, kept, stays, moved].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
   }, T);
 });

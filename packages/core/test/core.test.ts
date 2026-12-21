@@ -11,6 +11,8 @@ import {
   INT_BEND_PATH,
   intBendFile,
   lawsOf,
+  NAT_BEND_PATH,
+  natBendFile,
   nodeBend,
   nodeFiles,
   pascal,
@@ -407,6 +409,16 @@ describe("the build steps, on the Files and Bend they are given", () => {
     expect(intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "# bend-bridge Int: older\n" }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
     const taken = intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "type MyInt:\n" }), "/app/bend/types.bend");
     expect("taken" in taken && taken.taken).toContain("a file of your own is there");
+  });
+
+  test("nat.bend goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
+    const ownNat = readFileSync(NAT_BEND_PATH, "utf8");
+    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
+    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "# bend-bridge Nat: older\n" }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
+    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "type MyNat:\n" }), "/app/bend/types.bend")).toEqual({
+      path: "/app/bend/nat.bend",
+      taken: "a file of your own is there (bend-bridge's nat.bend starts with `# bend-bridge Nat:`)",
+    });
   });
 
   test("a compile hands back the module's text and leaves nothing beside it (P1 #5)", () => {

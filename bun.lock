@@ -11,6 +11,17 @@
         "typescript": "7.1.2",
       },
     },
+    "examples/access": {
+      "name": "@bend-bridge/example-access",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
     "examples/payments": {
       "name": "@bend-bridge/example-payments",
       "version": "0.0.0",
@@ -69,6 +80,8 @@
     "@babel/runtime": ["@babel/runtime@7.29.20", "", {}, "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ=="],
 
     "@bend-bridge/core": ["@bend-bridge/core@workspace:packages/core"],
+
+    "@bend-bridge/example-access": ["@bend-bridge/example-access@workspace:examples/access"],
 
     "@bend-bridge/example-payments": ["@bend-bridge/example-payments@workspace:examples/payments"],
 

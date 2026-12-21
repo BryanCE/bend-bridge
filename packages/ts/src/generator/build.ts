@@ -30,6 +30,8 @@ import {
   emitTranslatedModule,
   findProofs,
   intBendFile,
+  lemmasOf,
+  natBendFile,
   printLaw,
   proofStub,
   proveLaws,
@@ -41,6 +43,7 @@ import {
   type Bend,
   type BendLaw,
   type Files,
+  type Lemma,
   type Problem,
   type Search,
   type TranslationImports,
@@ -48,7 +51,7 @@ import {
 } from "@bend-bridge/core";
 import type { CheckReport } from "../runtime/check.ts";
 import { emitRunner, parseReport, type Run, type RunTs } from "./checks.ts";
-import { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
+import { emitBindings, emitCodecs, typesLabel, type EmitOptions } from "./emit.ts";
 import { LOCK_FILE, lockChanges, lockOf, lockText, parseLock } from "./lock.ts";
 import { readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
@@ -61,8 +64,8 @@ import { weakLaws, type WeakLaws } from "./weak-laws.ts";
 
 /** The `bend-ts.json` config, with every default filled in by {@link parseConfig}. Paths are relative to the config file. */
 export type Config = {
-  /** Your TS types file. */
-  readonly types: string;
+  /** A TS file whose every exported type is read, so your own Bend modules can use them. Default none: only the types your proven functions and laws mention are read. */
+  readonly types?: string;
   /** Where to write the generated Bend types (your Bend code imports it). Default `bend-ts/types.bend`. */
   readonly bendTypes: string;
   /** Where to write the generated codecs. Default `bend-ts/types.gen.ts`. */
@@ -141,8 +144,7 @@ export function parseConfig(text: string, where: string): Config {
     importExtension = ".js",
     modules = [],
   } = fields;
-  if (types === undefined) throw new BuildError('bend-ts needs to know where your types are: add { "types": "src/types.ts" } to bend-ts.json');
-  if (!isString(types)) return bad("types", "a path");
+  if (types !== undefined && !isString(types)) return bad("types", "a path");
   if (!isString(bendTypes)) return bad("bendTypes", "a path");
   if (!isString(codecs)) return bad("codecs", "a path");
   if (!isString(proofs)) return bad("proofs", "a path");
@@ -151,7 +153,7 @@ export function parseConfig(text: string, where: string): Config {
   if (!Array.isArray(prove) || !prove.every(isString)) return bad("prove", 'a list of paths, e.g. ["src/payments.ts", "src/billing/**"]');
   if (importExtension !== ".js" && importExtension !== ".ts") return bad("importExtension", '".js" or ".ts"');
   if (!Array.isArray(modules) || !modules.every(isModule)) return bad("modules", 'a list of { "bend": path, "out": path }');
-  return { types, bendTypes, codecs, proofs, verdict, prove, importExtension, modules, ...(laws !== undefined ? { laws } : {}) };
+  return { bendTypes, codecs, proofs, verdict, prove, importExtension, modules, ...(types !== undefined ? { types } : {}), ...(laws !== undefined ? { laws } : {}) };
 }
 
 /** The config's "prove" list as entries. Throws {@link BuildError} when a pattern is wrong. */
@@ -160,6 +162,9 @@ const provedEntries = (cfg: Config, configPath: string): readonly ProveEntry[] =
   if ("problem" in r) throw new BuildError(`${r.problem} (in ${basename(configPath)}; nothing was written)`);
   return r.entries;
 };
+
+/** The config's types file, absolute, when it names one. */
+const typesFileOf = (cfg: Config, root: string): string | undefined => (cfg.types === undefined ? undefined : resolve(root, cfg.types));
 
 /** The config's paths of a translation's files, absolute. */
 const pathsOf = (cfg: Config, root: string): TranslationPaths => translationPaths(resolve(root, cfg.bendTypes), resolve(root, cfg.codecs), resolve(root, cfg.proofs));
@@ -230,17 +235,23 @@ const PROOF_STOP: Record<"bare-constructor" | "failed" | "verdict-failed", (laws
   "verdict-failed": (f) => `--verdict rejected the proofs in ${f}`,
 };
 
+/** One of bend-bridge's own Bend libraries, to write beside the Bend types. Stops the build when a file of the developer's is in its place; `because` says why the build needs it. */
+function libraryFile(file: ReturnType<typeof intBendFile>, because: string, show: (f: string) => string): { readonly path: string; readonly text: string } {
+  if ("taken" in file) throw new BuildError(`${because}, so bend-ts puts its ${basename(file.path)} at ${show(file.path)}, but ${file.taken}; rename or move your file (nothing was written)`);
+  return file;
+}
+
 /** The most candidate proofs tried for one law. */
 const ATTEMPTS = 40;
 
-/** Find a proof of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
-function searchProofs(files: Files, bend: Bend, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, imports: TranslationImports): { readonly search: Search; readonly owned: number; readonly own: boolean } {
+/** Find a proof, rewriting with `lemmas` where that helps, of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
+function searchProofs(files: Files, bend: Bend, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, lemmas: readonly Lemma[], imports: TranslationImports): { readonly search: Search; readonly owned: number; readonly own: boolean } {
   const own = files.read(paths.proofs);
   const proofs = new Set(scanBend(own ?? "").flatMap((item) => (item.kind === "def" ? [item.name] : [])));
   const unowned = laws.filter((l) => !proofs.has(`${TRANSLATION_ALIASES.laws}.${l.name}`));
   const attempt = join(dirname(paths.module), ".bend-ts-attempt.bend");
-  const accepts = (law: BendLaw, body: readonly string[]) => checkText(files, bend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports));
-  return { search: findProofs(unowned, declsByName(types), accepts, ATTEMPTS), owned: laws.length - unowned.length, own: own !== undefined };
+  const accepts = (law: BendLaw, body: readonly string[], proven: Search["found"]) => checkText(files, bend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports, proven));
+  return { search: findProofs({ laws: unowned, decls: declsByName(types), lemmas, accepts, limit: ATTEMPTS }), owned: laws.length - unowned.length, own: own !== undefined };
 }
 
 /** The import lines the developer's proofs file needs: those of the found proofs, from where it sits. `imports` are its own. */
@@ -295,8 +306,8 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
     return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), sampled: { cases, applied, pairs } };
   });
   const functions = selected.map((f) => {
-    const { cases, agreed, pairs } = entryOf(compared, f.name);
-    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, agreed, pairs }, uncaught: uncaught.get(f.id) };
+    const { cases, agreed, beyondBend, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, agreed, beyondBend, pairs }, uncaught: uncaught.get(f.id) };
   });
   return { ...tools, laws: lawReports, functions };
 }
@@ -305,7 +316,7 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
  * Run the whole pipeline for one config. Progress lines go to `log`.
  * The Bend side (types.bend, int.bend, the translation) is written first, because Bend proves and
  * compiles against it; every TS-side file is written only after every proof and compile
- * succeeded, and taken back if the translation then disagrees with the original, so a failed
+ * succeeded, and taken back if anything then stops the comparison with the original, so a failed
  * build leaves the app's side as it was. Throws {@link BuildError} when the build stops.
  */
 export async function build({ config: cfg, configPath, files, bend, tsc, runTs, seed, log }: BuildInput): Promise<BuildResult> {
@@ -325,12 +336,15 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const paths = pathsOf(cfg, root);
   const { verdict } = cfg;
 
-  log(`[1] reading TS from ${show(p(cfg.types))}: your types, @${TARGET_TAG} functions and laws`);
-  const app = await readApp(p(cfg.types), bendBaseNames(bend, root), tsc, pkg.name, show, prove);
+  const typesFile = typesFileOf(cfg, root);
+  log(`[1] reading TS from ${typesFile === undefined ? "your project" : show(typesFile)}: your types, @${TARGET_TAG} functions and laws`);
+  const app = await readApp(files, root, typesFile, bendBaseNames(bend, root), tsc, pkg.name, show, prove);
   const types = app.types;
   if (types.problems.length) throw new BuildError(`${types.problems.length} type(s) can't cross into Bend; fix them and rebuild (nothing was written)`, listed(types.problems), types.problems);
   const { frontend } = app;
   if (frontend.problems.length) throw new BuildError(`${frontend.problems.length} problem(s) in the functions and laws to translate; fix them and rebuild (nothing was written)`, listed(frontend.problems), frontend.problems);
+  if (typesFile === undefined && !frontend.targets.length)
+    throw new BuildError("there is nothing to prove: no function is selected (nothing was written)", `  select a function in one of these ways:\n    put @${TARGET_TAG} in the doc comment above an exported function\n    list its file in ${basename(configPath)}, e.g. { "prove": ["src/payments.ts"] }, to select every function it exports`);
   const translated = frontend.targets.length || frontend.laws.length ? translate(frontend, types) : undefined;
   if (translated && !translated.ok) throw new BuildError(`${translated.problems.length} problem(s) translating to Bend; fix them and rebuild (nothing was written)`, listed(translated.problems), translated.problems);
   const translation = translated?.translation;
@@ -361,11 +375,13 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const bendTypes = p(cfg.bendTypes);
   // Bend compiles a module's own defs only, so the Map builders in the types file get their own module.
   const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
-  const intBend = usesInt(types) ? intBendFile(files, bendTypes) : undefined;
+  const intBend = usesInt(types) ? libraryFile(intBendFile(files, bendTypes), "your types use Int", show) : undefined;
+  const natBend = translation ? libraryFile(natBendFile(files, bendTypes), "proofs of your laws may use lemmas about Nat", show) : undefined;
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [
     [bendTypes, "the Bend types (bendTypes)"],
     ...(intBend ? [[intBend.path, "int.bend, beside the Bend types"] as const] : []),
+    ...(natBend ? [[natBend.path, "nat.bend, beside the Bend types"] as const] : []),
     ...generatedBend,
     ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
     [p(cfg.codecs), "the codecs (codecs)"],
@@ -374,33 +390,36 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     ...(translation ? [[join(root, REPORT_FILE), `the report (${REPORT_FILE})`] as const] : []),
     [join(root, LOCK_FILE), `the lock (${LOCK_FILE})`],
   ];
+  // The sources come first: a file that is also one of the config's paths goes by that name.
   const inputPaths: readonly (readonly [string, string])[] = [
+    ...app.sources.map((f) => [f, `your source ${show(f)}`] as const),
     [configPath, `the config (${basename(configPath)})`],
-    [p(cfg.types), "your TS types (types)"],
+    ...(typesFile === undefined ? [] : [[typesFile, "your TS types (types)"] as const]),
     ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []),
     ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const),
     ...(translation ? [[paths.proofs, "your proofs of the TS laws (proofs)"] as const] : []),
-    ...app.sources.map((f) => [f, `your source ${show(f)}`] as const),
   ];
   const collision = outputCollision(files.identity, outputPaths, inputPaths, show);
   if (collision) throw new BuildError(`${collision}; give them different paths in ${basename(configPath)} (nothing was written)`);
-  if (intBend && "taken" in intBend)
-    throw new BuildError(`your types use Int, so bend-ts puts its int.bend at ${show(intBend.path)}, but ${intBend.taken}; rename or move your file (nothing was written)`);
   const takenBend = generatedBend.find(([f]) => !(files.read(f)?.startsWith(TRANSLATED_MARK) ?? true));
   if (takenBend) throw new BuildError(`bend-ts writes ${takenBend[1]} to ${show(takenBend[0])}, but a file of your own is there; rename or move it (nothing was written)`);
 
   ignoreGenerated(files, root, outputPaths.map(([f]) => f), inputPaths.map(([f]) => f));
-  write(bendTypes, emitBend(types, relative(dirname(bendTypes), p(cfg.types)).replace(/\\/g, "/")));
+  write(bendTypes, emitBend(types, typesLabel(types, typesFile, bendTypes)));
   log(`    ${types.decls.length} Bend types${types.maps.length ? `, ${types.maps.length} map builder(s)` : ""} -> ${show(bendTypes)}`);
   for (const x of types.renames) log(`    renamed: ${x}`);
   if (intBend) {
     write(intBend.path, intBend.text);
     log(`    Int -> ${show(intBend.path)}`);
   }
-  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend ? relativeSpecifier(f, intBend.path) : undefined });
+  if (natBend) {
+    write(natBend.path, natBend.text);
+    log(`    lemmas about Nat -> ${show(natBend.path)}`);
+  }
+  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path) });
   const imports = importsFrom(paths.module);
   if (translation) {
-    log(`[3] translating ${translation.defs.length} function(s) to Bend`);
+    log(`[3] translating ${frontend.fns.length} function(s) to Bend`);
     const sources = translation.sources.map((f) => relativeSpecifier(paths.module, f)).join(", ");
     write(paths.module, emitTranslatedModule(translation.defs, sources, imports));
     log(`    -> ${show(paths.module)}`);
@@ -444,7 +463,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   }
   let found: Search["found"] = [];
   if (translation) {
-    const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, imports);
+    const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, natBend ? lemmasOf(natBend.text, TRANSLATION_ALIASES.lemmas) : [], imports);
     log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length} found by bend-ts, ${owned} from ${show(paths.proofs)}`);
     if (search.open.length)
       throw new BuildError(`bend-ts couldn't find a proof for: ${search.open.map((o) => o.law.name).join(", ")}`, openLaws(search.open, show(paths.proofs), own ? [] : proofImports(paths, importsFrom(paths.proofs))));
@@ -464,14 +483,14 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     if (!c.ok) throw new BuildError(`bend could not compile ${show(bendTypes)}`, c.output);
     outputs.push([builders, c.js], [builders.replace(/\.mjs$/, ".d.mts"), RAW_MODULE_DTS]);
   }
-  outputs.push([p(cfg.codecs), emitCodecs(types, p(cfg.codecs), p(cfg.types), builders, opts)]);
+  outputs.push([p(cfg.codecs), emitCodecs(types, p(cfg.codecs), typesFile, builders, opts)]);
   const status = `${proofStatus}; Bend ${version}`;
   if (translation) {
     log(`[5] compiling ${show(paths.module)} with Bend's own compiler`);
     const c = compileModule(files, bend, paths.module);
     if (!c.ok) throw new BuildError(`bend could not compile the translation ${show(paths.module)}`, c.output);
     const gen = `${paths.out}.gen.ts`;
-    outputs.push([`${paths.out}.mjs`, c.js], [`${paths.out}.d.mts`, RAW_MODULE_DTS], [gen, emitBindings(basename(paths.out), translation.bindings, types, { out: gen, bend: paths.module, mjs: `${paths.out}.mjs`, codecs: p(cfg.codecs), types: p(cfg.types) }, status, opts)]);
+    outputs.push([`${paths.out}.mjs`, c.js], [`${paths.out}.d.mts`, RAW_MODULE_DTS], [gen, emitBindings(basename(paths.out), translation.bindings, types, { out: gen, bend: paths.module, mjs: `${paths.out}.mjs`, codecs: p(cfg.codecs) }, status, opts)]);
     log(`    -> ${show(gen)}: ${translation.bindings.map((b) => `${b.def} (${b.laws.length} law${b.laws.length === 1 ? "" : "s"})`).join(", ")}`);
   }
 
@@ -485,7 +504,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     log(`    -> ${show(mjs)}`);
     const laws = cfg.laws ? { path: p(cfg.laws), source: source(p(cfg.laws)) } : undefined;
     const { bindings, skipped } = readBindings({ path: src, source: source(src) }, laws, c.js, types, bendTypes, files.identity);
-    outputs.push([mjs, c.js], [`${p(m.out)}.d.mts`, RAW_MODULE_DTS], [gen, emitBindings(basename(m.out), bindings, types, { out: gen, bend: src, mjs, codecs: p(cfg.codecs), types: p(cfg.types) }, status, opts)]);
+    outputs.push([mjs, c.js], [`${p(m.out)}.d.mts`, RAW_MODULE_DTS], [gen, emitBindings(basename(m.out), bindings, types, { out: gen, bend: src, mjs, codecs: p(cfg.codecs) }, status, opts)]);
     log(`    -> ${show(gen)}: ${bindings.map((b) => `${b.def}${b.laws.length ? ` (${b.laws.length} law${b.laws.length > 1 ? "s" : ""})` : ""}`).join(", ")}`);
     for (const s of skipped) log(`    not exported to TS: ${s.def}: ${s.why}`);
   }
@@ -518,11 +537,11 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   return { proofStatus, bendVersion: version, written };
 }
 
-/** Every input a build's proof depends on: the config, the types, the hand-written Bend, and the translated sources and laws, and the developer's own proofs when there are any. */
+/** Every input a build's proof depends on: the config, the types, the hand-written Bend, every source file the types, functions and laws depend on, and the developer's own proofs when there are any. */
 const lockInputs = (files: Files, cfg: Config, configPath: string, app: AppReading, paths: TranslationPaths): string[] => {
   const p = (x: string) => resolve(dirname(configPath), x);
   const translated = app.frontend.targets.length > 0 || app.frontend.laws.length > 0;
-  return [configPath, p(cfg.types), ...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend)), ...app.sources, ...(translated && files.read(paths.proofs) !== undefined ? [paths.proofs] : [])];
+  return [configPath, ...(cfg.types === undefined ? [] : [p(cfg.types)]), ...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend)), ...app.sources, ...(translated && files.read(paths.proofs) !== undefined ? [paths.proofs] : [])];
 };
 
 /** What `bend-ts check` reads: a build's input, without proving, comparing or writing. */
@@ -542,7 +561,7 @@ export async function checkBuild({ config: cfg, configPath, files, bend, tsc }: 
   if (!last) return [`${LOCK_FILE} isn't a bend-ts lock: run bend-ts build`];
   const pkg = packageOf(files);
   const paths = pathsOf(cfg, root);
-  const app = await readApp(resolve(root, cfg.types), bendBaseNames(bend, root), tsc, pkg.name, show, prove);
+  const app = await readApp(files, root, typesFileOf(cfg, root), bendBaseNames(bend, root), tsc, pkg.name, show, prove);
   const now = lockOf(files, { bend: bendVersion(bend, root), bendTs: pkg.version }, lockInputs(files, cfg, configPath, app, paths), Object.keys(last.outputs).map((f) => resolve(root, f)), show);
   return lockChanges(last, now);
 }
@@ -550,16 +569,21 @@ export async function checkBuild({ config: cfg, configPath, files, bend, tsc }: 
 /** Property cases per law and per translated function. */
 const RUNS = 200;
 
-/** What a build reads from the app's TypeScript, in one session. */
+/** What a build reads from the app's TypeScript, in one session. `sources` is every app file the types, functions and laws depend on. */
 type AppReading = { readonly types: TypeSet; readonly frontend: Frontend; readonly sources: readonly string[] };
 
-/** The app's types, its selected functions (tagged `@bend-ts`, or in a file `prove` lists) and its laws, read in one TS session. */
-async function readApp(typesFile: string, baseNames: Set<string>, tsc: string, runtime: string, show: (f: string) => string, prove: readonly ProveEntry[]): Promise<AppReading> {
-  return withProject(typesFile, tsc, async (project) => {
+/**
+ * The app's selected functions (tagged `@bend-ts`, or in a file `prove` lists), its laws, and its
+ * types: those `typesFile` exports and those the functions and laws mention. Read in one session of
+ * the TS project that holds `typesFile`, or without one, of the tsconfig.json in `root`.
+ */
+async function readApp(files: Files, root: string, typesFile: string | undefined, baseNames: Set<string>, tsc: string, runtime: string, show: (f: string) => string, prove: readonly ProveEntry[]): Promise<AppReading> {
+  const tsconfig = join(root, "tsconfig.json");
+  if (typesFile === undefined && files.read(tsconfig) === undefined) throw new BuildError(`there is no tsconfig.json in ${root}, so bend-ts can't tell which files are your project's (nothing was written)`);
+  return withProject(typesFile ?? tsconfig, tsc, async (project) => {
     const reading = await readTypes(project, typesFile, baseNames);
-    const empty = { targets: [], helpers: [], fns: [], laws: [], problems: [] };
-    if (reading.types.problems.length) return { types: reading.types, frontend: empty, sources: [] };
-    const frontend = await readFunctions(project, reading.kOf, declsByName(reading.types), runtime, show, prove);
-    return { types: reading.types, frontend, sources: [...new Set([...frontend.targets, ...frontend.helpers, ...frontend.laws].map((x) => x.file))] };
+    const frontend = await readFunctions(project, reading.kOf, reading.decls, runtime, show, prove);
+    const types = reading.finish();
+    return { types, frontend, sources: await reading.filesBehind([...frontend.targets, ...frontend.laws]) };
   });
 }

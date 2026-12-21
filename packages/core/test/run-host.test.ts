@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { declsByName } from "../src/emit-bend.ts";
 import type { HostFn, Stmt, Value } from "../src/host-ir.ts";
 import type { K, TypeSet } from "../src/ir.ts";
+import type { OpName } from "../src/ops.ts";
 import { evalHost, runHost } from "../src/run-host.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
@@ -34,6 +35,11 @@ const types: TypeSet = {
     },
     { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }] },
     { kind: "tuple", name: "Pair", bendName: "Pair", tsExpr: "App.Pair", ctor: "Pair", items: [WAY, NAT] },
+    { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] },
+    { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] },
+    { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] },
+    { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] },
+    { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -52,12 +58,12 @@ const step = fn("step", { state: STATE, event: EVENT }, STATE, {
   s: "branch", on: "state", at, otherwise: [],
   arms: [
     { tags: ["pending"], body: [{ s: "branch", on: "event", at, otherwise: [], arms: [
-      { tags: ["pay"], body: [ret(make(STATE, "paid", { amountCents: { v: "field", of: "event", field: "amountCents", at } }))] },
+      { tags: ["pay"], body: [ret(make(STATE, "paid", { amountCents: { v: "field", of: v("event"), field: "amountCents", at } }))] },
       { tags: ["refund"], body: [ret(v("state"))] },
       { tags: ["decline"], body: [ret(make(STATE, "failed"))] },
     ] }] },
     { tags: ["paid"], body: [
-      { s: "branch", on: "event", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(make(STATE, "refunded", { amountCents: { v: "field", of: "state", field: "amountCents", at } }))] }] },
+      { s: "branch", on: "event", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(make(STATE, "refunded", { amountCents: { v: "field", of: v("state"), field: "amountCents", at } }))] }] },
       ret(v("state")),
     ] },
     { tags: ["refunded", "failed"], body: [ret(v("state"))] },
@@ -165,6 +171,76 @@ describe("host IR, run in TypeScript", () => {
   test("a function calling itself forever is stuck", () => {
     const loop = fn("loop", { n: NAT }, NAT, ret(call("loop", v("n"))));
     expect(runHost(fns(loop), decls, "loop", [0])).toEqual({ kind: "stuck", why: "more than 10000 calls deep, at `loop`" });
+  });
+
+  describe("a field of any value, and a value picked by a condition: what the compiled Bend gives in translate.test.ts", () => {
+    const ORDER: K = { k: "ref", name: "Order" };
+    const SIZE: K = { k: "ref", name: "Size" };
+    const TWO = { amount: NAT, limit: NAT };
+    const field = (of: Value, name: string): Value => ({ v: "field", of, field: name, at });
+    const pick = (cond: Value, yes: Value, no: Value): Value => ({ v: "pick", cond, yes, no, at });
+    const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const order = (points: number, total: number) => ({ customer: { points }, total });
+    const total = field(v("order"), "total");
+    const points = field(field(v("order"), "customer"), "points");
+    const over = op("nat.gt", v("amount"), v("limit"));
+    const program = fns(
+      fn("capped", { order: ORDER, limit: NAT }, ORDER, ret(make(ORDER, undefined, { customer: field(v("order"), "customer"), total: pick(op("nat.gt", total, v("limit")), v("limit"), total) }))),
+      fn("cappedTotal", { order: ORDER, limit: NAT }, NAT, ret(field(call("capped", v("order"), v("limit")), "total"))),
+      fn("points", { order: ORDER }, NAT, ret(points)),
+      fn("size", TWO, SIZE, ret(pick(over, make(SIZE, "large"), make(SIZE, "small")))),
+      fn("charge", { state: STATE, ...TWO }, NAT,
+        { s: "let", name: "fee", k: NAT, value: pick(over, lit(NAT, 5), lit(NAT, 1)), at },
+        { s: "branch", on: "state", at, otherwise: [], arms: [{ tags: ["paid"], body: [ret(op("nat.add", v("fee"), field(v("state"), "amountCents")))] }] },
+        ret(v("fee")),
+      ),
+      fn("nested", { order: ORDER, ...TWO }, NAT, ret(pick(over, points, pick(op("nat.eq", points, lit(NAT, 0)), lit(NAT, 1), total)))),
+    );
+    const run = (name: string, ...args: unknown[]): unknown => {
+      const got = runHost(program, decls, name, args);
+      return got.kind === "value" ? got.value : got;
+    };
+
+    test("the same results", () => {
+      expect(run("capped", order(4, 9), 5)).toEqual(order(4, 5));
+      expect([run("cappedTotal", order(4, 9), 5), run("cappedTotal", order(4, 3), 5), run("points", order(4, 9))]).toEqual([5, 3, 4]);
+      expect([run("size", 5, 3), run("size", 3, 5)]).toEqual(["large", "small"]);
+      const paid = { status: "paid", amountCents: 7 };
+      expect([run("charge", paid, 5, 3), run("charge", paid, 3, 5), run("charge", { status: "pending" }, 5, 3), run("charge", { status: "failed" }, 3, 5)]).toEqual([12, 8, 5, 1]);
+      expect([run("nested", order(4, 9), 5, 3), run("nested", order(0, 9), 3, 5), run("nested", order(4, 9), 3, 5)]).toEqual([4, 1, 9]);
+    });
+
+    test("the side that isn't chosen isn't evaluated", () => {
+      const either = (cond: boolean) => evalHost(program, decls, pick(lit(BOOL, cond), lit(NAT, 1), call("gone")), new Map());
+      expect(either(true)).toEqual({ kind: "value", value: 1 });
+      expect(either(false)).toEqual({ kind: "stuck", why: "no function `gone`" });
+    });
+  });
+
+  test("a tag test as a value gives what the compiled Bend gives in translate.test.ts", () => {
+    const ACTION: K = { k: "ref", name: "Action" };
+    const SHIPMENT: K = { k: "ref", name: "Shipment" };
+    const SIZE: K = { k: "ref", name: "Size" };
+    const TWO = { amount: NAT, limit: NAT };
+    const is = (of: Value, type: K, ...tags: string[]): Value => ({ v: "is", of, type, tags, at });
+    const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const done = op("bool.or", is(v("state"), SHIPMENT, "shipped"), is(v("state"), SHIPMENT, "cancelled"));
+    const program = fns(
+      fn("allowed", { action: ACTION }, BOOL, ret(op("bool.not", is(v("action"), ACTION, "delete")))),
+      fn("done", { state: SHIPMENT }, BOOL, ret(done)),
+      fn("tier", TWO, SIZE, iff(op("nat.gt", v("amount"), v("limit")), [ret(make(SIZE, "large"))]), ret(make(SIZE, "small"))),
+      fn("big", TWO, BOOL, iff(is(call("tier", v("amount"), v("limit")), SIZE, "large"), [ret(lit(BOOL, true))]), ret(lit(BOOL, false))),
+      fn("fee", { state: SHIPMENT, ...TWO }, NAT, ret({ v: "pick", cond: done, yes: v("amount"), no: v("limit"), at })),
+    );
+    const run = (name: string, ...args: unknown[]): unknown => {
+      const got = runHost(program, decls, name, args);
+      return got.kind === "value" ? got.value : got;
+    };
+    const states = [{ status: "placed", total: 4 }, { status: "shipped", total: 4 }, { status: "cancelled" }];
+    expect(["read", "edit", "delete"].map((action) => run("allowed", action))).toEqual([true, true, false]);
+    expect(states.map((s) => run("done", s))).toEqual([false, true, true]);
+    expect([run("big", 5, 3), run("big", 3, 5)]).toEqual([true, false]);
+    expect(states.map((s) => run("fee", s, 5, 3))).toEqual([3, 5, 5]);
   });
 
   test("an unknown function or variable is stuck", () => {

@@ -7,7 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { nodeBend, nodeFiles } from "@bend-bridge/core";
 import { build, BuildError, checkBuild, parseConfig, type BuildResult, type CheckInput } from "./build.ts";
 import type { RunTs } from "./checks.ts";
@@ -27,10 +27,10 @@ function projectAt(named: string | undefined): CheckInput {
   const text = files.read(path);
   if (text === undefined && named !== undefined) throw new BuildError(`no config at ${configPath} (see the @bend-bridge/ts README for bend-ts.json)`);
   const config = parseConfig(text ?? "{}", configPath);
-  const tsc = projectTsc(resolve(dirname(path), config.types));
-  if (!tsc) throw new BuildError(NO_TYPESCRIPT);
+  const found = projectTsc(path);
+  if ("missing" in found) throw new BuildError(NO_TYPESCRIPT, found.missing);
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  return { config, configPath: path, files, bend, tsc };
+  return { config, configPath: path, files, bend, tsc: found.tsc };
 }
 
 /** Every change since the last build of the project at `configPath`, by default the current folder's (empty when it is current). Throws {@link BuildError} when the config can't be read. */

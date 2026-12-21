@@ -60,6 +60,29 @@ def Int.is_lt(x: Int, y: Int) -> Bool:
     case IntNeg{a} IntPos{b}: True{}
     case IntPos{a} IntNeg{b}: False{}
 
+def Int.is_le(x: Int, y: Int) -> Bool:
+  match x y:
+    case IntPos{a} IntPos{b}: Nat.is_le(a, b)
+    case IntNeg{a} IntNeg{b}: Nat.is_le(b, a)
+    case IntNeg{a} IntPos{b}: True{}
+    case IntPos{a} IntNeg{b}: False{}
+
+def Int.is_eq(x: Int, y: Int) -> Bool:
+  match x y:
+    case IntPos{a} IntPos{b}: Nat.is_eq(a, b)
+    case IntNeg{a} IntNeg{b}: Nat.is_eq(a, b)
+    case IntNeg{a} IntPos{b}: False{}
+    case IntPos{a} IntNeg{b}: False{}
+
+def Int.is_ne(x: Int, y: Int) -> Bool:
+  Bool.not(Int.is_eq(x, y))
+
+def Int.is_gt(x: Int, y: Int) -> Bool:
+  Int.is_lt(y, x)
+
+def Int.is_ge(x: Int, y: Int) -> Bool:
+  Int.is_le(y, x)
+
 def Int.is_neg(x: Int) -> Bool:
   match x:
     case IntPos{n}: False{}
@@ -67,62 +90,153 @@ def Int.is_neg(x: Int) -> Bool:
 
 # --- laws, proven here, so every project that uses Int gets them ---------------
 
-law Int.neg_neg:
-  for x: Int
-  {Int.neg(Int.neg(x)) == x : Int}
+# 0 and -1 are the first of each form, and different numbers.
+law Int.zero_is_not_minus_one:
+  {Int.is_eq(IntPos{0n}, IntNeg{0n}) == False{} : Bool}
 
-def Int.neg_neg(x):
-  match x:
-    case IntPos{n}:
-      match n:
-        case 0n: {==}
-        case 1n+p: {==}
-    case IntNeg{n}: {==}
+def Int.zero_is_not_minus_one():
+  {==}
 
-law Int.lemma.lt_self:
+# --- what the lemmas below need about the Nat inside an Int ---------------------
+
+law Int.nat.lt_self:
   for a: Nat
   {Nat.is_lt(a, a) == False{} : Bool}
 
-def Int.lemma.lt_self(a):
+def Int.nat.lt_self(a):
   match a:
     case 0n: {==}
-    case 1n+p: Int.lemma.lt_self(p)
+    case 1n+p: Int.nat.lt_self(p)
 
-law Int.lemma.sub_self:
+law Int.nat.le_self:
+  for a: Nat
+  {Nat.is_le(a, a) == True{} : Bool}
+
+def Int.nat.le_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: Int.nat.le_self(p)
+
+law Int.nat.eq_self:
+  for a: Nat
+  {Nat.is_eq(a, a) == True{} : Bool}
+
+def Int.nat.eq_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: Int.nat.eq_self(p)
+
+law Int.nat.sub_self:
   for a: Nat
   {Nat.sub(a, a) == 0n : Nat}
 
-def Int.lemma.sub_self(a):
+def Int.nat.sub_self(a):
   match a:
     case 0n: {==}
-    case 1n+p: Int.lemma.sub_self(p)
+    case 1n+p: Int.nat.sub_self(p)
+
+law Int.nat.add_zero:
+  for a: Nat
+  {Nat.add(a, 0n) == a : Nat}
+
+def Int.nat.add_zero(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      %Int.nat.add_zero(p) : {1n+Nat.add(p, 0n) == 1n+_ : Nat}
+      {==}
 
 law Int.nat_sub_self:
   for +a: Nat
   {Int.nat_sub(a, a) == IntPos{0n} : Int}
 
 def Int.nat_sub_self(a):
-  %Equal.sym(Bool, Nat.is_lt(a, a), False{}, Int.lemma.lt_self(a)) : {Int.nat_sub.pick(_, a, a) == IntPos{0n} : Int}
-  %Equal.sym(Nat, Nat.sub(a, a), 0n, Int.lemma.sub_self(a)) : {IntPos{_} == IntPos{0n} : Int}
+  %Equal.sym(Bool, Nat.is_lt(a, a), False{}, Int.nat.lt_self(a)) : {Int.nat_sub.pick(_, a, a) == IntPos{0n} : Int}
+  %Equal.sym(Nat, Nat.sub(a, a), 0n, Int.nat.sub_self(a)) : {IntPos{_} == IntPos{0n} : Int}
   {==}
 
-law Int.add_zero:
-  for x: Int
-  {Int.add(x, Int.zero()) == x : Int}
+# --- lemmas, each stated left to right as a rewrite -----------------------------
 
-def Int.add_zero(x):
+law Int.lemma.lt_self:
+  for x: Int
+  {Int.is_lt(x, x) == False{} : Bool}
+
+def Int.lemma.lt_self(x):
   match x:
-    case IntPos{a}: {==}
-    case IntNeg{a}:
-      match a:
-        case 0n: {==}
-        case 1n+q: {==}
+    case IntPos{n}: Int.nat.lt_self(n)
+    case IntNeg{n}: Int.nat.lt_self(n)
 
-law Int.sub_self:
+law Int.lemma.le_self:
   for x: Int
-  {Int.sub(x, x) == Int.zero() : Int}
+  {Int.is_le(x, x) == True{} : Bool}
 
-def Int.sub_self(x):
+def Int.lemma.le_self(x):
+  match x:
+    case IntPos{n}: Int.nat.le_self(n)
+    case IntNeg{n}: Int.nat.le_self(n)
+
+law Int.lemma.eq_self:
+  for x: Int
+  {Int.is_eq(x, x) == True{} : Bool}
+
+def Int.lemma.eq_self(x):
+  match x:
+    case IntPos{n}: Int.nat.eq_self(n)
+    case IntNeg{n}: Int.nat.eq_self(n)
+
+law Int.lemma.gt_self:
+  for x: Int
+  {Int.is_gt(x, x) == False{} : Bool}
+
+def Int.lemma.gt_self(x):
+  Int.lemma.lt_self(x)
+
+law Int.lemma.ge_self:
+  for x: Int
+  {Int.is_ge(x, x) == True{} : Bool}
+
+def Int.lemma.ge_self(x):
+  Int.lemma.le_self(x)
+
+law Int.lemma.ne_self:
+  for +x: Int
+  {Int.is_ne(x, x) == False{} : Bool}
+
+def Int.lemma.ne_self(x):
+  %Equal.sym(Bool, Int.is_eq(x, x), True{}, Int.lemma.eq_self(x)) : {Bool.not(_) == False{} : Bool}
+  {==}
+
+law Int.lemma.add_zero_right:
+  for x: Int
+  {Int.add(x, IntPos{0n}) == x : Int}
+
+def Int.lemma.add_zero_right(x):
+  match x:
+    case IntPos{n}: {==}
+    case IntNeg{n}:
+      match n:
+        case 0n: {==}
+        case 1n+p: {==}
+
+law Int.lemma.add_zero_left:
+  for x: Int
+  {Int.add(IntPos{0n}, x) == x : Int}
+
+def Int.lemma.add_zero_left(x):
+  match x:
+    case IntPos{n}:
+      %Int.nat.add_zero(n) : {IntPos{Nat.add(n, 0n)} == IntPos{_} : Int}
+      {==}
+    case IntNeg{n}:
+      match n:
+        case 0n: {==}
+        case 1n+p: {==}
+
+law Int.lemma.sub_self:
+  for x: Int
+  {Int.sub(x, x) == IntPos{0n} : Int}
+
+def Int.lemma.sub_self(x):
   match x:
     case IntPos{n}:
       match n:
@@ -130,11 +244,43 @@ def Int.sub_self(x):
         case 1n+p: Int.nat_sub_self(1n+p)
     case IntNeg{n}: Int.nat_sub_self(1n+n)
 
-law Int.mul_zero:
+law Int.lemma.sub_zero:
   for x: Int
-  {Int.mul(x, Int.zero()) == Int.zero() : Int}
+  {Int.sub(x, IntPos{0n}) == x : Int}
 
-def Int.mul_zero(x):
+def Int.lemma.sub_zero(x):
+  Int.lemma.add_zero_right(x)
+
+law Int.lemma.mul_zero_right:
+  for x: Int
+  {Int.mul(x, IntPos{0n}) == IntPos{0n} : Int}
+
+def Int.lemma.mul_zero_right(x):
   match x:
-    case IntPos{a}: {==}
-    case IntNeg{a}: {==}
+    case IntPos{n}: {==}
+    case IntNeg{n}: {==}
+
+law Int.lemma.mul_one_right:
+  for x: Int
+  {Int.mul(x, IntPos{1n}) == x : Int}
+
+def Int.lemma.mul_one_right(x):
+  match x:
+    case IntPos{n}:
+      %Int.nat.add_zero(n) : {IntPos{Nat.add(n, 0n)} == IntPos{_} : Int}
+      {==}
+    case IntNeg{n}:
+      %Int.nat.add_zero(n) : {IntNeg{Nat.add(n, 0n)} == IntNeg{_} : Int}
+      {==}
+
+law Int.lemma.neg_neg:
+  for x: Int
+  {Int.neg(Int.neg(x)) == x : Int}
+
+def Int.lemma.neg_neg(x):
+  match x:
+    case IntPos{n}:
+      match n:
+        case 0n: {==}
+        case 1n+p: {==}
+    case IntNeg{n}: {==}

@@ -20,7 +20,7 @@ const step: FunctionReport = {
   name: "step",
   at: "src/payments.ts:10",
   laws: ["first_pay_wins", "refund_returns_the_amount"],
-  compared: { cases: 200, agreed: 200, pairs: { covered: 12, of: 12 } },
+  compared: { cases: 200, agreed: 200, beyondBend: 0, pairs: { covered: 12, of: 12 } },
   uncaught: [`returns state where it returned { status: "failed" }`, "takes the other side of the if"],
 };
 const report: BuildReport = { bend: "2.0.41", bendTs: "0.1.0", verdict: true, laws: [firstPayWins, refundReturns], functions: [step] };
@@ -47,6 +47,14 @@ describe("reportLines", () => {
     expect(held(150)).toEndWith("; held on the 150 of 200 sampled inputs its condition applied to, 9 of 9 case pairs");
   });
 
+  test("counts the inputs past compiled Bend's limit apart from the agreed ones", () => {
+    const line = (agreed: number, beyondBend: number) => reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, agreed, beyondBend } }] }).find((l) => l.includes("compared with"));
+    const limit = "past what compiled Bend can hold (2^48 - 1)";
+    expect(line(200, 0)).toBe("  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs");
+    expect(line(180, 20)).toBe(`  compared with the translation: agreed on 180 of 200 inputs, 12 of 12 case pairs; 20 inputs were ${limit} and were not compared`);
+    expect(line(199, 1)).toBe(`  compared with the translation: agreed on 199 of 200 inputs, 12 of 12 case pairs; 1 input was ${limit} and was not compared`);
+  });
+
   test("claims no kernel check when --verdict is off", () => {
     expect(reportLines({ ...report, verdict: false }).at(-1)).toBe("trusted, not proven: bend-ts's reading of your TypeScript, Bend 2.0.41 (its checker only: --verdict is off)");
   });
@@ -60,7 +68,7 @@ describe("reportLines", () => {
 
   test("lists a law about two functions under each", () => {
     const shared: LawReport = { ...firstPayWins, about: ["step", "replay"], sampled: { cases: 1, applied: 1, pairs: { covered: 1, of: 1 } } };
-    const one = { cases: 1, agreed: 1, pairs: { covered: 1, of: 1 } };
+    const one = { cases: 1, agreed: 1, beyondBend: 0, pairs: { covered: 1, of: 1 } };
     const fn = (name: string): FunctionReport => ({ name, at: "src/payments.ts:10", laws: [shared.name], compared: one, uncaught: undefined });
     const block = (name: string): string[] => [
       `${name} (src/payments.ts:10)`,
@@ -74,8 +82,9 @@ describe("reportLines", () => {
 });
 
 describe("reportJson", () => {
-  test("parses back to the report", () => {
-    expect(JSON.parse(reportJson(report))).toEqual(report);
+  test("parses back to the report, inputs past Bend's limit included", () => {
+    const limited: BuildReport = { ...report, functions: [{ ...step, compared: { ...step.compared, agreed: 180, beyondBend: 20 } }] };
+    expect(JSON.parse(reportJson(limited))).toEqual(limited);
   });
 
   test("gives the same text whatever order the keys were filled in", () => {

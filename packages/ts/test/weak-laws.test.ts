@@ -38,12 +38,12 @@ const step: HostFn = {
     s: "branch", on: "state", at, otherwise: [],
     arms: [
       { tags: ["pending"], body: [{ s: "branch", on: "event", at, otherwise: [], arms: [
-        { tags: ["pay"], body: [ret(make(STATE, "paid", { amountCents: { v: "field", of: "event", field: "amountCents", at } }))] },
+        { tags: ["pay"], body: [ret(make(STATE, "paid", { amountCents: { v: "field", of: v("event"), field: "amountCents", at } }))] },
         { tags: ["refund"], body: [ret(v("state"))] },
         { tags: ["decline"], body: [ret(make(STATE, "failed"))] },
       ] }] },
       { tags: ["paid"], body: [
-        { s: "branch", on: "event", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(make(STATE, "refunded", { amountCents: { v: "field", of: "state", field: "amountCents", at } }))] }] },
+        { s: "branch", on: "event", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(make(STATE, "refunded", { amountCents: { v: "field", of: v("state"), field: "amountCents", at } }))] }] },
         ret(v("state")),
       ] },
       { tags: ["refunded", "failed"], body: [ret(v("state"))] },
@@ -52,7 +52,7 @@ const step: HostFn = {
 };
 
 const call = (...args: Value[]): Value => ({ v: "call", fn: step.id, args, at });
-const law = (name: string, params: readonly string[], lhs: Value, rhs: Value): HostLaw => ({ name, doc: [], at, k: STATE, params: params.map((n) => ({ name: n, k: NAT })), lhs, rhs });
+const law = (name: string, params: readonly string[], lhs: Value, rhs: Value): HostLaw => ({ name, doc: [], at, k: STATE, params: params.map((n) => ({ name: n, k: NAT })), given: [], lhs, rhs });
 const firstPayWins = law("first_pay_wins", ["a", "b"],
   call(call(make(STATE, "pending"), make(EVENT, "pay", { amountCents: v("a") })), make(EVENT, "pay", { amountCents: v("b") })),
   make(STATE, "paid", { amountCents: v("a") }),
@@ -85,6 +85,37 @@ describe("weakLaws", () => {
     const weak = run([refundKeepsNothing]);
     expect(weak.misread).toEqual([{ law: "refund_keeps_nothing", args: "1", why: 'left side { "status": "refunded", "amountCents": 1 } isn\'t the right side { "status": "refunded", "amountCents": 0 }' }]);
     expect(weak.uncaught).toEqual(new Map([[step.id, []]]));
+  });
+
+  const lit = (k: K, value: number | boolean): Value => ({ v: "lit", k, value, at });
+  const under = (limit: number): Value => ({ v: "op", op: "nat.lt", args: [v("n"), lit(NAT, limit)], at });
+  /** `n < 5`, with no arm of its own past 5: a mutant of either return shows on one side only. */
+  const small: HostFn = {
+    id: "payments.ts#small", name: "small", doc: [], at, params: [{ name: "n", k: NAT }], ret: BOOL,
+    body: [{ s: "if", cond: under(5), yes: [ret(lit(BOOL, true))], no: [ret(lit(BOOL, false))], at }],
+  };
+  const smallUnder = (name: string, given: readonly Value[], value: boolean): HostLaw => ({
+    name, doc: [], at, k: BOOL, params: [{ name: "n", k: NAT }], given,
+    lhs: { v: "call", fn: small.id, args: [v("n")], at }, rhs: lit(BOOL, value),
+  });
+
+  test("a law with a condition catches a mutant only in the cases its condition covers", () => {
+    const uncaught = (laws: readonly HostLaw[]) => run(laws, [small]).uncaught.get(small.id);
+    const below = smallUnder("small_below_5", [under(5)], true);
+    const rest = smallUnder("big_from_5", [{ v: "op", op: "bool.not", args: [under(5)], at }], false);
+    expect(run([below, rest], [small]).misread).toEqual([]);
+    const ignoredBelow = uncaught([below]);
+    expect(ignoredBelow).toContain("returns true where it returned false");
+    expect(ignoredBelow).not.toContain("returns false where it returned true");
+    expect(uncaught([below, rest])).not.toContain("returns true where it returned false");
+  });
+
+  test("a law whose condition is false on every row catches nothing", () => {
+    const never = smallUnder("never_applies", [under(0)], true);
+    const weak = run([never], [small]);
+    expect(weak.misread).toEqual([]);
+    expect(weak.uncaught).toEqual(run([], [small]).uncaught);
+    expect(weak.uncaught.get(small.id)).not.toEqual([]);
   });
 
   test("a mutant equal to the original on every input is not reported", () => {

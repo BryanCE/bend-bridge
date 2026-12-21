@@ -232,15 +232,24 @@ function* placesIn(x: Term): Generator<{ readonly at: Term; readonly put: (y: Te
   }
 }
 
+/** An equality still to prove: `lhs` equals `rhs`, of Bend type `type`. */
+export type Goal = { readonly lhs: Term; readonly rhs: Term; readonly type: string };
+
+/** One side of a {@link Goal}. */
+export type Side = "lhs" | "rhs";
+
+/** A goal as the claim of a `%` step. */
+const showGoal = (goal: Goal): string => `{${showTerm(goal.lhs)} == ${showTerm(goal.rhs)} : ${goal.type}}`;
+
 /**
- * One rewrite of `goal`'s left side with `lemma`, at the first place its left side occurs: the proof line, and the left side after it.
+ * One rewrite of one `side` of `goal` with `lemma`, at the first place the lemma's left side occurs there: the proof line, and the goal after it.
  * Undefined when it occurs nowhere. A place the rewrite would leave as it is doesn't count, nor does a lemma whose left side
  * is a lone parameter or lacks one of its parameters: that fits anywhere, or says nothing of the missing value.
  */
-export function rewriteWith(lemma: Lemma, goal: { readonly lhs: Term; readonly rhs: Term; readonly type: string }): { readonly line: string; readonly lhs: Term } | undefined {
+export function rewriteWith(lemma: Lemma, goal: Goal, side: Side): { readonly line: string; readonly goal: Goal } | undefined {
   const params = new Set(lemma.params);
   if (lemma.lhs.t === "var" && params.has(lemma.lhs.name)) return undefined;
-  for (const { at, put } of placesIn(goal.lhs)) {
+  for (const { at, put } of placesIn(goal[side])) {
     const bound = new Map<string, Term>();
     if (!matches(lemma.lhs, at, params, bound)) continue;
     if (bound.size < params.size) return undefined;
@@ -249,7 +258,7 @@ export function rewriteWith(lemma: Lemma, goal: { readonly lhs: Term; readonly r
     // `%e : P` with `e : {a == b : T}` turns a goal `P[b]` into `P[a]`, so the lemma is used right to left.
     const fact = `${lemma.name}(${lemma.params.map((p) => showTerm(substitute({ t: "var", name: p }, bound))).join(", ")})`;
     const flipped = `Equal.sym(${substituteType(lemma.type, bound)}, ${showTerm(at)}, ${showTerm(to)}, ${fact})`;
-    return { line: `%${flipped} : {${showTerm(put(HOLE))} == ${showTerm(goal.rhs)} : ${goal.type}}`, lhs: put(to) };
+    return { line: `%${flipped} : ${showGoal({ ...goal, [side]: put(HOLE) })}`, goal: { ...goal, [side]: put(to) } };
   }
   return undefined;
 }
@@ -270,6 +279,24 @@ function readEquality(claim: string): Pick<Lemma, "lhs" | "rhs" | "type"> | unde
   const close = rest.findIndex(([token]) => (depth += "([{".includes(token) ? 1 : ")]}".includes(token) ? -1 : 0) === 0);
   if (close < 1 || close !== rest.length - 1) return undefined;
   return { lhs, rhs, type: claim.slice(rest[0]!.index, rest[close]!.index).trim().replace(/\s*\n\s*/g, " ") };
+}
+
+/** One `@a:Nat -> ` of a printed statement: a parameter and its type. */
+const FORALL = /^@[+-]?([A-Za-z_]\w*):[^{}@]*? -> (?=[@{])/;
+
+/**
+ * The lemma `name` from its statement as Bend prints it, e.g. `@+a:Nat -> {Cmp.is_gt(Nat.cmp(a, a)) == False{} : Bool}`: its sides
+ * are unfolded the way a printed goal is. Undefined when the statement isn't an equality over plain parameters.
+ */
+export function printedLemma(name: string, statement: string): Lemma | undefined {
+  const params: string[] = [];
+  let claim = statement;
+  for (let param = FORALL.exec(claim); param; param = FORALL.exec(claim)) {
+    params.push(param[1]!);
+    claim = claim.slice(param[0].length);
+  }
+  const equality = readEquality(claim);
+  return equality && { name, params, ...equality };
 }
 
 /**

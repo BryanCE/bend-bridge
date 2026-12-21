@@ -7,6 +7,7 @@
  */
 import { callsIn, evalHost, mutantsOf, runHost, type Decl, type HostFn, type HostLaw, type HostRun } from "@bend-bridge/core";
 import { caseRows, same, show } from "../runtime/check.ts";
+import { lawTargets } from "./translation.ts";
 
 export type WeakLaws = {
   /** For each function id, the deliberate changes every law still accepted, in plain words, in source order. */
@@ -18,9 +19,24 @@ export type WeakLaws = {
 type Fns = ReadonlyMap<string, HostFn>;
 type Decls = ReadonlyMap<string, Decl>;
 
-/** Why `law` does not hold on `args` when it calls `fns`, or undefined when it does. */
+const varsOf = (law: HostLaw, args: readonly unknown[]): ReadonlyMap<string, unknown> => new Map(law.params.map((p, i) => [p.name, args[i]]));
+
+/** Whether `law` applies to a row: its conditions are run outermost first, and the first that is false or stops decides. */
+function conditionsOn(fns: Fns, decls: Decls, law: HostLaw, vars: ReadonlyMap<string, unknown>): { readonly applies: boolean } | { readonly stopped: string } {
+  for (const condition of law.given) {
+    const met = evalHost(fns, decls, condition, vars);
+    if (met.kind === "stuck") return { stopped: met.why };
+    if (met.value !== true) return { applies: false };
+  }
+  return { applies: true };
+}
+
+/** Why `law` does not hold on `args` when it calls `fns`, or undefined when it does, or doesn't apply to them. */
 function failureOn(fns: Fns, decls: Decls, law: HostLaw, args: readonly unknown[]): string | undefined {
-  const vars = new Map(law.params.map((p, i) => [p.name, args[i]]));
+  const vars = varsOf(law, args);
+  const conditions = conditionsOn(fns, decls, law, vars);
+  if ("stopped" in conditions) return `a condition stopped: ${conditions.stopped}`;
+  if (!conditions.applies) return undefined;
   const lhs = evalHost(fns, decls, law.lhs, vars);
   if (lhs.kind === "stuck") return `the left side stopped: ${lhs.why}`;
   const rhs = evalHost(fns, decls, law.rhs, vars);
@@ -34,7 +50,7 @@ const sameRun = (a: HostRun, b: HostRun): boolean => (a.kind === "value" ? b.kin
 /**
  * Run every law on the functions as they are, then on each mutant of each function. A law that
  * already fails is reported in `misread`, judges no mutant, and the functions it calls are not
- * mutated. A mutant that returns what the function returns on every row is left out.
+ * mutated. A law that applies to no row of the functions as they are judges no mutant. A mutant that returns what the function returns on every row is left out.
  */
 export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws: readonly HostLaw[]; readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number }): WeakLaws {
   const decls: Decls = new Map(input.decls.map((d) => [d.name, d]));
@@ -49,8 +65,12 @@ export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws
     }
     return { law, rows, failure: undefined };
   });
-  const held = tried.filter((t) => !t.failure);
-  const doubted = new Set(tried.flatMap(({ law, failure }) => (failure ? callsIn(law.lhs, law.rhs) : [])));
+  const applies = (law: HostLaw, args: readonly unknown[]): boolean => {
+    const conditions = conditionsOn(fns, decls, law, varsOf(law, args));
+    return "applies" in conditions && conditions.applies;
+  };
+  const judges = tried.filter((t) => !t.failure && t.rows.some((args) => applies(t.law, args)));
+  const doubted = new Set(tried.flatMap(({ law, failure }) => (failure ? [...lawTargets(law), ...callsIn(...law.given)] : [])));
 
   const uncaughtIn = (fn: HostFn): readonly string[] => {
     if (doubted.has(fn.id)) return [];
@@ -59,7 +79,7 @@ export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws
     return mutantsOf(fn, decls).flatMap((mutant) => {
       const broken: Fns = new Map(fns).set(fn.id, mutant.fn);
       if (rows.every((args, i) => sameRun(before[i]!, runHost(broken, decls, fn.id, args)))) return [];
-      const accepted = held.every((t) => t.rows.every((args) => failureOn(broken, decls, t.law, args) === undefined));
+      const accepted = judges.every((t) => t.rows.every((args) => failureOn(broken, decls, t.law, args) === undefined));
       return accepted ? [mutant.change] : [];
     });
   };

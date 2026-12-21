@@ -8,7 +8,7 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import type { HostFn, Stmt, Value, Where } from "./host-ir.ts";
+import { mapOwnValue, mapParts, ownValue, partsOf, type HostFn, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, Field, K } from "./ir.ts";
 import { casesOf } from "./lower-host.ts";
 
@@ -39,8 +39,21 @@ type Walked<T> = { readonly changes: readonly Change<T>[]; readonly after: Path 
 /** `changes` to a part, as changes to the whole that `put` builds around it. */
 const around = <T, U>(changes: readonly Change<T>[], put: (to: T) => U): readonly Change<U>[] => changes.map((c) => ({ ...c, to: put(c.to) }));
 
-/** A statement list without its places: two lists with the same code do the same. */
-const codeOf = (stmts: readonly Stmt[]): string => JSON.stringify(stmts, (key, x: unknown) => (key === "at" ? undefined : x instanceof Map ? [...x] : x));
+/** Statements or a value without their places: two with the same code do the same. */
+const codeOf = (code: readonly Stmt[] | Value): string => JSON.stringify(code, (key, x: unknown) => (key === "at" ? undefined : x instanceof Map ? [...x] : x));
+
+/** `v` with its sides swapped, when they differ. */
+const swapped = (v: Extract<Value, { v: "pick" }>): readonly Change<Value>[] =>
+  codeOf(v.yes) === codeOf(v.no) ? [] : [{ to: { ...v, yes: v.no, no: v.yes }, at: v.at, change: "picks the other side of the condition" }];
+
+/** `v` answering the other way. */
+const negated = (v: Extract<Value, { v: "is" }>): Change<Value> => ({ to: { v: "op", op: "bool.not", args: [v], at: v.at }, at: v.at, change: "tests for the other tags" });
+
+/** Each `pick` in `v` swapped and each `is` negated, at any depth, as the whole of `v` with that change. */
+const changesIn = (v: Value): readonly Change<Value>[] => [
+  ...(v.v === "pick" ? swapped(v) : v.v === "is" ? [negated(v)] : []),
+  ...partsOf(v).flatMap((part, i) => around(changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)))),
+];
 
 const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? name;
 
@@ -48,10 +61,13 @@ const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? n
 function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
   switch (value.v) {
     case "var": return value.name;
-    case "field": return `${value.of}.${value.field}`;
+    case "field": return value.of.v === "var" || value.of.v === "field" ? `${shown(value.of, decls)}.${value.field}` : `${value.field} of ${shown(value.of, decls)}`;
+    case "pick": return "a value picked by a condition";
     case "lit": return JSON.stringify(value.value);
     case "call": return `the result of ${value.fn}`;
+    case "is":
     case "op": return "a condition";
+    case "list": return value.items.length ? "[ ... ]" : "[]";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
       if (decl?.kind === "enum") return JSON.stringify(value.tag);
@@ -90,12 +106,43 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return { ...path, left: new Map(path.left).set(n, shapes), matched: new Set(path.matched).add(n) };
   };
 
-  /** What is known where the paths `ends`, which parted at `before`, come back together. */
-  const joined = (before: Path, ends: readonly (Path | undefined)[]): Path | undefined => {
-    const live = ends.filter((p) => p !== undefined);
-    if (!live.length) return undefined;
-    const stillLeft = (name: string) => leftOf(before, name).filter((s) => live.some((p) => leftOf(p, name).some((x) => x.tag === s.tag)));
-    return { ...before, left: new Map([...before.kinds.keys()].map((name) => [name, stillLeft(name)])) };
+  /** What is known on every one of the paths `ends`, which parted at `before`. `matched` names the variables that can have been matched on the way. */
+  const common = (before: Path, ends: readonly [Path, ...Path[]], matched: ReadonlySet<string>): Path => {
+    const aliases = new Map([...ends[0].aliases].filter(([alias, root]) => before.kinds.has(alias) && before.kinds.has(root) && ends.every((p) => p.aliases.get(alias) === root)));
+    const stillLeft = (name: string, k: K) => shapesOf(k).filter((s) => ends.some((p) => leftOf(p, name).some((x) => x.tag === s.tag)));
+    return {
+      kinds: before.kinds,
+      aliases,
+      left: new Map([...before.kinds].map(([name, k]) => [name, stillLeft(name, k)])),
+      matched: new Set([...matched].filter((name) => ends.every((p) => p.matched.has(name)))),
+    };
+  };
+
+  /** What is known where the paths `ends` come back together; undefined when none gets there. */
+  const joined = (before: Path, ends: readonly (Path | undefined)[], matched = before.matched): Path | undefined => {
+    const [first, ...rest] = ends.filter((p) => p !== undefined);
+    return first && common(before, [first, ...rest], matched);
+  };
+
+  /** What is known after local `name` gets `value`. A local that went by `name` keeps what `name` was. */
+  const assigned = (path: Path, name: string, value: Value): Path => {
+    if (value.v === "var" && nameOf(path, value.name) === nameOf(path, name)) return path;
+    const aliases = new Map(path.aliases);
+    const left = new Map(path.left);
+    const matched = new Set(path.matched);
+    const [heir, ...others] = [...path.aliases].flatMap(([alias, root]) => (root === name ? [alias] : []));
+    if (heir !== undefined) {
+      aliases.delete(heir);
+      for (const other of others) aliases.set(other, heir);
+      left.set(heir, leftOf(path, name));
+    }
+    aliases.delete(name);
+    left.delete(name);
+    matched.delete(name);
+    if (value.v === "var") aliases.set(name, nameOf(path, value.name));
+    const tag = value.v === "make" ? value.tag : value.v === "lit" ? String(value.value) : undefined;
+    if (value.v === "make" || value.v === "lit") left.set(name, shapesOf(path.kinds.get(name)).filter((c) => c.tag === tag));
+    return { ...path, aliases, left, matched };
   };
 
   /** What `was` holds in field `f`, of the same type. */
@@ -103,7 +150,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     const has = (s: Shape): boolean => s.fields.some((g) => g.ts === f.ts && sameType(g.type, f.type));
     if (was.v === "make") return shapesOf(was.type).some((s) => s.tag === was.tag && has(s)) ? was.fields.get(f.ts) : undefined;
     if (was.v !== "var" || !path.matched.has(nameOf(path, was.name))) return undefined;
-    return leftOf(path, was.name).every(has) ? { v: "field", of: was.name, field: f.ts, at: was.at } : undefined;
+    return leftOf(path, was.name).every(has) ? { v: "field", of: was, field: f.ts, at: was.at } : undefined;
   };
 
   /** A value of case `c`, each field taken from `was` or else from a parameter; none when a field has neither. */
@@ -124,16 +171,16 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return casesOf(decl).filter((c) => c.tag !== tag).flatMap((c) => filled(c, was, path));
   };
 
-  /** Whether returning parameter `param` at `path` gives what returning `was` gives. */
-  const givesSame = (param: string, was: Value, path: Path): boolean => {
-    if (was.v === "var" && nameOf(path, was.name) === param) return true;
-    const only = onlyOf(path, param);
+  /** Whether variable `name` at `path` holds what `was` gives. */
+  const givesSame = (name: string, was: Value, path: Path): boolean => {
+    if (was.v === "var" && nameOf(path, was.name) === name) return true;
+    const only = onlyOf(path, name);
     if (!only) return false;
     if (was.v === "lit") return String(was.value) === only.tag;
     if (was.v === "var") return !only.fields.length && onlyOf(path, was.name)?.tag === only.tag;
     return was.v === "make" && was.tag === only.tag && only.fields.every((f) => {
       const x = was.fields.get(f.ts);
-      return x?.v === "field" && nameOf(path, x.of) === param && x.field === f.ts;
+      return x?.v === "field" && x.of.v === "var" && nameOf(path, x.of.name) === name && x.field === f.ts;
     });
   };
 
@@ -142,28 +189,68 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
   const flipped = (was: Value): readonly Value[] => (was.v === "lit" && was.k.k === "bool" ? [{ ...was, value: was.value !== true }] : []);
 
+  /** `path` where condition `cond` is `tag`; undefined when it can't be. */
+  const sideOf = (path: Path, cond: Value, tag: "true" | "false"): Path | undefined => {
+    if (cond.v === "var") return narrowed(path, cond.name, leftOf(path, cond.name).filter((c) => c.tag === tag));
+    const [inner] = partsOf(cond);
+    if (cond.v === "op" && cond.op === "bool.not" && inner) return sideOf(path, inner, tag === "true" ? "false" : "true");
+    if (cond.v !== "is" || cond.of.v !== "var") return path;
+    // Unlike a branch, a tag test leaves the variable closed, so its fields still can't be read.
+    const left = leftOf(path, cond.of.name).filter((c) => c.tag !== undefined && cond.tags.includes(c.tag) === (tag === "true"));
+    return left.length ? { ...path, left: new Map(path.left).set(nameOf(path, cond.of.name), left) } : undefined;
+  };
+
+  /** The changes to `was`, a value returned at `at`. Each side of a `pick` is a value returned where its condition chooses it. */
+  const returnedValue = (was: Value, at: Where, path: Path | undefined): readonly Change<Value>[] => {
+    if (!path) return [];
+    if (was.v !== "pick") {
+      const others = [...otherCases(was, path), ...flipped(was), ...otherParams(was, path)];
+      return [...changesIn(was), ...others.map((to) => ({ to, at, change: `returns ${shown(to, decls)} where it returned ${shown(was, decls)}` }))];
+    }
+    const { cond, yes, no } = was;
+    return [
+      ...swapped(was),
+      ...around(changesIn(cond), (to): Value => ({ ...was, cond: to })),
+      ...around(returnedValue(yes, yes.at, sideOf(path, cond, "true")), (to): Value => ({ ...was, yes: to })),
+      ...around(returnedValue(no, no.at, sideOf(path, cond, "false")), (to): Value => ({ ...was, no: to })),
+    ];
+  };
+
   const returned = (s: Extract<Stmt, { s: "return" }>, path: Path): Walked<Stmt> => ({
-    changes: [...otherCases(s.value, path), ...flipped(s.value), ...otherParams(s.value, path)].map((value) => ({
-      to: { ...s, value },
-      at: s.at,
-      change: `returns ${shown(value, decls)} where it returned ${shown(s.value, decls)}`,
-    })),
+    changes: around(returnedValue(s.value, s.at, path), (value): Stmt => ({ ...s, value })),
     after: undefined,
   });
 
-  const bound = (s: Extract<Stmt, { s: "let" }>, path: Path): Walked<Stmt> => {
-    const aliases = s.value.v === "var" ? new Map(path.aliases).set(s.name, nameOf(path, s.value.name)) : path.aliases;
-    return { changes: [], after: { ...path, kinds: new Map(path.kinds).set(s.name, s.k), aliases } };
+  const bound = (s: Extract<Stmt, { s: "let" }>, path: Path): Walked<Stmt> => ({
+    changes: [],
+    after: assigned({ ...path, kinds: new Map(path.kinds).set(s.name, s.k) }, s.name, s.value),
+  });
+
+  /** A `set` of a call or a built value can be left out, so the local stays as it was. */
+  const reassigned = (s: Extract<Stmt, { s: "set" }>, path: Path): Walked<Stmt> => {
+    const { v } = s.value;
+    const computed = v === "call" || v === "list" || (v === "make" && !givesSame(nameOf(path, s.name), s.value, path));
+    return {
+      changes: computed ? [{ to: { ...s, value: { v: "var", name: s.name, at: s.value.at } }, at: s.at, change: `leaves ${s.name} unchanged where it was set` }] : [],
+      after: assigned(path, s.name, s.value),
+    };
+  };
+
+  /** The loop is walked with what holds at the start of every pass: what no number of passes before it has changed. */
+  const looped = (s: Extract<Stmt, { s: "each" }>, path: Path): Walked<Stmt> => {
+    const pass = walk(s.body, { ...path, kinds: new Map(path.kinds).set(s.item, s.k) });
+    const next = common(path, pass.after ? [path, pass.after] : [path], path.matched);
+    const settled = next.aliases.size === path.aliases.size && next.matched.size === path.matched.size && [...path.kinds.keys()].every((name) => leftOf(next, name).length === leftOf(path, name).length);
+    if (!settled) return looped(s, next);
+    return { changes: around(pass.changes, (body): Stmt => ({ ...s, body })), after: next };
   };
 
   const chosen = (s: Extract<Stmt, { s: "if" }>, path: Path): Walked<Stmt> => {
-    const side = (tag: "true" | "false"): Path | undefined =>
-      s.cond.v === "var" ? narrowed(path, s.cond.name, leftOf(path, s.cond.name).filter((c) => c.tag === tag)) : path;
-    const yes = walk(s.yes, side("true"));
-    const no = walk(s.no, side("false"));
-    const swapped: readonly Change<Stmt>[] = codeOf(s.yes) === codeOf(s.no) ? [] : [{ to: { ...s, yes: s.no, no: s.yes }, at: s.at, change: "takes the other side of the if" }];
+    const yes = walk(s.yes, sideOf(path, s.cond, "true"));
+    const no = walk(s.no, sideOf(path, s.cond, "false"));
+    const flip: readonly Change<Stmt>[] = codeOf(s.yes) === codeOf(s.no) ? [] : [{ to: { ...s, yes: s.no, no: s.yes }, at: s.at, change: "takes the other side of the if" }];
     return {
-      changes: [...swapped, ...around(yes.changes, (body): Stmt => ({ ...s, yes: body })), ...around(no.changes, (body): Stmt => ({ ...s, no: body }))],
+      changes: [...flip, ...around(yes.changes, (body): Stmt => ({ ...s, yes: body })), ...around(no.changes, (body): Stmt => ({ ...s, no: body }))],
       after: joined(path, [yes.after, no.after]),
     };
   };
@@ -176,24 +263,32 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       return { arm, walked: walk(arm.body, narrowed(path, s.on, taken)) };
     });
     const otherwise = walk(s.otherwise, narrowed(path, s.on, rest));
-    const end = joined(path, [...arms.map((a) => a.walked.after), otherwise.after]);
+    // Lowering copies the statements after a branch into each case that reaches them, so a field of `on` can be read there.
+    const end = joined(path, [...arms.map((a) => a.walked.after), otherwise.after], new Set(path.matched).add(nameOf(path, s.on)));
     return {
       changes: [
         ...arms.flatMap(({ arm, walked }, i) => around(walked.changes, (body): Stmt => ({ ...s, arms: s.arms.with(i, { ...arm, body }) }))),
         ...around(otherwise.changes, (body): Stmt => ({ ...s, otherwise: body })),
       ],
-      // Lowering copies the statements after a branch into each case that reaches them, so a field of `on` can be read there.
-      after: end && { ...end, matched: new Set(end.matched).add(nameOf(path, s.on)) },
+      after: end,
     };
   };
 
-  const statement = (s: Stmt, path: Path): Walked<Stmt> => {
+  /** The changes to `s` itself and to the statements inside it. */
+  const changed = (s: Exclude<Stmt, { s: "return" }>, path: Path): Walked<Stmt> => {
     switch (s.s) {
-      case "return": return returned(s, path);
       case "let": return bound(s, path);
+      case "set": return reassigned(s, path);
+      case "each": return looped(s, path);
       case "if": return chosen(s, path);
       case "branch": return branched(s, path);
     }
+  };
+
+  const statement = (s: Stmt, path: Path): Walked<Stmt> => {
+    if (s.s === "return") return returned(s, path);
+    const { changes, after } = changed(s, path);
+    return { changes: [...ownValue(s).flatMap((v) => around(changesIn(v), (to) => mapOwnValue(s, () => to))), ...changes], after };
   };
 
   /** Each change to one statement of `stmts`, as the whole list with that change. */
@@ -214,7 +309,8 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
 /**
  * Every single change to `fn` that keeps its types, in source order: each `return` given another
- * value of the return type, and each `if` with its sides swapped. None gives what `fn` already gave.
+ * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, and each
+ * `set` of a computed value left out. None gives what `fn` already gave.
  */
 export function mutantsOf(fn: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {
   const start: Path = { kinds: new Map(fn.params.map((p) => [p.name, p.k])), aliases: new Map(), left: new Map(), matched: new Set() };

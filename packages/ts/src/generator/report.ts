@@ -6,7 +6,7 @@
  *
  * @module
  */
-import type { Pairs } from "../runtime/check.ts";
+import { PAST_BEND_NAT, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
 export const REPORT_FILE = "bend-ts.report.json";
@@ -27,7 +27,8 @@ export type FunctionReport = {
   readonly name: string;
   readonly at: string;
   readonly laws: readonly string[];
-  readonly compared: { readonly cases: number; readonly agreed: number; readonly pairs: Pairs };
+  /** `beyondBend`: how many inputs were past compiled Bend's Nat limit, so were not compared. */
+  readonly compared: { readonly cases: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
   readonly uncaught: readonly string[] | undefined;
 };
@@ -64,6 +65,12 @@ const uncaughtLines = (uncaught: FunctionReport["uncaught"]): string[] => {
   return [`  changes no law catches: ${uncaught.length}`, ...uncaught.map((change) => `    ${change}`)];
 };
 
+const comparedText = ({ cases, agreed, beyondBend, pairs }: FunctionReport["compared"]): string => {
+  const agreement = `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`;
+  if (beyondBend === 0) return agreement;
+  return `${agreement}; ${count(beyondBend, "input")} ${beyondBend === 1 ? "was" : "were"} ${PAST_BEND_NAT} and ${beyondBend === 1 ? "was" : "were"} not compared`;
+};
+
 const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] => {
   const own = laws.filter((l) => f.laws.includes(l.name));
   return [
@@ -71,7 +78,7 @@ const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] 
     "  runs: your original TypeScript",
     `  proven for its Bend translation: ${count(own.length, "law")}`,
     ...own.map(lawLine),
-    `  compared with the translation: agreed on ${f.compared.agreed} of ${count(f.compared.cases, "input")}, ${pairsText(f.compared.pairs)}`,
+    `  compared with the translation: ${comparedText(f.compared)}`,
     ...uncaughtLines(f.uncaught),
   ];
 };

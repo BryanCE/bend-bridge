@@ -31,6 +31,9 @@ functions to Bend and proves the laws. It fails when a function breaks a law.
 | `isFinal` | orders.ts | `if` on two tags joined by `\|\|` |
 | `tier` | orders.ts | `>` on `Nat`, string-literal results |
 | `needsReview` | orders.ts | `if` on a tag (`!==`), field read, call, `const`, `if` on the result's tag |
+| `replay` | orders.ts | `let`, `for...of` over an array, assignment in the loop |
+| `withFee` | orders.ts | `+` on `Nat` |
+| `refundDue` | orders.ts | `>=` guard, then `-` on `Nat` |
 
 ## Forms written around
 

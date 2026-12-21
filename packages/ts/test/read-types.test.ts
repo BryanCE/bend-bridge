@@ -1,7 +1,12 @@
 // The type reader on its own: what it records about each TS shape.
 import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { usesInt } from "@bend-bridge/core";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { usesInt, type Problem, type TypeSet } from "@bend-bridge/core";
+import { readFunctions } from "../src/generator/read-functions.ts";
+import { readTypes } from "../src/generator/read-types.ts";
+import { withProject } from "../src/generator/ts-project.ts";
+import { WORK } from "./helpers.ts";
 import { typesOf } from "./read.ts";
 
 const r = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "types.ts"), new Set());
@@ -71,4 +76,60 @@ test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
   const action = r4.decls.find((d) => d.name === "Action");
   expect(action?.kind === "union" ? action.tagKey : undefined).toBe("");
   expect(action?.kind === "union" ? action.cases.map((c) => c.tag) : []).toEqual(["pay", "refund"]);
+}, 30_000);
+
+/** A project of these files and no types file, read as a build reads it: the types its tagged functions reach, and the problems in the functions. */
+const reached = (name: string, files: Readonly<Record<string, string>>): Promise<{ readonly types: TypeSet; readonly problems: readonly Problem[]; readonly dir: string }> => {
+  const dir = join(WORK, name);
+  rmSync(dir, { recursive: true, force: true });
+  const sources = { "tsconfig.json": '{ "compilerOptions": { "strict": true, "module": "nodenext", "noEmit": true, "allowImportingTsExtensions": true, "types": [] }, "include": ["src"] }', ...files };
+  for (const [file, text] of Object.entries(sources)) {
+    mkdirSync(dirname(join(dir, file)), { recursive: true });
+    writeFileSync(join(dir, file), text);
+  }
+  return withProject(join(dir, "tsconfig.json"), undefined, async (project) => {
+    const reading = await readTypes(project, undefined, new Set());
+    const { problems } = await readFunctions(project, reading.kOf, reading.decls, "@bend-bridge/ts", (f) => f.slice(dir.length + 1), []);
+    return { types: reading.finish(), problems, dir };
+  });
+};
+
+test("with no types file, a signature's types are read from the files that declare them, at any depth", async () => {
+  const { types, problems, dir } = await reached("reached-types", {
+    "src/role.ts": 'export type Role = "owner" | "viewer";\n',
+    "src/user.ts": 'import type { Role } from "./role.ts";\nexport interface User { name: string; role: Role; backup: Role | null; address: { city: string } }\n',
+    // Nobody selected these, so the class and the `any` are no problem.
+    "src/unused.ts": "export class Session { id = 1 }\nexport type Loose = { x: any };\n",
+    "src/app.ts": 'import type { User } from "./user.ts";\n/** @bend-ts */\nexport function same(users: User[]): User[] { return users; }\n',
+  });
+  expect(problems).toEqual([]);
+  expect(types.problems).toEqual([]);
+  expect(types.decls.map((d) => [d.name, d.tsExpr, d.declaredIn?.slice(dir.length + 1)]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([
+    ["Role", "$App.Role", "src/role.ts"],
+    ["User", "$App.User", "src/user.ts"],
+    ["UserAddress", '$App.User["address"]', "src/user.ts"],
+  ]);
+}, 30_000);
+
+test("two files that declare one type name are both read, and the second is renamed", async () => {
+  const { types, problems } = await reached("reached-twice", {
+    "src/a.ts": 'export type Tier = "small" | "large";\n/** @bend-ts */\nexport function a(t: Tier): Tier { return t; }\n',
+    "src/b.ts": 'export type Tier = "free" | "paid";\n/** @bend-ts */\nexport function b(t: Tier): Tier { return t; }\n',
+  });
+  expect(problems).toEqual([]);
+  expect(types.decls.map((d) => [d.name, d.bendName, d.kind === "enum" ? new Set(d.values.map((v) => v.value)) : d.kind])).toEqual([
+    ["Tier", "Tier", new Set(["small", "large"])],
+    ["Tier2", "TierData", new Set(["free", "paid"])],
+  ]);
+  expect(types.renames).toEqual(["type Tier is named TierData in Bend (Tier is taken)"]);
+}, 30_000);
+
+test("a type a signature uses must be exported, and one with no name must get one", async () => {
+  const { problems } = await reached("reached-unexported", {
+    "src/app.ts": 'type Tier = "small" | "large";\n/** @bend-ts */\nexport function tier(t: Tier): boolean { return true; }\n/** @bend-ts */\nexport function city(at: { city: string }): boolean { return true; }\n',
+  });
+  expect(problems).toEqual([
+    { where: "src/app.ts:3 parameter t", problem: "type Tier is used by tier's signature and isn't exported", fix: "export it, so the generated code can name it" },
+    { where: "src/app.ts:5 parameter at", problem: "type { city: string; } has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
+  ]);
 }, 30_000);

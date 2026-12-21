@@ -4,8 +4,9 @@
  * It generates values of each law's parameter types (from bend-bridge's type IR), seeded so a
  * failure replays, runs the law against the app's original TS function, and runs each original
  * against its translated candidate on the same inputs. Every combination of the parameters' top-level
- * cases runs before the random inputs. A failing case is shrunk before it is reported. Nothing here
- * reads files or the clock: the seed and the inputs come in.
+ * cases runs before the random inputs. A failing case is shrunk before it is reported. An input past
+ * compiled Bend's Nat limit compares nothing, and is counted on its own. Nothing here reads files or
+ * the clock: the seed and the inputs come in.
  *
  * @module
  */
@@ -255,14 +256,24 @@ export const show = (v: unknown): string =>
   : typeof v === "object" && v !== null ? `{ ${Object.entries(v).map(([key, x]) => `${JSON.stringify(key)}: ${show(x)}`).join(", ")} }`
   : JSON.stringify(v);
 
-/** What happened on one input: a value, a Bend stop, or another throw. */
-type Outcome<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "stop"; readonly message: string } | { readonly kind: "threw"; readonly message: string };
+/** What an input past compiled Bend's Nat limit is, as messages say it. */
+export const PAST_BEND_NAT = "past what compiled Bend can hold (2^48 - 1)";
+
+/**
+ * Whether Bend stopped only because a Nat passed what compiled Bend holds (2^48 - 1). JavaScript is
+ * exact up to 2^53 - 1, so such a stop says nothing about the translation.
+ */
+const pastBendNat = (e: BendRuntimeError): boolean => e.reason.includes("a Nat past the largest immediate");
+
+/** What happened on one input: a value, Bend's Nat limit, another Bend stop, or another throw. */
+type Outcome<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "beyond-bend" | "stop" | "threw"; readonly message: string };
 const attempt = <T>(f: () => T): Outcome<T> => {
   try {
     return { kind: "value", value: f() };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    return e instanceof BendRuntimeError ? { kind: "stop", message } : { kind: "threw", message };
+    if (!(e instanceof BendRuntimeError)) return { kind: "threw", message };
+    return { kind: pastBendNat(e) ? "beyond-bend" : "stop", message };
   }
 };
 
@@ -285,7 +296,8 @@ export type CheckReport = {
   readonly seed: number;
   /** `applied`: how many of the cases run met every condition of the law, so reached an `eq`. */
   readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly pairs: Pairs } &({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
-  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly agreed: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  /** `beyondBend`: how many inputs were past compiled Bend's Nat limit, so neither agreed nor failed. */
+  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly agreed: number; readonly beyondBend: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };
 
 /** A failing case, shrunk while it still fails (a bounded number of steps): its arguments as shown, and why it fails. */
@@ -333,13 +345,33 @@ const lawFailure = (law: unknown, args: unknown[]): string | undefined => {
   return verdict.kind === "failed" ? verdict.why : undefined;
 };
 
-/** Why the candidate disagrees with the original on one input, or undefined when they agree (or the input is outside the original's domain). */
-const disagreement = (c: CompareCase, args: unknown[]): string | undefined => {
+/** One input run through both: they agreed, the original has no value there, compiled Bend can't hold it, or they differ. */
+type Comparison = { readonly kind: "agreed" | "outside" | "beyond-bend" } | { readonly kind: "differs"; readonly why: string };
+const differs = (why: string): Comparison => ({ kind: "differs", why });
+
+const compareOn = (c: CompareCase, args: unknown[]): Comparison => {
   const [o, t] = [attempt(() => c.original(...args)), attempt(() => c.candidate(...args))];
-  if (o.kind !== "value") return undefined;
-  if (t.kind === "stop") return `the translation stopped where your TS returned ${show(o.value)}: ${t.message}`;
-  if (t.kind === "threw") return `the translation threw where your TS returned ${show(o.value)}: ${t.message}`;
-  return same(o.value, t.value) ? undefined : `your TS returned ${show(o.value)}, the translation ${show(t.value)}`;
+  if (o.kind !== "value") return { kind: "outside" };
+  switch (t.kind) {
+    case "value": return same(o.value, t.value) ? { kind: "agreed" } : differs(`your TS returned ${show(o.value)}, the translation ${show(t.value)}`);
+    case "beyond-bend": return { kind: "beyond-bend" };
+    case "stop": return differs(`the translation stopped where your TS returned ${show(o.value)}: ${t.message}`);
+    case "threw": return differs(`the translation threw where your TS returned ${show(o.value)}: ${t.message}`);
+  }
+};
+
+/** Why the candidate disagrees with the original on one input, or undefined when it doesn't (so a shrunk case still compares). */
+const disagreement = (c: CompareCase, args: unknown[]): string | undefined => {
+  const comparison = compareOn(c, args);
+  return comparison.kind === "differs" ? comparison.why : undefined;
+};
+
+/** Why a function none of whose `cases` inputs agreed or differed has nothing to show for them. */
+const nothingCompared = (cases: number, beyondBend: number): string => {
+  const limit = `${PAST_BEND_NAT}, so nothing was compared`;
+  if (beyondBend === 0) return "your TS threw on every generated input, so nothing was compared";
+  if (beyondBend === cases) return `every input was ${limit}`;
+  return `your TS threw on ${cases - beyondBend} of ${cases} inputs, and every other input was ${limit}`;
 };
 
 /** Run every law against the originals and compare every original with its candidate, on `runs` cases each. */
@@ -370,14 +402,19 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly see
   const compared = input.compare.map((c, i) => {
     const { rows, pairs } = cases(c.params, 1000 + i);
     let agreed = 0;
+    let beyondBend = 0;
     for (const [n, args] of rows.entries()) {
-      const why = disagreement(c, args);
-      if (why !== undefined) return { name: c.name, cases: rows.length, pairs: pairs(n + 1), agreed, ok: false as const, ...shrink(args, why, (a) => disagreement(c, a), c.params, gen.smaller) };
-      if (attempt(() => c.original(...args)).kind === "value") agreed++;
+      const comparison = compareOn(c, args);
+      switch (comparison.kind) {
+        case "differs": return { name: c.name, cases: rows.length, pairs: pairs(n + 1), agreed, beyondBend, ok: false as const, ...shrink(args, comparison.why, (a) => disagreement(c, a), c.params, gen.smaller) };
+        case "agreed": agreed++; break;
+        case "beyond-bend": beyondBend++; break;
+        case "outside": break;
+      }
     }
-    const ran = { name: c.name, cases: rows.length, pairs: pairs(rows.length), agreed };
+    const ran = { name: c.name, cases: rows.length, pairs: pairs(rows.length), agreed, beyondBend };
     return agreed === 0
-      ? { ...ran, ok: false as const, args: "(every case)", why: "your TS threw on every generated input, so nothing was compared" }
+      ? { ...ran, ok: false as const, args: "(every case)", why: nothingCompared(rows.length, beyondBend) }
       : { ...ran, ok: true as const };
   });
   return { seed: input.seed, laws, compared };

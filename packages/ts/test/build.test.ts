@@ -2,12 +2,13 @@
 // generates; tsc accepts the result; the generated functions run real Bend.
 // And every way the build must STOP does stop, without touching the TS side.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
 import { buildProject } from "../dist/generator/index.js";
-import { build, cli, cliWithoutTypescript, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
+import { build, cli, cliWithoutTypescript, copyExample, edit, generated, importGenerated, onlyTypesConfig, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
 const MAX = 2 ** 48 - 1;
@@ -89,6 +90,102 @@ describe("the example builds and runs", () => {
     const e3 = thrown(() => payment.net([MAX, 1]));
     expect(e3).toBeInstanceOf(BendRuntimeError);
     expect(e3.message).toBe("net: Bend stopped: a Nat past the largest immediate 2^48-1");
+  }, T);
+});
+
+describe("a config that leaves fields out", () => {
+  test("with only \"types\", everything generated goes under bend-ts/, which git ignores", () => {
+    const dir = workCopy("only-types");
+    onlyTypesConfig(dir);
+    const first = build(dir);
+    expect(first.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(first.code).toBe(0);
+    const files = Object.keys(generated(dir));
+    for (const f of ["types.bend", "int.bend", "nat.bend", "types.gen.ts", "proven-ts.bend", "laws-ts.bend", "proofs-ts.bend", "check-ts.bend", "proven.mjs", "proven.gen.ts"]) expect(files).toContain(`bend-ts/${f}`);
+    expect(files.filter((f) => !f.startsWith("bend-ts/")).sort()).toEqual(["bend-ts.lock.json", "bend-ts.report.json"]);
+    expect(readFileSync(join(dir, "bend-ts/.gitignore"), "utf8")).toBe("*\n");
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+
+    // Deleting the .gitignore, to commit the generated files, sticks.
+    rmSync(join(dir, "bend-ts/.gitignore"));
+    expect(build(dir).code).toBe(0);
+    expect(existsSync(join(dir, "bend-ts/.gitignore"))).toBe(false);
+  }, T);
+
+  test("a bend-ts/ folder that holds a file of the developer's gets no .gitignore", () => {
+    const dir = workCopy("own-in-folder");
+    writeFileSync(join(dir, "bend-ts.json"), '{ "types": "src/types.ts", "proofs": "bend-ts/mine.bend" }\n');
+    expect(build(dir).code).toBe(0);
+    expect(existsSync(join(dir, "bend-ts/types.bend"))).toBe(true);
+    expect(existsSync(join(dir, "bend-ts/.gitignore"))).toBe(false);
+  }, T);
+
+  test("with no config file, the types come from the tagged function's signature and the comparison runs", () => {
+    const dir = workCopy("no-config");
+    rmSync(join(dir, "bend-ts.json"));
+    // One of the signature's types lives beside the function, the other in another file.
+    edit(join(dir, "src/payments.ts"), 'import type { PaymentEvent, PaymentState } from "./types.ts";', 'import type { PaymentState } from "./types.ts";\nimport type { Nat } from "@bend-bridge/ts";\n\nexport type PaymentEvent =\n  | { type: "pay"; amountCents: Nat }\n  | { type: "refund" }\n  | { type: "decline" };');
+    const b = build(dir);
+    expect(b.out).toContain("[6] comparing the translation with your TS");
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    const codecs = readFileSync(join(dir, "bend-ts/types.gen.ts"), "utf8");
+    expect(codecs).toContain('$rt.Codec<import("../src/payments.js").PaymentEvent, B_PaymentEvent>');
+    expect(codecs).toContain('$rt.Codec<import("../src/types.js").PaymentState, B_PaymentState>');
+    expect(codecs).not.toContain("LineItem");
+    // The types' files are inputs of the build, so a change in one makes it stale.
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+    appendFileSync(join(dir, "src/types.ts"), "\n// a change\n");
+    expect(cli(["check"], dir).out).toContain("input changed: src/types.ts");
+  }, T);
+
+  test("a change in a file that only declares or re-exports a type's alias makes the build stale", () => {
+    const dir = workCopy("aliases-elsewhere");
+    onlyTypesConfig(dir);
+    const src = (name: string) => join(dir, "src", name);
+    // Cents reaches a type's field through two `export *` files, and a law's parameter through a file of its own.
+    writeFileSync(src("money.ts"), 'import type { Nat } from "@bend-bridge/ts";\n\nexport type Cents = Nat;\n');
+    writeFileSync(src("units.ts"), 'export * from "./money.ts";\n');
+    writeFileSync(src("shared.ts"), 'export * from "./units.ts";\nexport * from "./unrelated.ts";\n');
+    writeFileSync(src("amounts.ts"), 'export type { Cents as Amount } from "./money.ts";\n');
+    writeFileSync(src("unrelated.ts"), "export type Unrelated = string;\n");
+    edit(src("types.ts"), 'import type { Int, Nat } from "@bend-bridge/ts";', 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Cents } from "./shared.ts";');
+    edit(src("types.ts"), '{ type: "pay"; amountCents: Nat }', '{ type: "pay"; amountCents: Cents }');
+    edit(src("payments.laws.ts"), 'import { step } from "./payments.ts";', 'import type { Amount } from "./amounts.ts";\nimport { step } from "./payments.ts";');
+    edit(src("payments.laws.ts"), "refund_returns_the_amount = law((a: Nat)", "refund_returns_the_amount = law((a: Amount)");
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK");
+    expect(b.code).toBe(0);
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+
+    edit(src("money.ts"), "Cents = Nat;", "Cents = Nat | null;");
+    const changed = cli(["check"], dir);
+    expect(changed.code).toBe(1);
+    expect(changed.out).toContain("input changed: src/money.ts");
+    expect(changed.out).toContain("1 change(s) since the last build");
+    edit(src("money.ts"), "Cents = Nat | null;", "Cents = Nat;");
+
+    for (const name of ["units.ts", "shared.ts", "amounts.ts"]) {
+      appendFileSync(src(name), "// a change\n");
+      expect(cli(["check"], dir).out).toContain(`input changed: src/${name}`);
+    }
+    appendFileSync(src("unrelated.ts"), "// a change\n");
+    const { out } = cli(["check"], dir);
+    expect(out).toContain("3 change(s) since the last build");
+    expect(out).not.toContain("unrelated.ts");
+  }, T);
+
+  test("with no types file and nothing selected, the build names both ways to select a function", () => {
+    const dir = workCopy("nothing-selected");
+    rmSync(join(dir, "bend-ts.json"));
+    rmSync(join(dir, "src/payments.laws.ts"));
+    edit(join(dir, "src/payments.ts"), " * @bend-ts\n", "");
+    const b = build(dir);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("bend-ts: there is nothing to prove: no function is selected (nothing was written)");
+    expect(b.out).toContain("put @bend-ts in the doc comment above an exported function");
+    expect(b.out).toContain('{ "prove": ["src/payments.ts"] }');
+    expect(generated(dir)).toEqual({});
   }, T);
 });
 
@@ -220,6 +317,35 @@ describe("the CLI", () => {
     const r = cliWithoutTypescript(["build"], dir);
     expect(r.code).toBe(1);
     expect(r.out).toContain("bend-ts: `bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1");
+  });
+
+  test("TypeScript installed only in a parent folder is found", () => {
+    // Outside the repo, so no other TypeScript is above the project.
+    const parent = mkdtempSync(join(tmpdir(), "bend-ts-"));
+    try {
+      const app = join(parent, "app");
+      copyExample(app, parent);
+      expect(existsSync(join(app, "node_modules"))).toBe(false);
+      const b = build(app);
+      expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK");
+      expect(b.code).toBe(0);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  }, T);
+
+  test("with no TypeScript in the project or above it, the error lists the folders tried, nearest first", () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "bend-ts-")));
+    try {
+      const app = join(parent, "app");
+      mkdirSync(app);
+      const r = cli(["build"], app);
+      expect(r.code).toBe(1);
+      expect(r.out).toContain(`  typescript isn't in any of:\n    ${join(app, "node_modules")}\n    ${join(parent, "node_modules")}\n`);
+      expect(r.out).toContain("bend-ts: `bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1");
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
   });
 
   test("unknown arguments exit 2 with the usage", () => {

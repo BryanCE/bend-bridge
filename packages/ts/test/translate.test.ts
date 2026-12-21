@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { build, cli, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
+import { build, cli, edit, generated, importGenerated, onlyTypesConfig, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 180_000 };
 
@@ -27,8 +27,9 @@ describe("an existing TS function, proven end to end", () => {
       "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 200 sampled inputs, 9 of 9 case pairs",
       "    refund_returns_the_amount (src/payments.laws.ts:13): proven by bend-ts, by computation; held on 200 sampled inputs, 3 of 3 case pairs",
       "  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs",
-      "trusted, not proven: ",
+      "  changes no law catches: ",
     ].join("\n"));
+    expect(b.out).toContain("\ntrusted, not proven: ");
     expect(JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8"))).toMatchObject({
       verdict: true,
       laws: [{ name: "first_pay_wins", about: ["step"] }, { name: "refund_returns_the_amount", about: ["step"] }],
@@ -74,8 +75,40 @@ describe("an existing TS function, proven end to end", () => {
   }, T);
 });
 
-/** What a proofs file of the example imports. */
-const IMPORTS = ["import Base", "import ./types.bend as T", "import ./int.bend as BendBridgeInt", "import ./proven-ts.bend as P", "import ./laws-ts.bend as L"];
+describe("a helper the selected function calls", () => {
+  test("an untagged, unexported helper is translated with it, and only the tagged function is compared and reported", () => {
+    const dir = workCopy("helper");
+    appendFileSync(join(dir, "src/payments.ts"), [
+      "",
+      "const isOpen = (state: PaymentState): boolean => {",
+      '  if (state.status === "pending") return true;',
+      "  return false;",
+      "};",
+      "",
+      "/** @bend-ts */",
+      "export function cancel(state: PaymentState): PaymentState {",
+      '  if (isOpen(state)) return { status: "failed" };',
+      "  return state;",
+      "}",
+      "",
+    ].join("\n"));
+    const laws = join(dir, "src/payments.laws.ts");
+    edit(laws, 'import { step } from "./payments.ts";\n', 'import { cancel, step } from "./payments.ts";\n');
+    appendFileSync(laws, '\nexport const cancel_closes = law(() => eq(cancel({ status: "pending" }), { status: "failed" }));\n');
+    const r = build(dir);
+    expect(r.out).toContain("[3] translating 3 function(s) to Bend");
+    expect(r.out).toContain("bend-ts: done.");
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(dir, "bend/proven-ts.bend"), "utf8")).toContain("def isOpen(");
+    expect(readFileSync(join(dir, "src/bend/proven.gen.ts"), "utf8")).not.toContain("isOpen:");
+    const report = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as { functions: { name: string }[] };
+    expect(report.functions.map((f) => f.name).sort()).toEqual(["cancel", "step"]);
+  }, T);
+});
+
+/** What a proofs file of the example imports, with the generated files in `folder`. */
+const importsFrom = (folder: string): string[] => ["import Base", `import ${folder}/types.bend as T`, `import ${folder}/int.bend as BendBridgeInt`, `import ${folder}/proven-ts.bend as P`, `import ${folder}/laws-ts.bend as L`];
+const IMPORTS = importsFrom(".");
 /** The constructors of the example's two unions: each name, and how many fields it has. */
 const STATES = { Pending: 0, Paid: 1, Refunded: 1, Failed: 0 };
 const EVENTS = { Pay: 1, Refund: 0, Decline: 0 };
@@ -89,6 +122,33 @@ const splitOn = ([first, ...rest]: readonly (readonly [string, Record<string, nu
 
 /** The generated files under src/. */
 const srcSide = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([k]) => k.startsWith("src/")));
+
+/** Add a law with three parameters, which the proof search doesn't reach. */
+const addThreeParameterLaw = (dir: string): void => {
+  const laws = join(dir, "src/payments.laws.ts");
+  edit(laws, 'import { step } from "./payments.ts";\n', 'import { step } from "./payments.ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";\n');
+  appendFileSync(laws, "\nexport const repeat_changes_nothing = law((s: PaymentState, e1: PaymentEvent, e2: PaymentEvent) =>\n  eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2)),\n);\n");
+};
+/** The hand proof of that law. */
+const THREE_PARAMETER_PROOF = ["def L.repeat_changes_nothing(s, e1, e2):", ...splitOn([["s", STATES], ["e1", EVENTS], ["e2", EVENTS]], "  ")];
+
+describe("the default folders", () => {
+  test("a hand proof in bend/proofs.bend is found, with the generated files under bend-ts/", () => {
+    const dir = workCopy("default-proofs");
+    onlyTypesConfig(dir);
+    addThreeParameterLaw(dir);
+    const imports = importsFrom("../bend-ts");
+    const open = build(dir);
+    expect(open.out).toContain(`  bend/proofs.bend doesn't exist yet; start it with:\n${imports.map((l) => `    ${l}`).join("\n")}`);
+    expect(open.code).toBe(1);
+    writeFileSync(join(dir, "bend/proofs.bend"), [...imports, "", ...THREE_PARAMETER_PROOF, ""].join("\n"));
+    const proven = build(dir);
+    expect(proven.out).toContain(": 2 found by bend-ts, 1 from bend/proofs.bend");
+    expect(proven.out).toContain("proven by your proof in bend/proofs.bend");
+    expect(proven.code).toBe(0);
+    expect(existsSync(join(dir, "bend-ts/check-ts.bend"))).toBe(true);
+  }, T);
+});
 
 describe("the bridge stops", () => {
   /** A fresh copy built once, so each case changes one thing after a good build. */
@@ -138,9 +198,7 @@ describe("the bridge stops", () => {
 
   test("a law the search can't prove prints its statement and stub, and a hand proof of it builds", () => {
     const { dir, before } = built("hand-proof");
-    const laws = join(dir, "src/payments.laws.ts");
-    edit(laws, 'import { step } from "./payments.ts";\n', 'import { step } from "./payments.ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";\n');
-    appendFileSync(laws, "\nexport const repeat_changes_nothing = law((s: PaymentState, e1: PaymentEvent, e2: PaymentEvent) =>\n  eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2)),\n);\n");
+    addThreeParameterLaw(dir);
     const open = build(dir);
     expect(open.out).toContain("[4] proving 3 law(s) with Bend");
     expect(open.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
@@ -151,12 +209,24 @@ describe("the bridge stops", () => {
     expect(open.code).toBe(1);
     expect(srcSide(generated(dir))).toEqual(srcSide(before));
 
-    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.repeat_changes_nothing(s, e1, e2):", ...splitOn([["s", STATES], ["e1", EVENTS], ["e2", EVENTS]], "  "), ""].join("\n"));
+    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", ...THREE_PARAMETER_PROOF, ""].join("\n"));
     const proven = build(dir);
     expect(proven.out).toContain(": 2 found by bend-ts, 1 from bend/proofs.bend");
     expect(proven.out).toMatch(/ {4}repeat_changes_nothing \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
     expect(proven.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(proven.code).toBe(0);
+  }, T);
+
+  test("a property runner that breaks during the comparison leaves the TS side as it was", () => {
+    const dir = workCopy("runner-breaks");
+    // The compiled bindings exist only once step [6] has put them in place.
+    appendFileSync(join(dir, "src/payments.laws.ts"), '\nimport { existsSync } from "node:fs";\nif (existsSync("src/bend/proven.gen.ts")) throw new Error("the runner broke here");\n');
+    const r = build(dir);
+    expect(r.out).toContain("[6] comparing the translation with your TS");
+    expect(r.out).toContain("the property runner failed");
+    expect(r.out).toContain("the runner broke here");
+    expect(r.code).toBe(1);
+    expect(srcSide(generated(dir))).toEqual({});
   }, T);
 
   test("a wrong hand proof stops the build at the gate, before any TS is written", () => {

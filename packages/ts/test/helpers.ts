@@ -27,18 +27,17 @@ const walk = (dir: string): string[] =>
   });
 
 /** The Bend files a build writes, by name, in the example's bend/. */
-const GENERATED_BEND = ["types", "int", "proven-ts", "laws-ts", "proofs-ts", "check-ts"];
+const GENERATED_BEND = ["types", "int", "nat", "proven-ts", "laws-ts", "proofs-ts", "check-ts"];
 const GENERATED_BEND_FILE = new RegExp(`[\\\\/]bend[\\\\/](${GENERATED_BEND.join("|")})\\.bend$`);
 
 /** The JSON files a build writes beside bend-ts.json. */
 const GENERATED_JSON = ["bend-ts.lock.json", "bend-ts.report.json"];
 
 /**
- * A fresh copy of the example in test/.work/<name>, WITHOUT any generated file,
- * so every test starts from what a developer writes by hand.
+ * A fresh copy of the example in `dir`, WITHOUT any generated file, so every test starts from what
+ * a developer writes by hand. Its packages are installed in `installedIn`.
  */
-export function workCopy(name: string): string {
-  const dir = join(WORK, name);
+export function copyExample(dir: string, installedIn = dir): void {
   rmSync(dir, { recursive: true, force: true });
   cpSync(EXAMPLE, dir, {
     recursive: true,
@@ -54,7 +53,13 @@ export function workCopy(name: string): string {
   writeFileSync(ts, readFileSync(ts, "utf8").replace('"../../tsconfig.base.json"', JSON.stringify(base)));
   // Installs are isolated per workspace: give the copy the example's dependencies.
   // A junction on Windows: unlike a directory symlink it needs no admin rights (other systems ignore the type).
-  symlinkSync(join(EXAMPLE, "node_modules"), join(dir, "node_modules"), "junction");
+  symlinkSync(join(EXAMPLE, "node_modules"), join(installedIn, "node_modules"), "junction");
+}
+
+/** A fresh copy of the example in test/.work/<name>. */
+export function workCopy(name: string): string {
+  const dir = join(WORK, name);
+  copyExample(dir);
   return dir;
 }
 
@@ -90,11 +95,17 @@ export function edit(file: string, from: string, to: string): void {
   writeFileSync(file, s.replace(from, to));
 }
 
+/** Replace the copy's bend-ts.json with one that only says where the types are, so every other field has its default. */
+export const onlyTypesConfig = (dir: string): void => writeFileSync(join(dir, "bend-ts.json"), '{ "types": "src/types.ts" }\n');
+
+/** The folder a build generates into when the config names no other. */
+const GENERATED_FOLDER = "bend-ts";
+
 /** Path -> contents of every generated file, to compare before and after a build. */
 export function generated(dir: string): Record<string, string> {
   const files = GENERATED_BEND.map((n) => join(dir, "bend", `${n}.bend`));
   files.push(...GENERATED_JSON.map((n) => join(dir, n)));
-  if (existsSync(join(dir, "src", "bend"))) files.push(...walk(join(dir, "src", "bend")));
+  for (const folder of [join(dir, "src", "bend"), join(dir, GENERATED_FOLDER)]) if (existsSync(folder)) files.push(...walk(folder));
   const out: Record<string, string> = {};
   for (const f of files) if (existsSync(f)) out[relative(dir, f).replace(/\\/g, "/")] = readFileSync(f, "utf8");
   return out;

@@ -20,6 +20,7 @@ examples/*/bend/proven-ts.bend
 examples/*/bend/laws-ts.bend
 examples/*/bend/proofs-ts.bend
 examples/*/bend/check-ts.bend
+examples/*/bend/nat.bend
 examples/*/src/bend/
 examples/*/bend-ts.lock.json
 examples/*/bend-ts.report.json

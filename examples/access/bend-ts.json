@@ -1,1 +1,1 @@
-{ "types": "src/types.ts", "prove": ["src/orders.ts"] }
+{ "prove": ["src/orders.ts"] }

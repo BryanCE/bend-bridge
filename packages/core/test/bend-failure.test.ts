@@ -110,6 +110,15 @@ describe("with the bend binary", () => {
     expect(outcome).toEqual({ kind: "mismatch", expected: "x", observed: "c", context: [{ name: "x", type: "T.Color" }, { name: "y", type: "Nat" }, { name: "c", type: "T.Color" }], def: "arm", line: 16 });
   }, T);
 
+  test("a law used where it states something else gives both statements and its line", () => {
+    const law = (name: string, claim: string) => [`law ${name}:`, "  for +c: T.Color", `  {${claim} : T.Color}`];
+    const lines = [...law("twice", "T.flip(T.flip(c)) == c"), "def twice(c):", "  match c:", "    case T.Red{}: {==}", "    case T.Green{}: {==}", "", ...law("once", "T.flip(c) == c"), "def once(c):"];
+    const read = { kind: "wrong-proof", expected: "{T.flip(c) == c : T.Color}", context: [{ name: "c", type: "T.Color" }], def: "once", line: 16 } as const;
+    expect(run("call.bend", ...lines, "  twice(c)").outcome).toEqual({ ...read, observed: "{T.flip(T.flip(c)) == c : T.Color}" });
+    // Without its arguments, the law is printed with its parameters.
+    expect(run("bare.bend", ...lines, "  twice").outcome).toEqual({ ...read, observed: "@+c:T.Color -> {T.flip(T.flip(c)) == c : T.Color}" });
+  }, T);
+
   test("a long side and long variable names are read whole", () => {
     const names = ["a_rather_long_first_parameter_name", "a_longer_still_second_parameter_name", "third"];
     const side = `[${names.flatMap((n) => Array.from({ length: 4 }, () => `T.flip(T.flip(${n}))`)).join(", ")}]`;

@@ -34,7 +34,8 @@ export type Field = { readonly ts: string; readonly bend: string; readonly type:
 /**
  * A named type. `name` is the host-side name, `bendName` the Bend type name
  * (renamed when it would collide with Bend's Base library), and `tsExpr` how
- * generated host code refers to the type.
+ * generated host code refers to the type. The first name in `tsExpr` is the module that exports
+ * the type it starts from: the app's types file, or the source file `declaredIn` when that is set.
  */
 export type Decl =
   | {
@@ -42,6 +43,7 @@ export type Decl =
       readonly name: string;
       readonly bendName: string;
       readonly tsExpr: string;
+      readonly declaredIn?: string;
       /** The host field that tells the cases apart, e.g. `type` or `status`. */
       readonly tagKey: string;
       readonly cases: readonly { readonly tag: string; readonly ctor: string; readonly fields: readonly Field[] }[];
@@ -51,6 +53,7 @@ export type Decl =
       readonly name: string;
       readonly bendName: string;
       readonly tsExpr: string;
+      readonly declaredIn?: string;
       readonly values: readonly { readonly value: string; readonly ctor: string }[];
     }
   | {
@@ -58,6 +61,7 @@ export type Decl =
       readonly name: string;
       readonly bendName: string;
       readonly tsExpr: string;
+      readonly declaredIn?: string;
       readonly ctor: string;
       readonly fields: readonly Field[];
     }
@@ -67,6 +71,7 @@ export type Decl =
       readonly name: string;
       readonly bendName: string;
       readonly tsExpr: string;
+      readonly declaredIn?: string;
       readonly ctor: string;
       readonly items: readonly K[];
     };

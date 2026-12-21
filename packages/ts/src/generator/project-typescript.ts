@@ -10,21 +10,24 @@ import { basename, dirname, join } from "node:path";
 /** Why `bend-ts build` can't start when the app's project has no TypeScript. */
 export const NO_TYPESCRIPT = "`bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1";
 
-/** The nearest `node_modules/<name>` at or above `dir`, found the way Node finds packages. */
-function findPackage(dir: string, name: string): string | undefined {
-  for (let d = dir, prev = ""; d !== prev; prev = d, d = dirname(d)) {
-    if (basename(d) === "node_modules") continue;
-    const candidate = join(d, "node_modules", name);
-    if (existsSync(join(candidate, "package.json"))) return candidate;
-  }
-  return undefined;
+/** The `node_modules` folders Node looks in for a package imported from `dir`, nearest first. */
+function packageFolders(dir: string): readonly string[] {
+  const folders: string[] = [];
+  for (let d = dir, prev = ""; d !== prev; prev = d, d = dirname(d)) if (basename(d) !== "node_modules") folders.push(join(d, "node_modules"));
+  return folders;
 }
 
-/** The TypeScript compiler binary of the project that holds `file`, or undefined when that project has no TypeScript. */
-export function projectTsc(file: string): string | undefined {
-  const ts = findPackage(dirname(file), "typescript");
+/** The first of `folders` that holds the package `name`, as that package's own folder. */
+const packageIn = (folders: readonly string[], name: string): string | undefined => folders.map((f) => join(f, name)).find((p) => existsSync(join(p, "package.json")));
+
+/** The TypeScript compiler binary of the project that holds `file`, or why that project has none: the folders looked in, or the TypeScript found with no compiler bend-ts can run. */
+export function projectTsc(file: string): { readonly tsc: string } | { readonly missing: string } {
+  const folders = packageFolders(dirname(file));
+  const ts = packageIn(folders, "typescript");
+  if (ts === undefined) return { missing: ["  typescript isn't in any of:", ...folders.map((f) => `    ${f}`)].join("\n") };
   // Package managers link typescript; its platform package sits beside the real directory.
-  const platform = ts && findPackage(realpathSync(ts), `@typescript/typescript-${process.platform}-${process.arch}`);
+  const target = `${process.platform}-${process.arch}`;
+  const platform = packageIn(packageFolders(realpathSync(ts)), `@typescript/typescript-${target}`);
   const exe = platform && join(platform, "lib", process.platform === "win32" ? "tsc.exe" : "tsc");
-  return exe && existsSync(exe) ? exe : undefined;
+  return exe && existsSync(exe) ? { tsc: exe } : { missing: `  the TypeScript in ${ts} has no native compiler for ${target}` };
 }

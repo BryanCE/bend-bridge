@@ -52,7 +52,7 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
   }
 }
 
-/** The tag a branch picks its arm by: a union's tag key, else (an enum or a bool) the value itself. */
+/** The tag a branch picks its arm by, and an `is` tests: a union's tag key, else (an enum or a bool) the value itself. */
 const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
   const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
   return String(decl?.kind === "union" ? fieldOf(on, decl.tagKey) : on);
@@ -69,7 +69,11 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     case "var":
       return read(vars, value.name, value.at);
     case "field":
-      return fieldOf(read(vars, value.of, value.at), value.field);
+      return fieldOf(yield* evaluate(value.of, vars, decls), value.field);
+    case "pick":
+      return yield* evaluate((yield* evaluate(value.cond, vars, decls)) === true ? value.yes : value.no, vars, decls);
+    case "is":
+      return value.tags.includes(tagOf(yield* evaluate(value.of, vars, decls), value.type, decls));
     case "make": {
       const decl = (value.type.k === "ref" ? decls.get(value.type.name) : undefined) ?? stuck(`no declared type for the value at ${value.at}`);
       const fields = new Map<string, unknown>();

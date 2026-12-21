@@ -24,5 +24,3 @@ export type OrderEvent =
   | { type: "place"; totalCents: Nat }
   | { type: "ship" }
   | { type: "cancel" };
-
-export type Tier = "small" | "large";

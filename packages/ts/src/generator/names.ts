@@ -8,7 +8,7 @@
 
 /** The runtime (`@bend-bridge/ts`), in every generated file. */
 export const RT = "$rt";
-/** The app's own types module, in the codecs file. */
+/** The module that exports an app type, as the type reader writes it: the app's types file, imported by the codecs file, or the source file the emitter puts in its place. */
 export const APP = "$App";
 /** The codecs file, in a bindings file. */
 export const CODECS = "$T";

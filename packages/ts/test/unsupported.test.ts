@@ -70,11 +70,11 @@ test("a type TS itself can't resolve is reported, not guessed", async () => {
   ]);
 });
 
-test("arithmetic in a proven function is refused, because JavaScript rounds where Bend doesn't", () => {
+test("arithmetic that can pass what JavaScript holds exactly is refused", () => {
   const dir = workCopy("arithmetic");
-  appendFileSync(join(dir, "src", "payments.ts"), '\nimport type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function add(a: Nat, b: Nat): Nat {\n  return a + b;\n}\n');
+  appendFileSync(join(dir, "src", "payments.ts"), '\nimport type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function times(a: Nat, b: Nat): Nat {\n  return a * b;\n}\n');
   const b = build(dir);
   expect(b.code).toBe(1);
-  expect(b.out).toMatch(/- src\/payments\.ts:\d+\n {6}arithmetic \(`\+`\) isn't translated yet\n {6}fix: bend-ts doesn't prove arithmetic yet: JavaScript rounds past 2\^53 where Bend doesn't, so a law could pass and be false in your app\. Keep the arithmetic outside the proven function for now/);
+  expect(b.out).toMatch(/- src\/payments\.ts:\d+\n {6}this can reach \d+, past 2\^53 - 1 \(9007199254740991\), where JavaScript stops being exact\n {6}fix: bound an operand first, e\.g\. if \(x <= 1000000\) \{ \.\.\. \}/);
   expect(existsSync(join(dir, "src", "bend"))).toBe(false);
 }, 60_000);

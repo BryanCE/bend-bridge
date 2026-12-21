@@ -19,7 +19,7 @@ const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your
 usage:
   bend-ts build [config]   read your TS types and @bend-ts functions, translate them to Bend,
                            prove the laws, compile, write typed bindings and proven entries
-                           (config defaults to ./bend-ts.json; every field but "types" has a default)
+                           (config defaults to ./bend-ts.json, which may be missing; every field is optional)
   bend-ts check [config]   exit 1 when a source, law, proof or output changed since the last
                            build (run it in your app's build or CI)
   bend-ts --version

@@ -1,11 +1,13 @@
 /**
  * The operations a host expression may apply, one row each: its types, the Bend def that computes
  * it, and the same operation on host values. A frontend picks the op; an op with no row is refused.
- * The arithmetic rows do not clamp or check. Where JavaScript and Bend differ (a negative difference,
- * a zero divisor, a result past 2^53 - 1), `js` gives JavaScript's answer: ranges.ts refuses those inputs.
+ * The arithmetic rows do not clamp or check. Where JavaScript and Bend differ (a negative `Nat` difference,
+ * a zero divisor, a result past 2^53 - 1), `js` gives JavaScript's answer. ranges.ts refuses those inputs
+ * for the `Nat` rows; it doesn't check the `Int` rows.
  *
  * @module
  */
+import { INT_ALIAS } from "./emit-bend.ts";
 import type { K } from "./ir.ts";
 
 export type OpName =
@@ -13,14 +15,16 @@ export type OpName =
   | "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod"
   | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
+  | "int.add" | "int.sub" | "int.mul" | "int.neg"
+  | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "string.eq";
 
 export type Op = {
   readonly args: readonly K[];
   readonly ret: K;
-  /** The Base def that computes it. */
+  /** The def that computes it, as generated Bend names it: one of Base's, or one of int.bend's under {@link INT_ALIAS}. */
   readonly bend: string;
-  /** The same operation on host values: booleans, strings, and whole numbers for `Nat` and `U32`. */
+  /** The same operation on host values: booleans, strings, and whole numbers for `Nat`, `U32` and `Int`. */
   readonly js: (...args: readonly unknown[]) => unknown;
 };
 
@@ -28,6 +32,7 @@ const BOOL: K = { k: "bool" };
 const STRING: K = { k: "string" };
 const NAT: K = { k: "num", bend: "Nat" };
 const U32: K = { k: "num", bend: "U32" };
+const INT: K = { k: "num", bend: "Int" };
 
 const connective = (bend: string, js: (a: boolean, b: boolean) => boolean): Op => ({ args: [BOOL, BOOL], ret: BOOL, bend, js: (a, b) => js(a === true, b === true) });
 
@@ -41,17 +46,17 @@ const ge: Ordering = (a, b) => a >= b;
 
 const comparison = (on: K, bend: string, js: Ordering): Op => ({ args: [on, on], ret: BOOL, bend, js: (a, b) => js(Number(a), Number(b)) });
 
-const arithmetic = (bend: string, js: (a: number, b: number) => number): Op => ({ args: [NAT, NAT], ret: NAT, bend, js: (a, b) => js(Number(a), Number(b)) });
+const arithmetic = (on: K, bend: string, js: (a: number, b: number) => number): Op => ({ args: [on, on], ret: on, bend, js: (a, b) => js(Number(a), Number(b)) });
 
 export const OPS: Readonly<Record<OpName, Op>> = {
   "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
   "bool.and": connective("Bool.and", (a, b) => a && b),
   "bool.or": connective("Bool.or", (a, b) => a || b),
-  "nat.add": arithmetic("Nat.add", (a, b) => a + b),
-  "nat.sub": arithmetic("Nat.sub", (a, b) => a - b),
-  "nat.mul": arithmetic("Nat.mul", (a, b) => a * b),
-  "nat.div": arithmetic("Nat.div", (a, b) => Math.floor(a / b)),
-  "nat.mod": arithmetic("Nat.mod", (a, b) => a % b),
+  "nat.add": arithmetic(NAT, "Nat.add", (a, b) => a + b),
+  "nat.sub": arithmetic(NAT, "Nat.sub", (a, b) => a - b),
+  "nat.mul": arithmetic(NAT, "Nat.mul", (a, b) => a * b),
+  "nat.div": arithmetic(NAT, "Nat.div", (a, b) => Math.floor(a / b)),
+  "nat.mod": arithmetic(NAT, "Nat.mod", (a, b) => a % b),
   "nat.eq": comparison(NAT, "Nat.is_eq", eq),
   "nat.ne": comparison(NAT, "Nat.is_ne", ne),
   "nat.lt": comparison(NAT, "Nat.is_lt", lt),
@@ -64,5 +69,15 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "u32.le": comparison(U32, "U32.is_le", le),
   "u32.gt": comparison(U32, "U32.is_gt", gt),
   "u32.ge": comparison(U32, "U32.is_ge", ge),
+  "int.add": arithmetic(INT, `${INT_ALIAS}.Int.add`, (a, b) => a + b),
+  "int.sub": arithmetic(INT, `${INT_ALIAS}.Int.sub`, (a, b) => a - b),
+  "int.mul": arithmetic(INT, `${INT_ALIAS}.Int.mul`, (a, b) => a * b),
+  "int.neg": { args: [INT], ret: INT, bend: `${INT_ALIAS}.Int.neg`, js: (a) => -Number(a) },
+  "int.eq": comparison(INT, `${INT_ALIAS}.Int.is_eq`, eq),
+  "int.ne": comparison(INT, `${INT_ALIAS}.Int.is_ne`, ne),
+  "int.lt": comparison(INT, `${INT_ALIAS}.Int.is_lt`, lt),
+  "int.le": comparison(INT, `${INT_ALIAS}.Int.is_le`, le),
+  "int.gt": comparison(INT, `${INT_ALIAS}.Int.is_gt`, gt),
+  "int.ge": comparison(INT, `${INT_ALIAS}.Int.is_ge`, ge),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
 };

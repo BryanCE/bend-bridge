@@ -80,8 +80,8 @@ export function parseReport(out: string): CheckReport | string {
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;
     const pairs = isRecord(c) ? pairsOf(c.pairs) : undefined;
-    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.agreed !== "number") return "a comparison in the report has the wrong shape";
-    compared.push({ name: c.name, cases: c.cases, pairs, agreed: c.agreed, ...outcome });
+    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.agreed !== "number" || typeof c.beyondBend !== "number") return "a comparison in the report has the wrong shape";
+    compared.push({ name: c.name, cases: c.cases, pairs, agreed: c.agreed, beyondBend: c.beyondBend, ...outcome });
   }
   return { seed: raw.seed, laws, compared };
 }

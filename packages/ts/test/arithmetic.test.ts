@@ -1,0 +1,151 @@
+// How arithmetic reads into the host IR, and which of it is refused: JavaScript and Bend agree on it only
+// where the result is a whole number from 0 to 2^53 - 1.
+import { describe, expect, test } from "bun:test";
+import type { Stmt } from "@bend-bridge/core";
+import { plain, read, type Fixture } from "./read.ts";
+
+const T = { timeout: 60_000 };
+
+const SUMS: Fixture = { file: "sums", imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\n' };
+
+const NAT = { k: "num", bend: "Nat" };
+const v = (name: string) => ({ v: "var", name });
+const nat = (value: number) => ({ v: "lit", k: NAT, value });
+const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
+const ret = (value: unknown) => ({ s: "return", value });
+const iff = (cond: unknown, ...yes: unknown[]) => ({ s: "if", cond, yes, no: [] });
+
+const PAST_EXACT = "past 2^53 - 1 (9007199254740991), where JavaScript stops being exact";
+const BOUND = "bound an operand first, e.g. if (x <= 1000000) { ... }";
+const belowZero = (difference: string) => `${difference} can go below zero, where JavaScript gives a negative number and Bend stops at 0`;
+const guard = (condition: string) => `guard it: if (${condition}) { ... }`;
+const NAT_TOP = 2n ** 48n - 1n;
+
+const { fns, problems } = await read(
+  SUMS,
+  "arithmetic-read",
+  `
+export function add(a: Nat, b: Nat): Nat { return a + b; }
+export function times(a: Nat, b: Nat): Nat { if (a <= 1000 && b <= 1000) { return a * b; } return 0; }
+export function minus(a: Nat, b: Nat): Nat { if (a >= b) { return a - b; } return 0; }
+export function over(a: Nat, b: Nat): Nat { if (b > 0) { return Math.floor(a / b); } return 0; }
+export function rest(a: Nat, b: Nat): Nat { if (b !== 0) { return a % b; } return 0; }
+export function literals(a: Nat): Nat { return 1 + a; }
+export function compound(a: Nat, b: Nat): Nat { let sum = a; sum += b; return sum; }
+export function up_after(a: Nat): Nat { let x = a; x++; return x; }
+export function up_before(a: Nat): Nat { let x = a; ++x; return x; }
+export function down_after(a: Nat): Nat { let x = a; if (x > 0) { x--; } return x; }
+export function down_before(a: Nat): Nat { let x = a; if (x > 0) { --x; } return x; }
+`,
+);
+const body = (name: string): readonly Stmt[] => fns.find((f) => f.name === name)?.body ?? [];
+
+describe("what is read", () => {
+  test("nothing is refused", () => {
+    expect(problems).toEqual([]);
+  });
+
+  test("a + b, and a literal operand on either side", () => {
+    expect(plain(body("add"))).toEqual([ret(op("nat.add", v("a"), v("b")))]);
+    expect(plain(body("literals"))).toEqual([ret(op("nat.add", nat(1), v("a")))]);
+  });
+
+  test("a * b, a - b, Math.floor(a / b) and a % b, each under its guard", () => {
+    const small = op("bool.and", op("nat.le", v("a"), nat(1000)), op("nat.le", v("b"), nat(1000)));
+    const zero = ret(nat(0));
+    expect(plain(body("times"))).toEqual([iff(small, ret(op("nat.mul", v("a"), v("b")))), zero]);
+    expect(plain(body("minus"))).toEqual([iff(op("nat.ge", v("a"), v("b")), ret(op("nat.sub", v("a"), v("b")))), zero]);
+    expect(plain(body("over"))).toEqual([iff(op("nat.gt", v("b"), nat(0)), ret(op("nat.div", v("a"), v("b")))), zero]);
+    expect(plain(body("rest"))).toEqual([iff(op("nat.ne", v("b"), nat(0)), ret(op("nat.mod", v("a"), v("b")))), zero]);
+  });
+
+  test("a += b sets the local to the sum", () => {
+    expect(plain(body("compound"))).toEqual([{ s: "let", name: "sum", k: NAT, value: v("a") }, { s: "set", name: "sum", value: op("nat.add", v("sum"), v("b")) }, ret(v("sum"))]);
+  });
+
+  test("x++ and ++x add 1 to the local, and x-- and --x take 1 from it", () => {
+    const start = { s: "let", name: "x", k: NAT, value: v("a") };
+    const by = (name: string) => ({ s: "set", name: "x", value: op(name, v("x"), nat(1)) });
+    const up = [start, by("nat.add"), ret(v("x"))];
+    const down = [start, iff(op("nat.gt", v("x"), nat(0)), by("nat.sub")), ret(v("x"))];
+    expect(["up_after", "up_before", "down_after", "down_before"].map((name) => plain(body(name)))).toEqual([up, up, down, down]);
+  });
+});
+
+test("arithmetic that JavaScript and Bend could compute differently is refused, with its guard", async () => {
+  const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+    ["return a * b;", `this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, BOUND],
+    ["return a - b;", belowZero("a - b"), guard("a >= b")],
+    ["return a - (b + c);", belowZero("a - (b + c)"), guard("a >= b + c")],
+    ["return a - pick(b >= c, (b));", belowZero("a - pick(b >= c, b)"), guard("a >= pick(b >= c, b)")],
+    ["return pick(b >= c, b) - a;", belowZero("pick(b >= c, b) - a"), guard("pick(b >= c, b) >= a")],
+    ["let left = a; left -= b; return left;", belowZero("left - b"), guard("left >= b")],
+    ["let left = a; left--; return left;", belowZero("left - 1"), guard("left >= 1")],
+    ["return Math.floor(a / b);", "b can be zero here", guard("b !== 0")],
+    ["return a % b;", "b can be zero here", guard("b !== 0")],
+  ];
+  const refused = await read(SUMS, "arithmetic-ranges", `function pick(when: boolean, x: Nat): Nat { if (when) return x; return 0; }\n${cases.map(([code], i) => `export function f${i}(a: Nat, b: Nat, c: Nat): Nat { ${code} }\n`).join("")}`);
+  // The imports, `pick`, then each function under its own tag line.
+  expect(refused.problems).toEqual(cases.map(([, problem, fix], i) => ({ where: `src/sums.ts:${4 + 2 * i}`, problem, fix })));
+}, T);
+
+test("arithmetic with no translation is refused, naming the type it is on", async () => {
+  const ONLY_NAT = "isn't translated yet (only Nat arithmetic is translated: +, -, *, % and Math.floor(a / b))";
+  const INSTEAD = "write it with those on Nat values, or compute it outside the proven function and pass the result in";
+  const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+    ["return a / b;", "a / b gives a fraction in JavaScript", "write Math.floor(a / b) for whole-number division"],
+    ["let x = a; x /= b + 1; return x;", "x / (b + 1) gives a fraction in JavaScript", "write Math.floor(x / (b + 1)) for whole-number division"],
+    ["return a ** b;", `** on Nat ${ONLY_NAT}`, INSTEAD],
+    ["return -a;", `- on Nat ${ONLY_NAT}`, INSTEAD],
+    ["return small + 1;", `+ on U32 ${ONLY_NAT}`, INSTEAD],
+    ["return a + small;", `+ on U32 ${ONLY_NAT}`, INSTEAD],
+    ["const longer = name + \"!\"; return a;", `+ on string ${ONLY_NAT}`, INSTEAD],
+    ["let x = a; const y = x++; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
+    ["let x = a; return b + --x;", "`--` isn't translated yet", "write `x -= 1` on a line of its own"],
+    ["let x = small; x++; return a;", `++ on U32 ${ONLY_NAT}`, INSTEAD],
+    ["a++; return a;", "`a` is a parameter, and it is assigned here", "copy it into a let local first"],
+    ["let x = a; const y = (x += 1); return y;", "an assignment used as a value isn't translated yet", "put the assignment on a line of its own, and use the local after it"],
+  ];
+  const refused = await read(SUMS, "arithmetic-forms", cases.map(([code], i) => `export function f${i}(a: Nat, b: Nat, small: U32, name: string): Nat { ${code} }\n`).join(""));
+  expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+}, T);
+
+test("Math.floor counts only when Math is JavaScript's own", async () => {
+  const { problems } = await read({ ...SUMS, imports: `${SUMS.imports}const Math = { floor: (x: number): number => x };\n` }, "arithmetic-math", "export function half(a: Nat): Nat { return Math.floor(a / 2); }\n");
+  expect(problems.map((p) => p.problem)).toEqual(["`Math.floor` isn't a function bend-ts translates"]);
+}, T);
+
+test("a law's own arithmetic is checked too", async () => {
+  const { laws, problems } = await read(
+    SUMS,
+    "arithmetic-laws",
+    `export function same(a: Nat): Nat { return a; }\nexport function up(a: Nat): Nat { return a + ${2n ** 53n - 1n - NAT_TOP}; }\n`,
+    `import { eq, implies, law, type Nat } from "@bend-bridge/ts";
+import { same, up } from "./sums.ts";
+export const adds = law((a: Nat, b: Nat) => eq(same(a) + b, a + b));
+export const takes = law((a: Nat, b: Nat) => eq(same(a) - b, a));
+export const guarded = law((a: Nat, b: Nat) => implies(same(a) >= b, () => eq(same(a) - b, a)));
+export const multiplies = law((a: Nat, b: Nat) => eq(same(a) * b, a));
+export const past_the_top = law((a: Nat) => eq(up(a + 1), a));
+`,
+  );
+  const adds = laws.find((l) => l.name === "adds");
+  const same = { v: "call", fn: "src/sums.ts#same", args: [v("a")] };
+  expect(plain(adds && [adds.lhs, adds.rhs, adds.k])).toEqual([op("nat.add", same, v("b")), op("nat.add", v("a"), v("b")), NAT]);
+  expect(problems).toEqual([
+    { where: "src/sums.laws.ts:4", problem: belowZero("same(a) - b"), fix: "guard it: implies(same(a) >= b, () => eq(...))" },
+    { where: "src/sums.laws.ts:6", problem: `this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, fix: "bound an operand first, e.g. implies(x <= 1000000, () => eq(...))" },
+    // The law's argument takes the function's own sum out of range, so the function is where to bound it.
+    { where: "src/sums.ts:5", problem: `this can reach ${2n ** 53n}, ${PAST_EXACT}`, fix: BOUND },
+  ]);
+}, T);
+
+test("a running total over an array is read, and refused: the array has no longest length", async () => {
+  const { fns: total, problems } = await read(SUMS, "arithmetic-total", "export function sum(ns: Nat[]): Nat { let total = 0; for (const n of ns) total += n; return total; }\n");
+  expect(plain(total.find((f) => f.name === "sum")?.body)).toEqual([
+    { s: "let", name: "total", k: NAT, value: nat(0) },
+    { s: "each", item: "n", k: NAT, list: v("ns"), body: [{ s: "set", name: "total", value: op("nat.add", v("total"), v("n")) }] },
+    ret(v("total")),
+  ]);
+  expect(problems.map((p) => [p.problem, p.fix])).toEqual([[`this can reach ${2n ** 53n - 1n + NAT_TOP}, ${PAST_EXACT}`, BOUND]]);
+}, T);

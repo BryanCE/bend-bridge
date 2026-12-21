@@ -67,6 +67,6 @@ law charge_and_reversal_cancel:
   {P.net([c, I.Int.neg(c)]) == I.Int.zero() : I.Int}
 
 def charge_and_reversal_cancel(c):
-  # net([c, -c]) is c + (-c + 0); drop the + 0 (Int.add_zero), then c - c = 0 (Int.sub_self).
-  %Equal.sym(I.Int, I.Int.add(I.Int.neg(c), I.Int.zero()), I.Int.neg(c), I.Int.add_zero(I.Int.neg(c))) : {I.Int.add(c, _) == I.Int.zero() : I.Int}
-  I.Int.sub_self(c)
+  # net([c, -c]) is c + (-c + 0); drop the + 0 (Int.lemma.add_zero_right), then c - c = 0 (Int.lemma.sub_self).
+  %Equal.sym(I.Int, I.Int.add(I.Int.neg(c), I.Int.zero()), I.Int.neg(c), I.Int.lemma.add_zero_right(I.Int.neg(c))) : {I.Int.add(c, _) == I.Int.zero() : I.Int}
+  I.Int.lemma.sub_self(c)
