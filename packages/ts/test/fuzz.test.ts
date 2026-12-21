@@ -5,6 +5,8 @@
 //   3. Every valid value is accepted (no false rejects).
 //   4. Nothing outside the TS type is accepted (`domain` is the TS type, written out as a check).
 //   5. fromBend on a value of the wrong Bend shape throws, or returns something inside the TS type.
+// Hostile input includes values that try to make the reader run app code (getters, Map method
+// overrides), read past the object (inherited keys), or nest past MAX_DEPTH; Bend-side junk includes loops.
 // A failure prints the seed and the input, so it can be replayed exactly.
 import { describe, expect, test } from "bun:test";
 import * as rt from "../src/runtime/index.ts";
@@ -42,10 +44,44 @@ const cyclic = (r: Rand): object => {
   return r() < 0.5 ? n : a;
 };
 
+/** App code the reader must never run: if it does, the error isn't a BridgeError and property 1 fails. */
+const ran = (what: string) => (): never => {
+  throw new Error(`the reader ran app code: ${what}`);
+};
+
+/** Values that try to make the reader run app code or read past the object itself. */
+const sly = (r: Rand, depth: number): unknown => {
+  switch (int(r, 0, 5)) {
+    case 0: return Object.defineProperty({ type: "refund", children: [] }, pick(r, ["label", "amountCents", "type", "a"]), { get: ran("a getter"), enumerable: true });
+    case 1: return Object.create({ label: "inherited", children: [], type: "refund", amountCents: 1 }) as object;
+    case 2: return Object.assign(new Map([["usd", junk(r, depth + 1)]]), { entries: ran("Map.entries"), keys: ran("Map.keys"), forEach: ran("Map.forEach") });
+    case 3: return Object.create(Map.prototype) as object;
+    case 4: return Object.defineProperty({ label: "x", children: [] }, pick(r, STRINGS), { value: junk(r, depth + 1), enumerable: false });
+    default: {
+      // Nesting past MAX_DEPTH: refused with a path, never a stack overflow.
+      let deep: unknown = { label: "leaf", children: [] };
+      for (let i = 0; i < rt.MAX_DEPTH + 5; i++) deep = r() < 0.5 ? { label: "n", children: [deep] } : [deep];
+      return deep;
+    }
+  }
+};
+
+/** A Bend list or map node that loops back on itself (a malformed result): refused, never walked forever. */
+const looping = (r: Rand): object => {
+  if (r() < 0.5) {
+    const l: { $: "Con"; head: unknown; tail: unknown } = { $: "Con", head: 1, tail: undefined };
+    l.tail = l;
+    return l;
+  }
+  const n: { $: "MNode"; pos: number; lo: unknown; hi: unknown } = { $: "MNode", pos: 0, lo: { $: "MLeaf", key: "a", val: 1 }, hi: undefined };
+  n.hi = n;
+  return n;
+};
+
 /** Any JS value, biased toward the edges codecs get wrong. */
 const junk = (r: Rand, depth = 0): unknown => {
   const leaf = depth > 2;
-  switch (int(r, 0, leaf ? 7 : 15)) {
+  switch (int(r, 0, leaf ? 7 : 17)) {
     case 0: return undefined;
     case 1: return null;
     case 2: return r() < 0.5;
@@ -61,6 +97,8 @@ const junk = (r: Rand, depth = 0): unknown => {
     case 12: return new Set([junk(r, depth + 1)]);
     case 13: return [pick(r, STRINGS), junk(r, depth + 1)];
     case 14: return { type: pick(r, ["pay", "refund", "nope", ""]), amountCents: junk(r, depth + 1) };
+    case 15:
+    case 16: return sly(r, depth);
     default: return { label: junk(r, depth + 1), children: r() < 0.5 ? [] : [junk(r, depth + 1)] };
   }
 };
@@ -198,6 +236,7 @@ const bendJunk = (r: Rand): unknown =>
         { $: "IntPos", n: junk(r) }, { $: "IntNeg", n: pick(r, NUMBERS) }, { $: "Con", head: junk(r), tail: pick(r, [{ $: "Nil" }, { $: "Oops" }, null]) },
         { $: "Some", value: junk(r) }, { $: "None" }, { $: "MLeaf", key: junk(r), val: junk(r) }, { $: "MNode", pos: 0, lo: { $: "MTip" }, hi: junk(r) },
         { $: "Node", label: junk(r), children: { $: "Nil" } }, { $: "Pay", amount: junk(r) }, { $: "Usd" }, { $: "Adj", v0: junk(r), v1: junk(r) }, { $: pick(r, STRINGS) },
+        looping(r), { $: "Node", label: "x", children: looping(r) }, { $: "Some", value: looping(r) },
       ]);
 
 /** Decode a Bend-side value; a broken property comes back as a message. */
