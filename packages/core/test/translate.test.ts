@@ -595,7 +595,7 @@ describe("host IR -> Bend", () => {
       test("the same test written twice shares one helper; other tags take their own", async () => {
         const inside = fn("inside", { state: SHIPMENT, up: BOOL }, BOOL, iff(op("bool.and", shipped, v("up")), [ret(shipped)]), ret(is(v("state"), SHIPMENT, "shipped", "cancelled")));
         const { module, run } = await compiled(inside);
-        expect(defsOf(module).filter((name) => name!.startsWith("inside.is_")).sort()).toEqual(["inside.is_state", "inside.is_state2"]);
+        expect(defsOf(module).filter((name) => name!.startsWith("inside.is_"))).toEqual(["inside.is_state", "inside.is_state2"]);
         expect(states.flatMap((s) => [run("inside", s, true), run("inside", s, false)])).toEqual([false, false, true, true, true, true]);
       }, T);
 

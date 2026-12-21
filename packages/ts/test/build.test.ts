@@ -120,6 +120,17 @@ describe("a config that leaves fields out", () => {
     expect(existsSync(join(dir, "bend-ts/.gitignore"))).toBe(false);
   }, T);
 
+  test("with only \"prove\", the listed file's functions are proven and every other field has its default", () => {
+    const dir = workCopy("only-prove");
+    writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/payments.ts"] }\n');
+    edit(join(dir, "src/payments.ts"), " * @bend-ts\n", "");
+    const b = build(dir);
+    expect(b.out).toContain("@bend-ts: src/payments.ts#step");
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+  }, T);
+
   test("with no config file, the types come from the tagged function's signature and the comparison runs", () => {
     const dir = workCopy("no-config");
     rmSync(join(dir, "bend-ts.json"));

@@ -545,6 +545,7 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
       case "var": return scope.locals.get(v.name)?.k;
       case "field": return kindOfField(v, e, scope);
       case "pick": return kindOf(v.yes, e, scope);
+      case "is": return { k: "bool" };
       case "make": return v.type;
       case "list": return { k: "array", item: v.k };
       case "call": return signatures.get(v.fn)?.ret;
