@@ -25,6 +25,10 @@ const values: readonly Value[] = [
   { v: "op", op: "nat.add", args: [n, lit(NAT, 2 ** 53 - 1)], at },
   { v: "list", k: { k: "array", item: NAT, readonly: true }, items: [n], at },
   { v: "list", k: NAT, items: [], at },
+  { v: "join", k: NAT, parts: [{ v: "list", k: NAT, items: [n], at }, { v: "var", name: "ns", at }], at },
+  { v: "over", how: "some", list: { v: "var", name: "ns", at }, item: "x", k: NAT, body: lit(BOOL, true), at },
+  { v: "over", how: "map", list: { v: "var", name: "ns", at }, item: "x", k: NAT, to: BOOL, body: lit(BOOL, true), at },
+  { v: "over", how: "count", list: { v: "var", name: "ns", at }, k: NAT, at },
   lit({ k: "string" }, "a \"quote\"\n\u2028 é 😀"),
   lit(BOOL, false),
 ];
@@ -34,7 +38,7 @@ const stmts: readonly Stmt[] = [
   ...values.map((value): Stmt => ({ s: "return", value, at })),
   { s: "let", name: "sum", k: NAT, value: n, at },
   { s: "set", name: "sum", value: n, at },
-  { s: "each", item: "line", k: NAT, list: { v: "list", k: NAT, items: [n], at }, body: [ret], at },
+  { s: "each", item: "line", k: NAT, list: { v: "list", k: NAT, items: [n], at }, body: [ret, { s: "continue", at }, { s: "break", at }], at },
   { s: "if", cond: lit(BOOL, true), yes: [ret], no: [], at },
   { s: "branch", on: "state", arms: [{ tags: ["open", "paid"], body: [ret] }], otherwise: [ret], at },
 ];

@@ -90,7 +90,7 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg">, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat">, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -185,10 +185,16 @@ type Path = {
   readonly atLeast: ReadonlySet<string>;
 };
 
+/** The paths that left a round of a loop, by how. */
+type Left = { readonly continue: Path[]; readonly break: Path[] };
+
 /** How many times a loop's locals may grow by what the loop adds before they are raised to the {@link widest} they could be. */
 const LOOP_ROUNDS = 3;
 
 const fact = (big: string, small: string): string => `${big} >= ${small}`;
+
+/** The value inside `v` that is the same number in another type: a present optional's, or the `Nat` an `Int` is made from. Undefined for any other value. */
+const sameNumber = (v: Value): Value | undefined => (v.v === "some" ? v.value : v.v === "op" && v.op === "int.from_nat" ? v.args[0] : undefined);
 
 /** The operations in `v`, in the order they run. */
 const opsIn = (v: Value): readonly OpValue[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" ? [v] : [])];
@@ -200,6 +206,8 @@ const opsOf = (stmts: readonly Stmt[]): readonly OpValue[] =>
       case "return":
       case "let":
       case "set": return opsIn(s.value);
+      case "continue":
+      case "break": return [];
       case "each": return [...opsIn(s.list), ...opsOf(s.body)];
       case "if": return [...opsIn(s.cond), ...opsOf(s.yes), ...opsOf(s.no)];
       case "branch": return [...s.arms.flatMap((a) => opsOf(a.body)), ...opsOf(s.otherwise)];
@@ -280,13 +288,18 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "pick": return keyFor(`pick ${inner()}`);
       case "is": return keyFor(`is ${JSON.stringify([v.type, v.tags])} ${inner()}`);
       case "lit": return keyFor(`lit ${JSON.stringify(v.value)}`);
-      case "op": return v.op === "nat.min" || v.op === "nat.max" ? extremeKey(path, v) : keyFor(`op ${v.op} ${inner()}`);
+      case "op": {
+        const same = sameNumber(v);
+        if (same) return keyOf(path, same);
+        return v.op === "nat.min" || v.op === "nat.max" ? extremeKey(path, v) : keyFor(`op ${v.op} ${inner()}`);
+      }
       case "none": return keyFor("none");
       // A present value and the optional that holds it are one number.
       case "some": return keyOf(path, v.value);
       case "or": return keyFor(`or ${inner()}`);
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
-      case "list": return keyFor(`list ${JSON.stringify(v.k)} ${inner()}`);
+      case "list":
+      case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
       case "over": {
         if (v.how === "count") return keyFor(`count ${inner()}`);
         // Its item has a key of its own, so that it is no variable of that name.
@@ -307,6 +320,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "var": return { range: undefined, over: path.names.get(v.name)?.over ?? NOTHING_OVER };
       case "lit": return typeof v.value === "number" && Number.isInteger(v.value) ? { range: { lo: BigInt(v.value), hi: BigInt(v.value) }, over: NOTHING_OVER } : UNKNOWN;
       case "op": {
+        const same = sameNumber(v);
+        if (same) return reachOf(path, same);
         const [a, b = a] = v.args;
         return a && b && isArithmetic(v.op) ? { range: ARITHMETIC[v.op](numberOf(path, a), numberOf(path, b)), over: NOTHING_OVER } : UNKNOWN;
       }
@@ -332,6 +347,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return { range: undefined, over };
       }
       case "list": return listReach(v.k, v.items.map((x) => reachOf(path, x)).reduce(either, UNKNOWN));
+      case "join": return v.parts.map((x) => reachOf(path, x)).reduce(either, UNKNOWN);
       case "over":
         switch (v.how) {
           case "some":
@@ -441,7 +457,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `v` as the host spells it. */
   const spelled = (v: Value): string => {
-    const operand = (x: Value): string => (x.v === "some" ? operand(x.value) : x.v === "pick" || x.v === "or" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x));
+    const operand = (x: Value): string => {
+      const same = sameNumber(x);
+      if (same) return operand(same);
+      return x.v === "pick" || x.v === "or" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x);
+    };
     switch (v.v) {
       case "var": return sourceName(v.name);
       case "none": return v.k.k === "maybe" && v.k.style === "null" ? "null" : "undefined";
@@ -454,8 +474,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "call": return `${nameOf(v.fn)}(${v.args.map(spelled).join(", ")})`;
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
       case "list": return `[${v.items.map(spelled).join(", ")}]`;
+      case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(spelled) : [`...${spelled(part)}`])).join(", ")}]`;
       case "over": return v.how === "count" ? `${operand(v.list)}.length` : `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
       case "op":
+        if (v.op === "int.from_nat") return v.args.map(spelled).join("");
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
@@ -465,7 +487,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   /** `v` as the host spells it beside a comparison, which binds tighter than `?:` and `??`. */
-  const compared = (v: Value): string => (v.v === "some" ? compared(v.value) : v.v === "pick" || v.v === "or" ? `(${spelled(v)})` : spelled(v));
+  const compared = (v: Value): string => {
+    const same = sameNumber(v);
+    if (same) return compared(same);
+    return v.v === "pick" || v.v === "or" ? `(${spelled(v)})` : spelled(v);
+  };
 
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
   const guardFor = (path: Path, op: Arithmetic, a: Value, b: Value): string | undefined => {
@@ -561,22 +587,35 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return { ...after, atLeast: facts };
   };
 
-  /** What is known after a loop, however many items it ran for: what each round starts from, once no round adds to it. */
-  const looped = (path: Path, s: Extract<Stmt, { s: "each" }>): Path => {
+  /** The paths that have left a round of the loop being walked; undefined outside a loop. */
+  let left: Left | undefined;
+
+  /** Walk one round of loop `s` from `start`: what is known where it goes on with the next item, and at each `break`. */
+  const round = (s: Extract<Stmt, { s: "each" }>, start: Path, item: Reach): { readonly next: Path | undefined; readonly breaks: readonly Path[] } => {
+    const outer = left;
+    const early: Left = { continue: [], break: [] };
+    left = early;
+    const end = walk(s.body, holding(start, s.item, s.k, item));
+    left = outer;
+    return { next: joined(start, [end, ...early.continue]), breaks: early.break };
+  };
+
+  /** What is known after a loop, however many items it ran for: what each round starts from, once no round adds to it, or what a `break` left. */
+  const looped = (path: Path, s: Extract<Stmt, { s: "each" }>): Path | undefined => {
     const item = itemReach(reachOf(path, s.list), s.k);
     let locals = [...new Set(setIn(s.body))].flatMap((name) => {
       const named = path.names.get(name);
       return named ? [{ name, k: named.k, reach: heldBy(path, name) }] : [];
     });
-    for (let round = 0; ; round++) {
+    for (let rounds = 0; ; rounds++) {
       const start = locals.reduce((p, { name, k, reach }) => holding(p, name, k, reach), path);
-      const end = walk(s.body, holding(start, s.item, s.k, item));
+      const { next, breaks } = round(s, start, item);
       const grown = locals.map((x) => {
-        const now = end ? heldBy(end, x.name) : x.reach;
+        const now = next ? heldBy(next, x.name) : x.reach;
         const wider = raised(x.reach, now);
-        return wider === x.reach ? x : { ...x, reach: round < LOOP_ROUNDS ? either(x.reach, now) : wider };
+        return wider === x.reach ? x : { ...x, reach: rounds < LOOP_ROUNDS ? either(x.reach, now) : wider };
       });
-      if (grown.every((x, i) => x === locals[i])) return start;
+      if (grown.every((x, i) => x === locals[i])) return joined(start, [start, ...breaks]);
       locals = grown;
     }
   };
@@ -623,6 +662,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "each":
         check(path, s.list);
         return looped(path, s);
+      case "continue":
+      case "break":
+        left?.[s.s].push(path);
+        return undefined;
       case "if":
         check(path, s.cond);
         return joined(path, [walk(s.yes, assume(path, s.cond, true)), walk(s.no, assume(path, s.cond, false))]);

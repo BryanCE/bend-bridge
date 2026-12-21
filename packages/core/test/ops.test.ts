@@ -90,6 +90,7 @@ test("the Int rows give JavaScript's answers, below zero and at zero too", () =>
   expect(answers("int.sub", [2, 5], [-2, -5], [-3, -3])).toEqual([-3, 3, 0]);
   expect(answers("int.mul", [-2, 3], [-2, -3], [0, 7])).toEqual([-6, 6, 0]);
   expect(answers("int.neg", [5], [-5])).toEqual([-5, 5]);
+  expect(answers("int.from_nat", [0], [5])).toEqual([0, 5]);
   // JavaScript's other zero: the same number to every comparison, and Bend's one zero.
   expect(answers("int.neg", [0])).toEqual([-0]);
   const pairs = [[0, -0], [-1, 0], [0, -1], [-2, -1]] as const;

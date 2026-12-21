@@ -11,8 +11,9 @@ import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isV
 import type { HostLaw, K, Value } from "@bend-bridge/core";
 import type { DeclaredLaw } from "../read-functions.ts";
 import { isLawsFile } from "../select.ts";
-import { bind, type Context, emptyScope, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, emptyScope, kindName, presentKind, type Scope } from "./context.ts";
 import { mixing } from "./operators.ts";
+import { alike } from "./optional.ts";
 import { docOf, isExported, moduleNamedAt, returnedBy } from "./syntax.ts";
 
 /** The name a source file and its laws file share: `payments` for payments.ts and payments.laws.ts. */
@@ -51,6 +52,10 @@ const openingOf = async (cx: Context, arrow: ArrowFunction, law: string): Promis
   return { params: params.map(({ name, k }) => ({ name, k })), scope };
 };
 
+/** Why `eq` of values of types `k` and `other` is refused: they spell absent differently, which `eq` tells apart and Bend, with one absent value, doesn't. Undefined when that isn't so. */
+const apart = (k: K, other: K): Advice | undefined =>
+  k.k === "maybe" && other.k === "maybe" && k.style !== other.style ? [`eq compares a ${kindName(k)} with a ${kindName(other)}, and undefined never equals null`, "spell the absent value the same way on both sides"] : undefined;
+
 /** What a law says of its parameters: its conditions, and two sides of one type. */
 const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pick<HostLaw, "given" | "lhs" | "rhs" | "k"> | undefined> => {
   const given: Value[] = [];
@@ -61,8 +66,8 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
   // A side like `[]` has no type of its own, so the other gives the law's type.
   const sides = await cx.read.both(cx, claim.lhs, claim.rhs, undefined, scope);
   if (!sides || given.length !== claim.given.length) return undefined;
-  const [{ value: lhs, k }, { value: rhs, k: other }] = sides;
-  const why = mixing("eq", k, other);
+  const [{ value: lhs, k }, { value: rhs, k: other }] = alike(sides);
+  const why = mixing("eq", presentKind(k), presentKind(other)) ?? apart(k, other);
   return why ? cx.refuse(claim.lhs, ...why) : { given, lhs, rhs, k };
 };
 

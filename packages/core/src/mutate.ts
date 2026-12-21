@@ -36,6 +36,9 @@ type Change<T> = { readonly to: T; readonly at: Where; readonly change: string }
 /** The changes to a statement or a list, and what is known after it: undefined when no path gets past it. */
 type Walked<T> = { readonly changes: readonly Change<T>[]; readonly after: Path | undefined };
 
+/** The paths that left a round of a loop, by how. */
+type Left = { readonly continue: Path[]; readonly break: Path[] };
+
 /** `changes` to a part, as changes to the whole that `put` builds around it. */
 const around = <T, U>(changes: readonly Change<T>[], put: (to: T) => U): readonly Change<U>[] => changes.map((c) => ({ ...c, to: put(c.to) }));
 
@@ -73,6 +76,7 @@ const ownChanges = (v: Value): readonly Change<Value>[] => {
     case "call":
     case "op":
     case "list":
+    case "join":
     case "none":
     case "some":
     case "lit": return [];
@@ -105,6 +109,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "is": return "a condition";
     case "op": return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
+    case "join": return "[ ... ]";
     case "over": return value.how === "some" || value.how === "every" ? "a condition" : value.how === "count" ? "a computed value" : "a computed list";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
@@ -147,6 +152,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "call":
       case "op":
       case "list":
+      case "join":
       case "over":
       case "or": return undefined;
     }
@@ -309,13 +315,32 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     };
   };
 
-  /** The loop is walked with what holds at the start of every pass: what no number of passes before it has changed. */
-  const looped = (s: Extract<Stmt, { s: "each" }>, path: Path): Walked<Stmt> => {
+  /** The paths that have left a round of the loop being walked; undefined outside a loop. */
+  let left: Left | undefined;
+
+  /** A `break` can go on with the loop instead. */
+  const jumped = (s: Extract<Stmt, { s: "continue" | "break" }>, path: Path): Walked<Stmt> => {
+    left?.[s.s].push(path);
+    return { changes: s.s === "break" ? [{ to: { s: "continue", at: s.at }, at: s.at, change: "goes on with the loop where it stopped" }] : [], after: undefined };
+  };
+
+  /** One pass of loop `s` from `path`, and the paths that left it early. */
+  const passed = (s: Extract<Stmt, { s: "each" }>, path: Path): { readonly pass: Walked<readonly Stmt[]>; readonly early: Left } => {
+    const outer = left;
+    const early: Left = { continue: [], break: [] };
+    left = early;
     const pass = walk(s.body, { ...path, kinds: new Map(path.kinds).set(s.item, s.k) });
-    const next = common(path, pass.after ? [path, pass.after] : [path], path.matched);
+    left = outer;
+    return { pass, early };
+  };
+
+  /** The loop is walked with what holds at the start of every pass: what no number of passes before it has changed. A `break` leaves it from where it stands. */
+  const looped = (s: Extract<Stmt, { s: "each" }>, path: Path): Walked<Stmt> => {
+    const { pass, early } = passed(s, path);
+    const next = common(path, [path, ...(pass.after ? [pass.after] : []), ...early.continue], path.matched);
     const settled = next.kinds.size === path.kinds.size && next.aliases.size === path.aliases.size && next.matched.size === path.matched.size && [...path.kinds.keys()].every((name) => leftOf(next, name).length === leftOf(path, name).length);
     if (!settled) return looped(s, next);
-    return { changes: around(pass.changes, (body): Stmt => ({ ...s, body })), after: next };
+    return { changes: around(pass.changes, (body): Stmt => ({ ...s, body })), after: common(path, [next, ...early.break], path.matched) };
   };
 
   const chosen = (s: Extract<Stmt, { s: "if" }>, path: Path): Walked<Stmt> => {
@@ -356,6 +381,8 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "let": return bound(s, path);
       case "set": return reassigned(s, path);
       case "each": return looped(s, path);
+      case "continue":
+      case "break": return jumped(s, path);
       case "if": return chosen(s, path);
       case "branch": return branched(s, path);
     }
@@ -387,7 +414,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
  * Every single change to `source` that keeps its types, in source order: each `return` given another
  * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, each `some`
  * and `every` in place of the other, each `filter` keeping the other items, each `or` only its fallback,
- * and each `set` of a computed value left out. None gives what `source` already gave.
+ * each `set` of a computed value left out and each `break` going on with its loop. None gives what `source` already gave.
  */
 export function mutantsOf(source: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {
   const fn = opened(source, (k) => tagsOf(k, decls));

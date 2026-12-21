@@ -7,6 +7,7 @@ import type { Symbol as TsSymbol } from "typescript/async";
 import type { Expression } from "typescript/ast";
 import { isArrayLiteralExpression, isArrowFunction, isConditionalExpression, isIdentifier, isObjectLiteralExpression, isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
 import { type Constant, type Context, final, type Sides, symbolRead } from "./context.ts";
+import { absentIn } from "./optional.ts";
 import { bare, isConst, literalIn, textIn } from "./syntax.ts";
 
 const constantOf = async (cx: Context, s: TsSymbol): Promise<Constant | undefined> => {
@@ -33,13 +34,14 @@ export const textOf = async (cx: Context, e: Expression): Promise<string | undef
 const typedByPlace = async (cx: Context, e: Expression): Promise<boolean> => {
   const written = bare(e);
   if (isConditionalExpression(written)) return (await typedByPlace(cx, written.whenTrue)) && (await typedByPlace(cx, written.whenFalse));
-  if (literalIn(written) || isArrayLiteralExpression(written) || isObjectLiteralExpression(written)) return true;
+  if (literalIn(written) || isArrayLiteralExpression(written) || isObjectLiteralExpression(written) || (await absentIn(cx, written))) return true;
   const constant = await constantIn(cx, written);
   return constant?.literal !== undefined && !constant.declared.type;
 };
 
-/** Which of two expressions says their type. A constant with a type says it only beside a literal: any other value does before it. */
+/** Which of two expressions says their type. A constant with a type says it only beside a literal: any other value does before it. `undefined` and `null` never say it. */
 export const sidesOf = async (cx: Context, left: Expression, right: Expression): Promise<Sides> => {
-  const swapped = (await typedByPlace(cx, left)) || ((await constantIn(cx, left)) !== undefined && !(await typedByPlace(cx, right)));
+  const typeless = (await typedByPlace(cx, left)) || ((await constantIn(cx, left)) !== undefined && !(await typedByPlace(cx, right)));
+  const swapped = typeless && (await absentIn(cx, right)) === undefined;
   return swapped ? { typed: right, other: left, swapped } : { typed: left, other: right, swapped };
 };

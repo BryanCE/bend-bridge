@@ -48,6 +48,10 @@ const EVENTS: K = { k: "array", item: EVENT };
 const COUNT = ref("Count");
 const ITEM = ref("Item");
 const COUPON = ref("Coupon");
+const PLAN = ref("Plan");
+const ACCOUNT = ref("Account");
+const ACTION = ref("Action");
+const FLAGS = ref("Flags");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -60,6 +64,10 @@ const types: TypeSet = {
     { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "some", ctor: "CountSome" }] },
     { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: STRING }, { ts: "priceCents", bend: "priceCents", type: NAT }, { ts: "qty", bend: "qty", type: NAT }] },
     { kind: "union", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", tagKey: "kind", cases: [{ tag: "none", ctor: "NoCoupon", fields: [] }, { tag: "flat", ctor: "Flat", fields: cents }] },
+    { kind: "enum", name: "Plan", bendName: "Plan", tsExpr: "App.Plan", values: [{ value: "free", ctor: "Free" }, { value: "team", ctor: "Team" }, { value: "business", ctor: "Business" }] },
+    { kind: "record", name: "Account", bendName: "Account", tsExpr: "App.Account", ctor: "Account", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "suspended", bend: "suspended", type: BOOL }] },
+    { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
+    { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -127,7 +135,18 @@ const applyCoupon = fnOf("applyCoupon", { total: NAT, coupon: COUPON }, NAT, on(
 }), ret(v("total")));
 // `return a > b ? a : b;`
 const higher = fnOf("higher", { a: NAT, b: NAT }, NAT, ret({ v: "pick", cond: op("nat.gt", v("a"), v("b")), yes: v("a"), no: v("b"), at }));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, lineTotal, applyCoupon, higher];
+const seatLimit = fnOf("seatLimit", { plan: PLAN }, NAT, on("plan", { free: [ret(lit(NAT, 3))], team: [ret(lit(NAT, 20))], business: [ret(lit(NAT, 100))] }));
+/** `{ ...account, <changed> }`. */
+const accountWith = (changed: Record<string, Value>): Value => ({ v: "make", type: ACCOUNT, tag: undefined, fields: new Map([...["id", "plan", "seats", "suspended"].map((name) => [name, field("account", name)] as const), ...Object.entries(changed)]), at });
+// `if (account.suspended) return account; switch (action.type) { ... }`
+const reduce = fnOf("reduce", { account: ACCOUNT, action: ACTION }, ACCOUNT, { s: "if", at, cond: field("account", "suspended"), yes: [ret(v("account"))], no: [] }, on("action", {
+  upgrade: [ret(accountWith({ plan: make(PLAN, "business") }))],
+  addSeat: [ret(accountWith({ seats: op("nat.add", field("account", "seats"), lit(NAT, 1)) }))],
+  suspend: [ret(accountWith({ suspended: lit(BOOL, true) }))],
+}));
+// `return !account.suspended && account.seats < seatLimit(account.plan);`
+const canInvite = fnOf("canInvite", { account: ACCOUNT }, BOOL, ret(op("bool.and", op("bool.not", field("account", "suspended")), op("nat.lt", field("account", "seats"), { v: "call", fn: seatLimit.id, args: [field("account", "plan")], at }))));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, lineTotal, applyCoupon, higher, seatLimit, reduce, canInvite];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
@@ -515,6 +534,84 @@ describe("with the bend binary", () => {
       expect(open[0]!.output).toContain("observed");
       // A turn for the law and one for each of three helper laws: none is found, so the law has no other.
       expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+    }, T);
+  });
+
+  describe("stuck on a field of a record", () => {
+    const yes = lit(BOOL, true);
+    const no = lit(BOOL, false);
+    const [account, action] = [v("account"), v("action")];
+    const both = { account: ACCOUNT, action: ACTION };
+    const suspended = field("account", "suspended");
+    const suspend = of(reduce, account, make(ACTION, "suspend"));
+
+    /** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
+    const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
+      const host: HostLaw = { name, doc: [], at, k, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), given, lhs, rhs };
+      const { laws, defs, problems } = lowerLaws([host], sigs, decls, names);
+      expect(problems).toEqual([]);
+      return { l: laws[0]!, module: emitTranslatedModule([...lowered.defs, ...defs], "payments.ts", o) };
+    };
+    const neverChanges = lawWithDefs("suspended_never_changes", both, of(reduce, account, action), account, [suspended], ACCOUNT);
+    const cantInvite = lawWithDefs("suspended_cant_invite", { account: ACCOUNT }, of(canInvite, account), no, [suspended], BOOL);
+    const isFinal = lawWithDefs("suspending_is_final", both, of(reduce, suspend, action), suspend, [], ACCOUNT);
+    const someSeats = lawWithDefs("some_seats", { account: ACCOUNT }, op("nat.ge", of(seatLimit, field("account", "plan")), lit(NAT, 3)), yes, [], BOOL);
+
+    test("a suspended account never changes: the field is split, and its false side refuted", () => {
+      const { l, module } = neverChanges;
+      const { found, open } = search([l], LIMIT, module);
+      expect(open).toEqual([]);
+      expect(found).toEqual([{
+        law: l,
+        body: [
+          "  match account:",
+          "    case T.Account{account_id, account_plan, account_seats, account_suspended}:",
+          "      match account_suspended:",
+          "        case True{}: {==}",
+          "        case False{}:",
+          "          %h1 : {Bool.pick(T.Account, _, P.reduce(account, action), account) == account : T.Account}",
+          "          {==}",
+        ],
+        how: { method: "cases", on: ["account", "account.suspended"], uses: [] },
+      }]);
+    }, T);
+
+    test.each([
+      { name: "a suspended account can't invite", ...cantInvite, on: ["account", "account.suspended"] },
+      { name: "suspending is final, with the field split before the later parameter", ...isFinal, on: ["account", "account.suspended", "action"] },
+      { name: "every plan has some seats: a translated function waits on a string-literal field", ...someSeats, on: ["account", "account.plan"] },
+    ])("$name", ({ l, module, on: split }) => {
+      const { found, open } = search([l], LIMIT, module);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: split, uses: [] }]);
+      expect(gate([l], found, module)).toBe(PROVEN);
+    }, T);
+
+    test("a false law is refuted by a side of the split, with the field's value in its case", () => {
+      const { l, module } = lawWithDefs("many_seats", { account: ACCOUNT }, op("nat.ge", of(seatLimit, field("account", "plan")), lit(NAT, 20)), yes, [], BOOL);
+      const { found, refuted, open } = search([l], LIMIT, module);
+      expect(found).toEqual([]);
+      expect(open).toEqual([]);
+      expect(refuted.map((r) => r.when)).toEqual([[{ param: "account", value: "T.Account{account_id, T.Free{}, account_seats, account_suspended}" }]]);
+    }, T);
+
+    test("a false law no case refutes stays open, inside the limit", () => {
+      const { l, module } = lawWithDefs("nothing_changes", both, of(reduce, account, action), account, [], ACCOUNT);
+      const { found, refuted, open, attempts } = search([l], LIMIT, module);
+      expect(found).toEqual([]);
+      expect(refuted).toEqual([]);
+      expect(open.map((x) => x.law)).toEqual([l]);
+      expect(attempts).toBeLessThanOrEqual(LIMIT);
+    }, T);
+
+    test("an arm is split at most three times below its parameters", () => {
+      // `x || (y || ... || !z)` is true, and waits on each of its flags in turn.
+      const someFlag = (name: string, flags: readonly string[]) =>
+        lawWithDefs(name, { flags: FLAGS }, flags.map((f) => field("flags", f)).reduceRight((rest, flag) => op("bool.or", flag, rest), op("bool.not", field("flags", flags.at(-1)!))), yes, [], BOOL);
+      const three = someFlag("three_flags", ["a", "b", "c"]);
+      expect(search([three.l], LIMIT, three.module).found.map((f) => f.how.on)).toEqual([["flags", "flags.a", "flags.b", "flags.c"]]);
+      const four = someFlag("four_flags", ["a", "b", "c", "d"]);
+      expect(search([four.l], LIMIT, four.module).open.map((x) => x.law)).toEqual([four.l]);
     }, T);
   });
 

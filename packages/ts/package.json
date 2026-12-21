@@ -1,7 +1,7 @@
 {
   "name": "@bend-bridge/ts",
   "version": "0.1.0",
-  "description": "Call formally proven Bend code from TypeScript with your own types: generates Bend types from your TS types, proves the laws, and gives you typed, runtime-checked functions.",
+  "description": "Fails your build until the TypeScript functions you tag obey the laws you write: translates them to Bend, finds the proofs, and compares the translation with your original.",
   "keywords": [
     "bend",
     "bend2",

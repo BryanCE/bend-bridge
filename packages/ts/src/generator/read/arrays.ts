@@ -8,12 +8,10 @@ import type { CallExpression, Expression, Identifier, PropertyAccessExpression }
 import { isArrowFunction, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, refuseForm, type Scope } from "./context.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
+import { OPTIONAL_READ, plainOnly } from "./optional.ts";
 import { bare, returnedBy } from "./syntax.ts";
-
-/** What is wrong with `?.`, and the fix. */
-export const OPTIONAL_READ: Advice = ["`?.` isn't translated yet", "branch on the value first"];
 
 /** The array methods that read as an `over` of the same name. */
 type CallbackMethod = "some" | "every" | "filter" | "map";
@@ -52,7 +50,7 @@ type Items = { readonly list: Value; readonly item: K };
 
 /** `e` read as an array to go over. */
 export const itemsOf = async (cx: Context, e: Expression, scope: Scope): Promise<Items | undefined> => {
-  const read = await cx.read.operand(cx, e, undefined, scope);
+  const read = plainOnly(cx, e, await cx.read.operand(cx, e, undefined, scope), scope);
   if (!read) return undefined;
   const { k, value: list } = read;
   return k.k === "array" ? { list, item: k.item } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array can be looped over`, "loop over an array, or build one in TypeScript and pass it in");
@@ -67,8 +65,9 @@ const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, cal
   const { name: item, scope: inside } = bind(scope, symbol, read.item.text, { k, by: "parameter" });
   const at = cx.where(e);
   if (how === "map") {
-    const made = await cx.read.operand(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
-    return made && { v: "over", how, list, item, k, to: made.k, body: made.value, at };
+    const body = await cx.read.value(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
+    const to = body && (await cx.read.kindOf(cx, body, read.gives, inside));
+    return to && { v: "over", how, list, item, k, to, body, at };
   }
   const body = await cx.read.condition(cx, read.gives, inside);
   return body && { v: "over", how, list, item, k, body, at };
@@ -96,7 +95,7 @@ const included = async (cx: Context, e: CallExpression, sought: Expression, { li
 /** A call of an array's `method`. */
 export const overArray = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const name = method.name.text;
-  if (method.questionDotToken || e.questionDotToken) return cx.refuse(e, ...OPTIONAL_READ);
+  if (method.questionDotToken || e.questionDotToken) return refuseForm(cx, e, OPTIONAL_READ);
   const why = noMethod(name);
   if (why) return cx.refuse(e, ...why);
   const [only, ...more] = e.arguments;

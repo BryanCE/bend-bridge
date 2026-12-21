@@ -220,8 +220,33 @@ describe("mutants of loops", () => {
     ]);
   });
 
+  const next: Stmt = { s: "continue", at };
+  const stop: Stmt = { s: "break", at };
+  const untilRefund = (jump: Stmt): HostFn => fn("untilRefund", { events, start: STATE }, STATE, local("state", v("start")), each(on("e", { refund: [jump] }), set("state", call("state"))), ret(v("state")));
+  // The state is failed after the loop only where the `break` or the `continue` left it so.
+  const leaves = (jump: Stmt): HostFn => fn("leaves", { events }, STATE, local("state", make(STATE, "pending")), each(on("e", { pay: [set("state", make(STATE, "failed")), jump] }), set("state", make(STATE, "pending"))), ret(v("state")));
+
+  test("a `break` gets one that goes on with the loop, and a `continue` none", () => {
+    expect(mutantsOf(untilRefund(stop), decls)[0]).toEqual({ fn: untilRefund(next), at, change: "goes on with the loop where it stopped" });
+    expect(changes(untilRefund(next))).toEqual(changes(untilRefund(stop)).slice(1));
+  });
+
+  test("after a loop, a local can be what a path that left early gave it", () => {
+    for (const jump of [stop, next]) expect(changes(leaves(jump)).filter((c) => c.startsWith("returns"))).toEqual([
+      'returns { status: "pending" } where it returned state',
+      'returns { status: "failed" } where it returned state',
+    ]);
+  });
+
+  test("lists joined together are changed only in their parts", () => {
+    const events2 = (...parts: Value[]): HostFn => fn("more", { events, other: events }, events, ret({ v: "join", k: EVENT, parts, at }));
+    expect(changes(events2(v("events"), v("other")))).toEqual(["returns events where it returned [ ... ]", "returns other where it returned [ ... ]"]);
+    const picked: Value = { v: "pick", cond: bool(true), yes: v("events"), no: v("other"), at };
+    expect(changes(events2(picked, v("other")))[0]).toBe("picks the other side of the condition");
+  });
+
   test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([replay, anyRefund, kept, stays, moved].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
+    expect(refused([replay, anyRefund, kept, stays, moved, untilRefund(stop), leaves(stop), leaves(next)].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
   }, T);
 });
 

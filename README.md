@@ -1,31 +1,28 @@
 # bend-bridge
 
-Call **formally proven [Bend 2](https://github.com/bendlang/bend) code** from the languages you
-already use, **without losing your types**.
+Tag a TypeScript function you already have with `@bend-ts`, write a law it must obey, and run
+`bend-ts build`. The build fails until the function obeys the law, and bend-ts finds the proof for you.
 
-Write the functions that must be right (payments, ledgers, permissions, state machines) in Bend
-and prove laws about them. bend-bridge reads your app's own types, generates the matching Bend
-types, proves the laws, compiles the Bend code, and hands you typed functions that run exactly
-that proven code, with every value checked at the boundary.
+```ts
+/** Keeping the whole payment leaves nothing to refund. */
+export const keeping_everything_refunds_nothing = law((paid: Nat) => eq(refundDue(paid, paid), 0));
+```
+
+- Start with the [`@bend-bridge/ts` README](packages/ts/README.md). It has a quick start, the TypeScript
+  it reads, and what a passing build claims.
+- [`examples/access`](examples/access) is ordinary business code with sixteen laws, all proven by bend-ts.
+- [`examples/payments`](examples/payments) also calls functions written by hand in
+  [Bend 2](https://github.com/bendlang/bend), the language bend-ts translates to.
 
 | Package | What | |
 |---|---|---|
-| [`@bend-bridge/ts`](packages/ts) | TypeScript: runtime, generator and the `bend-ts` CLI | **start here** |
+| [`@bend-bridge/ts`](packages/ts) | TypeScript: the `bend-ts` CLI, its generator and the runtime | **start here** |
 | [`@bend-bridge/core`](packages/core) | Language-neutral core: the type description, Bend generation, prove/compile steps, `int.bend` | for target authors |
 
-More targets (Go, Rust…) build on `core`. See [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language-target).
+More targets such as Go and Python build on `core`. See [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language-target).
 
-```ts
-import { payment } from "./bend/payment.gen.js";
-
-payment.replay(events, { status: "pending" });
-// (events: PaymentEvent[], state: PaymentState) => PaymentState
-// Proven: once refunded, no later event changes the payment.
-```
-
-See the [`@bend-bridge/ts` README](packages/ts/README.md) for a quick start, and
-[`examples/payments`](examples/payments) for a complete app. Design notes and the full type
-coverage table are in [docs/DESIGN.md](docs/DESIGN.md).
+The plan is in [docs/PROVE-TS.md](docs/PROVE-TS.md). The design notes and the full type coverage table are
+in [docs/DESIGN.md](docs/DESIGN.md).
 
 > Not affiliated with the Bend project.
 

@@ -33,8 +33,8 @@ type Program = { readonly fns: ReadonlyMap<string, HostFn>; readonly decls: Read
 /** The variables of one call: their values, and their types for a branch to read the tag by. */
 type Frame = { readonly vars: Map<string, unknown>; readonly kinds: Map<string, K> };
 
-/** What a statement list did when it returned; undefined when it ran past its end. */
-type Flow = { readonly returned: unknown } | undefined;
+/** How a statement list ended: it returned, or left a round of the loop it is in; undefined when it ran past its end. */
+type Flow = { readonly returned: unknown } | "continue" | "break" | undefined;
 
 const read = (vars: ReadonlyMap<string, unknown>, name: string, at: string): unknown => (vars.has(name) ? vars.get(name) : stuck(`\`${name}\` isn't bound (${at})`));
 
@@ -120,6 +120,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield { fn: value.fn, args: yield* evaluateAll(value.args, vars, decls) };
     case "list":
       return yield* evaluateAll(value.items, vars, decls);
+    case "join":
+      return (yield* evaluateAll(value.parts, vars, decls)).flatMap((part) => itemsOf(part, "a list joined to others", value.at));
     case "over":
       return yield* over(value, vars, decls);
     case "none":
@@ -137,13 +139,14 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
   }
 }
 
-/** Run an `each`: its body once per item, in order, until one returns. */
+/** Run an `each`: its body once per item, in order, until one returns or breaks. */
 function* loop(s: Extract<Stmt, { s: "each" }>, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
   for (const item of itemsOf(yield* evaluate(s.list, frame.vars, decls), "the loop's list", s.at)) {
     frame.vars.set(s.item, item);
     frame.kinds.set(s.item, s.k);
     const flow = yield* block(s.body, frame, decls);
-    if (flow) return flow;
+    if (flow === "break") break;
+    if (typeof flow === "object") return flow;
   }
   frame.vars.delete(s.item);
   return undefined;
@@ -152,11 +155,15 @@ function* loop(s: Extract<Stmt, { s: "each" }>, frame: Frame, decls: ReadonlyMap
 function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
   // A `let` is seen only by the statements after it in its own list.
   const frame: Frame = { vars: new Map(outer.vars), kinds: new Map(outer.kinds) };
+  let flow: Flow;
   for (const s of stmts) {
-    let flow: Flow;
     switch (s.s) {
       case "return":
         return { returned: yield* evaluate(s.value, frame.vars, decls) };
+      case "continue":
+      case "break":
+        flow = s.s;
+        break;
       case "let":
         frame.vars.set(s.name, yield* evaluate(s.value, frame.vars, decls));
         frame.kinds.set(s.name, s.k);
@@ -182,11 +189,11 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
         flow = yield* block((yield* evaluate(s.cond, frame.vars, decls)) === true ? s.yes : s.no, frame, decls);
         break;
     }
-    if (flow) return flow;
+    if (flow) break;
   }
-  // A `set` outlives this list; a `let` does not.
+  // A `set` outlives this list, however it ended; a `let` does not.
   for (const name of outer.vars.keys()) outer.vars.set(name, frame.vars.get(name));
-  return undefined;
+  return flow;
 }
 
 /** Function `id`, ready to run. */
@@ -202,7 +209,8 @@ function* invoke(program: Program, id: string, args: readonly unknown[]): Runnin
   const given = fn.params.slice(0, args.length);
   const frame: Frame = { vars: new Map(given.map((p, i) => [p.name, args[i]])), kinds: new Map(given.map((p) => [p.name, p.k])) };
   const flow = yield* block(fn.body, frame, program.decls);
-  return flow ? flow.returned : stuck(`${fn.name} reaches its end without returning (${fn.at})`);
+  if (typeof flow === "object") return flow.returned;
+  return stuck(flow ? `${fn.name} has a \`${flow}\` outside a loop (${fn.at})` : `${fn.name} reaches its end without returning (${fn.at})`);
 }
 
 /** Run `first` to its value, running each call it and its callees ask for. */

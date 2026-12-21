@@ -38,6 +38,32 @@ describe("Bend's output as text", () => {
     expect(readBendOutcome(wrapped)).toEqual({ ...read, expected: "T.flip( T.flip(c))", observed: "T.pick(c, c)", context: [{ name: "c", type: "T.Pair<T.Color, T.Color>" }, { name: "long_name", type: "Nat" }] });
   });
 
+  test("a goal stuck on a field gives each variable and each hypothesis, with its type as printed", () => {
+    const stuck = [
+      "SOME PROOFS FAIL",
+      "Error:",
+      "- expected : P.reduce.if_account(account_suspended, account_id, account_plan, account_seats, account_suspended, T.Upgrade{})",
+      "- observed : T.Account{account_id, account_plan, account_seats, account_suspended}",
+      "Context:",
+      "- account_suspended : Bool",
+      "- h1                : {account_suspended == True{} : Bool}",
+      "Location: suspended_never_changes",
+      "16 |       match action:",
+      "17>|         case T.Upgrade{}: {==}",
+      "   |                           ^^^^",
+      "18 |         case T.AddSeat{}: {==}",
+      "Note: the left side of the equality is the expected, the right side is the observed.",
+    ].join("\n");
+    expect(readBendOutcome(stuck)).toEqual({
+      kind: "mismatch",
+      expected: "P.reduce.if_account(account_suspended, account_id, account_plan, account_seats, account_suspended, T.Upgrade{})",
+      observed: "T.Account{account_id, account_plan, account_seats, account_suspended}",
+      context: [{ name: "account_suspended", type: "Bool" }, { name: "h1", type: "{account_suspended == True{} : Bool}" }],
+      def: "suspended_never_changes",
+      line: 17,
+    });
+  });
+
   test("only the exact verdict line is a pass, and text of no known shape is kept whole", () => {
     for (const text of ["", "ALL PROOFS CHECKED", " ALL PROOFS CHECK", "warning\nALL PROOFS CHECK", "SOME PROOFS FAIL", "SOME PROOFS FAIL\nError:\nLocation: f"]) {
       expect(readBendOutcome(text)).toEqual({ kind: "other", text });

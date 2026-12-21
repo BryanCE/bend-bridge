@@ -6,7 +6,7 @@
  *
  * Control flow is already structured: a statement list runs in order; a {@link Stmt} `branch`
  * picks an arm by a variable's tag, and an arm that doesn't return falls out to the statements
- * after the branch. Frontends resolve their own fallthrough and `break` into that shape. A `let`
+ * after the branch. Frontends resolve their own fallthrough, and a `break` that ends a switch, into that shape. A `let`
  * is seen by the statements after it in its own list, and never shadows a name it can see. A `set`
  * changes only the name it sets: a local bound to that variable earlier keeps the value it was given.
  *
@@ -40,6 +40,8 @@ export type Value =
   | { readonly v: "op"; readonly op: OpName; readonly args: readonly Value[]; readonly at: Where }
   /** A list of `k` items, in order. `[]` has no items. */
   | { readonly v: "list"; readonly k: K; readonly items: readonly Value[]; readonly at: Where }
+  /** The lists `parts`, in order, as one list of `k`. A frontend writes a single item among them as a one-item `list`. */
+  | { readonly v: "join"; readonly k: K; readonly parts: readonly Value[]; readonly at: Where }
   /**
    * A value computed from every item of `list`, in order. `item` names the current item (of type `k`) inside `body`, and never
    * shadows a name `body` can see.
@@ -70,6 +72,10 @@ export type Stmt =
   | { readonly s: "set"; readonly name: string; readonly value: Value; readonly at: Where }
   /** Run `body` once for each item of `list`, in order, with the item bound as `item` (of kind `k`). A local the body sets keeps its new value for the next item and after the loop. */
   | { readonly s: "each"; readonly item: string; readonly k: K; readonly list: Value; readonly body: readonly Stmt[]; readonly at: Where }
+  /** Ends this round of the nearest loop and goes on with the next item. */
+  | { readonly s: "continue"; readonly at: Where }
+  /** Ends the nearest loop; the statements after the loop run next. */
+  | { readonly s: "break"; readonly at: Where }
   /** Run `yes` when `cond` (a bool) is true, else `no`. A side that doesn't return continues after the `if`. */
   | { readonly s: "if"; readonly cond: Value; readonly yes: readonly Stmt[]; readonly no: readonly Stmt[]; readonly at: Where }
   /**
@@ -115,6 +121,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "call":
     case "op": return v.args;
     case "list": return v.items;
+    case "join": return v.parts;
     case "over": return v.how === "count" ? [v.list] : [v.list, v.body];
     case "var":
     case "none":
@@ -134,6 +141,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "call":
     case "op": return { ...v, args: v.args.map(to) };
     case "list": return { ...v, items: v.items.map(to) };
+    case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return v.how === "count" ? { ...v, list: to(v.list, 0) } : { ...v, list: to(v.list, 0), body: to(v.body, 1) };
     case "var":
     case "none":
@@ -172,7 +180,8 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "make": return v.type;
     case "call": return kinds.result(v.fn);
     case "op": return OPS[v.op].ret;
-    case "list": return { k: "array", item: v.k };
+    case "list":
+    case "join": return { k: "array", item: v.k };
     case "over": return overKind(v);
     case "none":
     case "some":
@@ -199,7 +208,9 @@ const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
     case "each": return [s.body];
     case "return":
     case "let":
-    case "set": return [];
+    case "set":
+    case "continue":
+    case "break": return [];
   }
 };
 
@@ -211,6 +222,8 @@ export const ownValue = (s: Stmt): readonly Value[] => {
     case "set": return [s.value];
     case "if": return [s.cond];
     case "each": return [s.list];
+    case "continue":
+    case "break":
     case "branch": return [];
   }
 };
@@ -223,12 +236,18 @@ export const mapOwnValue = (s: Stmt, to: (value: Value) => Value): Stmt => {
     case "set": return { ...s, value: to(s.value) };
     case "if": return { ...s, cond: to(s.cond) };
     case "each": return { ...s, list: to(s.list) };
+    case "continue":
+    case "break":
     case "branch": return s;
   }
 };
 
 /** Every statement in `stmts`, on any path. */
 const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap((s) => [s, ...sidesOf(s).flatMap(statementsIn)]);
+
+/** The ways `stmts` leave a round of the loop they are in, on any path. A `continue` or `break` of a loop inside them is that loop's own. */
+export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break"> =>
+  new Set(stmts.flatMap((s) => (s.s === "continue" || s.s === "break" ? [s.s] : s.s === "each" ? [] : sidesOf(s).flatMap((side) => [...jumpsIn(side)]))));
 
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValue);
@@ -335,6 +354,8 @@ export const opened = (fn: HostFn, tagsOf: (k: K) => readonly string[]): HostFn 
     const later = without(visible, setIn([first]));
     switch (first.s) {
       case "return": return then({ ...first, value: value(first.value) }, visible, false);
+      case "continue":
+      case "break": return then(first, visible, false);
       case "let": return then({ ...first, value: value(first.value) }, typed(without(visible, [first.name]), first.name, first.k));
       case "set": return then({ ...first, value: value(first.value) }, later);
       case "each": return then({ ...first, list: value(first.list), body: list(first.body, typed(without(later, [first.item]), first.item, first.k)).stmts }, later);
@@ -395,6 +416,8 @@ export const direct = (stmts: readonly Stmt[], sets: ReadonlySet<string> = new S
     switch (s.s) {
       case "return":
       case "set": return [{ ...s, value: value(s.value) }];
+      case "continue":
+      case "break": return [s];
       case "let": {
         const from = s.value.v === "var" ? nameOf(s.value.name) : undefined;
         if (from === undefined || sets.has(s.name) || sets.has(from)) {

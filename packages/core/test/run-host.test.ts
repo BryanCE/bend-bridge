@@ -163,6 +163,39 @@ describe("host IR, run in TypeScript", () => {
     expect([of(), of("pay", "decline"), of("pay", "refund", "pay")]).toEqual([{ kind: "value", value: false }, { kind: "value", value: false }, { kind: "value", value: true }]);
   });
 
+  describe("leaving a round of a loop, or the loop", () => {
+    const NATS: K = { k: "array", item: NAT };
+    const next: Stmt = { s: "continue", at };
+    const stop: Stmt = { s: "break", at };
+    const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const add = set("n", op("nat.add", v("n"), v("x")));
+    const is = (n: number) => op("nat.eq", v("x"), lit(NAT, n));
+    const run = (xs: readonly number[], ...body: Stmt[]) => runHost(fns(fn("f", { xs: NATS }, NAT, { s: "let", name: "n", k: NAT, value: lit(NAT, 0), at }, ...body)), decls, "f", [xs]);
+
+    test("a `continue` goes on with the next item, and a `break` with what follows the loop; both keep what was set", () => {
+      expect(run([1, 0, 2], each("x", NAT, v("xs"), add, iff(is(0), [next]), add), ret(v("n")))).toEqual({ kind: "value", value: 6 });
+      expect(run([1, 5, 2], each("x", NAT, v("xs"), iff(is(5), [add, stop]), add), ret(v("n")))).toEqual({ kind: "value", value: 6 });
+    });
+
+    test("each is of the nearest loop", () => {
+      const inner = each("y", NAT, v("xs"), iff(op("nat.eq", v("x"), v("y")), [stop]), add);
+      // Each item is added once for every item before it.
+      expect(run([1, 2, 3], each("x", NAT, v("xs"), inner), ret(v("n")))).toEqual({ kind: "value", value: 8 });
+    });
+
+    test("each is stuck outside a loop", () => {
+      expect(run([], stop)).toEqual({ kind: "stuck", why: "f has a `break` outside a loop (payments.ts)" });
+      expect(run([], iff(lit(BOOL, true), [next]))).toEqual({ kind: "stuck", why: "f has a `continue` outside a loop (payments.ts)" });
+    });
+  });
+
+  test("lists joined together are one array, and a part that isn't one is stuck", () => {
+    const joined = (...parts: Value[]) => evalHost(fns(), decls, { v: "join", k: NAT, parts, at }, new Map<string, unknown>([["xs", [1, 2]], ["x", 3]]));
+    expect(joined(list(NAT, v("x")), v("xs"), list(NAT), v("xs"))).toEqual({ kind: "value", value: [3, 1, 2, 1, 2] });
+    expect(joined()).toEqual({ kind: "value", value: [] });
+    expect(joined(v("xs"), v("x"))).toEqual({ kind: "stuck", why: "a list joined to others isn't an array (payments.ts)" });
+  });
+
   test("a list literal is an array of its items", () => {
     const paidThenRefunded = call("replay", list(EVENT, pay, refund), make(STATE, "pending"));
     expect(evalHost(fns(step, replay), decls, paidThenRefunded, new Map())).toEqual({ kind: "value", value: { status: "refunded", amountCents: 5 } });

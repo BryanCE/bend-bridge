@@ -324,6 +324,42 @@ describe("loops", () => {
     expect(g(iff(op("nat.lt", "a", "b"), [ret(0)]), each("xs", iff(op("nat.gt", "x", 5), [ret("x")])), ret(minus))).toEqual([]);
   });
 
+  describe("left early", () => {
+    const next: Stmt = { s: "continue", at };
+    const stop: Stmt = { s: "break", at };
+    const large = op("nat.gt", "total", 1000);
+    const sumTo = (jump: Stmt) => each("xs", iff(large, [jump]), add);
+
+    test("the statements after a `break` or `continue` run where its condition doesn't hold", () => {
+      for (const jump of [next, stop]) expect(g(total, sumTo(jump), ret(op("nat.mul", "total", 2)))).toEqual([]);
+    });
+
+    test("what a path set before it left holds after the loop, and only a `continue` brings it to the next item", () => {
+      const left = (jump: Stmt) => g(total, each("xs", iff(op("nat.eq", "x", 7), [set("total", op("nat.mul", "a", 32)), jump]), set("total", op("nat.mul", "total", 1))), ret(op("nat.mul", "total", 2)));
+      expect(left(stop)).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+      expect(left(next)).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+      const inBody = (jump: Stmt) => g(total, each("xs", local("twice", op("nat.mul", "total", 2)), iff(op("nat.eq", "x", 7), [set("total", op("nat.mul", "a", 32)), jump])), ret(0));
+      expect(inBody(stop)).toEqual([]);
+      expect(inBody(next)).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    });
+
+    test("a `break` under a guard doesn't hold it after a loop that can also end", () => {
+      const loop = each("xs", iff(op("nat.ge", "a", "b"), [stop]));
+      expect(g(loop, ret(minus))).toEqual([guard("nat.sub", "a", "b")]);
+      expect(g(each("xs", iff(op("nat.lt", "a", "b"), [next]), ret(minus)), ret(0))).toEqual([]);
+    });
+  });
+
+  test("an item past its type keeps its range through lists joined together", () => {
+    const wide: Value = { v: "list", k: NAT, items: [op("nat.mul", "a", 32)], at };
+    const joined = (...parts: Value[]): Value => ({ v: "join", k: NAT, parts, at });
+    const twice = (list: Value) => g(each(list, ret(op("nat.mul", "x", 2))), ret(0));
+    for (const list of [joined(wide, v("xs")), joined(v("xs"), wide)]) expect(twice(list)).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(twice(joined(v("xs"), v("xs")))).toEqual([]);
+    const count: Value = { v: "over", how: "count", list: joined({ v: "list", k: NAT, items: [v("a")], at }, v("xs")), k: NAT, at };
+    expect(g(ret(op("nat.sub", count, 1)))).toEqual([guard("nat.sub", "[a, ...xs].length", "1")]);
+  });
+
   test("an item made past its type keeps its range", () => {
     const items: Value = { v: "list", k: NAT, items: [op("nat.mul", "a", 32)], at };
     expect(g(each(items, ret(op("nat.mul", "x", 2))), ret(0))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
@@ -400,6 +436,18 @@ describe("an Int goes below zero", () => {
     const size = fn("size", { a: INT }, [ret(0)]);
     const twice = call("size", op("int.neg", op("int.neg", "a")));
     expect(check(size, fn("f", { a: INT }, [ret(op("nat.sub", twice, 1))]))).toEqual([guard("nat.sub", "size(-(-a))", "1")]);
+  });
+
+  test("an Int made from a Nat is that number: its range, what is known of it, and its name", () => {
+    const h = (...body: Stmt[]) => check(fn("f", { n: NAT, m: NAT }, body, INT));
+    const int = op("int.from_nat", "n");
+    expect(h(ret(op("int.mul", int, -32)))).toEqual([]);
+    expect(h(ret(op("int.mul", int, -64)))).toEqual([exceeds("f", "int.mul", 0n, -64n * NAT_TOP)]);
+    expect(h(iff(op("int.le", int, 1000), [ret(op("nat.mul", "n", "n"))]), ret(0))).toEqual([]);
+    // The product is reported once, where it is computed.
+    expect(h(ret(op("int.from_nat", op("nat.mul", "n", "m"))))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    const size = fn("size", { a: INT }, [ret(0)]);
+    expect(check(size, fn("f", { n: NAT }, [ret(op("nat.sub", call("size", int), 1))]))).toEqual([guard("nat.sub", "size(n)", "1")]);
   });
 
   test("a loop that takes from a balance may go past the exact range", () => {

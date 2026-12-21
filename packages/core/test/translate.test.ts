@@ -1,7 +1,7 @@
 // The language-neutral translation: host IR in, Bend out. The host IR here is what any frontend
 // (TypeScript today) reads `step` into; the output must be the Bend Bend itself proves and compiles.
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -12,6 +12,8 @@ import {
   emitLawStatements,
   emitProofsEntry,
   emitTranslatedModule,
+  INT_ALIAS,
+  INT_BEND_PATH,
   lowerFunctions,
   lowerLaws,
   nodeBend,
@@ -310,7 +312,9 @@ describe("host IR -> Bend", () => {
       const { defs, problems } = lower(...fns);
       expect(problems).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-shape-"));
-      const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int: undefined, lemmas: undefined });
+      const int = JSON.stringify(defs).includes(INT_ALIAS) ? "./int.bend" : undefined;
+      const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int, lemmas: undefined });
+      if (int) copyFileSync(INT_BEND_PATH, join(dir, int));
       writeFileSync(join(dir, "types.bend"), emitBend(ways, "types.ts"));
       writeFileSync(join(dir, "m.bend"), module);
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
@@ -341,8 +345,9 @@ describe("host IR -> Bend", () => {
       const decl = hostDecls.get(name);
       return decl?.kind === "record" ? { ctor: decl.ctor, fields: decl.fields } : undefined;
     };
-    /** A host value as compiled Bend takes it, and back: lists, records, optional values, and what is the same in both. */
+    /** A host value as compiled Bend takes it, and back: Ints, lists, records, optional values, and what is the same in both. */
     const toBend = (k: K, x: unknown): unknown => {
+      if (k.k === "num" && k.bend === "Int") return Number(x) < 0 ? { $: "IntNeg", n: -Number(x) - 1 } : { $: "IntPos", n: x };
       if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
       if (k.k === "maybe") return x === undefined || x === null ? { $: "None" } : { $: "Some", value: toBend(k.inner, x) };
       const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
@@ -350,6 +355,7 @@ describe("host IR -> Bend", () => {
     };
     const fromBend = (k: K, x: unknown): unknown => {
       if (typeof x !== "object" || x === null) return x;
+      if (k.k === "num" && "$" in x && "n" in x) return x.$ === "IntNeg" ? -Number(x.n) - 1 : x.n;
       if (k.k === "maybe") return "value" in x ? fromBend(k.inner, x.value) : k.style === "null" ? null : undefined;
       if (k.k === "array") {
         const items: unknown[] = [];
@@ -436,6 +442,30 @@ describe("host IR -> Bend", () => {
       expect(module).toContain("def three(x: U32) -> Bool:\n  U32.is_ge(x, 3)");
       expect([run("three", 2), run("three", 3), run("top", 2 ** 32 - 2), run("top", 2 ** 32 - 1), run("zero")]).toEqual([false, true, false, true, 0]);
       for (const n of [-1, 1.5, 2 ** 32]) expect(lower(atLeast("f", n)).problems.map((p) => p.problem)).toEqual([`${n} isn't a U32 Bend can hold (a whole number from 0 to 2^32-1)`]);
+    }, T);
+
+    test("an Int literal is int.bend's constructor for its sign", async () => {
+      const INT: K = { k: "num", bend: "Int" };
+      const int = (value: number): Value => ({ v: "lit", k: INT, value, at });
+      const { module, run } = await agreed(
+        fn("positive", { a: INT }, BOOL, ret(op("int.gt", v("a"), int(0)))),
+        fn("above", { a: INT }, BOOL, ret(op("int.gt", v("a"), int(-5)))),
+        fn("lowest", {}, INT, ret(int(-(2 ** 48 - 1)))),
+        fn("short", { balance: INT, cost: NAT }, BOOL, ret(op("int.lt", v("balance"), op("int.from_nat", v("cost"))))),
+      );
+      expect(module).toContain(`${INT_ALIAS}.Int.is_gt(a, ${INT_ALIAS}.IntPos{0n})`);
+      expect(module).toContain(`${INT_ALIAS}.Int.is_gt(a, ${INT_ALIAS}.IntNeg{4n})`);
+      expect([-1, 0, 1].map((a) => run("positive", a))).toEqual([false, false, true]);
+      expect([-6, -5, -4, 0].map((a) => run("above", a))).toEqual([false, false, true, true]);
+      expect(run("lowest")).toBe(-(2 ** 48 - 1));
+      expect([run("short", -1, 0), run("short", 3, 3), run("short", 2, 3)]).toEqual([true, false, true]);
+      for (const n of [1.5, 2 ** 48, -(2 ** 48)]) expect(lower(fn("f", {}, INT, ret(int(n)))).problems.map((p) => p.problem)).toEqual([`${n} isn't an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)`]);
+    }, T);
+
+    test("a Nat literal above 2^32 - 1, which Bend reads no literal for, is computed", async () => {
+      const values = [2 ** 32 - 1, 2 ** 32, 2 ** 48 - 1];
+      const { run } = await agreed(...values.map((n) => fn(`n${n}`, {}, NAT, ret(nat(n)))));
+      expect(values.map((n) => run(`n${n}`))).toEqual(values);
     }, T);
 
     test("a local is passed to a helper that can branch on it", async () => {
@@ -1080,6 +1110,113 @@ describe("host IR -> Bend", () => {
         expect(module).toContain("replay(Con{T.Pay{a}, Con{T.Refund{}, Nil{}}}, start)");
         expect([run("once", 5, pending), run("none", pending)]).toEqual(["Refunded", "Pending"]);
       }, T);
+
+      describe("lists joined together", () => {
+        const NATS: K = { k: "array", item: NAT };
+        const ITEM: K = { k: "ref", name: "Item" };
+        const ITEMS: K = { k: "array", item: ITEM };
+        const join2 = (k: K, ...parts: Value[]): Value => ({ v: "join", k, parts, at });
+        const nats = (...items: Value[]): Value => listOf(NAT, ...items);
+
+        test("an item before a list, an item after one, and two lists", async () => {
+          const { module, run } = await agreed(
+            fn("front", { x: NAT, rest: NATS }, NATS, ret(join2(NAT, nats(v("x")), v("rest")))),
+            fn("back", { a: NATS, b: NAT }, NATS, ret(join2(NAT, v("a"), nats(v("b"))))),
+            fn("both", { a: NATS, b: NATS }, NATS, ret(join2(NAT, v("a"), v("b")))),
+            fn("mixed", { a: NATS, x: NAT }, NATS, ret(join2(NAT, nats(v("x")), v("a"), nats(nat(8), nat(9)), v("a"), nats()))),
+            fn("empty", {}, NATS, ret(join2(NAT))),
+          );
+          expect(module).toContain("def front(x: Nat, rest: List<&2, Nat>) -> List<&2, Nat>:\n  Con{x, rest}");
+          expect(module).toContain("  List.append(&2, Nat, a, Con{b, Nil{}})");
+          expect(module).toContain("  List.append(&2, Nat, a, b)");
+          expect([run("front", 1, []), run("front", 1, [2, 3])]).toEqual([[1], [1, 2, 3]]);
+          expect([run("back", [], 1), run("back", [2, 3], 1)]).toEqual([[1], [2, 3, 1]]);
+          expect([run("both", [], []), run("both", [1], []), run("both", [], [2]), run("both", [1, 2], [3])]).toEqual([[], [1], [2], [1, 2, 3]]);
+          expect([run("mixed", [1, 2], 5), run("empty")]).toEqual([[5, 1, 2, 8, 9, 1, 2], []]);
+        }, T);
+
+        test("a law about `[x, ...rest]` computes past the first item of a loop", () => {
+          const hasFree = fn("hasFree", { items: ITEMS }, BOOL, each("i", ITEM, v("items"), iff(op("nat.eq", { v: "field", of: v("i"), field: "priceCents", at }, nat(0)), [ret(bool(true))])), ret(bool(false)));
+          const free = make(ITEM, undefined, { sku: v("sku"), qty: v("qty"), priceCents: nat(0) });
+          const law: HostLaw = {
+            name: "free_first", doc: [], at, k: BOOL, given: [], rhs: bool(true),
+            params: [{ name: "sku", k: { k: "string" } }, { name: "qty", k: NAT }, { name: "rest", k: ITEMS }],
+            lhs: callOf("hasFree", join2(ITEM, listOf(ITEM, free), v("rest"))),
+          };
+          const { laws, defs, problems } = lowerLaws([law], new Map([["hasFree", { params: [ITEMS], ret: BOOL }]]), hostDecls, (id) => id);
+          expect([problems, defs]).toEqual([[], []]);
+          const lawDir = mkdtempSync(join(tmpdir(), "bend-bridge-join-"));
+          const o = { types: "./types.bend", int: undefined, lemmas: undefined };
+          writeFileSync(join(lawDir, "types.bend"), emitBend(ways, "types.ts"));
+          writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule(lower(hasFree).defs, "x.ts", o));
+          writeFileSync(join(lawDir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
+          writeFileSync(join(lawDir, "proofs.bend"), ["import Base", "import ./laws.bend as L", "", ...proofStub(laws[0]!, TRANSLATION_ALIASES.laws), ""].join("\n"));
+          const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+          expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+        }, T);
+      });
+
+      describe("leaving a round of a loop, or the loop", () => {
+        const NATS: K = { k: "array", item: NAT };
+        const next: Stmt = { s: "continue", at };
+        const stop: Stmt = { s: "break", at };
+        const add = (name: string, value: Value) => set(name, op("nat.add", v(name), value));
+        const LONG = Array.from({ length: 100_000 }, () => 1);
+
+        test("a `continue` skips the rest of the body for that item", async () => {
+          const { module, run } = await agreed(
+            // Adds up to 100 of the items that aren't 0.
+            fn("counted", { xs: NATS }, NAT, local("n", NAT, nat(0)), each("x", NAT, v("xs"), iff(op("nat.eq", v("x"), nat(0)), [next]), iff(op("nat.ge", v("n"), nat(100)), [next]), add("n", nat(1))), ret(v("n"))),
+            // The local set just before the `continue` keeps its new value.
+            fn("last", { xs: NATS }, NAT, local("n", NAT, nat(0)), each("x", NAT, v("xs"), iff(op("nat.gt", v("x"), nat(5)), [set("n", v("x")), next]), add("n", nat(1))), ret(v("n"))),
+          );
+          expect(module).toContain("next(n)");
+          expect([[], [0], [3, 0, 4], LONG].map((xs) => run("counted", xs))).toEqual([0, 0, 2, 100]);
+          expect([[], [1, 9, 2], [9, 1, 7], LONG].map((xs) => run("last", xs))).toEqual([0, 10, 7, 100_000]);
+        }, T);
+
+        test("a `break` goes on after the loop with the locals as they are", async () => {
+          const search = (...after: Stmt[]) => [local("seen", NAT, nat(0)), local("found", NAT, nat(0)), each("x", NAT, v("xs"), iff(op("nat.gt", v("x"), v("limit")), [set("found", v("x")), stop]), add("seen", nat(1))), ...after];
+          const params = { xs: NATS, limit: NAT };
+          const { module, run } = await agreed(
+            fn("before", params, NAT, ...search(ret(v("seen")))),
+            fn("first", params, NAT, ...search(iff(op("nat.eq", v("found"), nat(0)), [ret(v("seen"))]), ret(op("nat.add", v("found"), v("limit"))))),
+          );
+          expect(helpers(module, "before").some((name) => name.includes(".end_"))).toBe(false);
+          expect(helpers(module, "first").filter((name) => name.includes(".end_"))).toEqual(["first.end_x"]);
+          expect([run("before", [], 3), run("before", [1, 2, 7, 1], 3), run("before", [1, 2], 3), run("before", LONG, 3)]).toEqual([0, 2, 2, 100_000]);
+          expect([run("first", [], 3), run("first", [1, 7, 9], 3), run("first", [1, 2], 3), run("first", [...LONG, 5], 3)]).toEqual([0, 10, 2, 8]);
+        }, T);
+
+        test("a body that needs no helper stays in the loop's def, and the rest of the list is never read after a `break`", async () => {
+          const { module, run } = await compiled(
+            fn("firstAmount", { events: EVENTS }, NAT, local("n", NAT, nat(0)), each("e", EVENT, v("events"), { s: "branch", on: "e", at, otherwise: [next], arms: [{ tags: ["pay"], body: [set("n", amount("e")), stop] }] }), ret(v("n"))),
+          );
+          expect(helpers(module, "firstAmount")).toEqual(["firstAmount.for_e"]);
+          expect([run("firstAmount", list()), run("firstAmount", list(refund, pay(3), pay(4))), run("firstAmount", many(refund))].map(Number)).toEqual([0, 3, 0]);
+          expect(run("firstAmount", { $: "Con", head: pay(2), get tail(): unknown { throw new Error("the rest of the list was read"); } })).toBe(2);
+        }, T);
+
+        test("each is of the nearest loop, and one after an inner loop is of the outer", async () => {
+          const isShared = [local("shared", BOOL, bool(false)), each("y", NAT, v("ys"), iff(op("nat.eq", v("x"), v("y")), [set("shared", bool(true)), stop]))];
+          const params = { xs: NATS, ys: NATS };
+          const { run } = await agreed(
+            fn("apart", params, NAT, local("n", NAT, nat(0)), each("x", NAT, v("xs"), ...isShared, iff(v("shared"), [next]), add("n", nat(1))), ret(v("n"))),
+            fn("until", params, NAT, local("n", NAT, nat(0)), each("x", NAT, v("xs"), ...isShared, iff(v("shared"), [stop]), add("n", nat(1))), iff(op("nat.eq", v("n"), nat(0)), [ret(nat(50))]), ret(v("n"))),
+            fn("inner", params, NAT, local("n", NAT, nat(0)), each("x", NAT, v("xs"), each("y", NAT, v("ys"), stop), stop), ret(v("n"))),
+          );
+          expect([run("apart", [1, 2, 3], [2]), run("apart", [1, 2], []), run("apart", [], [1])]).toEqual([2, 2, 0]);
+          expect([run("until", [1, 3, 2, 4], [2, 9]), run("until", [2], [2]), run("until", [1, 3], [])]).toEqual([2, 50, 2]);
+          expect(run("inner", [1], [1])).toBe(0);
+        }, T);
+
+        test("each is refused outside a loop", () => {
+          const problems = (...body: Stmt[]) => lower(fn("f", { xs: NATS }, NAT, ...body)).problems;
+          const fix = "write it inside the loop it is for";
+          expect(problems(stop)).toEqual([{ where: at, problem: "a `break` is outside a loop", fix }]);
+          expect(problems(each("x", NAT, v("xs"), stop), next)).toContainEqual({ where: at, problem: "a `continue` is outside a loop", fix });
+        });
+      });
 
       test("an unrelated loop above another leaves its helpers' names alone", async () => {
         const params = { events: EVENTS, others: EVENTS };

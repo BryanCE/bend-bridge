@@ -40,6 +40,12 @@
  * - Bend has no mutual recursion, so a loop body that needs a helper def can't call `f.for_x` from
  *   it. That body moves to a def `f.body_x` and takes the rest of the loop as a function, `next`: a
  *   path that goes on calls it, and a path that returns doesn't. Bend compiles both forms to a flat loop.
+ * - A `continue` goes on with the rest of the list from where it stands, as the end of the body does. A
+ *   `break` goes on with the code after the loop: copied there when it is just a `return`, else in a
+ *   helper def `f.end_x`, which the empty list calls too.
+ * - A `join` puts a one-item list before the rest with a `Con`, so a law's `[x, ...rest]` computes. Any
+ *   other two lists are joined by Base's `List.append`, which recurses once for each item of the first
+ *   list, so compiled Bend runs out of stack when that list is long (between 5,000 and 10,000 items in Node).
  * - Bend reads a file top down, so a function is written after those it calls.
  * - Inside an arm the variable is known: its fields are the arm's binders, and the variable
  *   itself is rebuilt from them (Bend's `match` consumes what it opens).
@@ -54,9 +60,9 @@
  * @module
  */
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
-import { bendTypeOf } from "./emit-bend.ts";
+import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, callsOf, direct, innerOf, kindOf, looksInside, mapOwnValue, mapParts, opened, overKind, ownValue, partsOf, presentOf, readsOf, reboundIn, setIn, sourceName, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsOf, direct, innerOf, jumpsIn, kindOf, looksInside, mapOwnValue, mapParts, opened, overKind, ownValue, partsOf, presentOf, readsOf, reboundIn, setIn, sourceName, uses, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
@@ -90,13 +96,14 @@ type Bound =
 
 /**
  * What is in scope at one point of a path: the host variables, the Bend variables a `match` may
- * still open, in binder order, and the functions that go on with each loop the path is in. `made`
- * has the locals lowering binds itself, each with the developer's variables its value reads.
+ * still open, in binder order, the functions that go on with each loop the path is in, and the nearest
+ * of those loops. `made` has the locals lowering binds itself, each with the developer's variables its value reads.
  */
 type Scope = {
   readonly vars: ReadonlyMap<string, Bound>;
   readonly matchable: readonly string[];
   readonly nexts: readonly { readonly name: string; readonly type: string }[];
+  readonly loop: Loop | undefined;
   readonly made: ReadonlyMap<string, readonly string[]>;
 };
 
@@ -117,6 +124,7 @@ type Helper = { readonly name: string; readonly params: readonly Carried[] };
 
 type Branch = Extract<Stmt, { s: "branch" }>;
 type Each = Extract<Stmt, { s: "each" }>;
+type Jump = Extract<Stmt, { s: "continue" | "break" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Is = Extract<Value, { v: "is" }>;
 type Over = Extract<Value, { v: "over" }>;
@@ -194,6 +202,32 @@ const stepOf = (how: Exclude<Over["how"], "count">, type: string, item: Expr, bo
 /** Where a path goes when its statements run out: on to a helper, or nowhere (the host function doesn't return). */
 type Then = { readonly go: "helper"; readonly helper: Helper } | { readonly go: "nowhere"; readonly at: Where };
 
+/** Statements a path has left to run, and where it goes after them. */
+type Route = { readonly stmts: readonly Stmt[]; readonly onward: Then };
+
+/** A loop a path is in: the helper a `continue` calls, the route a `break` takes, and the loop around it, which that route is in. */
+type Loop = { readonly next: Helper; readonly after: Route; readonly outer: Loop | undefined };
+
+/** Whether `stmts` do nothing but end their path, so that a copy of them costs no more than a call. */
+const onlyEnds = ([first]: readonly Stmt[]): boolean => first === undefined || first.s === "return" || first.s === "continue" || first.s === "break";
+
+/** Every route a path on `route` in `loop` can take: that one, and those its `continue`s and `break`s go on to. */
+const routesFrom = (route: Route, loop: Loop | undefined): readonly Route[] => {
+  const jumps = jumpsIn(route.stmts);
+  return [
+    route,
+    ...(loop && jumps.has("continue") ? [{ stmts: [], onward: { go: "helper", helper: loop.next } } as const] : []),
+    ...(loop && jumps.has("break") ? routesFrom(loop.after, loop.outer) : []),
+  ];
+};
+
+/** The helper a path on `route` in `loop` goes straight to; undefined when it does something first. */
+const straightTo = ({ stmts: [first], onward }: Route, loop: Loop | undefined): Helper | undefined => {
+  if (!first) return onward.go === "helper" ? onward.helper : undefined;
+  if (first.s === "continue") return loop?.next;
+  return first.s === "break" && loop ? straightTo(loop.after, loop.outer) : undefined;
+};
+
 /** The cases a declared type is matched by, in declared order; a record is its one case. */
 export const casesOf = (d: Decl): readonly Case[] =>
   d.kind === "union" ? d.cases.map((c) => ({ ctor: c.ctor, tag: c.tag, fields: c.fields }))
@@ -235,10 +269,19 @@ export const freshName = (hint: string, visible: ReadonlySet<string>): string =>
 /** Text Bend reads the same as the host: printable ASCII with no quote or backslash (anything else is refused until its escapes are checked). */
 const PLAIN_TEXT = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
 
-/** For each number type whose literals are translated: its largest value, that value for messages, and how Bend writes a literal. */
-const WHOLE: Readonly<Partial<Record<NumKind, { readonly max: number; readonly top: string; readonly write: (n: number) => string }>>> = {
-  Nat: { max: 2 ** 48 - 1, top: "2^48-1", write: (n) => `${n}n` },
-  U32: { max: 2 ** 32 - 1, top: "2^32-1", write: (n) => `${n}` },
+/** The largest `Nat` that crosses into Bend; an `Int` goes as far from 0 on either side. */
+const NAT_MAX = 2 ** 48 - 1;
+const HALF = 2 ** 24;
+
+/** `n`, from 0 to {@link NAT_MAX}, as a `Nat`. Bend reads no `Nat` literal above 2^32-1, so a larger one is computed from its two halves. */
+const natural = (n: number): Expr => (n < 2 ** 32 ? text(`${n}n`) : calling("Nat.add", calling("Nat.mul", natural(Math.floor(n / HALF)), natural(HALF)), natural(n % HALF)));
+
+/** For each number type whose literals are translated: its smallest and largest value, what it holds for messages, and a literal of it in Bend. */
+const WHOLE: Readonly<Partial<Record<NumKind, { readonly min: number; readonly max: number; readonly holds: string; readonly write: (n: number) => Expr }>>> = {
+  Nat: { min: 0, max: NAT_MAX, holds: "a Nat Bend can hold (a whole number from 0 to 2^48-1)", write: natural },
+  U32: { min: 0, max: 2 ** 32 - 1, holds: "a U32 Bend can hold (a whole number from 0 to 2^32-1)", write: (n) => text(`${n}`) },
+  // int.bend's two constructors: `IntPos{n}` is n, and `IntNeg{n}` is -(n + 1).
+  Int: { min: -NAT_MAX, max: NAT_MAX, holds: "an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)", write: (n) => ({ t: "ctor", ctor: `${INT_ALIAS}.${n < 0 ? "IntNeg" : "IntPos"}`, args: [natural(n < 0 ? -n - 1 : n)] }) },
 };
 
 /** The lowering of values, shared by functions and laws: names, scopes and problems. `lifted` is undefined for what is written in a law itself, which {@link needsDef} keeps free of them. */
@@ -327,6 +370,14 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       }
       case "list":
         return v.items.map((x) => value(x, v.k, scope)).reduceRight<Expr>((tail, head) => itemBefore(head, tail), NO_ITEMS);
+      case "join": {
+        const list: K = { k: "array", item: v.k };
+        return v.parts.reduceRight<Expr | undefined>((rest, part) => {
+          if (!rest) return value(part, list, scope);
+          const [only, ...others] = part.v === "list" ? part.items : [];
+          return only && !others.length ? itemBefore(value(only, v.k, scope), rest) : calling("List.append", text("&2"), text(bendTypeOf(v.k, decls, names.types)), value(part, list, scope), rest);
+        }, undefined) ?? NO_ITEMS;
+      }
       case "none":
         return { t: "ctor", ctor: MAYBE.none, args: [] };
       case "some":
@@ -346,8 +397,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     if (k.k === "bool" && typeof v.value === "boolean") return { t: "lit", text: v.value ? "True{}" : "False{}" };
     const whole = k.k === "num" ? WHOLE[k.bend] : undefined;
     if (k.k === "num" && whole && typeof v.value === "number") {
-      if (!Number.isSafeInteger(v.value) || v.value < 0 || v.value > whole.max) return problem(v.at, `${v.value} isn't a ${k.bend} Bend can hold (a whole number from 0 to ${whole.top})`, "use a whole number in that range");
-      return { t: "lit", text: whole.write(v.value) };
+      if (!Number.isSafeInteger(v.value) || v.value < whole.min || v.value > whole.max) return problem(v.at, `${v.value} isn't ${whole.holds}`, "use a whole number in that range");
+      return whole.write(v.value);
     }
     if (k.k === "string" && typeof v.value === "string") {
       if (!PLAIN_TEXT.test(v.value)) return problem(v.at, "this string literal has characters outside printable ASCII (or a quote or backslash)", "use plain ASCII text here, or pass the text in as a parameter");
@@ -375,11 +426,11 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     const made: Scope["made"] = new Map();
     const bound: { name: string; k: K }[] = [];
     for (const p of params) {
-      const bend = fresh(p.name, { vars, matchable: [], nexts: [], made });
+      const bend = fresh(p.name, { vars, matchable: [], nexts: [], loop: undefined, made });
       vars.set(p.name, { kind: "plain", bend, k: p.k });
       bound.push({ name: bend, k: p.k });
     }
-    return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], made }, params: bound };
+    return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made }, params: bound };
   };
 
   return { problems, problem, value, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
@@ -438,15 +489,15 @@ const takes = (x: Tail, name: string): boolean => usesOf(x, name) > 0 || resultC
 /** The Bend type of a function from `params`, in order, to `ret`. */
 const functionType = (params: readonly Carried[], ret: string): string => [...params.map((p) => (p.from === "next" ? `(${p.type})` : p.type)), ret].join(" -> ");
 
-/** Whether a loop must carry `p`: its statements `stmts` read it, or what the path goes on to takes it. */
-const needed = (p: Carried, stmts: readonly Stmt[], then: Then): boolean => {
-  const onward = then.go === "helper" ? then.helper : undefined;
-  const params = onward?.params ?? [];
+/** Whether a loop must carry `p` for a path on this route: its statements read it, or what the path goes on to takes it. */
+const needed = (p: Carried, { stmts, onward }: Route): boolean => {
+  const helper = onward.go === "helper" ? onward.helper : undefined;
+  const params = helper?.params ?? [];
   const passed = params.some((q) => q.name === p.name && q.from === p.from);
   switch (p.from) {
     case "host": return uses(p.host, stmts) || params.some((q) => q.from === "host" && q.host === p.host);
     case "field": return uses(p.host, stmts, p.field) || passed || params.some((q) => q.from === "host" && q.host === p.host);
-    case "next": return passed || onward?.name === p.name;
+    case "next": return passed || helper?.name === p.name;
     case "unit": return false;
   }
 };
@@ -566,7 +617,8 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     const same = s.value.v === "var" ? scope.vars.get(s.value.name) : undefined;
     if (same) return block(rest, { ...scope, vars: new Map(scope.vars).set(s.name, same) }, then);
     return computed(s.value, k, [s, ...rest], scope, then, (x, at) => {
-      if (!rest.length && then.go === "helper") return call(then.helper, at, { host: s.name, value: x() });
+      const next = straightTo({ stmts: rest, onward: then }, at.loop);
+      if (next) return call(next, at, { host: s.name, value: x() });
       const inner = rebind(at, s.name, k);
       return call(lift("let", inner.bend, rest, inner.scope, then, inner.bend), at, { host: s.name, value: x() });
     });
@@ -590,35 +642,42 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     });
   };
 
-  /** Run a loop in a helper that takes the list first, and `rest` where the list ends. */
+  /** Run a loop in a helper that takes the list first, and `rest` where the list ends or a `break` leaves it. */
   const loop = (s: Each, rest: readonly Stmt[], scope: Scope, then: Then): Tail =>
     computed(s.list, { k: "array", item: s.k }, [s, ...rest], scope, then, (items, at) => {
       const stmts = [...s.body, ...rest];
       refuseSelfCall("for", stmts);
       const start = joined(at, setIn(s.body));
-      const carried = unique(carriable(start).filter((p) => needed(p, stmts, then)));
-      const kept = new Set([...setIn(stmts), ...carriable(start).flatMap((p) => (p.from === "host" && needed(p, stmts, then) ? [p.host] : []))]);
+      // The body's own `continue` and `break` stay in this loop; those in `rest` are of the loop around it.
+      const routes = [{ stmts: s.body, onward: then }, ...routesFrom({ stmts: rest, onward: then }, at.loop)];
+      const taken = carriable(start).filter((p) => routes.some((route) => needed(p, route)));
+      const carried = unique(taken);
+      const kept = new Set([...setIn(stmts), ...taken.flatMap((p) => (p.from === "host" ? [p.host] : []))]);
       const inner: Scope = { ...start, vars: new Map([...start.vars].filter(([host, b]) => b.kind === "case" || kept.has(host))), matchable: carried.map((p) => p.name) };
       const list = l.fresh(s.list.v === "var" ? s.list.name : "items", inner);
-      // The code after the loop is lowered first, so a loop added above another takes the later name.
-      const end = block(rest, inner, then);
-
       const item = l.fresh(s.item, inner, [list]);
+      // The code after the loop is lowered first, so a loop added above another takes the later name.
+      const after = block(rest, inner, then);
+      const left: Helper | undefined = jumpsIn(s.body).has("break") && !onlyEnds(rest) ? helper("end", item, carried, after) : undefined;
+      const end = left ? call(left, inner) : after;
+
       const one: Carried = { from: "host", host: s.item, name: item, k: s.k, type: typeOf(s.k) };
       const params: readonly Carried[] = carried.length ? carried : [{ from: "unit", name: l.fresh("unit", inner, [list, item]), type: "Unit" }];
       const next: Carried = { from: "next", name: l.fresh("next", inner, [list, item]), type: functionType(params, ret) };
-      const inBody: Scope = { ...withLocal(inner, s.item, item, s.k), matchable: [item, ...inner.matchable], nexts: [...inner.nexts, next] };
-      const body = block(s.body, inBody, { go: "helper", helper: { name: next.name, params } });
+      const goOn: Helper = { name: next.name, params };
+      const here: Loop = { next: goOn, after: left ? { stmts: [], onward: { go: "helper", helper: left } } : { stmts: rest, onward: then }, outer: at.loop };
+      const inBody: Scope = { ...withLocal(inner, s.item, item, s.k), matchable: [item, ...inner.matchable], nexts: [...inner.nexts, next], loop: here };
+      const body = block(s.body, inBody, { go: "helper", helper: goOn });
 
-      const left = l.fresh("rest", inBody, [list]);
-      // The loop's def, which takes `carry` after the list, returns `ends` for an empty one and `goOn` for an item; and its first call.
-      const written = (carry: readonly Carried[], ends: Tail, goOn: (own: string) => Tail): Tail => {
+      const others = l.fresh("rest", inBody, [list]);
+      // The loop's def, which takes `carry` after the list, returns `ends` for an empty one and `forItem` for an item; and its first call.
+      const written = (carry: readonly Carried[], ends: Tail, forItem: (own: string) => Tail): Tail => {
         const own = define("for", item, [{ name: list, type: typeOf({ k: "array", item: s.k }) }, ...carry], (self) => ({
-          t: "match", on: list, arms: [{ ctor: LIST.empty, binds: [], body: ends }, { ctor: LIST.item, binds: [item, left], body: goOn(self) }],
+          t: "match", on: list, arms: [{ ctor: LIST.empty, binds: [], body: ends }, { ctor: LIST.item, binds: [item, others], body: forItem(self) }],
         }));
         return { t: "call", fn: own, args: [items(), ...call({ name: own, params: carry }, at).args] };
       };
-      const tail: Expr = { t: "var", name: left };
+      const tail: Expr = { t: "var", name: others };
       // No helper takes `next`, so the body stays in the loop's def and calls it by name.
       if (usesOf(body, next.name) === 0) return written(carried, end, (own) => replaceCalls(body, next.name, (args) => ({ t: "call", fn: own, args: [tail, ...(carried.length ? args : [])] })));
       // The loop's def is passed as a value, and its type is `next`'s only if it uses each parameter at most once.
@@ -733,7 +792,9 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     const [s, ...rest] = stmts;
     if (!s) return true;
     switch (s.s) {
-      case "return": return false;
+      case "return":
+      case "continue":
+      case "break": return false;
       case "let": return falls(rest, withLocal(scope, s.name, s.name, s.k));
       case "set": return falls(rest, joined(scope, [s.name]));
       case "each": return falls(rest, joined(scope, setIn(s.body)));
@@ -771,7 +832,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     };
     const falling = cases.filter((c) => falls(armOf(first, c.tag), inCase(scope, first.on, c, b.bend)));
     const sets = setIn(falling.flatMap((c) => armOf(first, c.tag)));
-    if (falling.length < 2 || !rest[0] || rest[0].s === "return" || (looksInside(first.on, rest) && !sets.includes(first.on)))
+    if (falling.length < 2 || onlyEnds(rest) || (looksInside(first.on, rest) && !sets.includes(first.on)))
       return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
 
     const body = armOf(first, falling[0]!.tag);
@@ -784,6 +845,13 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return arms.length ? { t: "match", on: b.bend, arms, rest: common } : common;
   };
 
+  /** Leave a round of the nearest loop: by the function that goes on with it, or with what follows it. */
+  const jump = (s: Jump, scope: Scope): Tail => {
+    const { loop: around } = scope;
+    if (!around) return l.problem(s.at, `a \`${s.s}\` is outside a loop`, "write it inside the loop it is for");
+    return s.s === "continue" ? call(around.next, scope) : block(around.after.stmts, { ...scope, loop: around.outer }, around.after.onward);
+  };
+
   const block = (stmts: readonly Stmt[], scope: Scope, then: Then): Tail => {
     const [first, ...rest] = stmts;
     if (!first) return then.go === "helper" ? call(then.helper, scope) : l.problem(then.at, "a path through this function reaches its end without returning", "return a value on every path");
@@ -794,6 +862,8 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       case "let":
       case "set": return assigned(first, rest, scope, then);
       case "each": return loop(first, rest, scope, then);
+      case "continue":
+      case "break": return jump(first, scope);
       case "if": return chosen(first, rest, scope, then);
       case "branch": return branch(stmts, first, rest, scope, then);
     }

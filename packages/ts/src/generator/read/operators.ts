@@ -8,7 +8,8 @@ import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpressio
 import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, nameIn, type Refusal, type Scope } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, presentKind, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { absenceTest, absenceValue, bothPlain, plainOnly, refuseOptional } from "./optional.ts";
 import { bare, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
@@ -27,14 +28,16 @@ const CONNECTIVES: ReadonlyMap<SyntaxKind, OpName> = new Map([
 
 type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
-/** The comparison each operator makes, by its token. Its operands' type picks the operation ({@link comparing}). */
-const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison> = new Map([
+/** The comparison each operator makes, by its token. Its operands' type picks the operation ({@link comparing}). `==` and `!=` make one only with `undefined` or `null`. */
+const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison | undefined> = new Map<SyntaxKind, Comparison | undefined>([
   [SyntaxKind.LessThanToken, "lt"],
   [SyntaxKind.LessThanEqualsToken, "le"],
   [SyntaxKind.GreaterThanToken, "gt"],
   [SyntaxKind.GreaterThanEqualsToken, "ge"],
   [SyntaxKind.EqualsEqualsEqualsToken, "eq"],
   [SyntaxKind.ExclamationEqualsEqualsToken, "ne"],
+  [SyntaxKind.EqualsEqualsToken, undefined],
+  [SyntaxKind.ExclamationEqualsToken, undefined],
 ]);
 
 /** The numbers with operations of their own, and how the names of those begin. */
@@ -76,9 +79,6 @@ export const COMPOUND: ReadonlyMap<SyntaxKind, SyntaxKind> = new Map([
 
 /** The refusal of each other binary operator, by its token. */
 export const REFUSED_OPERATORS: ReadonlyMap<SyntaxKind, Refusal> = new Map([
-  [SyntaxKind.EqualsEqualsToken, looseEquality("==")],
-  [SyntaxKind.ExclamationEqualsToken, looseEquality("!=")],
-  [SyntaxKind.QuestionQuestionToken, { what: "this operator (`??`)", fix: "resolve the missing value in TypeScript, and pass the result in" }],
   ...[SyntaxKind.EqualsToken, ...COMPOUND.keys()].map((token) => [token, ASSIGNED_VALUE] as const),
   [SyntaxKind.LessThanLessThanEqualsToken, bitwise("<<=")],
   [SyntaxKind.GreaterThanGreaterThanEqualsToken, bitwise(">>=")],
@@ -96,6 +96,10 @@ export const STRING: K = { k: "string" };
 const INT: K = { k: "num", bend: "Int" };
 
 const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
+
+/** Why the two sides of `form`, which gives one or the other, are refused: they are of types `first` and `second`. Undefined when those are one type, apart from being optional. */
+export const unlikeSides = (form: string, first: K, second: K): Advice | undefined =>
+  kindName(presentKind(first)) === kindName(presentKind(second)) ? undefined : [`one side of this \`${form}\` is a ${kindName(first)}, and the other is a ${kindName(second)}`, "give both sides the same type"];
 
 /** Why arithmetic operator `token` on a value of type `k` is refused. */
 export const noArithmetic = (token: string, k: K): Advice => [
@@ -133,12 +137,23 @@ const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: 
 /** `&&`, `||` or `!` over conditions. */
 const connected = async (cx: Context, e: Expression, op: OpName, operands: readonly Expression[], scope: Scope): Promise<Value | undefined> => {
   const args: Value[] = [];
-  for (const operand of operands) {
-    const v = await cx.read.condition(cx, operand, scope);
+  for (const [i, operand] of operands.entries()) {
+    const v = await cx.read.condition(cx, operand, scope, op === "bool.or" && i === 0 ? "write `??`" : undefined);
     if (!v) return undefined;
     args.push(v);
   }
   return { v: "op", op, args, at: cx.where(e) };
+};
+
+/** `x ?? fallback`: one type on both sides, where the fallback may be absent too. */
+const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promise<Value | undefined> => {
+  const of = await cx.read.operand(cx, e.left, undefined, scope);
+  if (!of) return undefined;
+  if (of.k.k !== "maybe") return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
+  const otherwise = await cx.read.operand(cx, e.right, of.k.inner, scope);
+  if (!otherwise) return undefined;
+  const why = unlikeSides("??", of.k.inner, otherwise.k);
+  return why ? cx.refuse(e, ...why) : { v: "or", of: of.value, otherwise: otherwise.value, at: cx.where(e) };
 };
 
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */
@@ -169,6 +184,7 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   const subject = typed && (await comparedBy(cx, typed, sides.typed, scope));
   if (!subject) return undefined;
   const { of, k, tag } = subject;
+  if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
   if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
     const literal = tag ? await textOf(cx, sides.other) : undefined;
     if (literal === undefined) return cx.refuse(e, ...noLiteral(token, k));
@@ -178,7 +194,7 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   }
   const how = comparing(k, by);
   if (!how) return cx.refuse(e, ...noComparison(token, k));
-  const operands = await cx.read.withOther(cx, sides, { value: typed, k }, k, scope);
+  const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
   if (!operands) return undefined;
   const [left, right] = operands;
   const why = unlike(token, left.k, right.k);
@@ -186,9 +202,16 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at });
 };
 
+/** A comparison: a test for absence where one side is `undefined` or `null`, else {@link compared} by `by`, which `==` and `!=` don't have. */
+const tested = async (cx: Context, e: BinaryExpression, by: Comparison | undefined, scope: Scope): Promise<Value | undefined> => {
+  const absence = await absenceTest(cx, e);
+  if (absence) return absenceValue(cx, e, absence, scope);
+  return by ? compared(cx, e, by, scope) : refuseForm(cx, e, looseEquality(e.operatorToken.getText()));
+};
+
 /** Arithmetic on two numbers, or `+` on two strings: the value of `a + b`, or the one `a += b` assigns. `floored` is whether `Math.floor` is around it, which makes a division whole. */
 export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored = false): Promise<Value | undefined> => {
-  const operands = await cx.read.both(cx, e.left, e.right, want, scope);
+  const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
   const [left, right] = operands;
   const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
@@ -206,7 +229,7 @@ const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefine
   const at = cx.where(e);
   const written = negativeIn(e);
   if (written !== undefined && isInt(want ?? INT)) return { v: "lit", k: INT, value: written, at };
-  const read = await cx.read.operand(cx, e.operand, want, scope);
+  const read = plainOnly(cx, e.operand, await cx.read.operand(cx, e.operand, want, scope), scope);
   if (!read) return undefined;
   return isInt(read.k) ? { v: "op", op: "int.neg", args: [read.value], at } : cx.refuse(e, ...noArithmetic("-", read.k));
 };
@@ -217,7 +240,7 @@ export const extreme = async (cx: Context, e: CallExpression, name: "min" | "max
   const USE_IT = `write ${form}(a, b) on two Nat values, one inside another for more`;
   const [first, second, ...more] = e.arguments;
   if (!first || !second || more.length) return cx.refuse(e, `${form} is translated only as ${form}(a, b), and it is given ${e.arguments.length} argument(s)`, USE_IT);
-  const operands = await cx.read.both(cx, first, second, undefined, scope);
+  const operands = bothPlain(cx, first, second, await cx.read.both(cx, first, second, undefined, scope), scope);
   if (!operands) return undefined;
   const other = operands.find(({ k }) => k.k !== "num" || k.bend !== "Nat");
   if (other) return cx.refuse(e, `${form} on ${kindName(other.k)} isn't translated yet (only ${form}(a, b) on two Nat values is)`, USE_IT);
@@ -230,7 +253,7 @@ export const joinedText = async (cx: Context, e: TemplateExpression, scope: Scop
   const text = (value: string): readonly Value[] => (value ? [{ v: "lit", k: STRING, value, at }] : []);
   const pieces = [...text(e.head.text)];
   for (const { expression, literal } of e.templateSpans) {
-    const part = await cx.read.operand(cx, expression, STRING, scope);
+    const part = plainOnly(cx, expression, await cx.read.operand(cx, expression, STRING, scope), scope);
     if (!part) return undefined;
     if (part.k.k !== "string") return cx.refuse(expression, `\`${expression.getText()}\` is a ${kindName(part.k)} in a template string, and only a string can be joined`, CONVERT_OUTSIDE);
     pieces.push(part.value, ...text(literal.text));
@@ -244,8 +267,8 @@ export const operation = (cx: Context, e: Expression, want: K | undefined, scope
     const token = e.operatorToken.kind;
     const connective = CONNECTIVES.get(token);
     if (connective) return connected(cx, e, connective, [e.left, e.right], scope);
-    const by = COMPARISONS.get(token);
-    if (by) return compared(cx, e, by, scope);
+    if (token === SyntaxKind.QuestionQuestionToken) return fallenBack(cx, e, scope);
+    if (COMPARISONS.has(token)) return tested(cx, e, COMPARISONS.get(token), scope);
     return ARITHMETIC.has(token) ? calculated(cx, e, ARITHMETIC.get(token), want, scope) : undefined;
   }
   if (!isPrefixUnaryExpression(e)) return undefined;
@@ -257,7 +280,7 @@ export const operation = (cx: Context, e: Expression, want: K | undefined, scope
 export const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<string | undefined> => {
   const subject = isPropertyAccessExpression(read) && !read.questionDotToken ? read.expression : read;
   const on = isIdentifier(subject) ? await nameIn(cx, subject, scope) : undefined;
-  const d = on === undefined ? undefined : declOf(cx, scope.locals.get(on)?.k);
+  const d = on === undefined ? undefined : declOf(cx, heldKind(scope, on));
   const readsTag = isPropertyAccessExpression(read) ? d?.kind === "union" && d.tagKey === read.name.text : d?.kind === "enum";
   return readsTag ? on : undefined;
 };

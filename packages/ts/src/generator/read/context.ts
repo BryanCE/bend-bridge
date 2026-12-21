@@ -21,8 +21,10 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * the IR binds a name once, so a shadowing `x` is named `x2`.
  * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
+ * `present` holds each optional variable that is its inner value here. It follows core's rule for a branch on one (`opened` in core's
+ * host-ir.ts), not TypeScript's narrowing, which knows more.
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly law: string | undefined };
 
 /** A variable just bound: its name in the IR, and the scope that holds it. */
 type Named = { readonly name: string; readonly scope: Scope };
@@ -59,10 +61,10 @@ export type Refusal = { readonly what: string; readonly fix: string };
  * file imports in a circle. Each gives undefined for what it refused (already reported). `want` is the type its place expects.
  */
 type Readers = {
-  /** values.ts: any expression. */
+  /** values.ts: any expression. `value` gives what a place of type `want` takes; for `operand`, `want` only types a literal. */
   readonly value: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Value | undefined>;
   readonly operand: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Operand | undefined>;
-  readonly condition: (cx: Context, e: Expression, scope: Scope) => Promise<Value | undefined>;
+  readonly condition: (cx: Context, e: Expression, scope: Scope, whenOptional?: string) => Promise<Value | undefined>;
   readonly both: (cx: Context, left: Expression, right: Expression, want: K | undefined, scope: Scope) => Promise<readonly [Operand, Operand] | undefined>;
   readonly withOther: (cx: Context, sides: Sides, typed: Operand, want: K, scope: Scope) => Promise<readonly [Operand, Operand] | undefined>;
   readonly kindOf: (cx: Context, v: Value, e: Expression, scope: Scope) => Promise<K | undefined>;
@@ -165,7 +167,19 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), present: new Set(), law });
+
+/** The type of a value of type `k` where it is present: the inner type of an optional one, else `k`. */
+export const presentKind = (k: K): K => (k.k === "maybe" ? k.inner : k);
+
+/** The type variable `name` has here: an optional one that is known to be present has its inner type. */
+export const heldKind = (scope: Scope, name: string): K | undefined => {
+  const k = scope.locals.get(name)?.k;
+  return k && scope.present.has(name) ? presentKind(k) : k;
+};
+
+/** Refuse `n`, a form that isn't translated. */
+export const refuseForm = (cx: Context, n: Node, { what, fix }: Refusal): undefined => cx.refuse(n, `${what} isn't translated yet`, fix);
 
 export const final = async (cx: Context, s: TsSymbol | undefined): Promise<TsSymbol | undefined> => (s && s.flags & SymbolFlags.Alias ? await cx.checker.getAliasedSymbol(s) : s);
 
@@ -203,7 +217,18 @@ export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promis
 };
 
 /** A type as a message names it. */
-export const kindName = (k: K): string => (k.k === "array" ? `${kindName(k.item)}[]` : k.k === "num" ? k.bend : k.k === "ref" ? k.name : k.k === "bool" ? "boolean" : k.k === "date" ? "Date" : k.k);
+export const kindName = (k: K): string => {
+  switch (k.k) {
+    case "array": return k.item.k === "maybe" ? `(${kindName(k.item)})[]` : `${kindName(k.item)}[]`;
+    case "maybe": return `${kindName(k.inner)} | ${k.style === "nullish" ? "null | undefined" : k.style}`;
+    case "num": return k.bend;
+    case "ref": return k.name;
+    case "bool": return "boolean";
+    case "date": return "Date";
+    case "string":
+    case "map": return k.k;
+  }
+};
 
 /** The name a value of type `k` goes by when the app takes it apart where it would name it: `lineItem` for a `LineItem`. */
 export const nameFor = (k: K): string => kindName(k).replace(/^./, (first) => first.toLowerCase());

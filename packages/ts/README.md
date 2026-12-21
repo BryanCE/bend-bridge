@@ -1,49 +1,327 @@
 # @bend-bridge/ts
 
-Call **formally proven [Bend 2](https://github.com/bendlang/bend) code** from TypeScript, using
-**your own TypeScript types**.
+Tag a TypeScript function you already have with `@bend-ts`, write a law it must obey, and run
+`bend-ts build`. The build fails until the function obeys the law, and bend-ts finds the proof for you.
 
-You keep your types and your functions in TypeScript. Mark a function `/** @bend-ts */` and write
-laws about it in TypeScript: bend-ts translates it to Bend, proves the laws about the translation,
-and compares the translation with your function. The build fails until the laws hold, and your app
-keeps calling your function (see [Prove an existing TS function](#prove-an-existing-ts-function)). You can also write
-functions in Bend by hand over the generated Bend types. Every value is checked at the boundary.
-
-```ts
-import { payment } from "./bend/payment.gen.js";
-
-const state = payment.replay(events, { status: "pending" });
-//    ^ PaymentState: your type. replay is proven: once refunded, no event changes it.
-```
+It works by translating the function to [Bend 2](https://github.com/bendlang/bend), a language whose
+compiler checks proofs. Your app keeps running your own TypeScript.
 
 > Not affiliated with the Bend project. Requires Bend 2.0.40+ and TypeScript 7.1+.
 
-## Install
+## Quick start
+
+**1. Install.** You need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)) and a
+project with a `tsconfig.json`. [Requirements](#requirements) covers Windows and Node.
 
 ```sh
 npm install @bend-bridge/ts
 npm install -D typescript@^7.1
 ```
 
-On Linux and macOS, `npx bend-ts` runs a native build of the CLI (compiled ahead of time with Bun),
-installed for your platform as an optional dependency. Elsewhere it runs the same CLI on Node,
-which must be ^20.16 or >=22.3 (TypeScript 7's native client uses `process.getBuiltinModule`).
-Either way it reads your types with your project's own TypeScript: the nearest one installed in the
-config's folder or a folder above it.
+**2. Tag a function.** Put `@bend-ts` in its doc comment and export it. Write `Nat` where you mean a
+whole number from 0 up. To the rest of your code it is a plain `number`.
 
-You also need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)): on PATH,
-at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS; on Windows, install it in WSL and bend-ts runs it through `wsl.exe` (there `BEND_BIN` is its Linux path).
-The build runs your functions with `bun` when it is on PATH, else with Node, which must be 22.18 or
-newer and needs `"importExtension": ".ts"` in `bend-ts.json`.
-Only the build needs Bend; your app at run time needs nothing but this package.
+```ts
+// src/orders.ts
+import type { Nat } from "@bend-bridge/ts";
 
-## Quick start
+/**
+ * What goes back to the customer when the shop keeps part of the payment. Never below zero.
+ * @bend-ts
+ */
+export function refundDue(paidCents: Nat, keptCents: Nat): Nat {
+  if (paidCents >= keptCents) return paidCents - keptCents;
+  return 0;
+}
+```
+
+**3. Write a law beside it**, in `src/orders.laws.ts`. A law says two things are equal for every value
+of its parameters.
+
+```ts
+// src/orders.laws.ts
+import { eq, law, type Nat } from "@bend-bridge/ts";
+import { refundDue } from "./orders.ts";
+
+/** Keeping the whole payment leaves nothing to refund. */
+export const keeping_everything_refunds_nothing = law((paid: Nat) => eq(refundDue(paid, paid), 0));
+```
+
+Import the function the way your project imports its own files. `"./orders.js"` works too.
+
+**4. Build.** No config file is needed.
+
+```sh
+npx bend-ts build
+```
+
+**5. Read the report.** The end of the output says what was shown about each function:
+
+```
+refundDue (src/orders.ts:7)
+  runs: your original TypeScript
+  proven for its Bend translation: 1 law
+    keeping_everything_refunds_nothing (src/orders.laws.ts:5): proven by bend-ts, by computation, using Nat.lemma.ge_self and Nat.lemma.sub_self; held on 200 sampled inputs, 3 of 3 case pairs
+  compared with bend-ts's reading: agreed on 200 of 200 inputs
+  compared with the translation: agreed on 200 of 200 inputs, 9 of 9 case pairs
+  changes no law catches: 3
+    takes the other side of the if
+    returns paidCents where it returned 0
+    returns keptCents where it returned 0
+trusted, not proven: bend-ts's reading of your TypeScript, Bend 2.0.41 and its kernel check (--verdict)
+
+bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).
+```
+
+Look at "changes no law catches" first. bend-ts broke the function on purpose in several ways, and
+these are the breaks your laws let through. One law is not enough here: `refundDue` could take the
+wrong side of the `if` and still pass. A second law catches that one:
+
+```ts
+/** Keeping nothing refunds the whole payment. */
+export const keeping_nothing_refunds_everything = law((paid: Nat) => eq(refundDue(paid, 0), paid));
+```
+
+**6. Break it.** Change `return paidCents - keptCents` to `return paidCents` and build again. The build
+exits 1 with an input that breaks the law:
+
+```
+  - keeping_everything_refunds_nothing (src/orders.laws.ts:5): left side 1 isn't the right side 0
+      on: 1
+
+bend-ts: 1 law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=7)
+```
+
+Now drop the guard, so the body is only `return paidCents - keptCents;`. bend-ts refuses it before it
+runs any law:
+
+```
+  - src/orders.ts:8
+      paidCents - keptCents can go below zero, where JavaScript gives a negative number and Bend stops at 0
+      fix: guard it: if (paidCents >= keptCents) { ... }
+```
+
+**7. Keep it checked.** Run `npx bend-ts check` in your app's build or CI. It exits 1 when a source, law,
+proof or generated file has changed since the last `bend-ts build`.
+
+[`examples/access`](../../examples/access) has ten functions and sixteen laws like these, all proven by
+bend-ts.
+
+### Laws with a condition
+
+`implies` states a law that holds only when a condition does. This one is from `examples/access`:
+
+```ts
+/** A final order ignores every event. */
+export const final_order_ignores_events = law((state: OrderState, event: OrderEvent) =>
+  implies(isFinal(state), () => eq(next(state, event), state)));
+```
+
+## What a passing build claims
+
+**The Bend translation is proven to obey the laws, and it agrees with the original TS on every input it
+was compared on.**
+
+It does not say your TypeScript is proven. JavaScript and Bend differ, and no theorem connects them.
+The comparison ties the two on 200 generated inputs per function, and the report says how many of the
+combinations of cases those covered.
+
+Compiled Bend holds whole numbers up to 2^48 - 1. An input that takes a `Nat` result past that is
+compared with bend-ts's reading of your code only, and the report counts those inputs.
+
+You trust these parts, and nothing proves them:
+
+- bend-ts's reading of your TypeScript, and its translation of that to Bend. The comparison tests both.
+- the codecs that carry values between JavaScript and Bend
+- Bend and its kernel check, `--verdict`
+
+## What TypeScript it reads
+
+| Form | Example |
+|---|---|
+| `switch` on a union's tag or a string-literal union | `switch (state.status) { case "open": ... }` |
+| `if` on a tag or a boolean | `if (state.status !== "open") return 0;` |
+| a tag test as a value | `return size !== "small";` |
+| `&&`, `\|\|`, `!` on booleans | `!a && (a \|\| b)` |
+| `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
+| `const`, `let` and assignment | `let k = n; if (k < 10) k += 1;` |
+| object destructuring | `const { id } = order;` |
+| a top-level constant set to a literal | `const LIMIT = 100;` |
+| field reads | `order.customer.name`, `f(n).total` |
+| object literals, with one spread first | `{ ...order, total: 0 }` |
+| array literals | `[a, b]` |
+| `for...of` over an array | `for (const x of xs) last = x;` |
+| `some`, `every`, `filter`, `map`, `includes` | `xs.some((x) => x > 5)` |
+| `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
+| `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
+| comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
+| strings: `===`, `!==`, `+`, templates | `` `${first} ${last}` `` |
+| calls to your own functions | `tier(state.totalCents, limit)` |
+
+A function that a selected function calls is translated with it and needs no tag. Export every type
+your functions use, because the generated code names it.
+
+What it refuses, it refuses with the file, the line and a fix. The usual ones:
+
+| Refused | Why | Do this |
+|---|---|---|
+| `a - b` that can go below zero | JavaScript gives a negative number, and Bend stops at 0. | `if (a >= b) { ... }` |
+| `a / b` or `a % b` where `b` can be zero | JavaScript gives `NaN` or `Infinity`. | `if (b !== 0) { ... }` |
+| `a / 2` | It can give a fraction. | `Math.floor(a / 2)` |
+| a result that can pass 2^53 - 1, such as `a * b` or a running total in a loop | JavaScript stops being exact there. | Bound the operands first: `if (x <= 1000000) { ... }` |
+| `if (n)`, `name \|\| "none"` | bend-ts takes only a boolean as a condition, not truthiness. | Write the comparison: `n !== 0` |
+| `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
+| `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
+| calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
+| `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
+| `Int` literals and arithmetic | Not ready. `Int` literals are refused, and `+`, `-` or `*` on `Int` can stop the build at the comparison. | Use `Nat`. |
+| `while`, `for (;;)`, `break`, `continue`, `xs[0]`, `reduce`, `find`, `??`, `?.`, `as`, array spread, changing a field in place, generics, optional parameters | Not translated yet. | The message gives a fix for each. |
+
+## When bend-ts can't find a proof
+
+The search splits on at most two parameters. This law about a payment's `step` function needs a split on
+three, so the build stops:
+
+```ts
+/** Handling the same event twice in a row changes nothing more. */
+export const repeat_changes_nothing = law((s: PaymentState, e1: PaymentEvent, e2: PaymentEvent) =>
+  eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2)));
+```
+
+It prints the law in Bend, Bend's last output, which is cut here, and a stub:
+
+```
+    # law repeat_changes_nothing:
+    #   for +s: T.PaymentState
+    #   for +e1: T.PaymentEvent
+    #   for +e2: T.PaymentEvent
+    #   {P.step(P.step(P.step(s, e1), e2), e2) == P.step(P.step(s, e1), e2) : T.PaymentState}
+  Bend's output for the last attempt:
+    ...
+  prove it by hand: add it to bend/proofs.bend
+    def L.repeat_changes_nothing(s, e1, e2):
+      {==}
+
+  bend/proofs.bend doesn't exist yet; start it with:
+    import Base
+    import ../bend-ts/types.bend as T
+    import ../bend-ts/proven-ts.bend as P
+    import ../bend-ts/nat.bend as N
+    import ../bend-ts/laws-ts.bend as L
+
+bend-ts: bend-ts couldn't find a proof for: repeat_changes_nothing
+```
+
+1. Check that the law is true. The search also stops here when a law is false on an input that the 200
+   samples missed.
+2. Try a smaller law that says part of it. bend-ts uses laws it has proved to prove others.
+3. Otherwise write the proof. Put the import lines and the stub in `bend/proofs.bend`, and replace
+   `{==}` with a `match` on each value that matters. For this law that is `s`, then `e1`, then `e2`, with
+   `{==}` in every case.
+
+The next build reports `proven by your proof in bend/proofs.bend`. bend-ts never writes that file.
+
+When Bend can show that a law is false, the build says so and gives the case. This one is from a
+shipping function that refuses parcels going from north to east:
+
+```
+bend-ts: this law is false: every_parcel_is_sent (src/shipping.laws.ts:4)
+  when from is T.North{}
+  when to is T.East{}
+  the left side is T.Refused{}
+  the right side is T.Sent{grams, fragile}
+  fix the function or the law
+```
+
+## Config, CLI and hand-written Bend
+
+### Requirements
+
+- **Bend.** bend-ts looks for `bend` on PATH, then at `~/.bend/bin/bend`, or uses `BEND_BIN`. Bend runs on
+  Linux and macOS. On Windows, install it in WSL and bend-ts runs it through `wsl.exe`. There `BEND_BIN`
+  is its Linux path.
+- **The CLI.** On Linux and macOS, `npx bend-ts` runs a native build, installed for your platform as an
+  optional dependency. Elsewhere it runs on Node ^20.16 or >=22.3.
+- **TypeScript.** bend-ts reads your types with your project's own TypeScript, the nearest one installed
+  in the config's folder or a folder above it.
+- **Running your functions.** The build runs them with `bun` when it is on PATH, else with Node 22.18 or
+  newer. With Node, set `"importExtension": ".ts"` in `bend-ts.json`.
+
+Only the build needs Bend. At run time your app needs nothing but this package.
+
+### CLI
+
+| Command | What it does |
+|---|---|
+| `bend-ts build [config]` | Tests, translates and proves, then writes the generated files and the report. |
+| `bend-ts check [config]` | Exits 1 when a source, law, proof or output changed since the last build. |
+| `bend-ts --version`, `bend-ts --help` | |
+
+`config` defaults to `./bend-ts.json`, which may be missing. Set `BEND_TS_SEED` to replay a failed
+build's inputs.
+
+### Choose what to prove
+
+Tag one exported function with `@bend-ts`, or list a file or a folder in `bend-ts.json` to select
+every function it exports:
+
+```json
+{ "prove": ["src/payments.ts", "src/billing/**"] }
+```
+
+- Each selected function needs a law that calls it.
+- Laws live only in `<file>.laws.ts` beside `<file>.ts`.
+- A law that calls a function you didn't select fails the build.
+- A tag inside a listed file fails the build.
+
+### Config fields
+
+Without a `bend-ts.json`, `bend-ts build` uses the `tsconfig.json` in the folder you run it from and
+proves every tagged function in that project. It reads the types those functions and their laws
+mention, from whichever files declare them.
+
+Add a `bend-ts.json` to change a default. Every field is optional, and paths are relative to the file's
+folder.
+
+| Field | Default | Set it when |
+|---|---|---|
+| `prove` | `[]` | You want every exported function of a file or folder proven, with no tags. |
+| `types` | none | Your own Bend modules use types that no proven function or law mentions. It names one TS file, and bend-ts reads every type that file exports. |
+| `modules` | `[]` | You write functions in Bend by hand. Each `{ "bend": path, "out": path }` is a Bend module to compile and bind, and `out` has no extension. |
+| `laws` | none | You write laws in Bend by hand, each followed by its proof. |
+| `proofs` | `bend/proofs.bend` | You keep your own proofs of TS laws in another file. The file may be missing. |
+| `bendTypes` | `bend-ts/types.bend` | You want the generated Bend files in another folder. The other generated Bend files go beside this one. |
+| `codecs` | `bend-ts/types.gen.ts` | You want the generated TS files in another folder. The compiled translation goes beside this one. |
+| `importExtension` | `".js"` | You run TypeScript directly and need `".ts"` in the generated imports. |
+| `verdict` | `true` | You want to skip the second check of the proofs, by Bend's Lean-proven kernel. |
+
+### Generated files
+
+The build writes to `bend-ts/`, except `bend-ts.lock.json`, which `bend-ts check` reads, and
+`bend-ts.report.json`, the report as JSON. Those two go in the folder you build from.
+
+| File in `bend-ts/` | What it holds |
+|---|---|
+| `types.bend`, `proven-ts.bend` | your types and functions in Bend |
+| `laws-ts.bend`, `proofs-ts.bend` | your laws in Bend, and the proofs bend-ts found |
+| `check-ts.bend` | the entry Bend checks, which also imports your `bend/proofs.bend` |
+| `nat.bend`, and `int.bend` when you use `Int` | bend-bridge's own lemmas and `Int` |
+| `types.gen.ts`, `proven.gen.ts`, `proven.mjs`, `proven.d.mts` | the codecs, and the compiled translation the build compares with your function |
+
+The first build that creates `bend-ts/` puts a `.gitignore` in it, so git ignores the generated
+files. To commit them, delete that `.gitignore`. bend-ts won't write it again.
+
+### Call hand-written Bend
+
+You can also write a function and its laws in Bend yourself, and call it from TypeScript with your own
+types. bend-ts generates the Bend types from yours, compiles the module and checks every value at the
+boundary.
 
 **1. Your types** (`src/types.ts`). Write them as usual. The one change: say which Bend number
 each number is.
 
 ```ts
-import type { Int, Nat } from "@bend-bridge/ts";
+import type { Nat } from "@bend-bridge/ts";
 
 export type PaymentState =
   | { status: "pending" }
@@ -56,8 +334,8 @@ export type PaymentEvent = { type: "pay"; amountCents: Nat } | { type: "refund" 
 `Nat`, `Int`, `U32` and `F32` are plain numbers to your code: no casts, arithmetic works. They
 only tell the generator, and tsc, which Bend number they are.
 
-**2. Config** (`bend-ts.json`), because this example writes its functions and laws in Bend. Each
-field is described in [Configure it](#configure-it).
+**2. Config** (`bend-ts.json`), which names your Bend files. [Config fields](#config-fields)
+describes each one.
 
 ```json
 {
@@ -70,7 +348,7 @@ field is described in [Configure it](#configure-it).
 ```
 
 **3. Generate the Bend types:** `npx bend-ts build`. The first run writes `bend/types.bend`
-(your types in Bend: `T.Pending{}`, `T.Paid{amountCents}`…) and stops with:
+with your types in Bend, such as `T.Pending{}` and `T.Paid{amountCents}`, and stops with:
 
 ```
 bend-ts: your Bend types are ready in bend/types.bend; now write bend/LAWS.bend and bend/payment.bend
@@ -123,169 +401,31 @@ def refunded_is_final(events, n):
 
 ```
 [1] reading TS from src/types.ts: your types, @bend-ts functions and laws
-[4] proving bend/LAWS.bend with Bend 2.0.40
+    2 Bend types -> bend/types.bend
+[4] proving bend/LAWS.bend with Bend 2.0.41
     ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)
 [5] compiling bend/payment.bend with Bend's own compiler
+    -> src/bend/payment.mjs
     -> src/bend/payment.gen.ts: step, replay (1 law)
+    codecs -> src/bend/types.gen.ts
+
+bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).
 ```
 
-**7. Use it.** `payment.replay` takes and returns your types. Hovering it shows the Bend
+**7. Call it.** `payment.replay` takes and returns your types. Its doc comment shows the Bend
 signature and every law proven about it.
 
-A complete app (state machine, order totals with nested objects, dates and optional fields, a
-ledger with signed numbers, maps and tuples, 8 proven laws) is in
-[`examples/payments`](../../examples/payments).
-
-## Prove an existing TS function
-
-Your function stays in TypeScript, and your app keeps calling it. You do three things.
-
-**1. Tag the function.**
-
 ```ts
-// src/payments.ts
-/** @bend-ts */
-export function step(state: PaymentState, event: PaymentEvent): PaymentState {
-  switch (state.status) { /* your code, as it is */ }
-}
+import { payment } from "./bend/payment.gen.js";
+
+payment.replay([{ type: "pay", amountCents: 5 }, { type: "refund" }], { status: "pending" });
+// { status: "refunded", amountCents: 5 }
 ```
 
-**2. Write a law** in `src/payments.laws.ts`, beside it.
+[`examples/payments`](../../examples/payments) is a complete app with laws in Bend and in
+TypeScript. It has nested objects, dates, optional fields, signed numbers, maps and tuples.
 
-```ts
-import { eq, law, type Nat } from "@bend-bridge/ts";
-import { step } from "./payments.ts";
-
-/** A second pay never overwrites the first amount. */
-export const first_pay_wins = law((a: Nat, b: Nat) =>
-  eq(step(step({ status: "pending" }, { type: "pay", amountCents: a }), { type: "pay", amountCents: b }),
-     { status: "paid", amountCents: a }));
-```
-
-**3. Build** with `npx bend-ts build`. The build fails until `step` obeys the law. bend-ts finds the
-proof, so you write no Bend, and it needs no config file.
-
-The build does this:
-
-1. Runs each law as a property test against your TS. A counterexample stops the build, shrunk, with `BEND_TS_SEED` to replay it.
-2. Translates `step` to Bend in `bend-ts/proven-ts.bend`, and states each law about the translation in `bend-ts/laws-ts.bend`.
-3. Finds a proof of each law. It tries computation, case splits, induction, the lemmas in `bend-ts/nat.bend`, and your other proved laws. The proofs it finds go in `bend-ts/proofs-ts.bend`.
-4. Has Bend check every proof through `bend-ts/check-ts.bend`, also with `--verdict`.
-5. Compares your TS with bend-ts's reading of it and with the compiled translation, on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
-
-In [`examples/payments`](../../examples/payments), bend-ts proves both laws about `step` by
-computation, and `step` agrees with its translation on 200 of 200 inputs, 12 of 12 case pairs.
-
-What is claimed: the Bend translation is proven to obey the laws, and it agreed with your TS on
-every input it was compared on. It is not a proof about JavaScript itself.
-
-`bend-ts check` exits 1 once a source, law, proof or output changes after the build
-(`bend-ts.lock.json`), so put it in your app's build or CI. Sources include every app file that
-declares or re-exports a type your functions and laws depend on, such as the one holding
-`type Cents = Nat`.
-
-### Configure it
-
-You don't need a `bend-ts.json`. Without one, `npx bend-ts build` uses the `tsconfig.json` in the
-folder you run it from, and:
-
-- proves every function tagged `@bend-ts` in that project
-- reads the types those functions and their laws mention, from whichever files declare them (export those types, so the generated code can name them)
-- writes everything it generates to `bend-ts/`, except `bend-ts.lock.json` and `bend-ts.report.json`, which go beside your `tsconfig.json`
-
-Add a `bend-ts.json` to change one of these. Every field is optional, and paths are relative to the
-file's folder.
-
-| Field | Default | Set it when |
-|---|---|---|
-| `prove` | `[]` | You want every exported function of a file or folder proven, with no tags. |
-| `types` | none | Your own Bend modules use types that no proven function or law mentions. It names one TS file, and bend-ts reads every type that file exports. |
-| `modules` | `[]` | You write functions in Bend by hand. Each `{ "bend": path, "out": path }` is a Bend module to compile and bind, and `out` has no extension. |
-| `laws` | none | You write laws in Bend by hand, each followed by its proof. |
-| `proofs` | `bend/proofs.bend` | You keep your own proofs of TS laws in another file. The file may be missing. |
-| `bendTypes` | `bend-ts/types.bend` | You want the generated Bend files in another folder. The other generated Bend files go beside this one. |
-| `codecs` | `bend-ts/types.gen.ts` | You want the generated TS files in another folder. The compiled translation goes beside this one. |
-| `importExtension` | `".js"` | You run TypeScript directly and need `".ts"` in the generated imports. |
-| `verdict` | `true` | You want to skip the second check of the proofs, by Bend's Lean-proven kernel. |
-
-The first build that creates `bend-ts/` puts a `.gitignore` in it, so git ignores the generated
-files. To commit them, delete that `.gitignore`; bend-ts won't write it again.
-
-### Choose what to prove
-
-Tag one exported function with `@bend-ts`, or list a file or a folder in `bend-ts.json` to select
-every function it exports:
-
-```json
-"prove": ["src/payments.ts", "src/billing/**"]
-```
-
-- Each selected function needs a law that calls it.
-- Laws live only in `<file>.laws.ts` beside `<file>.ts`.
-- A law that calls a function you didn't select fails the build.
-- A tag inside a listed file fails the build.
-
-### When bend-ts can't find a proof
-
-The search stops at two parameters. A law that needs a split on three, such as
-`eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2))`, stops the build. It prints the law as
-a Bend statement, Bend's last output and a stub:
-
-```
-bend-ts couldn't find a proof for: repeat_changes_nothing
-  ...
-  prove it by hand: add it to bend/proofs.bend
-    def L.repeat_changes_nothing(s, e1, e2):
-      {==}
-```
-
-Put the stub in `bend/proofs.bend` and replace `{==}` with your proof, usually a `match` on each
-value that matters. When the file doesn't exist yet, the build also prints the import lines to start
-it with. bend-ts never writes this file.
-
-### What it reads and what it refuses
-
-Inside a selected function, bend-ts reads:
-
-- `switch` and `if` on a tag, which is a union's tag field or a string-literal union
-- `if` on a boolean condition
-- `return`, and `const` and `let` locals
-- `for (const x of xs)` over an array; other loops are refused
-- field reads, and object, array and other literals
-- calls between selected functions
-- `<`, `<=`, `>`, `>=`, `===` and `!==` on `Nat`
-- `!`, `&&` and `||` on booleans
-
-A tag test works only as an `if` condition. For `return state.status === "paid"`, write an `if` that
-returns `true` or `false`.
-
-Arithmetic on `Nat` works too: `+`, `-`, `*`, `%`, `Math.floor(a / b)`, and `+=` and `++` on a `let`
-local. JavaScript and Bend agree on it only for whole numbers from 0 to 2^53 - 1, so bend-ts checks
-the range of every result:
-
-- a subtraction that can go below zero needs a guard, and so does a division or `%` by a value that can be zero
-- a result that can pass 2^53 - 1 needs a bound on an operand first, such as `if (x <= 1000000)`
-
-For example, `return balance - amount;` is refused:
-
-```
-  - src/payments.ts:12
-      balance - amount can go below zero, where JavaScript gives a negative number and Bend stops at 0
-      fix: guard it: if (balance >= amount) { ... }
-```
-
-This form passes:
-
-```ts
-if (balance >= amount) {
-  return balance - amount;
-}
-return 0;
-```
-
-Every other form it can't translate is refused the same way, with where, why and the fix.
-
-## What goes in, what comes out
+### What goes in, what comes out
 
 - **In:** your TS types. At run time each argument is treated as untrusted and checked
   completely before Bend sees it, so `JSON.parse(body) as Order` is safe to pass.
@@ -298,7 +438,7 @@ Every other form it can't translate is refused the same way, with where, why and
   code: a TS function you ported to Bend by hand is as faithful as the port, so test it
   against the original.
 
-## The build stops when
+### The build stops when
 
 | What happened | What you see |
 |---|---|
@@ -313,7 +453,7 @@ Every other form it can't translate is refused the same way, with where, why and
 | You changed TS types but didn't rebuild | `tsc` fails in `types.gen.ts` |
 | A type can't cross into Bend | Every such type listed at once, each with a fix. Nothing is written. |
 
-## Types
+### Types
 
 | TypeScript | Bend | Notes |
 |---|---|---|
@@ -333,11 +473,11 @@ An exported alias of a map, array, nullable or number type (`type Balances = Rec
 is used inline wherever it appears; only objects, unions, string literal unions and tuples become
 Bend types. A type may refer to itself (`children: TreeNode[]`).
 
-## API
+### API
 
 ```ts
+import { eq, implies, law, type Claim, type Law } from "@bend-bridge/ts"; // laws in TypeScript
 import { BridgeError, BendRuntimeError, type Nat, type Int, type U32, type F32 } from "@bend-bridge/ts";
-import { eq, law, type Claim, type Law } from "@bend-bridge/ts"; // laws in TypeScript
 import { build, BuildError, buildProject, checkProject } from "@bend-bridge/ts/generator"; // run a build or a check from code
 ```
 
@@ -349,7 +489,7 @@ The compiled Bend module (`src/bend/payment.mjs`) is JavaScript, so `tsc` with a
 not copy it. Copy each generated `.mjs` next to its compiled binding after `tsc`, for example
 `cp src/bend/*.mjs dist/bend/`, or run your app from `src` with Bun or `tsx`.
 
-## Limits
+### Limits
 
 - Bend proves **Bend** code. A selected function is translated to Bend, which is what is proven.
   Your app runs your TS; the comparison ties the two on generated inputs, not on all of them.

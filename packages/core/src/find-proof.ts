@@ -16,8 +16,9 @@ import { casesOf, ctorOf, freshName } from "./lower-host.ts";
 
 /**
  * How a proof goes. `method` is induction when an arm calls the law on a smaller value, cases when it splits and no arm does, else
- * computation. `on` has the law's parameters it splits, in the order the law declares them. `uses` has the lemmas and laws it
- * rewrites with, as the proof names them (`N.<lemma>`, `L.<law>`), in the order it first does.
+ * computation. `on` has the law's parameters it splits, in the order the law declares them, each before the fields of it that are
+ * split because a goal waited on them (`account`, `account.suspended`). `uses` has the lemmas and laws it rewrites with, as the proof
+ * names them (`N.<lemma>`, `L.<law>`), in the order it first does.
  */
 export type How = { readonly method: "computation" | "cases" | "induction"; readonly on: readonly string[]; readonly uses: readonly string[] };
 
@@ -52,13 +53,17 @@ const provenName = (law: BendLaw): string => `${TRANSLATION_ALIASES.laws}.${law.
 /** The most arms a candidate may have; a larger one is skipped. */
 const MAX_ARMS = 64;
 
-/** One field a constructor binds, and what the proof does with it. */
-type Slot =
-  | { readonly name: string; readonly use: "bound" }
+/** The most splits one arm may have below its shape's, each on a variable its goal waits on. */
+const MAX_OPENINGS = 3;
+
+/** One field a constructor binds: its Bend name, how the developer writes it after the value it is read from (`.suspended`), and what the proof does with it. */
+type Slot = { readonly name: string; readonly read: string } & (
+  | { readonly use: "bound" }
   /** A smaller value of the type being matched: the law is called on it. */
-  | { readonly name: string; readonly use: "smaller" }
+  | { readonly use: "smaller" }
   /** Matched in turn, right inside the arm. */
-  | { readonly name: string; readonly use: "opened"; readonly patterns: readonly Pattern[] };
+  | { readonly use: "opened"; readonly patterns: readonly Pattern[] }
+);
 
 /** One constructor a variable is split into: its Bend name, and its fields. */
 type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] };
@@ -69,11 +74,20 @@ type Split = { readonly on: string; readonly patterns: readonly Pattern[] };
 /** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
 type PatternsOf = (type: string) => readonly Pattern[] | undefined;
 
-/** The ways to split a parameter: into its cases, or for induction, most direct first. */
-type Ways = { readonly cases: PatternsOf; readonly inductions: readonly PatternsOf[] };
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` splits only a type a def picks its result by: a Bool, a union or a set of string literals. */
+type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
 
 /** The parameters a proof matches on, in order; none for a proof with no match. */
 type Shape = readonly Split[];
+
+/** Where a variable comes from: the law's parameter it is or is read from, and how the developer writes it (`account.suspended`). */
+type Origin = { readonly param: string; readonly written: string };
+
+/** A split of a variable a goal waits on, below a shape's own. `under` has what each variable matched in that goal's arm is: the split is made only in arms that agree with it. */
+type Opening = Split & Origin & { readonly under: ReadonlyMap<string, Term> };
+
+/** Every match a proof makes. */
+type Matches = { readonly shape: Shape; readonly openings: readonly Opening[] };
 
 /** A `%` line that rewrites a goal, and the lemma or law it rewrites with; `uses` is undefined for one of the law's own hypotheses. */
 type Step = { readonly line: string; readonly uses: string | undefined };
@@ -110,22 +124,28 @@ const NAT: K = { k: "num", bend: "Nat" };
 /** How a parameter of each type can be split, over the types in `decls`. */
 function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const types = `${TRANSLATION_ALIASES.types}.`;
-  const byType = new Map<string, readonly Pattern[]>([[bendTypeOf({ k: "bool" }, decls), [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
+  const bool = bendTypeOf({ k: "bool" }, decls);
+  const byType = new Map<string, readonly Pattern[]>([[bool, [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
+  const choices = new Set([bool]);
   for (const [name, decl] of decls) {
-    byType.set(bendTypeOf({ k: "ref", name }, decls, types), casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, use: "bound" })) })));
+    const type = bendTypeOf({ k: "ref", name }, decls, types);
+    const read = (field: string): string => (decl.kind === "tuple" ? `[${field}]` : `.${field}`);
+    byType.set(type, casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, read: read(f.ts), use: "bound" })) })));
+    if (decl.kind === "union" || decl.kind === "enum") choices.add(type);
   }
   const nat = bendTypeOf(NAT, decls);
   const [open = "", close = ""] = bendTypeOf({ k: "array", item: NAT }, decls).split(nat);
   const itemOf = (type: string): string | undefined => (type.startsWith(open) && type.endsWith(close) ? type.slice(open.length, -close.length) : undefined);
-  const list = (head: Slot): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", use: "smaller" }] }];
+  const list = (head: Slot): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: "smaller" }] }];
   return {
     cases: (type) => byType.get(type),
+    choices: (type) => (choices.has(type) ? byType.get(type) : undefined),
     inductions: [
-      (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", use: "smaller" }] }] : undefined),
-      (type) => (itemOf(type) === undefined ? undefined : list({ name: "head", use: "bound" })),
+      (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", read: " - 1", use: "smaller" }] }] : undefined),
+      (type) => (itemOf(type) === undefined ? undefined : list({ name: "head", read: "[0]", use: "bound" })),
       (type) => {
         const patterns = byType.get(itemOf(type) ?? "");
-        return patterns && list({ name: "head", use: "opened", patterns });
+        return patterns && list({ name: "head", read: "[0]", use: "opened", patterns });
       },
     ],
   };
@@ -136,10 +156,25 @@ const armsOf = (splits: Shape): number =>
   splits.reduce((n, s) => n * s.patterns.reduce((sum, p) => sum + armsOf(p.fields.flatMap((f) => (f.use === "opened" ? [{ on: f.name, patterns: f.patterns }] : []))), 0), 1);
 
 /**
- * Where an arm is: what each split parameter is there (the smaller value, under induction), whether the law may be called, and the
- * constructor each matched variable is there, over the names the arm binds.
+ * Where an arm is. `matched` has the constructor each matched variable is there, over the names the arm binds, in the order they are
+ * matched. `smaller` is the parameter under induction and its smaller value, which the law may be called on. `scope` has the variables
+ * Bend still lets the arm match, in binder order, and `origins` every variable bound so far. `openings` counts the splits below the shape's.
  */
-type Arm = { readonly values: ReadonlyMap<string, Expr>; readonly smaller: boolean; readonly matched: ReadonlyMap<string, Term> };
+type Arm = {
+  readonly matched: ReadonlyMap<string, Term>;
+  readonly smaller: { readonly param: string; readonly value: string } | undefined;
+  readonly scope: readonly string[];
+  readonly origins: ReadonlyMap<string, Origin>;
+  readonly openings: number;
+};
+
+/** What each variable matched in `arm` is there, with no matched variable left in it: a match uses up the variable it opens. */
+function valuesIn({ matched }: Arm): ReadonlyMap<string, Term> {
+  const values = new Map<string, Term>();
+  // A field is matched after the value it is read from.
+  for (const [name, x] of [...matched].toReversed()) values.set(name, substitute(x, values));
+  return values;
+}
 
 /** The value of constructor `ctor` with its fields bound to `binds`, in the form Bend prints it. */
 function printedForm(ctor: string, binds: readonly string[]): Term {
@@ -150,34 +185,64 @@ function printedForm(ctor: string, binds: readonly string[]): Term {
   return ctor === "Con" && first && second ? { t: "cons", head: first, tail: second } : { t: "ctor", ctor, args };
 }
 
-/** A match on each split in turn, nested, with `leaf` in every arm. `visible` holds the names an arm's binders can't take, `reused` those an arm uses more than once. */
-function matchOn(splits: Shape, visible: ReadonlySet<string>, reused: ReadonlySet<string>, leaf: (arm: Arm) => Expr, at: Arm = { values: new Map(), smaller: false, matched: new Map() }): Tail {
-  const [split, ...rest] = splits;
-  if (!split) return leaf(at);
-  const arms = split.patterns.map((p) => {
-    const names = new Set(visible);
-    const slots = p.fields.map((field) => {
-      const bind = freshName(`${split.on}_${field.name}`, names);
-      names.add(bind);
-      return { field, bind };
-    });
-    const binds = slots.map((s) => s.bind);
-    const opened = slots.flatMap(({ field, bind }): Split[] => (field.use === "opened" ? [{ on: bind, patterns: field.patterns }] : []));
-    const smaller = slots.find((s) => s.field.use === "smaller")?.bind;
-    const value: Expr = smaller === undefined ? { t: "ctor", ctor: p.ctor, args: binds.map((name) => ({ t: "var", name })) } : { t: "var", name: smaller };
-    const arm: Arm = { values: new Map([...at.values, [split.on, value]]), smaller: at.smaller || smaller !== undefined, matched: new Map([...at.matched, [split.on, printedForm(p.ctor, binds)]]) };
-    return { ctor: p.ctor, binds: binds.map((name) => (reused.has(name) ? `+${name}` : name)), body: matchOn([...opened, ...rest], names, reused, leaf, arm) };
+/** The names bound outside a proof's own matches. */
+const namesOf = (law: BendLaw): readonly string[] => [law.name, ...law.params.map((p) => p.name), ...hypothesesOf(law.given)];
+
+/**
+ * The split to make at `at`, and the shape's splits left after it; undefined in an arm with none left. Bend matches variables only in
+ * binder order, so an opening comes before the shape's next split when its variable is bound before that one's.
+ */
+function nextSplit({ shape, openings }: Matches, at: Arm): { readonly split: Split; readonly opening: boolean; readonly left: Shape } | undefined {
+  const [planned, ...rest] = shape;
+  const until = planned ? at.scope.indexOf(planned.on) : at.scope.length;
+  const agrees = ({ under }: Opening): boolean => [...at.matched].every(([name, x]) => {
+    const there = under.get(name);
+    return !there || showTerm(there) === showTerm(x);
   });
-  return { t: "match", on: split.on, arms };
+  const here = openings.filter(agrees);
+  for (const name of at.scope.slice(0, until)) {
+    const opening = here.find((o) => o.on === name);
+    if (opening) return { split: opening, opening: true, left: shape };
+  }
+  return planned && { split: planned, opening: false, left: rest };
 }
 
-/** The names bound outside a proof's own matches. */
-const namesOf = (law: BendLaw): ReadonlySet<string> => new Set([law.name, ...law.params.map((p) => p.name), ...hypothesesOf(law.given)]);
+/** The matches of a proof of `law`, nested, with `leaf` in every arm. `reused` holds the names an arm uses more than once. */
+function matchOn(law: BendLaw, { shape, openings }: Matches, reused: ReadonlySet<string>, leaf: (arm: Arm) => Expr): Tail {
+  const inside = (splits: Shape, at: Arm): Tail => {
+    const next = nextSplit({ shape: splits, openings }, at);
+    if (!next) return leaf(at);
+    const { split: { on, patterns }, left } = next;
+    const { param, written } = at.origins.get(on) ?? { param: on, written: on };
+    const arms = patterns.map((p) => {
+      const names = new Set([...namesOf(law), ...at.origins.keys()]);
+      const slots = p.fields.map((field) => {
+        const bind = freshName(`${on}_${field.name}`, names);
+        names.add(bind);
+        return { field, bind };
+      });
+      const binds = slots.map((s) => s.bind);
+      const opened = slots.flatMap(({ field, bind }): Split[] => (field.use === "opened" ? [{ on: bind, patterns: field.patterns }] : []));
+      const smaller = slots.find((s) => s.field.use === "smaller")?.bind;
+      const arm: Arm = {
+        matched: new Map([...at.matched, [on, printedForm(p.ctor, binds)]]),
+        smaller: smaller === undefined ? at.smaller : { param: on, value: smaller },
+        scope: [...binds, ...at.scope.slice(at.scope.indexOf(on) + 1)],
+        origins: new Map([...at.origins, ...slots.map(({ field, bind }) => [bind, { param, written: written + field.read }] as const)]),
+        openings: at.openings + (next.opening ? 1 : 0),
+      };
+      return { ctor: p.ctor, binds: binds.map((name) => (reused.has(name) ? `+${name}` : name)), body: inside([...opened, ...left], arm) };
+    });
+    return { t: "match", on, arms };
+  };
+  const params = law.params.map((p) => p.name);
+  return inside(shape, { matched: new Map(), smaller: undefined, scope: params, origins: new Map(params.map((name) => [name, { param: name, written: name }])), openings: 0 });
+}
 
-/** The arms of `shape`, in order. */
-function armsIn(law: BendLaw, shape: Shape): readonly Arm[] {
+/** The arms of a proof of `law` with these matches, in order. */
+function armsIn(law: BendLaw, matches: Matches): readonly Arm[] {
   const arms: Arm[] = [];
-  matchOn(shape, namesOf(law), new Set(), (arm) => {
+  matchOn(law, matches, new Set(), (arm) => {
     arms.push(arm);
     return COMPUTE;
   });
@@ -188,13 +253,14 @@ function armsIn(law: BendLaw, shape: Shape): readonly Arm[] {
  * The case that makes `law` false, when Bend's refusal in `arm` shows one: the sides can never be equal there, and each of the
  * law's conditions is true. The steps before a refused `{==}` rewrite with proven equalities, so its sides are as good as the law's.
  */
-function disproofOf(law: BendLaw, { matched }: Arm, outcome: BendOutcome): Disproof | undefined {
+function disproofOf(law: BendLaw, arm: Arm, outcome: BendOutcome): Disproof | undefined {
   if (outcome.kind !== "mismatch" || !neverEqual(outcome.expected, outcome.observed)) return undefined;
   const holds = (name: string): boolean => outcome.context.some((c) => c.name === name && c.type === HOLDS);
   if (!hypothesesOf(law.given).every(holds)) return undefined;
+  const values = valuesIn(arm);
   const when = law.params.flatMap(({ name }) => {
-    const value = matched.get(name);
-    return value ? [{ param: name, value: showTerm(substitute(value, matched)) }] : [];
+    const value = values.get(name);
+    return value ? [{ param: name, value: showTerm(value) }] : [];
   });
   return { when, left: outcome.expected, right: outcome.observed };
 }
@@ -202,21 +268,33 @@ function disproofOf(law: BendLaw, { matched }: Arm, outcome: BendOutcome): Dispr
 /** The rewrites of an arm. */
 const stepsOf = (ending: Ending | undefined): readonly Step[] => (ending?.by === "computation" ? ending.steps : []);
 
-/** How the proof with this shape and these endings goes. */
-const howOf = (shape: Shape, endings: readonly Ending[]): How => ({
-  method: endings.some((e) => e.by === "smaller") ? "induction" : shape.length ? "cases" : "computation",
-  on: shape.map((split) => split.on),
-  uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => step.uses ?? []))],
-});
+/** How the proof of `law` with these matches and endings goes. */
+function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly Ending[]): How {
+  const split = [...shape.map(({ on }): Origin => ({ param: on, written: on })), ...openings];
+  return {
+    method: endings.some((e) => e.by === "smaller") ? "induction" : split.length ? "cases" : "computation",
+    on: [...new Set(law.params.flatMap((p) => split.filter((s) => s.param === p.name).map((s) => s.written)))],
+    uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => step.uses ?? []))],
+  };
+}
 
-/** The body of the proof with this shape, each arm ending as `endings` says, where the law goes by `self`. */
-function bodyWith(law: BendLaw, shape: Shape, endings: readonly Ending[], self: string): Body {
+/** The body of the proof with these matches, each arm ending as `endings` says, where the law goes by `self`. */
+function bodyWith(law: BendLaw, matches: Matches, endings: readonly Ending[], self: string): Body {
   // A rewrite names a variable several times, and Bend wants such a binder marked.
   const reused = new Set(endings.flatMap(stepsOf).flatMap((step) => step.line.match(/[A-Za-z_]\w*/g) ?? []));
   const hypotheses = hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }));
+  /** The law on the smaller value, and on what the arm knows of the other parameters. */
+  const onSmaller = (arm: Arm): Expr => {
+    const values = valuesIn(arm);
+    const args = law.params.map(({ name }): Expr => {
+      if (name === arm.smaller?.param) return { t: "var", name: arm.smaller.value };
+      const value = values.get(name);
+      return value ? { t: "lit", text: showTerm(value) } : { t: "var", name };
+    });
+    return { t: "call", fn: self, args: [...args, ...hypotheses] };
+  };
   let leaf = 0;
-  const tail = matchOn(shape, namesOf(law), reused, (arm) =>
-    endings[leaf++]?.by === "smaller" ? { t: "call", fn: self, args: [...law.params.map((p): Expr => arm.values.get(p.name) ?? { t: "var", name: p.name }), ...hypotheses] } : COMPUTE);
+  const tail = matchOn(law, matches, reused, (arm) => (endings[leaf++]?.by === "smaller" ? onSmaller(arm) : COMPUTE));
   const lines: string[] = [];
   const arms: (number | undefined)[] = [];
   let arm = 0;
@@ -234,11 +312,8 @@ function bodyWith(law: BendLaw, shape: Shape, endings: readonly Ending[], self: 
   return { lines, arms };
 }
 
-/** The proof with this shape, each arm ending as `endings` says now. */
-function proofWith(law: BendLaw, shape: Shape, endings: readonly Ending[]): Proof {
-  const settled = [...endings];
-  return { how: howOf(shape, settled), bodyAs: (self) => bodyWith(law, shape, settled, self) };
-}
+/** The proof with these matches, each arm ending as `endings` says. */
+const proofWith = (law: BendLaw, matches: Matches, endings: readonly Ending[]): Proof => ({ how: howOf(law, matches, endings), bodyAs: (self) => bodyWith(law, matches, endings, self) });
 
 /**
  * The step that closes an arm of `law` where one of its conditions is false. It rewrites `False{}` to `True{}` with that
@@ -284,6 +359,42 @@ function* endingsOf(arm: Arm, rewrites: Rewrites): Generator<Ending, undefined, 
   return undefined;
 }
 
+// --- what a goal waits on ------------------------------------------------------
+
+/** `x` and every term in it, outermost first and left to right. */
+function* termsIn(x: Term): Generator<Term> {
+  yield x;
+  for (const term of childrenOf(x)) yield* termsIn(term);
+}
+
+/** The name of a def lifted out of a translated function for one of `roles`, as `lowerFunctions` names it: `P.f.<role>_x`. */
+function helperDef(...roles: readonly string[]): RegExp {
+  return new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.(?:${roles.join("|")})_\\w+$`);
+}
+
+/** The lifted defs that match their first argument. */
+const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "or");
+
+/** Base's defs on a Bool that match their first argument. */
+const BOOL_DEFS: ReadonlySet<string> = new Set(["Bool.and", "Bool.or", "Bool.not"]);
+
+/** The arguments a call Bend can't compute may be waiting on. Nothing printed says which one any other translated def matches, so each of its may be. */
+function awaited({ fn, args }: Call): readonly Term[] {
+  if (MATCHES_FIRST.test(fn) || BOOL_DEFS.has(fn)) return args.slice(0, 1);
+  return fn.startsWith(`${TRANSLATION_ALIASES.module}.`) ? args : [];
+}
+
+/** The variables a refused goal may be waiting on, in the order they appear in the expected side, then the observed. */
+function* waitsOn({ expected, observed }: Refusal): Generator<string> {
+  for (const text of [expected, observed]) {
+    const side = readTerm(text);
+    for (const at of side ? termsIn(side) : []) {
+      if (at.t !== "call") continue;
+      for (const arg of awaited(at)) if (arg.t === "var") yield arg.name;
+    }
+  }
+}
+
 /** The shapes of a proof of `law`, simplest first. */
 function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
   const splitsBy = (way: PatternsOf): Shape =>
@@ -304,17 +415,44 @@ function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
   ].filter((shape) => armsOf(shape) <= MAX_ARMS);
 }
 
+/** An arm being settled: how it ends now, the endings left to try, and Bend's refusal of its goal before any rewrite, once there is one. */
+type Unsettled = { readonly arm: Arm; readonly left: ReturnType<typeof endingsOf>; ending: Ending; goal: Refusal | undefined };
+
+/** What an arm is told apart by: the constructor each variable matched there is. */
+const keyOf = ({ matched }: Arm): string => [...matched].map(([name, x]) => `${name} = ${showTerm(x)}`).join("\n");
+
+/** `arm`, with its first ending. */
+function unsettled(arm: Arm, rewrites: Rewrites): Unsettled {
+  const left = endingsOf(arm, rewrites);
+  return { arm, left, ending: left.next().value ?? { by: "computation", steps: [] }, goal: undefined };
+}
+
+/** The split of the first variable `goal`, refused in `arm`, waits on, where `choices` splits its type; undefined when there is none, or the arm has no more. */
+function openingFor({ arm, goal }: Unsettled, choices: PatternsOf): Opening | undefined {
+  if (!goal || arm.openings === MAX_OPENINGS) return undefined;
+  const types = new Map(goal.context.map((c) => [c.name, c.type]));
+  for (const name of waitsOn(goal)) {
+    const patterns = choices(types.get(name) ?? "");
+    const origin = arm.origins.get(name);
+    if (patterns && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
+  }
+  return undefined;
+}
+
+/** One go over every shape: the rewrites for the arms Bend refuses, and how to split a variable that an arm with no ending left waits on; no `choices` for a pass that splits none. */
+type Pass = { readonly rewrites: Rewrites; readonly choices?: PatternsOf };
+
 /** Why Bend refused a candidate: its output, what that says, the arm it points at, and where the candidate's shape is among the law's, simplest first. */
 type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined; readonly shape: number };
 
 /**
  * The proofs of `law` to try in one turn, in order: for each of `passes`, every shape by computation and induction, where that
- * pass rewrites the arms Bend refuses. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
+ * pass rewrites the arms Bend refuses, and may split them further. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
  * since then doesn't change what Bend says of a proof that doesn't name it. The first refusal that shows `law` is false ends them.
  */
-function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Rewrites[], answers: Map<string, Answer>): Attempts {
+function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>): Attempts {
   // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
-  const bare = proofWith(law, [], [{ by: "computation", steps: [] }]);
+  const bare = proofWith(law, { shape: [], openings: [] }, [{ by: "computation", steps: [] }]);
   const refusal = yield bare;
   const computed = readBendOutcome(refusal);
   const start = computed.kind === "mismatch" ? computed.line : 0;
@@ -327,25 +465,34 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Rewr
     return answer;
   };
   answered(bare, refusal, 0);
-  /** Proofs of one shape: each arm Bend refuses changes its ending, until none is refused, one has nothing left, or one shows the law is false. */
-  const settle = function* (shape: Shape, nth: number, rewrites: Rewrites): Attempts {
-    const arms = armsIn(law, shape).map((arm) => ({ arm, left: endingsOf(arm, rewrites) }));
-    const endings = arms.flatMap(({ left }) => left.next().value ?? []);
-    for (;;) {
-      const proof = proofWith(law, shape, endings);
+  /** Proofs of one shape: each arm Bend refuses changes its ending, or is split when it has none left, until none is refused, one has nothing left, or one shows the law is false. */
+  const settle = function* (shape: Shape, nth: number, { rewrites, choices }: Pass): Attempts {
+    let matches: Matches = { shape, openings: [] };
+    let arms = armsIn(law, matches).map((arm) => unsettled(arm, rewrites));
+    while (arms.length <= MAX_ARMS) {
+      const proof = proofWith(law, matches, arms.map((a) => a.ending));
       const { outcome, arm: at } = answers.get(proof.bodyAs(law.name).lines.join("\n")) ?? answered(proof, yield proof, nth);
       const refused = at === undefined ? undefined : arms[at];
-      if (at === undefined || !refused) return undefined;
+      if (!refused) return undefined;
       const disproof = disproofOf(law, refused.arm, outcome);
       if (disproof) return disproof;
+      if (outcome.kind === "mismatch") refused.goal ??= outcome;
       const next = refused.left.next(outcome);
-      if (next.done) return undefined;
-      endings[at] = next.value;
+      if (!next.done) {
+        refused.ending = next.value;
+        continue;
+      }
+      const opening = choices && openingFor(refused, choices);
+      if (!opening) return undefined;
+      matches = { shape, openings: [...matches.openings, opening] };
+      const kept = new Map(arms.map((a) => [keyOf(a.arm), a]));
+      arms = armsIn(law, matches).map((arm) => kept.get(keyOf(arm)) ?? unsettled(arm, rewrites));
     }
+    return undefined;
   };
-  for (const rewrites of passes) {
+  for (const pass of passes) {
     for (const [nth, shape] of shapes.entries()) {
-      const disproof = yield* settle(shape, nth, rewrites);
+      const disproof = yield* settle(shape, nth, pass);
       if (disproof) return disproof;
     }
   }
@@ -422,8 +569,8 @@ function factOf(law: BendLaw): readonly Lemma[] {
 /** The most helper laws tried for one law. */
 const MAX_HELPERS = 3;
 
-/** The def a function calls to start a loop, as `lowerFunctions` names it. It takes the list first, then what the loop carries. */
-const LOOP = new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.for_\\w+$`);
+/** The def a function calls to start a loop. It takes the list first, then what the loop carries. */
+const LOOP = helperDef("for");
 
 /** A def's parameters and result type. */
 type Signature = { readonly params: readonly Param[]; readonly ret: string };
@@ -446,12 +593,6 @@ function readSignature(type: string): Signature | undefined {
     return name !== undefined && of !== undefined ? [{ name, type: of }] : [];
   });
   return params.length === parts.length ? { params, ret } : undefined;
-}
-
-/** `x` and every term in it, outermost first and left to right. */
-function* termsIn(x: Term): Generator<Term> {
-  yield x;
-  for (const term of childrenOf(x)) yield* termsIn(term);
 }
 
 type Call = Extract<Term, { t: "call" }>;
@@ -524,8 +665,8 @@ function* loopHelpers(refused: Refusal, signatureOf: (fn: string) => Signature |
   }
 }
 
-/** The def an `if` or a `pick` calls, as `lowerFunctions` names it. It takes the condition first, a Bool. */
-const CHOICE = new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.(?:if|pick)_\\w+$`);
+/** The def an `if` or a `pick` calls. It takes the condition first, a Bool. */
+const CHOICE = helperDef("if", "pick");
 
 /**
  * The helper laws about conditions for a refused goal of Bend type `type`: for each `if` or `pick` in it whose condition `c` Bend
@@ -563,9 +704,9 @@ const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
 
 /**
  * A law not found yet: the shapes its proof may have, Bend's answers so far, in the order they came, how many found laws its last
- * turn could rewrite with (undefined before its first), and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ * turn could rewrite with, and its last turn that splits further (undefined before its first), and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
  */
-type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; helpers: number };
+type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; splitFacts: number | undefined; helpers: number };
 
 /** Bend's last answer about a law; undefined before its first. */
 const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
@@ -597,6 +738,10 @@ const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.va
  * on a condition it can't compute: the goal for either value of the condition, proven by a split on it. A law gets at most three helper
  * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
+ *
+ * When no helper law is found either, each open law has a turn that splits further: step 6 again, where an arm with nothing left to try
+ * is split on the first variable its goal waits on, a Bool, a union or a set of string literals, and each side has all its endings again,
+ * up to three such splits deep. While one of these turns finds a law, the open laws have all their turns again.
  */
 export function findProofs(input: SearchInput): Search {
   const { laws, decls, lemmas, accepts, limit } = input;
@@ -606,10 +751,10 @@ export function findProofs(input: SearchInput): Search {
   const facts: Lemma[] = [];
   const typeOf = printerOf(input, found);
   const rewriter = rewriterOf(typeOf);
-  /** Give `open` a turn: whether a proof was found, or the case that makes the law false. */
-  const prove = (open: Unproven): boolean | Disproof => {
+  /** Give `open` a turn, one that splits further when `deeper`: whether a proof was found, or the case that makes the law false. */
+  const prove = (open: Unproven, deeper = false): boolean | Disproof => {
     const { law, answers } = open;
-    if (open.facts === facts.length) return false;
+    if ((deeper ? open.splitFacts : open.facts) === facts.length) return false;
     const refute = refutationOf(law);
     const refuteOr = (by: Rewriting): Rewrites => {
       const rewrites = rewriter(law, by);
@@ -619,8 +764,10 @@ export function findProofs(input: SearchInput): Search {
       };
     };
     const withFound = refuteOr({ facts: [...facts, ...lemmas], sides: ["lhs", "rhs"] });
-    const passes = open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
-    open.facts = facts.length;
+    const first: readonly Pass[] = open.facts === undefined ? [{ rewrites: refute }, { rewrites: refuteOr({ facts: lemmas, sides: ["lhs"] }) }] : [];
+    const passes: readonly Pass[] = deeper ? [{ rewrites: withFound, choices: ways.choices }] : [...first, { rewrites: withFound }];
+    if (deeper) open.splitFacts = facts.length;
+    else open.facts = facts.length;
     const search = attempts(law, open.shapes, passes, answers);
     let next = search.next();
     for (let tried = 0; !next.done && tried < limit; tried++) {
@@ -634,9 +781,9 @@ export function findProofs(input: SearchInput): Search {
     }
     return next.done ? (next.value ?? false) : false;
   };
-  /** Give a law of the developer's a turn; whether it is still open. */
-  const isOpen = (o: Unproven): boolean => {
-    const proved = prove(o);
+  /** Give a law of the developer's a turn, one that splits further when `deeper`; whether it is still open. */
+  const isOpen = (o: Unproven, deeper: boolean): boolean => {
+    const proved = prove(o, deeper);
     if (typeof proved === "object") refuted.push({ law: o.law, ...proved });
     return proved === false;
   };
@@ -661,16 +808,17 @@ export function findProofs(input: SearchInput): Search {
       open.helpers++;
       const named: BendLaw = { ...helper.law, name: `${law.name}.helper${found.filter((p) => p.helps === law).length + 1}` };
       const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.splits));
-      if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, helpers: 0 }) === true) return true;
+      if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, splitFacts: undefined, helpers: 0 }) === true) return true;
     }
     return false;
   };
-  let open = laws.map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, helpers: 0 }));
-  do {
-    for (let before = -1; before < found.length; ) {
-      before = found.length;
-      open = open.filter(isOpen);
-    }
-  } while (open.some(help));
+  let open = laws.map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, splitFacts: undefined, helpers: 0 }));
+  /** Give every open law a turn; whether one was found. */
+  const turns = (deeper: boolean): boolean => {
+    const before = found.length;
+    open = open.filter((o) => isOpen(o, deeper));
+    return found.length > before;
+  };
+  while (turns(false) || open.some(help) || turns(true));
   return { found: withoutUnused(found), refuted, open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }
