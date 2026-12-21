@@ -286,6 +286,15 @@ describe("R3: only what the TS type allows crosses", () => {
     expect(Object.getPrototypeOf(back)).toBe(Object.prototype);
   });
 
+  test("text must be valid Unicode both ways: Bend reads strings by code point", () => {
+    expect(err(rt.string(), "a\ud800b")).toBe("$: this string has a lone UTF-16 surrogate, so it isn't valid Unicode text (Bend reads strings by code point)");
+    expect(rt.string().toBend("a\ud83d\ude00b")).toBe("a\ud83d\ude00b");
+    expect(() => rt.string().fromBend("\udc00abc")).toThrow("a String result holds a Char that isn't a Unicode character");
+    const f = rt.bind("s", (x: string): string => x, [rt.string()], rt.string());
+    expect(() => (rt.bind("t", (): string => "\udc00abc", [], rt.string()))()).toThrow(rt.BendRuntimeError);
+    expect(f("ok")).toBe("ok");
+  });
+
   test("readonly arrays round-trip (#16)", () => {
     const ro: rt.Codec<readonly string[], rt.BendList<string>> = rt.readonly_array(rt.string());
     expect(ro.fromBend(ro.toBend(["a", "b"]))).toEqual(["a", "b"]);

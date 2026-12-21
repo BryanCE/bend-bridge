@@ -30,7 +30,7 @@ const build: rt.MapBuilder = (list) => {
   return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
 };
 
-const STRINGS = ["", "a", "__proto__", "constructor", "toString", "2026-01-01", "1", "NaN", "\u0000", "é", "😀", "\ud800", " ", "null", "2024-02-29", "2025-02-29", "2026-13-01", "2026-04-31", "2026-01-01T24:00", "2026-01-01T23:59:59.999Z", "0050-01-01"];
+const STRINGS = ["", "a", "__proto__", "constructor", "toString", "2026-01-01", "1", "NaN", "\u0000", "é", "😀", "\ud800", "\udc00abc", "a\ud83d\ude00b", " ", "null", "2024-02-29", "2025-02-29", "2026-13-01", "2026-04-31", "2026-01-01T24:00", "2026-01-01T23:59:59.999Z", "0050-01-01"];
 const NUMBERS = [0, -0, 1, -1, 1.5, -1.5, NaN, Infinity, -Infinity, MAX, MAX + 1, -MAX, -MAX - 1, 2 ** 32 - 1, 2 ** 32, 2 ** 53, Number.MIN_VALUE, Number.EPSILON];
 
 /** A value that contains itself: an array in itself, or a tree node among its own children. */
@@ -83,7 +83,20 @@ type Case = {
 const same = (v: unknown) => v;
 const isNat = (v: unknown) => typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= MAX;
 const isInt = (v: unknown) => typeof v === "number" && Number.isInteger(v) && Math.abs(v) <= MAX;
-const isString = (v: unknown) => typeof v === "string";
+/** Valid Unicode text: no surrogate without its partner (checked by walking code points, apart from the runtime's regex). */
+const isText = (v: unknown): v is string => {
+  if (typeof v !== "string") return false;
+  for (let i = 0; i < v.length; i++) {
+    const c = v.charCodeAt(i);
+    const high = c >= 0xd800 && c <= 0xdbff;
+    const next = v.charCodeAt(i + 1);
+    if (high && next >= 0xdc00 && next <= 0xdfff) i++;
+    else if (c >= 0xd800 && c <= 0xdfff) return false;
+  }
+  return true;
+};
+/** The strings valid as text, for generators of valid values. */
+const TEXT = STRINGS.filter(isText);
 const isPlain = (v: unknown): v is Record<string, unknown> => {
   const proto: unknown = typeof v === "object" && v !== null ? Object.getPrototypeOf(v) : undefined;
   return proto === Object.prototype || proto === null;
@@ -109,7 +122,7 @@ const ownMs = (v: object): number => {
   }
 };
 const msOf = (v: unknown) => (typeof v === "string" ? (realIso(v) ? Date.parse(v) : NaN) : typeof v === "object" && v !== null ? ownMs(v) : NaN);
-const isNode = (v: unknown): boolean => isObject(v) && isString(v.label) && Array.isArray(v.children) && v.children.every(isNode);
+const isNode = (v: unknown): boolean => isObject(v) && isText(v.label) && Array.isArray(v.children) && v.children.every(isNode);
 const asDate = (v: unknown) => new Date(msOf(v));
 
 const CASES: readonly Case[] = [
@@ -117,34 +130,34 @@ const CASES: readonly Case[] = [
   { name: "u32", codec: rt.u32(), domain: (v) => isNat(v) && (v as number) <= 2 ** 32 - 1, valid: (r) => int(r, 0, 2 ** 32 - 1), back: same },
   { name: "int", codec: rt.int(), domain: isInt, valid: (r) => pick(r, [0, -MAX, MAX, int(r, -MAX, MAX)]), back: (v) => (Object.is(v, -0) ? 0 : v) },
   { name: "f32", codec: rt.f32(), domain: (v) => typeof v === "number", valid: (r) => (r() - 0.5) * 1e6, back: (v) => Math.fround(v as number) },
-  { name: "string", codec: rt.string(), domain: isString, valid: (r) => pick(r, STRINGS), back: same },
+  { name: "string", codec: rt.string(), domain: isText, valid: (r) => pick(r, TEXT), back: same },
   { name: "bool", codec: rt.bool(), domain: (v) => typeof v === "boolean", valid: (r) => r() < 0.5, back: same },
   { name: "date", codec: rt.date(), domain: (v) => isNat(msOf(v)), valid: (r) => new Date(int(r, 0, MAX)), back: asDate },
-  { name: "readonly_array(string)", codec: rt.readonly_array(rt.string()), domain: (v) => Array.isArray(v) && v.every(isString), valid: (r) => Array.from({ length: int(r, 0, 3) }, () => pick(r, STRINGS)), back: same },
+  { name: "readonly_array(string)", codec: rt.readonly_array(rt.string()), domain: (v) => Array.isArray(v) && v.every(isText), valid: (r) => Array.from({ length: int(r, 0, 3) }, () => pick(r, TEXT)), back: same },
   { name: "array(nat)", codec: rt.array(rt.nat()), domain: (v) => Array.isArray(v) && v.every(isNat), valid: (r) => Array.from({ length: int(r, 0, 5) }, () => int(r, 0, MAX)), back: same },
-  { name: "nullable(string)", codec: rt.nullable(rt.string()), domain: (v) => v === null || isString(v), valid: (r) => (r() < 0.3 ? null : pick(r, STRINGS)), back: same },
+  { name: "nullable(string)", codec: rt.nullable(rt.string()), domain: (v) => v === null || isText(v), valid: (r) => (r() < 0.3 ? null : pick(r, TEXT)), back: same },
   { name: "optional(nat)", codec: rt.optional(rt.nat()), domain: (v) => v === undefined || isNat(v), valid: (r) => (r() < 0.3 ? undefined : int(r, 0, MAX)), back: same },
   { name: "nullish(bool)", codec: rt.nullish(rt.bool()), domain: (v) => v == null || typeof v === "boolean", valid: (r) => pick(r, [null, undefined, true, false]), back: (v) => v ?? null },
   {
     name: "tuple(string, int)",
     codec: rt.tuple<[string, rt.Int], { $: "Adj"; v0: string; v1: rt.BendInt }>()("Adj", [rt.string(), rt.int()]),
-    domain: (v) => Array.isArray(v) && v.length === 2 && isString(v[0]) && isInt(v[1]),
-    valid: (r) => [pick(r, STRINGS), int(r, -MAX, MAX)],
+    domain: (v) => Array.isArray(v) && v.length === 2 && isText(v[0]) && isInt(v[1]),
+    valid: (r) => [pick(r, TEXT), int(r, -MAX, MAX)],
     back: (v) => (v as unknown[]).map((x) => (Object.is(x, -0) ? 0 : x)),
   },
   {
     name: "record_map(nat)",
     codec: rt.record_map(rt.nat(), build),
-    domain: (v) => isPlain(v) && Object.values(v).every(isNat),
-    valid: (r) => Object.fromEntries(Array.from({ length: int(r, 0, 4) }, () => [pick(r, STRINGS), int(r, 0, MAX)])),
+    domain: (v) => isPlain(v) && Object.entries(v).every(([k, x]) => isText(k) && isNat(x)),
+    valid: (r) => Object.fromEntries(Array.from({ length: int(r, 0, 4) }, () => [pick(r, TEXT), int(r, 0, MAX)])),
     // Keys come back as own enumerable properties of a plain object, "__proto__" included.
     back: (v) => Object.fromEntries(Object.entries(v as object)),
   },
   {
     name: "js_map(int)",
     codec: rt.js_map(rt.int(), build),
-    domain: (v) => v instanceof Map && [...v].every(([k, x]) => isString(k) && isInt(x)),
-    valid: (r) => new Map(Array.from({ length: int(r, 0, 4) }, () => [pick(r, STRINGS), int(r, -MAX, MAX)])),
+    domain: (v) => v instanceof Map && [...v].every(([k, x]) => isText(k) && isInt(x)),
+    valid: (r) => new Map(Array.from({ length: int(r, 0, 4) }, () => [pick(r, TEXT), int(r, -MAX, MAX)])),
     back: same,
   },
   { name: "enum", domain: (v) => v === "usd" || v === "eur", codec: rt.enumOf<"usd" | "eur", { $: "Usd" } | { $: "Eur" }>()({ usd: "Usd", eur: "Eur" }), valid: (r) => pick(r, ["usd", "eur"]), back: same },
@@ -154,7 +167,7 @@ const CASES: readonly Case[] = [
     codec: rt.union<Pay, BPay>()("type", { pay: { ctor: "Pay", fields: { amountCents: ["amount", rt.nat()] } }, refund: { ctor: "Refund" } }),
     valid: (r) => (r() < 0.5 ? { type: "refund" } : { type: "pay", amountCents: int(r, 0, MAX) }),
   },
-  { name: "record (recursive)", codec: node, domain: isNode, valid: (r) => ({ label: pick(r, STRINGS), children: r() < 0.5 ? [] : [{ label: "x", children: [] }] }) },
+  { name: "record (recursive)", codec: node, domain: isNode, valid: (r) => ({ label: pick(r, TEXT), children: r() < 0.5 ? [] : [{ label: "x", children: [] }] }) },
 ];
 
 /** Run one input through a codec; a broken property comes back as a message with the input. */
@@ -193,8 +206,9 @@ const checkDecode = (c: Case, b: unknown): string | undefined => {
   try {
     out = c.codec.fromBend(b);
   } catch (e) {
-    // A refusal: the wrong shape, or an Int past its range (bind reports that one as BendRuntimeError).
-    const refused = e instanceof Error && (e.message.startsWith("bend-ts: Bend returned") || e.message.startsWith("an Int result"));
+    // A refusal: the wrong shape, or a value with no form in the TS type (an Int past its range, a String
+    // with a non-Unicode Char); bind reports those as BendRuntimeError.
+    const refused = e instanceof Error && (e.message.startsWith("bend-ts: Bend returned") || e.message.startsWith("an Int result") || e.message.startsWith("a String result"));
     return refused ? undefined : `fromBend threw ${String(e)} (not a refusal)`;
   }
   return c.domain(out) ? undefined : `fromBend returned ${Bun.inspect(out)}, outside its TS type`;

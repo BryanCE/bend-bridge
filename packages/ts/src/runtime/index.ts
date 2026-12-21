@@ -70,6 +70,8 @@ const fail = (path: string, problem: string, value: unknown): never => {
 const wrongShape = (expected: string, b: unknown): never => {
   throw new Error(`bend-ts: Bend returned ${describe(b)} where ${expected} was expected (the Bend def's type doesn't match its binding; rebuild)`);
 };
+/** A Bend result outside the range its TS type promises. `bind` reports it as BendRuntimeError. */
+class OutOfRange extends Error {}
 const isNatValue = (b: unknown): b is number => typeof b === "number" && Number.isInteger(b) && b >= 0 && b <= NAT_MAX;
 const isObjectValue = (b: unknown): b is object => typeof b === "object" && b !== null;
 
@@ -119,9 +121,21 @@ export const f32 = (): Codec<F32, number> => ({
   fromBend: (b) => (typeof b === "number" ? b : wrongShape("an F32", b)),
 });
 
+/** A UTF-16 surrogate with no partner. Bend reads strings by code point, and a lone \uDC00 is its marker for a packed Char, so such text would be misread. */
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+
 export const string = (): Codec<string, string> => ({
-  toBend: (v, path = "$") => (typeof v === "string" ? v : fail(path, `expected a string, got ${describe(v)}`, v)),
-  fromBend: (b) => (typeof b === "string" ? b : wrongShape("a String", b)),
+  toBend: (v, path = "$") =>
+    typeof v !== "string"
+      ? fail(path, `expected a string, got ${describe(v)}`, v)
+      : LONE_SURROGATE.test(v)
+        ? fail(path, "this string has a lone UTF-16 surrogate, so it isn't valid Unicode text (Bend reads strings by code point)", v)
+        : v,
+  fromBend: (b) => {
+    if (typeof b !== "string") return wrongShape("a String", b);
+    if (LONE_SURROGATE.test(b)) throw new OutOfRange("a String result holds a Char that isn't a Unicode character, so it has no JS text");
+    return b;
+  },
 });
 
 export const bool = (): Codec<boolean, boolean> => ({
@@ -446,8 +460,6 @@ export class BendRuntimeError extends Error {
 export type Int = number & { readonly __bend?: "Int" };
 export type BendInt = { $: "IntPos"; n: number } | { $: "IntNeg"; n: number };
 
-/** A Bend result outside the range its TS type promises. `bind` reports it as BendRuntimeError. */
-class OutOfRange extends Error {}
 
 export const int = (): Codec<Int, BendInt> => ({
   toBend: (v, path = "$") => {
@@ -502,6 +514,7 @@ const mapToBend = <V, BV>(entries: [string, unknown][], value: Codec<V, BV>, bui
   let list: BendList<{ $: "Tuple"; fst: string; snd: BV }> = { $: "Nil" };
   for (let i = entries.length - 1; i >= 0; i--) {
     const [k, raw] = entries[i]!;
+    if (LONE_SURROGATE.test(k)) fail(`${path}.keys`, `the key ${JSON.stringify(k)} has a lone UTF-16 surrogate, so it isn't valid Unicode text (Bend reads strings by code point)`, k);
     list = { $: "Con", head: { $: "Tuple", fst: k, snd: value.toBend(raw, `${path}[${JSON.stringify(k)}]`) }, tail: list };
   }
   return build(list) as BendMap<BV>;

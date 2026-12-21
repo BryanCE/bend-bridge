@@ -298,5 +298,8 @@ A proved adequacy theorem like ariadne's is out of reach while Bend has no JS mo
 
 - Creusot, Verus and Prusti: how contracts, loop variants, `&mut` and pure or spec functions work there.
 - Translation validation, CompCert, CakeML, AutoCorres, Csmith, QuickChick and Lean `plausible`.
-- How the bend-bridge runtime encodes a JS string into Bend `Char`s (code points or UTF-16 units).
+- Answered since (from the compiled `.mjs`): a Bend `String` is a JS string read by code point; a `Char` is a
+  code point, and a Char that isn't a Unicode scalar is packed as 4 units starting with a lone `\uDC00`. So
+  `.length` (UTF-16 units) differs from Bend's length (code points) for text outside the BMP, and a JS string
+  with a lone surrogate would be misread. The runtime now refuses lone surrogates both ways.
 - The hax paper (ePrint 2025/142, 403) and the JaVerT 2.0 full text.

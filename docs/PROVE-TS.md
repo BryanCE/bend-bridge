@@ -127,8 +127,10 @@ extra parameters.
 - Kinds never mix implicitly.
 - Expression types come back as plain `number`, so the kind comes from declared and contextual types.
 
-**Strings**: `===`, `+`, `startsWith`, `endsWith` and `includes` are accepted; `.length`, indexing, `slice` and
-`charCodeAt` wait until the bridge's Bend `Char` encoding is confirmed to match JS's UTF-16.
+**Strings**: a Bend `String` is read by code point, not by UTF-16 unit (checked in the compiled `.mjs`).
+`===`, `+`, `startsWith`, `endsWith` and `includes` mean the same in both and are accepted. `[...s].length` is
+Bend's length; plain `.length`, indexing, `slice` and `charCodeAt` count UTF-16 units, so they are refused with
+that fix. The runtime refuses text with a lone surrogate, which Bend would misread.
 
 ## Order
 
