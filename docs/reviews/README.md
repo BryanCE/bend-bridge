@@ -9,8 +9,8 @@ or listed in the next brief as known.
 | R1 | 9 | f078875 |
 | R2 | 10 | ea7ef56 |
 | R3 | 25 | 8008a14 and the next commit (how, by cause: R3-fixes/) |
-| R4 | 30 | (open) |
-| P1 | 23 (product) | (open) |
+| R4 | 30 | open: R4-fixes/PLAN.md (by cause) |
+| P1 | 23 (product) | open: R4-fixes/PLAN.md and ../PROVE-TS.md |
 
 To run the next one: copy the latest brief to `R<n+1>-brief.md`, point it at every earlier report,
 and have it write `R<n+1>-report.md` here. No cap on findings.
