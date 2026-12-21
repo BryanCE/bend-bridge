@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   callsIn,
   declsByName,
@@ -33,8 +33,6 @@ export type TranslationPaths = {
   readonly proofs: string;
   /** The compiled module and its bindings, beside the codecs, without extension. */
   readonly out: string;
-  /** The proven entry beside a source file: `payments.ts` -> `payments.proven.ts`. */
-  readonly entryOf: (file: string) => string;
 };
 
 export const translationPaths = (bendTypes: string, codecs: string): TranslationPaths => ({
@@ -42,7 +40,6 @@ export const translationPaths = (bendTypes: string, codecs: string): Translation
   laws: join(dirname(bendTypes), "laws-ts.bend"),
   proofs: join(dirname(bendTypes), "proofs.bend"),
   out: join(dirname(codecs), "proven"),
-  entryOf: (file) => join(dirname(file), basename(file).replace(/\.(m?ts|tsx)$/, ".proven.$1")),
 });
 
 /** The translation, ready to write. */
@@ -51,8 +48,8 @@ export type Translation = {
   readonly laws: readonly BendLaw[];
   /** The translated module's bindings, typed from the originals' signatures. */
   readonly bindings: readonly Binding[];
-  /** Each source file with targets, and its targets in order. */
-  readonly entries: readonly { readonly file: string; readonly targets: readonly { readonly name: string; readonly doc: readonly string[]; readonly laws: readonly string[] }[] }[];
+  /** The files that hold a target, in first-seen order. */
+  readonly sources: readonly string[];
 };
 
 /** The targets a law is about: those it calls. */
@@ -88,10 +85,6 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
     const d = defs.get(f.name);
     return d ? [{ def: d.name, params: f.params, ret: f.ret, laws: lawsAbout(f.id), header: printDef(d).find((l) => l.startsWith("def ")) ?? "" }] : [];
   });
-  const files = [...new Set(frontend.targets.map((t) => t.file))];
-  const entries = files.map((file) => ({
-    file,
-    targets: frontend.fns.filter((f) => frontend.targets.some((t) => t.id === f.id && t.file === file)).map((f) => ({ name: f.name, doc: f.doc, laws: lawsAbout(f.id) })),
-  }));
-  return { ok: true, translation: { defs: lowered.defs, laws: lawsOut.laws, bindings, entries } };
+  const sources = [...new Set(frontend.targets.map((t) => t.file))];
+  return { ok: true, translation: { defs: lowered.defs, laws: lawsOut.laws, bindings, sources } };
 }

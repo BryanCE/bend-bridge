@@ -1,12 +1,11 @@
-// App code: only the app's own types and the generated `payment` module.
+// App code: the app's own types and functions, and the generated `payment` module.
 // Run: bun src/server.ts
 import { BridgeError } from "@bend-bridge/ts";
 import { payment } from "./bend/payment.gen.ts";
-// The app's own TS `step` (src/payments.ts), translated to Bend and proven; same type as the original.
-import { step } from "./payments.proven.ts";
+import { step } from "./payments.ts";
 import type { Adjustment, Ledger, Order, PaymentEvent, PaymentState } from "./types.ts";
 
-// --- your TS function, proven: step runs the Bend translation of src/payments.ts -----
+// --- your own TS function: `bend-ts build` fails when step breaks a law in payments.laws.ts -----
 console.log("step pay:", step({ status: "pending" }, { type: "pay", amountCents: 1999 }), "(law first_pay_wins)");
 console.log("step refund:", step({ status: "paid", amountCents: 1999 }, { type: "refund" }), "(law refund_returns_the_amount)\n");
 

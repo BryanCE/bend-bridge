@@ -1,6 +1,6 @@
 // The app's payment logic, written as ordinary TypeScript.
-// `@bend-ts` marks a function bend-ts must prove: the build translates it to Bend, proves the
-// laws in payments.laws.ts against it, and the app calls the proven version (src/proven/payments.ts).
+// `@bend-ts` marks a function bend-ts must prove. The app keeps calling this function, and
+// `bend-ts build` fails when it breaks a law in payments.laws.ts.
 import type { PaymentEvent, PaymentState } from "./types.ts";
 
 /**

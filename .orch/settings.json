@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "workers": {
+    "verify_commands": [
+      "bun lint --no-script"
+    ]
+  },
+  "locked_commands": {
+    "commands": [
+      "bun test",
+      "bun run build",
+      "bun check"
+    ]
+  }
+}

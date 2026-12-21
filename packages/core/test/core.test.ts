@@ -428,7 +428,7 @@ describe("the build steps, on the Files and Bend they are given", () => {
   test("a pattern that names a constructor without braces stops the gate, in the laws or a file they import", () => {
     const files = memFiles({
       "/app/bend/LAWS.bend": "import ./m.bend as P\nlaw l:\n  {P.f() == 0n : Nat}\ndef l():\n  {==}\n",
-      "/app/bend/m.bend": 'def f(s: T.S) -> Nat:\n  match s:\n    # case Fine: 0n\n    case T.Paid{n}: n\n    case Some{Failed}: 0n\n    case "A:B": 0n\n    case x <> _: 1n\n',
+      [join("/app/bend/m.bend")]: 'def f(s: T.S) -> Nat:\n  match s:\n    # case Fine: 0n\n    case T.Paid{n}: n\n    case Some{Failed}: 0n\n    case "A:B": 0n\n    case x <> _: 1n\n',
     });
     const r = proveLaws(files, noBend, "/app/bend/LAWS.bend");
     expect(r).toMatchObject({ ok: false, reason: "bare-constructor" });

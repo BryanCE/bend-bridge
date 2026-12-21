@@ -52,7 +52,8 @@ export const printExpr = (e: Expr): string => {
   }
 };
 
-const printTail = (x: Tail, indent: string): string[] => {
+/** What a def returns, as Bend source lines at `indent`. */
+export const printTail = (x: Tail, indent: string): string[] => {
   if (x.t !== "match") return [`${indent}${printExpr(x)}`];
   const arm = (pattern: string, body: Tail): string[] => {
     const head = `${indent}  case ${pattern}:`;
@@ -78,7 +79,7 @@ export const printDef = (d: BendDef): string[] => [
 ];
 
 /**
- * A law as Bend source lines (its proof is a def of the same name, written by the developer).
+ * A law as Bend source lines, open: its proof is a def headed by {@link proofHead}.
  * Every variable is reusable (`+`): the proof, not the statement, decides how often it is used.
  */
 export const printLaw = (l: BendLaw): string[] => [
@@ -88,5 +89,8 @@ export const printLaw = (l: BendLaw): string[] => [
   `  {${printExpr(l.lhs)} == ${printExpr(l.rhs)} : ${l.type}}`,
 ];
 
-/** The stub of a law's proof: the def a developer writes under the law, with its parameters. */
-export const proofStub = (l: BendLaw): string[] => [`def ${l.name}(${l.params.map((p) => p.name).join(", ")}):`, "  {==}"];
+/** The first line of a law's proof. `alias` is what the proof's file imports the statements as; undefined when the law is in the same file. */
+export const proofHead = (l: BendLaw, alias: string | undefined): string => `def ${alias === undefined ? "" : `${alias}.`}${l.name}(${l.params.map((p) => p.name).join(", ")}):`;
+
+/** The stub of a law's proof: the def a developer writes in their proofs file, which imports the statements as `alias`. */
+export const proofStub = (l: BendLaw, alias: string): string[] => [proofHead(l, alias), "  {==}"];

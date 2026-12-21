@@ -48,19 +48,7 @@ The plan's rules are in PROVE-TS.md under "The design". This table says what eac
 
 ## Fix first
 
-The first two let a build say "proven" when it should not.
-
-| Problem | Where | Fix |
-|---|---|---|
-| `case Paid:` instead of `case T.Paid{}:` matches everything, so a wrong law can pass, even with `--verdict` | Any handwritten Bend that imports types | Reject bare constructor names before calling Bend |
-| With `verdict: false`, a laws file with a `main` is run and not checked. A fake proof of `1 == 2` passed | `proveLaws` in `packages/core/src/steps.ts` | Use `--check-only` |
-| Code after a branch is copied into every arm. 12 early returns on a three-case union gave 16,381 lines | `block` in `packages/core/src/lower-host.ts` | One `_` arm for the cases that fall through, and a helper function when several arms do work and continue |
-| Switching on `event` before `state` gives Bend it refuses, with no message from us | `lower-host.ts` | Track what can still be matched, and emit a helper |
-| A function printed before one it calls is refused by Bend | `lowerFunctions` | Sort by calls, refuse cycles |
-| Booleans print as `True`, and Bend needs `True{}` | `literal` in `lower-host.ts` | Print the braces |
-| Helper proofs are written after the laws that use them | `emitLawsEntry` in `emit-translation.ts` | Put proofs in their own file as `def Laws.name(..)` |
-
-Every translator test should also run its output through Bend. That would have caught the last four.
+One bug from the reports is still open: `emitLawsEntry` in `packages/core/src/emit-translation.ts` writes helper proofs after the laws that use them, and Bend refuses that. The fix is task D10 in [S1-step.md](../docs/slices/S1-step.md).
 
 ## Build order
 

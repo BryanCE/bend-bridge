@@ -57,11 +57,11 @@ The app keeps importing and running the original.
 The build still needs a handwritten proof and the `payments.proven.ts` import. In order:
 
 Fix first (details in WebResearch/README.md):
-- [ ] D1 Reject a bare constructor name in handwritten Bend (`case Paid:` for `case T.Paid{}:`). It matches everything, so a wrong law passes.
-- [ ] D2 `proveLaws` always uses `--check-only`. With `verdict: false`, a laws file with a `main` is run and not checked.
-- [ ] D3 `lower-host.ts`: print `True{}` and `False{}`, sort functions by their calls and refuse cycles, and emit a helper when a branch is out of parameter order.
-- [ ] D4 One `_` arm for the cases that fall through a branch. N3's join points cover the rest.
-- [ ] D5 Send every translation test's output through Bend.
+- [x] D1 Reject a bare constructor name in handwritten Bend (`case Paid:` for `case T.Paid{}:`). It matches everything, so a wrong law passes.
+- [x] D2 `proveLaws` always uses `--check-only`. With `verdict: false`, a laws file with a `main` is run and not checked.
+- [x] D3 `lower-host.ts`: print `True{}` and `False{}`, sort functions by their calls and refuse cycles, and emit a helper when a branch is out of parameter order.
+- [x] D4 One `_` arm for the cases that fall through a branch. N3's join points cover the rest.
+- [x] D5 Send every translation test's output through Bend.
 
 Then the design:
 - [ ] D6 A law on a function that isn't selected fails with "add `@bend-ts` to `step`", with file and line. Helpers a selected function calls are translated with it.

@@ -5,7 +5,7 @@
  *
  * @module
  */
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { intBendFor } from "./ir.ts";
 import { bareConstructors, scanBend } from "./bend-source.ts";
@@ -42,9 +42,9 @@ function withImports(files: Files, file: string): ReadonlyMap<string, string> {
     const source = found.has(path) ? undefined : files.read(path);
     if (source === undefined) return;
     found.set(path, source);
-    for (const item of scanBend(source)) if (item.kind === "import") visit(resolve(dirname(path), item.path));
+    for (const item of scanBend(source)) if (item.kind === "import") visit(join(dirname(path), item.path));
   };
-  visit(resolve(file));
+  visit(file);
   return found;
 }
 

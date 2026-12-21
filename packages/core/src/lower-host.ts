@@ -32,7 +32,8 @@ type Names = { readonly types: string; readonly fn: DefName };
 /** A translated function's signature, by id, so calls can type their arguments. */
 export type Signature = { readonly params: readonly K[]; readonly ret: K };
 
-type Case = { readonly ctor: string; readonly tag: string | undefined; readonly fields: readonly Field[] };
+/** One way a declared type is built: its constructor, the host tag that picks it (none for a record or tuple) and its fields. */
+export type Case = { readonly ctor: string; readonly tag: string | undefined; readonly fields: readonly Field[] };
 
 /** What a host variable is at one point of a path: a Bend variable, or a known case whose fields are bound. */
 type Bound =
@@ -48,21 +49,34 @@ type Carried = { readonly name: string; readonly k: K; readonly from: string | u
 /** A def lifted out of a function: what its callers pass. */
 type Helper = { readonly name: string; readonly params: readonly Carried[] };
 
+type Branch = Extract<Stmt, { s: "branch" }>;
+
 /** Where a path goes when its statements run out: on to a helper, or nowhere (the host function doesn't return). */
 type Then = { readonly go: "helper"; readonly helper: Helper } | { readonly go: "nowhere"; readonly at: Where };
 
 /** The cases a declared type is matched by, in declared order; a record is its one case. */
-const casesOf = (d: Decl): readonly Case[] =>
+export const casesOf = (d: Decl): readonly Case[] =>
   d.kind === "union" ? d.cases.map((c) => ({ ctor: c.ctor, tag: c.tag, fields: c.fields }))
   : d.kind === "enum" ? d.values.map((v) => ({ ctor: v.ctor, tag: v.value, fields: [] }))
   : d.kind === "record" ? [{ ctor: d.ctor, tag: undefined, fields: d.fields }]
   : [{ ctor: d.ctor, tag: undefined, fields: d.items.map((k, i) => ({ ts: String(i), bend: `v${i}`, type: k })) }];
+
+/** A case's constructor as Bend code names it; `types` qualifies the types file, e.g. `T.`. */
+export const ctorOf = (types: string, c: Case): string => `${types}${c.ctor}`;
 
 /** Whether `name` is a plain Bend variable or def name (and no keyword). */
 export const isBendName = (name: string): boolean => /^[a-z_][A-Za-z0-9_]*$/.test(name) && !BEND_KEYWORDS.has(name);
 
 /** A host name as a Bend variable name. */
 const bendName = (host: string): string => (isBendName(host) ? host : `v_${host.replace(/[^A-Za-z0-9_]/g, "_")}`);
+
+/** A Bend variable name for `hint` that isn't in `visible`. */
+export const freshName = (hint: string, visible: ReadonlySet<string>): string => {
+  const base = bendName(hint);
+  let n = base;
+  for (let i = 2; visible.has(n); i++) n = `${base}${i}`;
+  return n;
+};
 
 /** Text Bend reads the same as the host: printable ASCII with no quote or backslash (anything else is refused until its escapes are checked). */
 const PLAIN_TEXT = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
@@ -77,14 +91,10 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   };
   /** A Bend name for `hint` that no def and no variable visible in `scope` has (arms are separate paths, so they may share names). */
   const fresh = (hint: string, scope: Scope, also: readonly string[] = []): string => {
-    const visible = new Set([...taken, ...also, ...[...scope.vars.values()].flatMap((b) => (b.kind === "plain" ? [b.bend] : b.binds))]);
-    const base = bendName(hint);
-    let n = base;
-    for (let i = 2; visible.has(n); i++) n = `${base}${i}`;
-    return n;
+    return freshName(hint, new Set([...taken, ...also, ...[...scope.vars.values()].flatMap((b) => (b.kind === "plain" ? [b.bend] : b.binds))]));
   };
   const declOf = (k: K): Decl | undefined => (k.k === "ref" ? decls.get(k.name) : undefined);
-  const ctor = (c: Case) => `${names.types}${c.ctor}`;
+  const ctor = (c: Case) => ctorOf(names.types, c);
 
   const rebuild = (b: Extract<Bound, { kind: "case" }>): Expr => ({ t: "ctor", ctor: ctor(b.c), args: b.binds.map((name) => ({ t: "var", name })) });
 
@@ -231,13 +241,21 @@ function lowerFunction(fn: HostFn, name: string, l: ReturnType<typeof valueLower
       return cases.some((c) => falls(armOf(s, c.tag), scope));
     });
 
-  const branch = (stmts: readonly Stmt[], first: Extract<Stmt, { s: "branch" }>, rest: readonly Stmt[], scope: Scope, then: Then): Tail => {
-    const b = scope.vars.get(first.on);
-    if (!b) return l.problem(first.at, `\`${first.on}\` isn't a parameter of this function`, "branch on a parameter's tag");
+  /** What a branch matches on: its variable and that variable's cases, or the hole left by a problem. */
+  const scrutinee = (s: Branch, scope: Scope): { readonly ok: true; readonly b: Bound; readonly decl: Decl; readonly cases: readonly Case[] } | { readonly ok: false; readonly hole: Expr } => {
+    const b = scope.vars.get(s.on);
+    if (!b) return { ok: false, hole: l.problem(s.at, `\`${s.on}\` isn't a parameter of this function`, "branch on a parameter's tag") };
     const decl = b.kind === "case" ? b.decl : l.declOf(b.k);
-    if (!decl || (decl.kind !== "union" && decl.kind !== "enum")) return l.problem(first.at, `\`${first.on}\` isn't a union or a set of string literals, so it has no tag to branch on`, "branch on a tagged union's tag");
+    if (decl?.kind !== "union" && decl?.kind !== "enum") return { ok: false, hole: l.problem(s.at, `\`${s.on}\` isn't a union or a set of string literals, so it has no tag to branch on`, "branch on a tagged union's tag") };
     const cases = casesOf(decl);
-    for (const arm of first.arms) for (const tag of arm.tags) if (!cases.some((c) => c.tag === tag)) l.problem(first.at, `${decl.name} has no case ${JSON.stringify(tag)}`, `use one of ${cases.map((c) => JSON.stringify(c.tag)).join(", ")}`);
+    for (const tag of s.arms.flatMap((a) => a.tags)) if (!cases.some((c) => c.tag === tag)) l.problem(s.at, `${decl.name} has no case ${JSON.stringify(tag)}`, `use one of ${cases.map((c) => JSON.stringify(c.tag)).join(", ")}`);
+    return { ok: true, b, decl, cases };
+  };
+
+  const branch = (stmts: readonly Stmt[], first: Branch, rest: readonly Stmt[], scope: Scope, then: Then): Tail => {
+    const on = scrutinee(first, scope);
+    if (!on.ok) return on.hole;
+    const { b, decl, cases } = on;
     // A case already known on this path takes its arm with no match.
     if (b.kind === "case") return block([...armOf(first, b.c.tag), ...rest], scope, then);
     if (!scope.matchable.includes(b.bend)) return call(lift("on", b.bend, stmts, scope, then, b.bend), scope);
@@ -247,17 +265,17 @@ function lowerFunction(fn: HostFn, name: string, l: ReturnType<typeof valueLower
       return { ctor: l.ctor(c), binds: opened.binds, body: block(body, opened.scope, next) };
     };
     const falling = cases.filter((c) => falls(armOf(first, c.tag), scope));
-    const shared = falling.length > 1 && rest[0]?.s === "branch" && !looksInside(first.on, rest);
-    if (!shared) return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
+    if (falling.length < 2 || rest[0]?.s !== "branch" || looksInside(first.on, rest))
+      return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
 
     const body = armOf(first, falling[0]!.tag);
-    if (falling.every((c) => armOf(first, c.tag) === body) && !looksInside(first.on, body)) {
-      const arms = cases.filter((c) => !falling.includes(c)).map((c) => arm(c, armOf(first, c.tag), then));
-      const common = block([...body, ...rest], { vars: scope.vars, matchable: l.after(scope, b.bend) }, then);
-      return arms.length ? { t: "match", on: b.bend, arms, rest: common } : common;
+    if (looksInside(first.on, body) || falling.some((c) => armOf(first, c.tag) !== body)) {
+      const next: Then = { go: "helper", helper: lift("after", b.bend, rest, scope, then) };
+      return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, armOf(first, c.tag), next)) };
     }
-    const next: Then = { go: "helper", helper: lift("after", b.bend, rest, scope, then) };
-    return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, armOf(first, c.tag), next)) };
+    const arms = cases.filter((c) => !falling.includes(c)).map((c) => arm(c, armOf(first, c.tag), then));
+    const common = block([...body, ...rest], { vars: scope.vars, matchable: l.after(scope, b.bend) }, then);
+    return arms.length ? { t: "match", on: b.bend, arms, rest: common } : common;
   };
 
   const block = (stmts: readonly Stmt[], scope: Scope, then: Then): Tail => {
@@ -272,7 +290,7 @@ function lowerFunction(fn: HostFn, name: string, l: ReturnType<typeof valueLower
 }
 
 /** What a branch runs for a case's tag. */
-const armOf = (s: Extract<Stmt, { s: "branch" }>, tag: string | undefined): readonly Stmt[] => s.arms.find((a) => tag !== undefined && a.tags.includes(tag))?.body ?? s.otherwise;
+const armOf = (s: Branch, tag: string | undefined): readonly Stmt[] => s.arms.find((a) => tag !== undefined && a.tags.includes(tag))?.body ?? s.otherwise;
 
 /** `fns` with each after those it calls, else in source order; functions that call each other in a ring are a problem. */
 function inCallOrder(fns: readonly HostFn[]): { readonly ordered: readonly HostFn[]; readonly problems: readonly Problem[] } {

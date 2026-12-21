@@ -6,7 +6,7 @@
  * @module
  */
 import type { Decl, K } from "@bend-bridge/core";
-import type { CheckReport } from "../runtime/check.ts";
+import type { CheckReport, Pairs } from "../runtime/check.ts";
 import { relativeSpecifier } from "./ts-text.ts";
 
 /** Runs a TypeScript file with the app's own module resolution, in `cwd`: whether it exited 0, and what it printed. */
@@ -55,6 +55,9 @@ const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === "obj
 const outcomeOf = (x: Record<string, unknown>): { readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string } | undefined =>
   x.ok === true ? { ok: true } : x.ok === false && typeof x.args === "string" && typeof x.why === "string" ? { ok: false, args: x.args, why: x.why } : undefined;
 
+const pairsOf = (x: unknown): Pairs | undefined =>
+  isRecord(x) && typeof x.covered === "number" && typeof x.of === "number" ? { covered: x.covered, of: x.of } : undefined;
+
 /** The runner's printed output as its report, or why it isn't one. */
 export function parseReport(out: string): CheckReport | string {
   const line = out.split(/\r?\n/).findLast((l) => l.startsWith(REPORT));
@@ -70,13 +73,15 @@ export function parseReport(out: string): CheckReport | string {
   const compared: CheckReport["compared"][number][] = [];
   for (const l of raw.laws) {
     const outcome = isRecord(l) ? outcomeOf(l) : undefined;
-    if (!isRecord(l) || !outcome || typeof l.name !== "string" || typeof l.cases !== "number") return "a law in the report has the wrong shape";
-    laws.push({ name: l.name, cases: l.cases, ...outcome });
+    const pairs = isRecord(l) ? pairsOf(l.pairs) : undefined;
+    if (!isRecord(l) || !outcome || !pairs || typeof l.name !== "string" || typeof l.cases !== "number") return "a law in the report has the wrong shape";
+    laws.push({ name: l.name, cases: l.cases, pairs, ...outcome });
   }
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;
-    if (!isRecord(c) || !outcome || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.agreed !== "number") return "a comparison in the report has the wrong shape";
-    compared.push({ name: c.name, cases: c.cases, agreed: c.agreed, ...outcome });
+    const pairs = isRecord(c) ? pairsOf(c.pairs) : undefined;
+    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.agreed !== "number") return "a comparison in the report has the wrong shape";
+    compared.push({ name: c.name, cases: c.cases, pairs, agreed: c.agreed, ...outcome });
   }
   return { seed: raw.seed, laws, compared };
 }

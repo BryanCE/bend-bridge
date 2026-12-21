@@ -3,8 +3,9 @@
  *
  * It generates values of each law's parameter types (from bend-bridge's type IR), seeded so a
  * failure replays, runs the law against the app's original TS function, and runs each original
- * against its translated candidate on the same inputs. A failing case is shrunk before it is
- * reported. Nothing here reads files or the clock: the seed and the inputs come in.
+ * against its translated candidate on the same inputs. Every combination of the parameters' top-level
+ * cases runs before the random inputs. A failing case is shrunk before it is reported. Nothing here
+ * reads files or the clock: the seed and the inputs come in.
  *
  * @module
  */
@@ -29,6 +30,27 @@ const seeded = (seed: number): Random => {
 
 /** Text with ASCII, accents, CJK and an astral character, every one well formed. */
 const ALPHABET = ["a", "b", "z", "A", "0", " ", "-", "é", "ß", "中", "😀"];
+
+/** How deep a generated value nests before recursive types are made to end. */
+const DEPTH = 5;
+
+/** The largest finite single-precision number. */
+const F32_MAX = (2 - 2 ** -23) * 2 ** 127;
+
+/** The numbers each kind is always tried with: zero, one and its largest, and for Int the negatives too. */
+const BOUNDS: Record<Extract<K, { k: "num" }>["bend"], readonly number[]> = {
+  Nat: [0, 1, NAT_MAX],
+  U32: [0, 1, U32_MAX],
+  Int: [0, 1, NAT_MAX, -1, -NAT_MAX],
+  F32: [0, 1, F32_MAX],
+};
+
+/** One top-level case of a type: how to make a value of it, and whether a value is one. */
+type Shape = { readonly make: (r: Random) => unknown; readonly holds: (v: unknown) => boolean };
+const exactly = (x: unknown): Shape => ({ make: () => x, holds: (v) => Object.is(v, x) });
+/** A type with no cases to tell apart: any value of it. */
+const whatever = (make: Shape["make"]): Shape => ({ make, holds: () => true });
+const tagOf = (v: unknown, tagKey: string): unknown => (typeof v === "object" && v !== null ? Reflect.get(v, tagKey) : undefined);
 
 /** Values of the type IR, made and made smaller. */
 type Generator = ReturnType<typeof generator>;
@@ -70,9 +92,14 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
     }
     return out;
   };
-  const genDecl = (name: string, r: Random, size: number): unknown => {
+  const declOf = (name: string): Decl => {
     const d = decls.get(name);
     if (!d) throw new Error(`bend-bridge check: no type ${name}`);
+    return d;
+  };
+  const genCase = (tagKey: string, c: Extract<Decl, { kind: "union" }>["cases"][number], r: Random, size: number): unknown => ({ [tagKey]: c.tag, ...genFields(c.fields, r, size) });
+  const genDecl = (name: string, r: Random, size: number): unknown => {
+    const d = declOf(name);
     switch (d.kind) {
       case "enum": return pick(r, d.values).value;
       case "record": return genFields(d.fields, r, size);
@@ -80,8 +107,33 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
       case "union": {
         // Past the size bound, prefer a case with no fields of its own type, so recursion ends.
         const c = size > 0 ? pick(r, d.cases) : (d.cases.find((x) => x.fields.every((f) => f.type.k !== "ref" || f.type.name !== name)) ?? pick(r, d.cases));
-        return { [d.tagKey]: c.tag, ...genFields(c.fields, r, size) };
+        return genCase(d.tagKey, c, r, size);
       }
+    }
+  };
+  /** The top-level cases of `k`: each case of a union or value of an enum, false and true, missing and present, a number's bounds. */
+  const split = (k: K): readonly Shape[] => {
+    switch (k.k) {
+      case "bool": return [exactly(false), exactly(true)];
+      case "num": return BOUNDS[k.bend].map(exactly);
+      case "maybe": return [
+        { make: () => (k.style === "undefined" ? undefined : null), holds: (v) => v === null || v === undefined },
+        { make: (r) => gen(k.inner, r, DEPTH - 1), holds: (v) => v !== null && v !== undefined },
+      ];
+      case "ref": return splitDecl(k.name);
+      case "string":
+      case "date":
+      case "array":
+      case "map": return [whatever((r) => gen(k, r, DEPTH))];
+    }
+  };
+  const splitDecl = (name: string): readonly Shape[] => {
+    const d = declOf(name);
+    switch (d.kind) {
+      case "enum": return d.values.map((x) => exactly(x.value));
+      case "union": return d.cases.map((c) => ({ make: (r) => genCase(d.tagKey, c, r, DEPTH), holds: (v) => tagOf(v, d.tagKey) === c.tag }));
+      case "record":
+      case "tuple": return [whatever((r) => genDecl(name, r, DEPTH))];
     }
   };
   /** Values of type `k` smaller than `v`, simplest first: every one is still of type `k` (a union keeps its tag). */
@@ -123,14 +175,25 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
         return d.items.flatMap((k, i) => smaller(items[i], k).map((s) => d.items.map((_, j) => (i === j ? s : items[j]))));
       }
       case "union": {
-        const tag: unknown = typeof v === "object" && v !== null ? Reflect.get(v, d.tagKey) : undefined;
+        const tag = tagOf(v, d.tagKey);
         const c = d.cases.find((x) => x.tag === tag);
         return c ? smallerFields(v, c.fields) : [];
       }
     }
   };
-  return { value: (k: K, r: Random): unknown => gen(k, r, 5), smaller };
+  return {
+    value: (k: K, r: Random): unknown => gen(k, r, DEPTH),
+    /** One value for each top-level case of `k`; a type with none gets one random value. */
+    shapes: (k: K, r: Random): unknown[] => split(k).map((s) => s.make(r)),
+    /** Which of `shapes(k)` the value `v` is, or -1 when it is none of them (a number off its bounds). */
+    shapeOf: (v: unknown, k: K): number => split(k).findIndex((s) => s.holds(v)),
+    smaller,
+  };
 }
+
+/** Every way to take one index below each count, in order. */
+const combinations = (counts: readonly number[]): number[][] =>
+  counts.reduce<number[][]>((rows, n) => rows.flatMap((row) => Array.from({ length: n }, (_, x) => [...row, x])), [[]]);
 
 /** Whole numbers between `n` and 0, closest to 0 first, halving the distance: a failing bound is found in log steps. */
 const towardZero = (n: number): number[] => {
@@ -186,11 +249,14 @@ export type CompareCase = {
   candidate(...args: unknown[]): unknown;
 };
 
+/** How many combinations of the parameters' top-level cases ran, out of how many there are. */
+export type Pairs = { readonly covered: number; readonly of: number };
+
 /** The runner's report, one entry per law and per function. A failure carries the shrunk case and the seed that found it. */
 export type CheckReport = {
   readonly seed: number;
-  readonly laws: readonly ({ readonly name: string; readonly cases: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
-  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly agreed: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly agreed: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };
 
 /** A failing case, shrunk while it still fails (a bounded number of steps): its arguments as shown, and why it fails. */
@@ -233,30 +299,52 @@ const disagreement = (c: CompareCase, args: unknown[]): string | undefined => {
   return same(o.value, t.value) ? undefined : `your TS returned ${show(o.value)}, the translation ${show(t.value)}`;
 };
 
-/** Run every law against the originals and compare every original with its candidate, `runs` cases each. */
+/** Run every law against the originals and compare every original with its candidate, on `runs` cases each. */
 export function runChecks(input: { readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
   const gen = generator(new Map(input.decls.map((d) => [d.name, d])));
-  const cases = (params: readonly K[], salt: number): unknown[][] => {
+  /**
+   * The cases of one law or function: every combination of its parameters' shapes, then random ones.
+   * When the combinations outnumber `runs`, one row per shape of each parameter takes their place,
+   * and all of those run even past `runs`.
+   */
+  const cases = (params: readonly K[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
     const r = seeded(input.seed ^ salt);
-    return Array.from({ length: input.runs }, () => params.map((k) => gen.value(k, r)));
+    /** One row: shape `fixed[j]` of parameter j where given, a random value where not. */
+    const row = (fixed: readonly (number | undefined)[]): unknown[] =>
+      params.map((k, j) => {
+        const x = fixed[j];
+        return x === undefined ? gen.value(k, r) : gen.shapes(k, r)[x];
+      });
+    const counts = params.map((k) => gen.shapes(k, r).length);
+    const of = counts.reduce((product, n) => product * n, 1);
+    const first = of <= input.runs
+      ? combinations(counts).map(row)
+      : counts.flatMap((n, i) => Array.from({ length: n }, (_, x) => row(params.map((__, j) => (i === j ? x : undefined)))));
+    const rows = [...first, ...Array.from({ length: Math.max(0, input.runs - first.length) }, () => row([]))];
+    // Read before any run: a function under test may write to its arguments.
+    const hit = rows.map((args) => params.map((k, j) => gen.shapeOf(args[j], k)));
+    return { rows, pairs: (ran) => ({ covered: new Set(hit.slice(0, ran).filter((h) => !h.includes(-1)).map(String)).size, of }) };
   };
   const laws = input.laws.map((l, i) => {
-    for (const args of cases(l.params, i + 1)) {
+    const { rows, pairs } = cases(l.params, i + 1);
+    for (const [n, args] of rows.entries()) {
       const why = lawFailure(l.law, args);
-      if (why !== undefined) return { name: l.name, cases: input.runs, ok: false as const, ...shrink(args, why, (a) => lawFailure(l.law, a), l.params, gen.smaller) };
+      if (why !== undefined) return { name: l.name, cases: rows.length, pairs: pairs(n + 1), ok: false as const, ...shrink(args, why, (a) => lawFailure(l.law, a), l.params, gen.smaller) };
     }
-    return { name: l.name, cases: input.runs, ok: true as const };
+    return { name: l.name, cases: rows.length, pairs: pairs(rows.length), ok: true as const };
   });
   const compared = input.compare.map((c, i) => {
+    const { rows, pairs } = cases(c.params, 1000 + i);
     let agreed = 0;
-    for (const args of cases(c.params, 1000 + i)) {
+    for (const [n, args] of rows.entries()) {
       const why = disagreement(c, args);
-      if (why !== undefined) return { name: c.name, cases: input.runs, agreed, ok: false as const, ...shrink(args, why, (a) => disagreement(c, a), c.params, gen.smaller) };
+      if (why !== undefined) return { name: c.name, cases: rows.length, pairs: pairs(n + 1), agreed, ok: false as const, ...shrink(args, why, (a) => disagreement(c, a), c.params, gen.smaller) };
       if (attempt(() => c.original(...args)).kind === "value") agreed++;
     }
+    const ran = { name: c.name, cases: rows.length, pairs: pairs(rows.length), agreed };
     return agreed === 0
-      ? { name: c.name, cases: input.runs, agreed, ok: false as const, args: "(every case)", why: "your TS threw on every generated input, so nothing was compared" }
-      : { name: c.name, cases: input.runs, agreed, ok: true as const };
+      ? { ...ran, ok: false as const, args: "(every case)", why: "your TS threw on every generated input, so nothing was compared" }
+      : { ...ran, ok: true as const };
   });
   return { seed: input.seed, laws, compared };
 }

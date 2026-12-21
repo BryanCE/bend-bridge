@@ -6,14 +6,20 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   declsByName,
+  emitAttempt,
   emitBend,
-  emitLawsEntry,
+  emitFoundProofs,
+  emitLawStatements,
+  emitProofsEntry,
   emitTranslatedModule,
   lowerFunctions,
   lowerLaws,
   nodeBend,
   nodeFiles,
+  proofStub,
   proveLaws,
+  TRANSLATED_MARK,
+  TRANSLATION_ALIASES,
   compileModule,
   type HostFn,
   type HostLaw,
@@ -127,23 +133,25 @@ describe("host IR -> Bend", () => {
     expect(lowerFunctions([noReturn], decls, names).problems.map((p) => p.problem)).toEqual(Array.from({ length: 3 }, () => "a path through this function reaches its end without returning"));
   });
 
-  test("the law and its owned proof are joined into one entry; a missing proof gives its stub", () => {
+  test("the statements, the found proofs, the entry and an attempt are separate generated files", () => {
     const { laws, problems } = lowerLaws([firstPayWins], new Map([[step.id, { params: [STATE, EVENT], ret: STATE }]]), decls, names);
     expect(problems).toEqual([]);
+    const [law] = laws;
     const o = { types: "./types.bend", int: undefined };
-    expect(emitLawsEntry(laws, { label: "payments-proofs.bend", source: "" }, "../src/payments.laws.ts", "./payments-ts.bend", o)).toEqual({
-      ok: false, missing: [{ law: "first_pay_wins", stub: "def first_pay_wins(a, b):\n  {==}" }],
-    });
-    const entry = emitLawsEntry(laws, { label: "payments-proofs.bend", source: "def first_pay_wins(a, b):\n  {==}\n" }, "../src/payments.laws.ts", "./payments-ts.bend", o);
-    expect(entry.ok && entry.text).toContain([
-      "law first_pay_wins:",
-      "  for +a: Nat",
-      "  for +b: Nat",
-      "  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}",
-      "",
-      "def first_pay_wins(a, b):",
-      "  {==}",
-    ].join("\n"));
+    const imports = ["import Base", "import ./types.bend as T", "import ./payments-ts.bend as P"];
+    const statement = ["law first_pay_wins:", "  for +a: Nat", "  for +b: Nat", "  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}"];
+    const statements = emitLawStatements(laws, "../src/payments.laws.ts", "./payments-ts.bend", o);
+    const found = emitFoundProofs([{ law: law!, body: ["  {==}"] }], "./payments-laws.bend", "./payments-ts.bend", o);
+    const entry = emitProofsEntry("./payments-found.bend", "./payments-proofs.bend");
+    const attempt = emitAttempt(law!, ["  {==}"], "./payments-ts.bend", o);
+    for (const text of [statements, found, entry, attempt]) expect(text.startsWith(`${TRANSLATED_MARK} `)).toBe(true);
+    const code = (text: string) => text.split("\n").slice(1);
+    expect(code(statements)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", ...statement, ""]);
+    expect(code(found)).toEqual([...imports, "import ./payments-laws.bend as L", "", "def L.first_pay_wins(a, b):", "  {==}", ""]);
+    expect(code(entry)).toEqual(["import Base", "import ./payments-found.bend as Found", "import ./payments-proofs.bend as Own", ""]);
+    expect(code(emitProofsEntry("./payments-found.bend", undefined))).toEqual(["import Base", "import ./payments-found.bend as Found", ""]);
+    expect(code(attempt)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", ...statement, "", "def first_pay_wins(a, b):", "  {==}", ""]);
+    expect(proofStub(law!, TRANSLATION_ALIASES.laws)).toEqual(["def L.first_pay_wins(a, b):", "  {==}"]);
   });
 
   describe("with the bend binary", () => {
@@ -154,14 +162,9 @@ describe("host IR -> Bend", () => {
     write("types.bend", emitBend(types, "types.ts"));
     write("payments-ts.bend", emitTranslatedModule(lowered.defs, "payments.ts", { types: "./types.bend", int: undefined }));
     const { laws } = lowerLaws([firstPayWins], new Map([[step.id, { params: [STATE, EVENT], ret: STATE }]]), decls, names);
-    const lawsText = (proof: string) => {
-      const e = emitLawsEntry(laws, { label: "payments-proofs.bend", source: proof }, "payments.laws.ts", "./payments-ts.bend", { types: "./types.bend", int: undefined });
-      if (!e.ok) throw new Error("proof missing");
-      return e.text;
-    };
+    write("payments-laws.bend", emitAttempt(laws[0]!, ["  {==}"], "./payments-ts.bend", { types: "./types.bend", int: undefined }));
 
     test("Bend proves the law about the translation, also with --verdict, and compiles it", () => {
-      write("payments-laws.bend", lawsText("def first_pay_wins(a, b):\n  {==}\n"));
       const r = proveLaws(files, bend, join(dir, "payments-laws.bend"), { verdict: true });
       expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
       const c = compileModule(files, bend, join(dir, "payments-ts.bend"));
@@ -171,7 +174,6 @@ describe("host IR -> Bend", () => {
     test("a broken transition fails the proof", () => {
       const broken: HostFn = { ...step, body: [ret(make(STATE, "paid", { amountCents: { v: "lit", k: NAT, value: 0, at } }))] };
       write("payments-ts.bend", emitTranslatedModule(lowerFunctions([broken], decls, names).defs, "payments.ts", { types: "./types.bend", int: undefined }));
-      write("payments-laws.bend", lawsText("def first_pay_wins(a, b):\n  {==}\n"));
       const r = proveLaws(files, bend, join(dir, "payments-laws.bend"));
       expect(r.ok).toBe(false);
     }, T);

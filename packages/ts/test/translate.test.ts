@@ -1,12 +1,11 @@
 // End to end: an existing TS function marked @bend-ts is translated, its TS laws are run and
-// proven, the app calls the proven version, and every way the bridge must stop does stop.
+// proven, the app keeps calling the original, and every way the bridge must stop does stop.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build, cli, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 180_000 };
-type Step = (state: unknown, event: unknown) => unknown;
 
 describe("an existing TS function, proven end to end", () => {
   const dir = workCopy("translate");
@@ -28,15 +27,11 @@ describe("an existing TS function, proven end to end", () => {
     expect(laws).toContain("  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}\n\n# Both sides compute to T.Paid{a}.\ndef first_pay_wins(a, b):\n  {==}");
   }, T);
 
-  test("the proven entry has the original's exact type and runs the Bend translation", async () => {
-    const entry = readFileSync(join(dir, "src/payments.proven.ts"), "utf8");
-    expect(entry).toContain("export const step: typeof $Original.step = $Proven[\"step\"];");
-    expect(entry).toContain("$Assert<$Same<typeof $Original.step, typeof $Proven[\"step\"]>>");
-    const r = tsc(dir);
-    expect(r.out).toBe("");
-    const { step } = await importGenerated<{ step: Step }>(join(dir, "src/payments.proven.ts"));
-    expect(step({ status: "pending" }, { type: "pay", amountCents: 7 })).toEqual({ status: "paid", amountCents: 7 });
-    expect(step({ status: "paid", amountCents: 7 }, { type: "pay", amountCents: 9 })).toEqual({ status: "paid", amountCents: 7 });
+  test("the app imports the original step, and the build writes no *.proven.ts beside it", () => {
+    expect(b.code).toBe(0);
+    expect(readFileSync(join(dir, "src/server.ts"), "utf8")).toContain('import { step } from "./payments.ts";');
+    expect(readdirSync(join(dir, "src"), { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".proven.ts"))).toEqual([]);
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
   }, T);
 
   test("hand-written Bend calls the translated step (one owner): replay runs it", async () => {
@@ -82,15 +77,6 @@ describe("the bridge stops", () => {
     const r = build(dir);
     expect(r.code).toBe(1);
     expect(r.out).toContain("don't hold for your TS");
-    unchanged(dir, before);
-  }, T);
-
-  test("app code that still calls the original is a bypass, named by file and line", () => {
-    const { dir, before } = built("bypass");
-    appendFileSync(join(dir, "src/server.ts"), '\nimport { step as rawStep } from "./payments.ts";\nconsole.log(rawStep({ status: "pending" }, { type: "decline" }));\n');
-    const r = build(dir);
-    expect(r.out).toMatch(/- src\/server\.ts:\d+\n {6}this reaches the original step, not the proven one\n {6}fix: import step from \.\/payments\.proven\.js/);
-    expect(r.code).toBe(1);
     unchanged(dir, before);
   }, T);
 

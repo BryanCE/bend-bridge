@@ -46,7 +46,7 @@ describe("the example builds and runs", () => {
   test("each binding carries the laws proven about it", () => {
     const gen = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
     expect(b.out).toContain("replay (3 laws), refundable (1 law), subtotal (2 laws), order_total, net (2 laws), balance_of, apply_adjustment");
-    expect(b.out).toContain("-> src/payments.proven.ts: step (2 laws)");
+    expect(b.out).toContain("-> src/bend/proven.gen.ts: step (2 laws)");
     expect(gen).toContain("law refunded_is_final:");
     expect(gen).toContain("law charge_and_reversal_cancel:");
     expect(gen).toContain("// Proof status at build time: ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
@@ -232,6 +232,15 @@ describe("the CLI", () => {
     const r = cli(["build", "nope.json"], dir);
     expect(r.code).toBe(1);
     expect(r.out).toContain("bend-ts: no config at nope.json");
+  });
+
+  test("a \"prove\" that isn't a list says what it must be", () => {
+    const wrong = workCopy("prove-not-a-list");
+    edit(join(wrong, "bend-ts.json"), '"verdict": true,', '"verdict": true,\n  "prove": "src",');
+    const r = build(wrong);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('bend-ts.json: "prove" must be a list of paths, e.g. ["src/payments.ts", "src/billing/**"] (see the @bend-bridge/ts README for bend-ts.json)');
+    expect(generated(wrong)).toEqual({});
   });
 
   test("generated code imports the runtime by package name, relative files with .js", () => {
