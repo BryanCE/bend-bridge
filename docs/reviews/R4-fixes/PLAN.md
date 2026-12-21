@@ -115,5 +115,5 @@ Status: `[ ]` open, `[x]` done (with its commit).
 - [x] Smaller: R4 #6, #26, #4, #27, #28, P1 #2
 - [x] Tests for every finding above (C1 to C6, with fakes for Files and Bend)
 - [x] The fuzz test extended over the reader (getters, inherited keys, Map overrides, hidden keys, depth, looping Bend values); a mutation back to plain reads turns it red
-- [ ] `docs/PROVE-TS.md` rewritten around P1: slice 1 is one real export (`step`) proven, compared and routed end to end, with P1 #1, #4, #5, #12, #14, #16, #17 and #23 built into that slice
+- [x] `docs/PROVE-TS.md` rewritten around P1: what is claimed, slice 1 (one real export, `step`, end to end), the guarantees grouped by cause, the corrected lowering rules
 - [ ] Next review (R5), only when Bryan says so
