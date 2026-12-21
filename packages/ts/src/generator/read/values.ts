@@ -65,21 +65,21 @@ const constantValue = async (cx: Context, id: Identifier, want: K | undefined, s
 
 /** The value `e` writes, for the place it is in: where a `want` that is optional goes, a plain value is one that is present, and where any other goes, an optional value is refused. */
 export const value = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  if (!want) return written(cx, e, want, scope);
+  if (!want) return asWritten(cx, e, want, scope);
   const read = await operand(cx, e, want, scope);
   return want.k === "maybe" ? read && lifted(read, want).value : plainOnly(cx, e, read, scope)?.value;
 };
 
 /** The value `e` writes, as it is. A `hint` is the type of its place or of a value beside it, and gives a literal its type. */
-const written = async (cx: Context, e: Expression, hint: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  if (isParenthesizedExpression(e)) return written(cx, e.expression, hint, scope);
+const asWritten = async (cx: Context, e: Expression, hint: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (isParenthesizedExpression(e)) return asWritten(cx, e.expression, hint, scope);
   if (isConditionalExpression(e)) return picked(cx, e, hint, scope);
   const absent = await absentIn(cx, e);
-  return absent ? noneOf(cx, e, absent, hint) : writtenPlain(cx, e, hint && presentKind(hint), scope);
+  return absent ? noneOf(cx, e, absent, hint) : presentAsWritten(cx, e, hint && presentKind(hint), scope);
 };
 
-/** {@link written}, for an expression that is no `undefined` or `null` and no `?:`. */
-const writtenPlain = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+/** {@link asWritten}, for an expression that is no `undefined` or `null` and no `?:`. */
+const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (isIdentifier(e)) {
     const name = await nameIn(cx, e, scope);
@@ -326,7 +326,7 @@ export const condition = async (cx: Context, e: Expression, scope: Scope, whenOp
 
 /** `e` read as the value it is, with its type; `want` only gives a literal its type. */
 export const operand = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Operand | undefined> => {
-  const v = await written(cx, e, want, scope);
+  const v = await asWritten(cx, e, want, scope);
   const k = v && (await kindOf(cx, v, e, scope));
   return v && k && { value: v, k };
 };

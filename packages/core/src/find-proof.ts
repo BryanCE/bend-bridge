@@ -448,12 +448,13 @@ type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly
 /**
  * The proofs of `law` to try in one turn, in order: for each of `passes`, every shape by computation and induction, where that
  * pass rewrites the arms Bend refuses, and may split them further. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
- * since then doesn't change what Bend says of a proof that doesn't name it. The first refusal that shows `law` is false ends them.
+ * since then doesn't change what Bend says of a proof that doesn't name it. `moved` is whether it moved the line proofs start at. The first refusal that shows `law` is false ends them.
  */
-function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>): Attempts {
+function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>, moved: boolean): Attempts {
   // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
   const bare = proofWith(law, { shape: [], openings: [] }, [{ by: "computation", steps: [] }]);
-  const refusal = yield bare;
+  const known = moved ? undefined : answers.get(bare.bodyAs(law.name).lines.join("\n"));
+  const refusal = known?.output ?? (yield bare);
   const computed = readBendOutcome(refusal);
   const start = computed.kind === "mismatch" ? computed.line : 0;
   /** Keep Bend's `output` for `proof`, which has the law's shape number `shape`. */
@@ -704,9 +705,10 @@ const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
 
 /**
  * A law not found yet: the shapes its proof may have, Bend's answers so far, in the order they came, how many found laws its last
- * turn could rewrite with, and its last turn that splits further (undefined before its first), and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ * turn could rewrite with (undefined before its first), how many proofs had been found when that turn or a later one that splits
+ * further began, how many attempts it has left, and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
  */
-type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; splitFacts: number | undefined; helpers: number };
+type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; proven: number | undefined; left: number; helpers: number };
 
 /** Bend's last answer about a law; undefined before its first. */
 const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
@@ -739,7 +741,7 @@ const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.va
  * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
- * When no helper law is found either, each open law has a turn that splits further: step 6 again, where an arm with nothing left to try
+ * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try
  * is split on the first variable its goal waits on, a Bool, a union or a set of string literals, and each side has all its endings again,
  * up to three such splits deep. While one of these turns finds a law, the open laws have all their turns again.
  */
@@ -754,7 +756,7 @@ export function findProofs(input: SearchInput): Search {
   /** Give `open` a turn, one that splits further when `deeper`: whether a proof was found, or the case that makes the law false. */
   const prove = (open: Unproven, deeper = false): boolean | Disproof => {
     const { law, answers } = open;
-    if ((deeper ? open.splitFacts : open.facts) === facts.length) return false;
+    if (!deeper && open.facts === facts.length) return false;
     const refute = refutationOf(law);
     const refuteOr = (by: Rewriting): Rewrites => {
       const rewrites = rewriter(law, by);
@@ -766,11 +768,15 @@ export function findProofs(input: SearchInput): Search {
     const withFound = refuteOr({ facts: [...facts, ...lemmas], sides: ["lhs", "rhs"] });
     const first: readonly Pass[] = open.facts === undefined ? [{ rewrites: refute }, { rewrites: refuteOr({ facts: lemmas, sides: ["lhs"] }) }] : [];
     const passes: readonly Pass[] = deeper ? [{ rewrites: withFound, choices: ways.choices }] : [...first, { rewrites: withFound }];
-    if (deeper) open.splitFacts = facts.length;
-    else open.facts = facts.length;
-    const search = attempts(law, open.shapes, passes, answers);
+    const moved = open.proven !== found.length;
+    open.proven = found.length;
+    if (!deeper) {
+      open.facts = facts.length;
+      open.left = limit;
+    }
+    const search = attempts(law, open.shapes, passes, answers, moved);
     let next = search.next();
-    for (let tried = 0; !next.done && tried < limit; tried++) {
+    for (; !next.done && open.left > 0; open.left--) {
       const refused = accepts(law, next.value.bodyAs(law.name).lines, found);
       if (refused === undefined) {
         found.push({ law, body: next.value.bodyAs(provenName(law)).lines, how: next.value.how, ...(open.helps && { helps: open.helps }) });
@@ -808,11 +814,11 @@ export function findProofs(input: SearchInput): Search {
       open.helpers++;
       const named: BendLaw = { ...helper.law, name: `${law.name}.helper${found.filter((p) => p.helps === law).length + 1}` };
       const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.splits));
-      if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, splitFacts: undefined, helpers: 0 }) === true) return true;
+      if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 }) === true) return true;
     }
     return false;
   };
-  let open = laws.map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, splitFacts: undefined, helpers: 0 }));
+  let open = laws.map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 }));
   /** Give every open law a turn; whether one was found. */
   const turns = (deeper: boolean): boolean => {
     const before = found.length;

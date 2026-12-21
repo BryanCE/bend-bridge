@@ -43,7 +43,7 @@ const check = (...fns: HostFn[]) => checkRanges(fns, decls);
 /** The findings on one function `f` of `Nat` parameters `a`, `b` and `c`. */
 const f = (...body: Stmt[]) => check(fn("f", { a: NAT, b: NAT, c: NAT }, body));
 const exceeds = (name: string, opName: OpName, hi: bigint, lo = 0n): RangeFinding => ({ kind: "may-exceed", fn: name, at, op: opName, range: { lo, hi } });
-const guard = (opName: OpName, left: string, right: string): RangeFinding => ({ kind: "needs-guard", fn: "f", at, op: opName, guard: opName === "nat.sub" ? `${left} >= ${right}` : `${right} !== 0`, left, right });
+const guard = (opName: OpName, left: string, right: string): Extract<RangeFinding, { kind: "needs-guard" }> => ({ kind: "needs-guard", fn: "f", at, op: opName, guard: opName === "nat.sub" ? `${left} >= ${right}` : `${right} !== 0`, left, right });
 
 const minus = op("nat.sub", "a", "b");
 const over = op("nat.div", "a", "b");

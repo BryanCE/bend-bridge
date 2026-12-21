@@ -1,11 +1,12 @@
 // The property runner: laws against the original, the original against its reading and its candidate, shrunk and seeded.
 import { describe, expect, mock, test } from "bun:test";
 import { hostToJson, type Decl, type HostFn, type K, type Value } from "@bend-bridge/core";
-import { BendRuntimeError, eq, implies, law, NAT_MAX, type Nat } from "../src/runtime/index.ts";
+import { BendRuntimeError, bind, eq, implies, int, law, NAT_MAX, type BendInt, type Int, type Nat } from "../src/runtime/index.ts";
 import { generator, runChecks, same } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
+const INT: K = { k: "num", bend: "Int" };
 const STATE: K = { k: "ref", name: "S" };
 const decls: Decl[] = [{
   kind: "union", name: "S", bendName: "S", tsExpr: "App.S", tagKey: "status",
@@ -193,6 +194,35 @@ describe("runChecks", () => {
     expect(comparePay(stopping(NAT_LIMIT, -1))).toEqual({ name: "pay", cases: 200, pairs: { covered: 6, of: 6 }, reading: 200, agreed: 0, beyondBend: 200, ok: true });
   });
 
+  /** An `Int` function of one parameter, compared with its reading (`value`) and `candidate`: its report entry. */
+  const compareInt = (name: string, value: Value, original: (a: Int) => Int, candidate: (a: Int) => Int) => {
+    const read = reads(name, [{ name: "a", k: INT }], INT, value);
+    return runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name, fn: read.id, params: [INT], original, candidate }] }).compared[0]!;
+  };
+  const prev = (a: Int): Int => a - 1;
+  const prevRead: Value = { v: "op", op: "int.sub", args: [read("a"), { v: "lit", k: INT, value: 1, at }], at };
+
+  test("an Int result or argument past compiled Bend's limit is counted apart, as a Nat's is", () => {
+    // Int.sub(-(2^48-1), 1) in Bend returns IntNeg{2^48-1}, which the codec refuses.
+    const sub = bind("prev", (a: BendInt): BendInt => (a.$ === "IntNeg" ? { $: "IntNeg", n: a.n + 1 } : a.n === 0 ? { $: "IntNeg", n: 0 } : { $: "IntPos", n: a.n - 1 }), [int()], int());
+    const result = compareInt("prev", prevRead, prev, sub);
+    expect(result).toMatchObject({ ok: true, cases: 200, reading: 200 });
+    expect(result.beyondBend).toBeGreaterThan(0);
+    expect(result.agreed + result.beyondBend).toBe(200);
+    const same = bind("same", (a: BendInt): BendInt => a, [int()], int());
+    const argument = compareInt("prev", prevRead, prev, (a) => same(a - 1));
+    expect(argument).toEqual(result);
+  });
+
+  test("-0 is 0 to the comparison and to a law, as === says", () => {
+    const negate = (a: number): Int => -a;
+    const translated = (a: Int): Int => 0 - a;
+    expect(Object.is(negate(0), translated(0))).toBe(false);
+    expect(compareInt("negate", { v: "op", op: "int.neg", args: [read("a")], at }, negate, translated)).toMatchObject({ ok: true, reading: 200, agreed: 200 });
+    const zero = law((a: Int) => implies(a === 0, () => eq(negate(a), 0)));
+    expect(runChecks({ ...base, compare: [], laws: [{ name: "zero", params: [INT], law: zero }] }).laws[0]).toMatchObject({ ok: true });
+  });
+
   test("the same seed gives the same cases", () => {
     const g = generator(new Map(decls.map((d) => [d.name, d])));
     let a = 1, b = 1;
@@ -207,6 +237,9 @@ describe("runChecks", () => {
     expect(same(new Map([["k", [1]]]), new Map([["k", [1]]]))).toBe(true);
     expect(same([1, 2], [1, 2, 3])).toBe(false);
     expect(same({ a: 1 }, { a: "1" })).toBe(false);
+    expect(same({ a: -0 }, { a: 0 })).toBe(true);
+    expect(same(NaN, NaN)).toBe(true);
+    expect(same(NaN, 0)).toBe(false);
   });
 
   test("the report is parsed at the boundary: app output around it is ignored, a bad report is refused", () => {

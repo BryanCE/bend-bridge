@@ -6,14 +6,14 @@
  * bend-ts's reading of it (the host IR) and its translated candidate on the same inputs, so a
  * disagreement names the step that is wrong. Every combination of the parameters' top-level
  * cases runs before the random inputs. A failing case is shrunk before it is reported. An input past
- * compiled Bend's Nat limit is compared with the reading only, and is counted on its own. Nothing
- * here reads files or the clock: the seed and the inputs come in.
+ * compiled Bend's whole-number limit is compared with the reading only, and is counted on its own.
+ * Nothing here reads files or the clock: the seed and the inputs come in.
  *
  * @module
  */
 import { hostFromJson, runHost, type Decl, type HostRun, type K } from "@bend-bridge/core";
 import { isClaim, isLaw } from "./laws.ts";
-import { BendRuntimeError, NAT_MAX, U32_MAX } from "./index.ts";
+import { BendRuntimeError, BridgeError, NAT_MAX, U32_MAX } from "./index.ts";
 
 /** A source of numbers in [0, 1), seeded: the same seed gives the same cases. */
 type Random = () => number;
@@ -232,9 +232,12 @@ const towardZero = (n: number): number[] => {
   return out;
 };
 
-/** Structural equality of data: own fields, items, Map entries and Date times; an absent field equals an undefined one. */
+/**
+ * Structural equality of data: own fields, items, Map entries and Date times; an absent field equals an undefined one.
+ * Numbers are equal when `===` says so (so -0 is 0, as the app sees it) or both are NaN.
+ */
 export function same(a: unknown, b: unknown): boolean {
-  if (Object.is(a, b)) return true;
+  if (a === b || Object.is(a, b)) return true;
   if (a instanceof Date || b instanceof Date) return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
   if (a instanceof Map || b instanceof Map) {
     if (!(a instanceof Map && b instanceof Map) || a.size !== b.size) return false;
@@ -257,24 +260,30 @@ export const show = (v: unknown): string =>
   : typeof v === "object" && v !== null ? `{ ${Object.entries(v).map(([key, x]) => `${JSON.stringify(key)}: ${show(x)}`).join(", ")} }`
   : JSON.stringify(v);
 
-/** What an input past compiled Bend's Nat limit is, as messages say it. */
+/** What an input past compiled Bend's whole-number limit is, as messages say it. */
 export const PAST_BEND_NAT = "past what compiled Bend can hold (2^48 - 1)";
 
-/**
- * Whether Bend stopped only because a Nat passed what compiled Bend holds (2^48 - 1). JavaScript is
- * exact up to 2^53 - 1, so such a stop says nothing about the translation.
- */
-const pastBendNat = (e: BendRuntimeError): boolean => e.reason.includes("a Nat past the largest immediate");
+/** How a Bend stop at that limit is worded: by Bend's runtime for a Nat, and by the `int` codec for an Int result one below its lowest. */
+const LIMIT_STOPS: readonly RegExp[] = [/a Nat past the largest immediate/, /^an Int result -\d+ is past -\d+$/];
 
-/** What happened on one input: a value, Bend's Nat limit, another Bend stop, or another throw. */
+/**
+ * Whether `e` says only that a whole number passed what compiled Bend holds (2^48 - 1 either side of 0):
+ * Bend stopped on it, or a codec refused it on the way in. JavaScript is exact up to 2^53 - 1, so this
+ * says nothing about the translation.
+ */
+const pastBendLimit = (e: unknown): boolean =>
+  e instanceof BendRuntimeError ? LIMIT_STOPS.some((stop) => stop.test(e.reason))
+  : e instanceof BridgeError && typeof e.value === "number" && Number.isInteger(e.value) && Math.abs(e.value) > NAT_MAX;
+
+/** What happened on one input: a value, Bend's whole-number limit, another Bend stop, or another throw. */
 type Outcome<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "beyond-bend" | "stop" | "threw"; readonly message: string };
 const attempt = <T>(f: () => T): Outcome<T> => {
   try {
     return { kind: "value", value: f() };
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
-    if (!(e instanceof BendRuntimeError)) return { kind: "threw", message };
-    return { kind: pastBendNat(e) ? "beyond-bend" : "stop", message };
+    if (pastBendLimit(e)) return { kind: "beyond-bend", message };
+    return { kind: e instanceof BendRuntimeError ? "stop" : "threw", message };
   }
 };
 
@@ -301,7 +310,7 @@ export type CheckReport = {
   readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly pairs: Pairs } &({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
   /**
    * `reading`: how many inputs the reading agreed with the original on. `agreed`: how many the translation did.
-   * `beyondBend`: how many were past compiled Bend's Nat limit, so the translation neither agreed nor failed.
+   * `beyondBend`: how many were past compiled Bend's whole-number limit, so the translation neither agreed nor failed.
    */
   readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly reading: number; readonly agreed: number; readonly beyondBend: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };

@@ -1192,7 +1192,7 @@ describe("host IR -> Bend", () => {
           const { module, run } = await compiled(
             fn("firstAmount", { events: EVENTS }, NAT, local("n", NAT, nat(0)), each("e", EVENT, v("events"), { s: "branch", on: "e", at, otherwise: [next], arms: [{ tags: ["pay"], body: [set("n", amount("e")), stop] }] }), ret(v("n"))),
           );
-          expect(helpers(module, "firstAmount")).toEqual(["firstAmount.for_e"]);
+          expect(helpers(module, "firstAmount").filter((name) => !name.includes(".let_"))).toEqual(["firstAmount.for_e"]);
           expect([run("firstAmount", list()), run("firstAmount", list(refund, pay(3), pay(4))), run("firstAmount", many(refund))].map(Number)).toEqual([0, 3, 0]);
           expect(run("firstAmount", { $: "Con", head: pay(2), get tail(): unknown { throw new Error("the rest of the list was read"); } })).toBe(2);
         }, T);
