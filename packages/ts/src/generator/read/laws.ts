@@ -24,7 +24,7 @@ const fromRuntime = async (cx: Context, callee: Expression, name: string): Promi
   const s = await cx.checker.getSymbolAtLocation(callee);
   const spec = s && s.flags & SymbolFlags.Alias ? await (s.declarations?.[0])?.resolve() : undefined;
   if (!spec || !isImportSpecifier(spec)) return false;
-  return (spec.propertyName ?? spec.name).text === name && moduleNamedAt(spec) === runtime;
+  return (spec.propertyName ?? spec.name).text === name && moduleNamedAt(spec) === cx.runtime;
 };
 
 /** The claim `e` makes: the two sides of its `eq`, and the condition of each `implies` around it, from the outside in. */

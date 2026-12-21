@@ -120,7 +120,7 @@ export const calleeOf = async (cx: Context, { expression }: CallExpression): Pro
   if (target) return { is: "selected", ...target };
   const declared = await s?.declarations[0]?.resolve();
   const written = declared && cx.inApp(declared) ? writtenAt(declared) : undefined;
-  if (s && written) return { is: "unselected", ...found(written, s) };
+  if (s && written) return { is: "unselected", ...found(cx, written, s) };
   const name = await packageOf(cx, root);
   return name === undefined ? undefined : { is: "package", name };
 };
