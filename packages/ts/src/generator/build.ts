@@ -23,7 +23,8 @@ import {
   usesInt,
   type Problem,
 } from "@bend-bridge/core";
-import { emitBindings, emitCodecs, relativeSpecifier, type EmitOptions } from "./emit.ts";
+import { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
+import { relativeSpecifier, specifierProblem } from "./ts-text.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 import { readTypes } from "./read-types.ts";
 
@@ -102,6 +103,8 @@ export async function build(configPath: string, log: (line: string) => void = ()
   const root = dirname(resolve(configPath));
   if (!existsSync(configPath)) throw new BuildError(`no config at ${configPath} (see the @bend-bridge/ts README for bend-ts.json)`);
   const cfg = JSON.parse(readFileSync(configPath, "utf8")) as Config;
+  const bad = [cfg.codecs, ...cfg.modules.map((m) => m.out)].map(specifierProblem).find((x) => x !== undefined);
+  if (bad) throw new BuildError(`${bad} (in ${basename(configPath)}; nothing was written)`);
   const p = (x: string) => resolve(root, x);
   const show = (x: string) => relative(process.cwd(), x).replace(/\\/g, "/") || ".";
   const written: string[] = [];

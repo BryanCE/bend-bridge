@@ -14,14 +14,17 @@ Each codec reads `v[key]`, `in`, `Object.entries`, `instanceof`, a Map's own `en
 recurses on the JS stack, so prototypes, getters, overridden methods, non-enumerable keys, cycles
 and deep input each break a different codec.
 
-**Owner:** `packages/ts/src/runtime/host.ts`, the one parse at the boundary. `snapshot(v)` turns an
-untrusted value into a `Host` tree once, iteratively, reading own data properties only (an accessor
-is refused, the prototype is never read), Map and Date through their intrinsic methods, with a depth
-limit and a cycle set scoped to that one call. Codecs encode `Host`, never `unknown`. Decoding gets
-the same per-call context (depth, active set), and map keys are checked by the String validator.
-`bind` turns only Bend's own string throws into `BendRuntimeError` and rethrows everything else.
+**Owner:** the "Reading app values" section of `packages/ts/src/runtime/index.ts`, the one reader of app
+values. Codecs read a JS value only through it: `slot`/`ownValue` (own data properties only; a getter is refused,
+an inherited key counts as absent), `ownEntries` (every own string key, hidden ones too; a symbol key is refused),
+`ownItems` (own indexes; a hole is undefined), `entriesOfMap` (the built-in Map iterator, called on the Map).
+Every codec is built by `codec(encode, decode)`; each `toBend`/`fromBend` call starts its own walk (`At`: path,
+depth, the objects open on the path), so separate calls never share a cycle set, nesting stops at `MAX_DEPTH`,
+and decoding has the same cycle and depth checks. Text has one owner each way (`textIn`, `textOut`), used for
+strings and map keys. `bind` turns only Bend's own thrown strings into `BendRuntimeError` and rethrows everything else.
+`enumOf` checks its spec both ways (#9).
 
-Closes: R4 #5, #7, #8, #10, #11, #29, #30; P1 #3 (any exception counted as a Bend stop), P1 #7 (getters run).
+Closes: R4 #5, #7, #8, #9, #10, #11, #26, #29, #30; P1 #3 (any exception counted as a Bend stop), P1 #7 (getters run).
 
 ### C2. Bend source is read with line regexes
 Imports, `def` headers, `type`s and `law` blocks are each found by their own regex over text with
@@ -103,13 +106,13 @@ Closes: R4 #19, #22, #23, #24.
 
 Status: `[ ]` open, `[x]` done (with its commit).
 
-- [ ] C1 runtime boundary parse (`host.ts`), codecs on `Host`, per-call decode context, `bind` error split
-- [ ] C2 Bend source scanner (`bend-source.ts`), `read-module.ts` and `steps.ts` on it
+- [x] C1 the runtime's one reader of app values, codecs on `codec()` with a per-call walk, text owners, `bind` error split, `enumOf` both ways, expanded ISO years
+- [x] C2 Bend source scanner (`bend-source.ts`), `read-module.ts` and `steps.ts` on it
 - [ ] C3 `Files` contract and adapters, the build's output plan, identity checks, ownership marker, TS side written last
 - [ ] C4 composition root in the CLI: `Bend` runner, config and env parsed once, passed down; the import guard
-- [ ] C5 declarations step in the type reader; `enumOf` both ways
-- [ ] C6 `ts-text.ts`; both emitters on it
+- [x] C5 declarations step in the type reader
+- [x] C6 `ts-text.ts`; both emitters on it
 - [ ] Smaller: R4 #6, #26, #4, #27, #28, P1 #2
-- [ ] Tests for every finding above, and the fuzz test extended over `Host` (accessors, prototypes, Map overrides, depth, decode cycles)
+- [ ] Tests for every finding above (W12: reader, scanner, text), and the fuzz test extended over the reader (accessors, prototypes, Map overrides, depth, decode cycles)
 - [ ] `docs/PROVE-TS.md` rewritten around P1: slice 1 is one real export (`step`) proven, compared and routed end to end, with P1 #1, #4, #5, #12, #14, #16, #17 and #23 built into that slice
 - [ ] Next review (R5), only when Bryan says so

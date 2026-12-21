@@ -1,0 +1,72 @@
+/**
+ * Bend source -> its top-level items. The one reader of Bend text: comments and strings are handled
+ * once, and an indented block (a law's body) runs through blank and comment-only lines.
+ *
+ * @module
+ */
+
+/** A top-level item of a Bend file. `def.header` is undefined when the header can't be read. */
+export type BendItem =
+  | { readonly kind: "import"; readonly path: string; readonly alias: string | undefined }
+  | { readonly kind: "type"; readonly name: string }
+  | { readonly kind: "def"; readonly name: string; readonly header: { readonly params: string; readonly ret: string } | undefined }
+  | { readonly kind: "law"; readonly name: string; readonly text: string; readonly body: string };
+
+/** `source` with every `#` comment blanked to spaces (strings kept), so offsets and lines match the original. */
+const codeOf = (source: string): string => source.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, (m) => (m.startsWith("#") ? " ".repeat(m.length) : m));
+
+/** Every top-level item of a Bend source, in order. */
+export function scanBend(source: string): BendItem[] {
+  const src = source.replace(/\r\n/g, "\n");
+  const lines = src.split("\n");
+  const code = codeOf(src);
+  const codeLines = code.split("\n");
+  const starts: number[] = [];
+  let offset = 0;
+  for (const line of lines) {
+    starts.push(offset);
+    offset += line.length + 1;
+  }
+  const items: BendItem[] = [];
+  for (let line = 0; line < lines.length; line++) {
+    const text = codeLines[line]!;
+    if (!text || /^[ \t]/.test(text)) continue;
+    let m = /^import[ \t]+(\S+\.bend)(?:[ \t]+as[ \t]+(\w+))?[ \t]*$/.exec(text);
+    if (m) {
+      items.push({ kind: "import", path: m[1]!, alias: m[2] });
+      continue;
+    }
+    m = /^type[ \t]+([A-Za-z_]\w*)/.exec(text);
+    if (m) {
+      items.push({ kind: "type", name: m[1]! });
+      continue;
+    }
+    m = /^def[ \t]+([A-Za-z_][\w.]*)[ \t]*\(/.exec(text);
+    if (m) {
+      const open = starts[line]! + m[0].length - 1;
+      let depth = 1;
+      let i = open + 1;
+      for (; i < code.length && depth > 0; i++) depth += code[i] === "(" ? 1 : code[i] === ")" ? -1 : 0;
+      const tail = /[ \t]*->[ \t]*([^\n]*?)[ \t]*:[ \t]*$/my;
+      tail.lastIndex = i;
+      const result = depth === 0 ? tail.exec(code) : null;
+      items.push({ kind: "def", name: m[1]!, header: result ? { params: code.slice(open + 1, i - 1), ret: result[1]! } : undefined });
+      continue;
+    }
+    m = /^law[ \t]+([\w.]+)[ \t]*:[ \t]*$/.exec(text);
+    if (m) {
+      let end = line + 1;
+      while (end < lines.length && (!codeLines[end]!.trim() || /^[ \t]/.test(codeLines[end]!))) end++;
+      while (end > line + 1 && lines[end - 1]!.trim() === "") end--;
+      let start = line;
+      while (start > 0 && lines[start - 1]!.startsWith("#")) start--;
+      items.push({
+        kind: "law",
+        name: m[1]!,
+        body: codeLines.slice(line + 1, end).join("\n"),
+        text: [...lines.slice(start, line + 1).map((l) => l.trimEnd()), ...lines.slice(line + 1, end)].join("\n").trimEnd(),
+      });
+    }
+  }
+  return items;
+}

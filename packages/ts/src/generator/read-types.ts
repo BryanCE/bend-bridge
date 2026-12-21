@@ -7,7 +7,7 @@
  * @module
  */
 import { API, ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
-import type { Checker, TupleTypeReference, Type } from "typescript/async";
+import type { Checker, Symbol, TupleTypeReference, Type } from "typescript/async";
 import { dirname } from "node:path";
 import { APP, RT } from "./names.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
@@ -31,7 +31,7 @@ export async function readTypes(typesFile: string, baseNames: Set<string>, tsc?:
     const o = project.program.getCompilerOptions();
     // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
     if ((o.strictNullChecks ?? o.strict) === false)
-      return { decls: [], renames: [], maps: [], inline: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] };
+      return { decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] };
     return await walk(project.checker, typesFile, baseNames);
   } finally {
     await api.close();
@@ -44,6 +44,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   const decls: Decl[] = [];
   const maps: { helper: string; value: K; styles: MapStyle[] }[] = [];
   const inline: K[] = [];
+  const aliases: { name: string; of: string }[] = [];
   // One Bend builder per map value type, with every host shape it is used with.
   const mapHelper = (value: K, style: MapStyle): string => {
     const key = JSON.stringify(value);
@@ -106,10 +107,23 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
 
   const numberKind = async (t: Type): Promise<NumKind | undefined> => {
     if (!has(t, TypeFlags.Intersection)) return undefined;
+    const parts = await (t as Type & { getTypes(): Promise<readonly Type[]> }).getTypes();
+    if (!parts.some((p) => has(p, TypeFlags.Number))) return undefined;
     const marker = await checker.getPropertyOfType(t, "__bend");
     if (!marker) return undefined;
     for (const m of await membersOf(await checker.getTypeOfSymbol(marker)))
       if (has(m, TypeFlags.StringLiteral) && ["Nat", "U32", "F32", "Int"].includes((m as StrLit).value)) return (m as StrLit).value as NumKind;
+    return undefined;
+  };
+
+  const builtin = async (sym: Symbol | undefined): Promise<string | undefined> => {
+    if (!sym) return undefined;
+    for (const declaration of sym.declarations) {
+      const node = await declaration.resolve();
+      if (!node) continue;
+      const path = node.getSourceFile().fileName.replace(/\\/g, "/");
+      if (path.includes("/node_modules/typescript/") && /\/lib\.[\w.]*\.d\.ts$/.test(path)) return sym.name;
+    }
     return undefined;
   };
 
@@ -118,11 +132,16 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   if (!moduleSym) throw new Error(`bend-ts: ${typesFile} is not a module (add an export)`);
   const pending: { name: string; type: Type }[] = [];
   for (const s of await checker.getExportsOfModule(moduleSym)) {
-    if (!(s.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) || s.flags & SymbolFlags.Alias) continue;
-    const t = await checker.getDeclaredTypeOfSymbol(s);
+    if (s.name === "default") { problem("default", "a default export has no name for its Bend type", "export it by name, e.g. `export interface Receipt`"); continue; }
+    const target = s.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(s) : s;
+    if (target.flags & SymbolFlags.Class) { problem(s.name, `class ${s.name} instances can't cross yet`, "use a plain object type with the same fields"); continue; }
+    if (!(target.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface))) continue;
+    const t = await checker.getDeclaredTypeOfSymbol(target);
     const kind = await numberKind(t);
     if (kind) { inline.push({ k: "num", bend: kind }); continue; }
     if (s.name.startsWith("$")) { problem(s.name, "names starting with $ are reserved for the code bend-ts generates", "rename the type"); continue; }
+    const existing = exportNames.get(t.id);
+    if (existing) { aliases.push({ name: s.name, of: existing }); continue; }
     exportNames.set(t.id, s.name);
     usedDeclNames.add(s.name);
     pending.push({ name: s.name, type: t });
@@ -133,7 +152,9 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     const exported = exportNames.get(t.id);
     const name = exported ?? uniqueDeclName(hint);
     named.set(t.id, name);
-    await define(name, t, exported ? `${APP}.${exported}` : expr, where);
+    const outer = [...inlineActive]; inlineActive.clear();
+    try { await define(name, t, exported ? `${APP}.${exported}` : expr, where); }
+    finally { inlineActive.clear(); for (const id of outer) inlineActive.add(id); }
     return { k: "ref", name };
   };
 
@@ -184,14 +205,14 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (has(t, TypeFlags.Object)) {
       if (await checker.isArrayType(t)) {
         const [elem] = await checker.getTypeArguments(t as never);
-        const ro = (await t.getSymbol())?.name === "ReadonlyArray";
+        const ro = (await builtin(await t.getSymbol())) === "ReadonlyArray";
         return { k: "array", item: await convert(elem!, `${expr}[number]`, `${where}[]`, `${hint}Item`), ...(ro ? { readonly: true as const } : {}) };
       }
       if (await checker.isTupleType(t)) {
         return declare(t, expr, where, hint);
       }
       const sym = await t.getSymbol();
-      const symName = sym?.name;
+      const symName = await builtin(sym);
       if (symName === "Date") return { k: "date" };
       if (symName === "Promise") return problem(where, "a Promise can't cross into Bend (Bend is pure)", "await it in TypeScript and pass the resolved value");
       if (symName === "Set" || symName === "ReadonlySet") return problem(where, "a Set has no Bend type yet", "use an array (state uniqueness as a law), or a Record<string, boolean>");
@@ -281,7 +302,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       const order = [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common];
       let tagKey: string | undefined, tags: string[] | undefined;
       for (const k of order) if ((tags = await tagValues(k))) { tagKey = k; break; }
-      if (!tagKey || !tags) {
+      if (tagKey === undefined || !tags) {
         problem(where, `union ${name} has no tag field, so its members can't be told apart reliably`, 'add the same literal field to every member, e.g. `type: "pay"` and `type: "refund"`');
         return;
       }
@@ -299,5 +320,5 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   };
 
   for (const { name, type } of pending) { const k = await convert(type, `${APP}.${name}`, name, name); if (k.k !== "ref") inline.push(k); }
-  return { decls, problems, renames, maps, inline };
+  return { decls, problems, renames, maps, inline, aliases };
 }

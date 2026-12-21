@@ -89,6 +89,8 @@ export type TypeSet = {
   readonly maps: readonly MapHelper[];
   /** The types of exported aliases used inline (no Bend type of their own), so what they use still ships. */
   readonly inline: readonly K[];
+  /** Further export names of a declared type (`export type Payer = Wallet`): `name` is the same type as decl `of`. */
+  readonly aliases: readonly { readonly name: string; readonly of: string }[];
 };
 
 /** Words Bend reserves; never used as generated names. */
