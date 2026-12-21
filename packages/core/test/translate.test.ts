@@ -794,7 +794,7 @@ describe("host IR -> Bend", () => {
         expect(all(cart)).toEqual([true, false, [cart[0], cart[2]], ["a", "b", "c"], 3]);
         expect(all(long)).toEqual([false, true, long, long.map((i) => i.sku), LONG]);
         // The rest of the list is never read once an item has settled the answer.
-        const settled = { $: "Con", head: toBend(ITEM, item("b", 0, 0)), get tail(): unknown { throw new Error("the rest of the list was read"); } };
+        const settled = { $: "Con", head: toBend(ITEM, item("b", 0, 0)), tail: { get $(): unknown { throw new Error("the rest of the list was read"); } } };
         expect([call("anyOut", settled), call("allPriced", settled)]).toEqual([true, false]);
       }, T);
 

@@ -300,13 +300,16 @@ export function printedLemma(name: string, statement: string): Lemma | undefined
   return equality && { name, params, ...equality };
 }
 
+/** What the name of a law meant as a rewrite holds, as in `Nat.lemma.gt_self`. A lemma file's other laws are steps for its own proofs. */
+const LEMMA_PART = ".lemma.";
+
 /**
- * The laws of a Bend file as lemmas, each named `<alias>.<law name>`. Laws that aren't an equality over `for` variables are left out.
- * The sides are as the file writes them, its own import aliases included.
+ * The lemmas of a Bend file: its laws with a `.lemma.` part in their name, each named `<alias>.<law name>`. One that isn't an equality
+ * over `for` variables is left out. The sides are as the file writes them, its own import aliases included.
  */
 export function lemmasOf(source: string, alias: string): readonly Lemma[] {
   return scanBend(source).flatMap((item): Lemma[] => {
-    if (item.kind !== "law") return [];
+    if (item.kind !== "law" || !item.name.includes(LEMMA_PART)) return [];
     const params: string[] = [];
     let claim = item.body;
     for (let line = FOR.exec(claim); line; line = FOR.exec(claim)) {

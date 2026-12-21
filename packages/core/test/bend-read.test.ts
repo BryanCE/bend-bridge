@@ -65,12 +65,14 @@ describe("lemmas of a file", () => {
     expect(named(natLemmas, "N.Nat.lemma.gt_self")).toEqual({ name: "N.Nat.lemma.gt_self", params: ["a"], lhs: read("Nat.is_gt(a, a)"), rhs: read("False{}"), type: "Bool" });
   });
 
-  test("every law of nat.bend is one", () => {
-    expect(natLemmas).toHaveLength(readFileSync(NAT_BEND_PATH, "utf8").match(/^law /gm)?.length ?? 0);
+  test("every Nat.lemma law of nat.bend is one, and the steps of its own proofs aren't", () => {
+    const laws = readFileSync(NAT_BEND_PATH, "utf8").match(/^law [\w.]+/gm) ?? [];
+    expect(laws).toContain("law Nat.fact.gt_not_le");
+    expect(natLemmas.map((l) => l.name)).toEqual(laws.filter((l) => l.startsWith("law Nat.lemma.")).map((l) => l.replace("law ", "N.")));
   });
 
   test("a law that isn't an equality over `for` variables is left out", () => {
-    const law = (name: string, ...body: string[]) => [`law ${name}:`, ...body.map((l) => `  ${l}`), ""];
+    const law = (name: string, ...body: string[]) => [`law List.lemma.${name}:`, ...body.map((l) => `  ${l}`), ""];
     const source = [
       ...law("kept", "for -A: Data # the item", "for +xs: List<&2, A>", "{List.append(&2, A, xs, [])", "  == xs : List<&2, A>}"),
       ...law("witness", "for a: Nat", "exs b: Nat", "{a == b : Nat}"),
@@ -80,7 +82,7 @@ describe("lemmas of a file", () => {
       ...law("unequal", "for a: Nat", "{a != 1n+a : Nat}"),
       ...law("claim", "for a: Nat", "P(a)"),
     ].join("\n");
-    expect(lemmasOf(source, "L")).toEqual([{ name: "L.kept", params: ["A", "xs"], lhs: read("List.append(&2, A, xs, [])"), rhs: read("xs"), type: "List<&2, A>" }]);
+    expect(lemmasOf(source, "L")).toEqual([{ name: "L.List.lemma.kept", params: ["A", "xs"], lhs: read("List.append(&2, A, xs, [])"), rhs: read("xs"), type: "List<&2, A>" }]);
   });
 });
 
