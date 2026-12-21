@@ -15,7 +15,7 @@
  *
  * @module
  */
-import { kindOf, partsOf, setIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { kindOf, overKind, partsOf, setIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, K, NumKind } from "./ir.ts";
 import { casesOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
@@ -39,6 +39,7 @@ export type RangeFinding =
 
 type OpValue = Extract<Value, { v: "op" }>;
 type Pick = Extract<Value, { v: "pick" }>;
+type Over = Extract<Value, { v: "over" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
 type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
@@ -99,15 +100,15 @@ const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg
 };
 
 /** Fields and list items that can hold more than their type does, as `Type.field` and `Nat[]`, with all each can reach (its type's own range included). */
-type Over = ReadonlyMap<string, Range>;
+type PastType = ReadonlyMap<string, Range>;
 
 /** How far a value reaches: its range when it is a number, and the fields and items anywhere inside it that go past their type. */
-type Reach = { readonly range: Range | undefined; readonly over: Over };
+type Reach = { readonly range: Range | undefined; readonly over: PastType };
 
-const NOTHING_OVER: Over = new Map();
+const NOTHING_OVER: PastType = new Map();
 const UNKNOWN: Reach = { range: undefined, over: NOTHING_OVER };
 
-const bothOver = (a: Over, b: Over): Over => {
+const bothOver = (a: PastType, b: PastType): PastType => {
   const all = new Map(a);
   for (const [field, range] of b) all.set(field, hull(range, all.get(field) ?? range));
   return all;
@@ -124,20 +125,35 @@ const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
   Int: { lo: -NAT_MAX, hi: NAT_MAX },
 };
 
+/** How many items a list can have: a JavaScript array holds no more. */
+const COUNT: Range = { lo: 0n, hi: 2n ** 32n - 1n };
+
 /** What a value of type `k` holds; undefined for a type that isn't a whole number. */
 const rangeOf = (k: K): Range | undefined => (k.k === "num" ? HELD[k.bend] : undefined);
 
 /** Any value of type `k`. */
 const ofType = (k: K): Reach => ({ range: rangeOf(k), over: NOTHING_OVER });
 
-/** The place in {@link Over} of a list's items of type `k`; undefined when they aren't whole numbers. */
+/** The place in {@link PastType} of a list's items of type `k`; undefined when they aren't whole numbers. */
 const itemsOf = (k: K): string | undefined => (k.k === "num" && rangeOf(k) ? `${k.bend}[]` : undefined);
+
+/** How far an item of type `k` of a list reaching `list` reaches. */
+const itemReach = (list: Reach, k: K): Reach => {
+  const own = rangeOf(k);
+  return { range: own && (list.over.get(itemsOf(k) ?? "") ?? own), over: list.over };
+};
 
 /** The part of `r` that is exact; an end past it was reported where it was computed. */
 const exactly = ({ lo, hi }: Range): Range => ({ lo: most(-SAFE_MAX, least(lo, SAFE_MAX)), hi: most(-SAFE_MAX, least(hi, SAFE_MAX)) });
 
 /** Where `held` can go past a type holding `own`: all it reaches with the type's own range, at `place`; else nothing. */
-const pastType = (place: string, own: Range | undefined, held: Range | undefined): Over => (own && held && !isInside(held, own) ? new Map([[place, hull(own, exactly(held))]]) : NOTHING_OVER);
+const pastType = (place: string, own: Range | undefined, held: Range | undefined): PastType => (own && held && !isInside(held, own) ? new Map([[place, hull(own, exactly(held))]]) : NOTHING_OVER);
+
+/** How far a list of `k` reaches whose items reach `items`. */
+const listReach = (k: K, items: Reach): Reach => {
+  const place = itemsOf(k);
+  return { range: undefined, over: place === undefined ? items.over : bothOver(items.over, pastType(place, rangeOf(k), items.range)) };
+};
 
 /** `was`, raised to the {@link widest} it could be wherever `now` goes past it; `was` itself when `now` stays inside. So raising ends. */
 const raised = (was: Reach, now: Reach): Reach => {
@@ -153,7 +169,7 @@ const raised = (was: Reach, now: Reach): Reach => {
 type Names = ReadonlyMap<string, Named>;
 
 /** A variable: `key` stands for the value it holds (see `keyOf`), and `from` is the expression that gave it, with the names as they were then. */
-type Named = { readonly key: string; readonly k: K; readonly from: { readonly value: Value; readonly names: Names } | undefined; readonly over: Over };
+type Named = { readonly key: string; readonly k: K; readonly from: { readonly value: Value; readonly names: Names } | undefined; readonly over: PastType };
 
 /** What is known at one point of a path, about values by their keys. */
 type Path = {
@@ -250,6 +266,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "op": return keyFor(`op ${v.op} ${inner()}`);
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
       case "list": return keyFor(`list ${JSON.stringify(v.k)} ${inner()}`);
+      case "over": {
+        if (v.how === "count") return keyFor(`count ${inner()}`);
+        // Its item has a key of its own, so that it is no variable of that name.
+        const names = new Map(path.names).set(v.item, { key: keyFor(`item ${v.item}`), k: v.k, from: undefined, over: NOTHING_OVER });
+        return keyFor(`${v.how} ${v.item} ${JSON.stringify(overKind(v))} ${keyOf(path, v.list)},${keyOf({ ...path, names }, v.body)}`);
+      }
       case "make": return keyFor(`make ${JSON.stringify([v.type, v.tag, ...v.fields.keys()])} ${inner()}`);
     }
   };
@@ -285,13 +307,20 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         }
         return { range: undefined, over };
       }
-      case "list": {
-        const items = v.items.map((x) => reachOf(path, x)).reduce(either, UNKNOWN);
-        const place = itemsOf(v.k);
-        return { range: undefined, over: place === undefined ? items.over : bothOver(items.over, pastType(place, rangeOf(v.k), items.range)) };
-      }
+      case "list": return listReach(v.k, v.items.map((x) => reachOf(path, x)).reduce(either, UNKNOWN));
+      case "over":
+        switch (v.how) {
+          case "some":
+          case "every": return UNKNOWN;
+          case "filter": return reachOf(path, v.list);
+          case "map": return listReach(v.to, reachOf(withItem(path, v), v.body));
+          case "count": return { range: COUNT, over: NOTHING_OVER };
+        }
     }
   };
+
+  /** `path` inside the body of `v`, where its item is any the list can hold. */
+  const withItem = (path: Path, v: Exclude<Over, { how: "count" }>): Path => holding(path, v.item, v.k, itemReach(reachOf(path, v.list), v.k));
 
   const reachOf = (path: Path, v: Value): Reach => {
     const { range, over } = computed(path, v);
@@ -391,6 +420,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "call": return `${nameOf(v.fn)}(${v.args.map(spelled).join(", ")})`;
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
       case "list": return `[${v.items.map(spelled).join(", ")}]`;
+      case "over": return v.how === "count" ? `${operand(v.list)}.length` : `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
       case "op":
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
@@ -425,6 +455,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (v.v === "pick") {
       check(path, v.cond);
       for (const side of sidesOf(path, v)) check(side.path, side.value);
+      return;
+    }
+    if (v.v === "over" && v.how !== "count") {
+      check(path, v.list);
+      check(withItem(path, v), v.body);
       return;
     }
     const [a, b = a] = partsOf(v);
@@ -491,9 +526,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** What is known after a loop, however many items it ran for: what each round starts from, once no round adds to it. */
   const looped = (path: Path, s: Extract<Stmt, { s: "each" }>): Path => {
-    const list = reachOf(path, s.list);
-    const own = rangeOf(s.k);
-    const item: Reach = { range: own && (list.over.get(itemsOf(s.k) ?? "") ?? own), over: list.over };
+    const item = itemReach(reachOf(path, s.list), s.k);
     let locals = [...new Set(setIn(s.body))].flatMap((name) => {
       const named = path.names.get(name);
       return named ? [{ name, k: named.k, reach: heldBy(path, name) }] : [];

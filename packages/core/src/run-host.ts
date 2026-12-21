@@ -52,6 +52,9 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
   }
 }
 
+/** `list` as an array; `what` names it when it isn't one. */
+const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
+
 /** The tag a branch picks its arm by, and an `is` tests: a union's tag key, else (an enum or a bool) the value itself. */
 const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
   const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
@@ -62,6 +65,33 @@ function* evaluateAll(values: readonly Value[], vars: ReadonlyMap<string, unknow
   const out: unknown[] = [];
   for (const value of values) out.push(yield* evaluate(value, vars, decls));
   return out;
+}
+
+/** What `value` computes from its items, each bound to its name in turn. `some` and `every` stop at the first item that settles them. */
+function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
+  if (value.how === "count") return items.length;
+  const inner = new Map(vars);
+  const made: unknown[] = [];
+  for (const item of items) {
+    inner.set(value.item, item);
+    const got = yield* evaluate(value.body, inner, decls);
+    switch (value.how) {
+      case "some":
+        if (got === true) return true;
+        break;
+      case "every":
+        if (got !== true) return false;
+        break;
+      case "filter":
+        if (got === true) made.push(item);
+        break;
+      case "map":
+        made.push(got);
+        break;
+    }
+  }
+  return value.how === "some" ? false : value.how === "every" ? true : made;
 }
 
 function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
@@ -84,6 +114,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield { fn: value.fn, args: yield* evaluateAll(value.args, vars, decls) };
     case "list":
       return yield* evaluateAll(value.items, vars, decls);
+    case "over":
+      return yield* over(value, vars, decls);
     case "lit":
       return value.value;
     case "op":
@@ -93,9 +125,7 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
 
 /** Run an `each`: its body once per item, in order, until one returns. */
 function* loop(s: Extract<Stmt, { s: "each" }>, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
-  const list = yield* evaluate(s.list, frame.vars, decls);
-  const items: readonly unknown[] = Array.isArray(list) ? list : stuck(`the loop's list isn't an array (${s.at})`);
-  for (const item of items) {
+  for (const item of itemsOf(yield* evaluate(s.list, frame.vars, decls), "the loop's list", s.at)) {
     frame.vars.set(s.item, item);
     frame.kinds.set(s.item, s.k);
     const flow = yield* block(s.body, frame, decls);

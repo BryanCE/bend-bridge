@@ -224,3 +224,38 @@ describe("mutants of loops", () => {
     expect(refused([replay, anyRefund, kept, stays, moved].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
   }, T);
 });
+
+describe("mutants of a value computed from every item of a list", () => {
+  const events: K = { k: "array", item: EVENT };
+  const isPay: Value = { v: "is", of: v("e"), type: EVENT, tags: ["pay"], at };
+  const not = (x: Value): Value => ({ v: "op", op: "bool.not", args: [x], at });
+  const same: Value = { v: "op", op: "nat.eq", args: [v("limit"), v("limit")], at };
+  const over = (how: "some" | "every" | "filter", body: Value): Value => ({ v: "over", how, list: v("events"), item: "e", k: EVENT, body, at });
+  const ask = (how: "some" | "every", body = isPay): HostFn => fn(how, { events }, BOOL, ret(over(how, body)));
+  const keep = (body: Value): HostFn => fn("keep", { events, limit: NAT }, events, ret(over("filter", body)));
+  const sizes = fn("sizes", { events }, { k: "array", item: NAT }, ret({ v: "over", how: "map", list: v("events"), item: "e", k: EVENT, to: NAT, body: { v: "pick", cond: isPay, yes: { v: "lit", k: NAT, value: 1, at }, no: { v: "lit", k: NAT, value: 0, at }, at }, at }));
+  const count = fn("count", { events }, NAT, ret({ v: "over", how: "count", list: v("events"), k: EVENT, at }));
+
+  test("some and every swap for each other, and what the body tests is mutated too", () => {
+    expect(mutantsOf(ask("some"), decls)).toEqual([
+      { fn: { ...ask("some"), body: [ret(over("every", isPay))] }, at, change: "asks for every item where it asked for some" },
+      { fn: { ...ask("some"), body: [ret(over("some", not(isPay)))] }, at, change: "tests for the other tags" },
+    ]);
+    expect(changes(ask("every"))).toEqual(["asks for some item where it asked for every", "tests for the other tags"]);
+  });
+
+  test("a filter keeps the other items, once even when its body is one tag test", () => {
+    expect(mutantsOf(keep(same), decls)[0]).toEqual({ fn: keep(not(same)), at, change: "keeps the other items" });
+    const others = mutantsOf(keep(isPay), decls).filter((m) => Bun.deepEquals(m.fn, keep(not(isPay))));
+    expect(others.map((m) => m.change)).toEqual(["keeps the other items"]);
+  });
+
+  test("a map is changed in its body, and a count has nothing to change", () => {
+    expect(changes(sizes)).toEqual(["picks the other side of the condition", "tests for the other tags"]);
+    expect(changes(count)).toEqual([]);
+  });
+
+  test("every one of them lowers and Bend accepts it", () => {
+    expect(refused([ask("some"), ask("every"), keep(same), keep(isPay), sizes].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
+});

@@ -157,7 +157,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["for (let i = 0; i < 3; i++) {}", "a `for` loop isn't translated yet", "loop over an array with `for (const x of xs)`"],
     ["for (let e of events) {}", ...CONST_HEAD],
     ["let e = other; for (e of events) {}", ...CONST_HEAD],
-    ["for (const { type } of events) {}", "destructuring in a loop's head isn't translated yet", "name the item, and read its fields in the body"],
+    ["for (const { type } of events) {}", "a pattern takes apart a PaymentEvent here, and only a record can be", "name the value and read its fields"],
     ["for (const c of order.id) {}", "`order.id` is a string, and only an array can be looped over", "loop over an array, or build one in TypeScript and pass it in"],
     ["for (const e of events) { if (e.type === \"refund\") break; }", "`break` isn't translated yet", LEAVE],
     ["for (const e of events) { if (e.type === \"refund\") continue; }", "`continue` isn't translated yet", LEAVE],

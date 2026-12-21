@@ -19,6 +19,7 @@ import {
   printLaw,
   proofStub,
   proveLaws,
+  runHost,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
   compileModule,
@@ -296,7 +297,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }],
+      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -319,18 +320,19 @@ describe("host IR -> Bend", () => {
     };
     const proven = (fns: HostFn[], holds: string[]): string => checked(fns, holds).module;
 
-    /** `fns` checked and compiled by Bend: the Bend text, and `run`, which calls a compiled function (a case comes back as its constructor's name). */
+    /** `fns` checked and compiled by Bend: the Bend text, `call`, which calls a compiled function, and `run`, which does too (a case comes back as its constructor's name). */
     const compiled = async (...fns: HostFn[]) => {
       const { dir, module } = checked(fns, []);
       const c = compileModule(files, bend, join(dir, "m.bend"));
       expect(c.ok ? "" : c.output).toBe("");
       writeFileSync(join(dir, "m.mjs"), c.ok ? c.js : "");
       const { default: defs } = (await import(join(dir, "m.mjs"))) as { default: Record<string, (...args: unknown[]) => unknown> };
+      const call = (name: string, ...args: unknown[]): unknown => defs[name]!(...args);
       const run = (name: string, ...args: unknown[]): unknown => {
-        const got = defs[name]!(...args);
+        const got = call(name, ...args);
         return typeof got === "object" && got !== null && "$" in got ? got.$ : got;
       };
-      return { module, run };
+      return { module, call, run };
     };
 
     test("early returns in a row share one `_` arm each, so the output grows by the line", () => {
@@ -706,6 +708,165 @@ describe("host IR -> Bend", () => {
         expect([r.laws, r.defs]).toEqual([[], []]);
         expect(r.problems.map((p) => p.problem)).toEqual(["`state.total` is read where state's case isn't known"]);
       });
+    });
+
+    describe("a value computed from every item of a list", () => {
+      const STRING: K = { k: "string" };
+      const ITEM: K = { k: "ref", name: "Item" };
+      const ORDER: K = { k: "ref", name: "Order" };
+      const listOf = (item: K): K => ({ k: "array", item });
+      const ITEMS = listOf(ITEM);
+      const NATS = listOf(NAT);
+      const field = (of: Value, name: string): Value => ({ v: "field", of, field: name, at });
+      const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
+      const pick = (cond: Value, yes: Value, no: Value): Value => ({ v: "pick", cond, yes, no, at });
+      const over = (how: "some" | "every" | "filter", list: Value, item: string, k: K, body: Value): Value => ({ v: "over", how, list, item, k, body, at });
+      const mapped = (list: Value, item: string, k: K, to: K, body: Value): Value => ({ v: "over", how: "map", list, item, k, to, body, at });
+      const count = (list: Value, k: K): Value => ({ v: "over", how: "count", list, k, at });
+      const qty = field(v("i"), "qty");
+      const defsOf = (module: string) => [...module.matchAll(/^def ([\w.]+)/gm)].map((m) => m[1]);
+
+      const hostDecls = declsByName(ways);
+      /** The constructor and fields of the record type `name`. */
+      const fieldsOf = (name: string) => {
+        const decl = hostDecls.get(name);
+        return decl?.kind === "record" ? { ctor: decl.ctor, fields: decl.fields } : undefined;
+      };
+      /** A host value as compiled Bend takes it, and back: lists, records, and what is the same in both. */
+      const toBend = (k: K, x: unknown): unknown => {
+        if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
+        const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
+        return record && typeof x === "object" && x !== null ? { $: record.ctor, ...Object.fromEntries(record.fields.map((f) => [f.bend, toBend(f.type, Reflect.get(x, f.ts))])) } : x;
+      };
+      const fromBend = (k: K, x: unknown): unknown => {
+        if (typeof x !== "object" || x === null) return x;
+        if (k.k === "array") {
+          const items: unknown[] = [];
+          for (let left: unknown = x; typeof left === "object" && left !== null && "head" in left && "tail" in left; left = left.tail) items.push(fromBend(k.item, left.head));
+          return items;
+        }
+        const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
+        return record ? Object.fromEntries(record.fields.map((f) => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))])) : x;
+      };
+
+      /** `fns` compiled, and `run` on host values: the compiled Bend's result, once `runHost` gives the same. */
+      const agreed = async (...fns: HostFn[]) => {
+        const { module, call } = await compiled(...fns);
+        const byId = new Map(fns.map((f) => [f.id, f]));
+        const run = (name: string, ...args: unknown[]): unknown => {
+          const f = byId.get(name)!;
+          const value = fromBend(f.ret, call(name, ...f.params.map((p, i) => toBend(p.k, args[i]))));
+          expect(runHost(byId, hostDecls, name, args)).toEqual({ kind: "value", value });
+          return value;
+        };
+        return { module, call, run };
+      };
+
+      const item = (sku: string, units: number, priceCents = 100) => ({ sku, qty: units, priceCents });
+      const cart = [item("a", 2), item("b", 0), item("c", 5, 0)];
+      const LONG = 100_000;
+      const long = Array.from({ length: LONG }, (_, i) => item(`s${i}`, 1 + (i % 2)));
+      const inStock = over("filter", v("items"), "i", ITEM, op("nat.gt", qty, nat(0)));
+
+      test("some, every, filter, map and a count, on no items, a few, and 100,000", async () => {
+        const { module, call, run } = await agreed(
+          fn("anyOut", { items: ITEMS }, BOOL, ret(over("some", v("items"), "i", ITEM, op("nat.eq", qty, nat(0))))),
+          fn("allPriced", { items: ITEMS }, BOOL, ret(over("every", v("items"), "i", ITEM, op("nat.gt", field(v("i"), "priceCents"), nat(0))))),
+          fn("inStock", { items: ITEMS }, ITEMS, ret(inStock)),
+          fn("skus", { items: ITEMS }, listOf(STRING), ret(mapped(v("items"), "i", ITEM, STRING, field(v("i"), "sku")))),
+          fn("size", { items: ITEMS }, NAT, ret(count(v("items"), ITEM))),
+        );
+        expect(module).toContain([
+          "# anyOut, whether some i passes its test.",
+          "def anyOut.some_i(items: List<&2, T.Item>, unit: Unit) -> Bool:",
+          "  match items:",
+          "    case Nil{}: False{}",
+          "    case Con{i, rest}:",
+          "      match i:",
+          "        case T.Item{i_sku, i_qty, i_priceCents}: List.any.if(anyOut.some_i(rest), Nat.is_eq(i_qty, 0n))",
+          "",
+          "def anyOut(items: List<&2, T.Item>) -> Bool:",
+          "  anyOut.some_i(items, Unit{})",
+        ].join("\n"));
+        expect(defsOf(module).filter((name) => name!.includes("."))).toEqual(["anyOut.some_i", "allPriced.every_i", "inStock.filter_i", "skus.map_i", "size.count_items"]);
+        const all = (items: unknown) => ["anyOut", "allPriced", "inStock", "skus", "size"].map((name) => run(name, items));
+        expect(all([])).toEqual([false, true, [], [], 0]);
+        expect(all(cart)).toEqual([true, false, [cart[0], cart[2]], ["a", "b", "c"], 3]);
+        expect(all(long)).toEqual([false, true, long, long.map((i) => i.sku), LONG]);
+        // The rest of the list is never read once an item has settled the answer.
+        const settled = { $: "Con", head: toBend(ITEM, item("b", 0, 0)), get tail(): unknown { throw new Error("the rest of the list was read"); } };
+        expect([call("anyOut", settled), call("allPriced", settled)]).toEqual([true, false]);
+      }, T);
+
+      test("a body that reads other parameters: an `includes`, a field of a record, and one of a known case", async () => {
+        const { module, run, call } = await agreed(
+          fn("includes", { names: listOf(STRING), name: STRING }, BOOL, ret(over("some", v("names"), "n", STRING, op("string.eq", v("n"), v("name"))))),
+          fn("above", { order: ORDER, items: ITEMS }, BOOL, ret(over("some", v("items"), "i", ITEM, op("nat.gt", qty, field(v("order"), "total"))))),
+          fn("paidOne", { state: STATE, xs: NATS }, BOOL, when("state", "paid", ret(over("some", v("xs"), "x", NAT, op("nat.eq", v("x"), field(v("state"), "amountCents"))))), ret(bool(false))),
+        );
+        expect(module).toContain("def includes.some_n(names: List<&2, String>, +name: String, unit: Unit) -> Bool:");
+        expect([run("includes", [], "b"), run("includes", ["a", "b"], "b"), run("includes", ["a", "b"], "c"), run("includes", Array.from({ length: LONG }, () => "a"), "b")]).toEqual([false, true, false, false]);
+        const order = (total: number) => ({ customer: { points: 1 }, total });
+        expect([run("above", order(4), cart), run("above", order(5), cart), run("above", order(0), [])]).toEqual([true, false, false]);
+        const nats = (...xs: number[]) => toBend(NATS, xs);
+        expect([call("paidOne", { $: "Paid", amountCents: 7 }, nats(1, 7)), call("paidOne", { $: "Paid", amountCents: 7 }, nats(1)), call("paidOne", { $: "Pending" }, nats(7))]).toEqual([true, false, false]);
+      }, T);
+
+      test("a `for...of` over a filtered list, and one form over another's result", async () => {
+        const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+        const { run } = await agreed(
+          fn("units", { items: ITEMS }, NAT, local("total", NAT, nat(0)), { s: "each", item: "x", k: ITEM, list: inStock, body: [set("total", op("nat.add", v("total"), field(v("x"), "qty")))], at }, ret(v("total"))),
+          fn("stocked", { items: ITEMS }, listOf(STRING), ret(mapped(inStock, "i", ITEM, STRING, field(v("i"), "sku")))),
+          fn("kinds", { items: ITEMS }, NAT, ret(op("nat.add", count(inStock, ITEM), nat(1)))),
+        );
+        expect(["units", "stocked", "kinds"].map((name) => run(name, []))).toEqual([0, [], 1]);
+        expect(["units", "stocked", "kinds"].map((name) => run(name, cart))).toEqual([7, ["a", "c"], 3]);
+        expect([run("units", long), run("kinds", long)]).toEqual([LONG * 1.5, LONG + 1]);
+      }, T);
+
+      test("a body that needs a helper of its own: a `pick`, a tag test, a field of a field, and another list", async () => {
+        const isPay: Value = { v: "is", of: v("e"), type: EVENT, tags: ["pay"], at };
+        const { module, run, call } = await agreed(
+          fn("capped", { items: ITEMS, limit: NAT }, NATS, ret(mapped(v("items"), "i", ITEM, NAT, pick(op("nat.gt", qty, v("limit")), v("limit"), qty)))),
+          fn("anyPay", { events: listOf(EVENT) }, BOOL, ret(over("some", v("events"), "e", EVENT, isPay))),
+          fn("points", { orders: listOf(ORDER) }, NATS, ret(mapped(v("orders"), "o", ORDER, NAT, field(field(v("o"), "customer"), "points")))),
+          fn("covers", { xs: NATS, ys: NATS }, BOOL, ret(over("every", v("xs"), "x", NAT, over("some", v("ys"), "y", NAT, op("nat.eq", v("x"), v("y")))))),
+        );
+        expect(module).toContain("def points.each_o(o: T.Order) -> Nat:");
+        expect([run("capped", [], 3), run("capped", cart, 3)]).toEqual([[], [2, 0, 3]]);
+        const events = (...of: unknown[]) => of.reduceRight((tail, head) => ({ $: "Con", head, tail }), { $: "Nil" });
+        expect([call("anyPay", events()), call("anyPay", events({ $: "Refund" })), call("anyPay", events({ $: "Refund" }, { $: "Pay", amountCents: 1 }))]).toEqual([false, false, true]);
+        expect([run("points", []), run("points", [{ customer: { points: 4 }, total: 9 }, { customer: { points: 2 }, total: 1 }])]).toEqual([[], [4, 2]]);
+        expect([run("covers", [], []), run("covers", [1, 2], [2, 1]), run("covers", [1, 3], [2, 1])]).toEqual([true, true, false]);
+      }, T);
+
+      test("two of one form on the same item name take helpers of their own", async () => {
+        const has = (n: number) => over("some", v("xs"), "x", NAT, op("nat.eq", v("x"), nat(n)));
+        const { module, run } = await agreed(fn("both", { xs: NATS }, BOOL, ret(op("bool.and", has(1), has(2)))));
+        expect(defsOf(module)).toEqual(["both.some_x", "both.some_x2", "both"]);
+        expect([run("both", [2, 1]), run("both", [1]), run("both", [])]).toEqual([true, false, false]);
+      }, T);
+
+      test("an item named as a variable already there, and a call to itself in a body, are refused", () => {
+        const problems = (value: Value) => lower(fn("f", { xs: NATS, x: NAT }, BOOL, ret(value))).problems.map((p) => p.problem);
+        expect(problems(over("some", v("xs"), "x", NAT, op("nat.eq", v("x"), nat(1))))).toEqual(["`x` is bound again where it already has a value"]);
+        expect(problems(over("some", v("xs"), "y", NAT, { v: "call", fn: "f", args: [v("xs"), v("y")], at }))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+      });
+
+      test("in a law, it is computed in the side's def, and induction on the list proves it", () => {
+        const never: HostLaw = { name: "never", doc: [], at, k: BOOL, params: [{ name: "xs", k: NATS }], given: [], lhs: over("some", v("xs"), "x", NAT, bool(false)), rhs: bool(false) };
+        const { laws, defs, problems } = lowerLaws([never], new Map(), hostDecls, () => undefined);
+        expect(problems).toEqual([]);
+        expect(defs.map((d) => d.name)).toEqual(["law.never.left.some_x", "law.never.left"]);
+        const lawDir = mkdtempSync(join(tmpdir(), "bend-bridge-over-"));
+        const o = { types: "./types.bend", int: undefined, lemmas: undefined };
+        writeFileSync(join(lawDir, "types.bend"), emitBend(ways, "types.ts"));
+        writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule(defs, "x.ts", o));
+        writeFileSync(join(lawDir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
+        writeFileSync(join(lawDir, "proofs.bend"), ["import Base", "import ./laws.bend as L", "", proofStub(laws[0]!, TRANSLATION_ALIASES.laws)[0]!, "  match xs:", "    case Nil{}: {==}", "    case Con{x, rest}: L.never(rest)", ""].join("\n"));
+        const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+        expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+      }, T);
     });
 
     describe("loops and lists", () => {

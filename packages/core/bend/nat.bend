@@ -2,6 +2,7 @@
 #
 # Bend only evaluates: it doesn't know that a + b == b + a, or that a < a is
 # false. Each law here is one such fact, stated left to right as a rewrite.
+# The Nat.fact.* laws are steps for the proofs here, not rewrites for a goal.
 import Base
 
 # --- a value against itself ----------------------------------------------------
@@ -156,6 +157,18 @@ law Nat.lemma.ne_not_eq:
 def Nat.lemma.ne_not_eq(a, b):
   {==}
 
+law Nat.fact.gt_not_le:
+  for a: Nat
+  for b: Nat
+  {Nat.is_gt(a, b) == Bool.not(Nat.is_le(a, b)) : Bool}
+
+def Nat.fact.gt_not_le(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.fact.gt_not_le(p, q)
+
 # --- addition ------------------------------------------------------------------
 
 law Nat.lemma.add_zero:
@@ -214,6 +227,17 @@ def Nat.lemma.add_assoc(a, b, c):
       %Nat.lemma.add_assoc(p, b, c) : {1n+Nat.add(Nat.add(p, b), c) == 1n+_ : Nat}
       {==}
 
+law Nat.fact.add_left_comm:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.add(a, Nat.add(b, c)) == Nat.add(b, Nat.add(a, c)) : Nat}
+
+def Nat.fact.add_left_comm(a, b, c):
+  %Nat.lemma.add_assoc(b, a, c) : {Nat.add(a, Nat.add(b, c)) == _ : Nat}
+  %Nat.lemma.add_comm(a, b) : {Nat.add(a, Nat.add(b, c)) == Nat.add(_, c) : Nat}
+  Equal.sym(Nat, Nat.add(Nat.add(a, b), c), Nat.add(a, Nat.add(b, c)), Nat.lemma.add_assoc(a, b, c))
+
 # --- subtraction ---------------------------------------------------------------
 
 law Nat.lemma.sub_self:
@@ -253,6 +277,15 @@ def Nat.lemma.add_sub(a, b):
     case 0n: Nat.lemma.sub_zero(a)
     case 1n+p: Nat.lemma.add_sub(a, p)
 
+law Nat.lemma.sub_add_cancel:
+  for +a: Nat
+  for +b: Nat
+  {Nat.sub(Nat.add(a, b), b) == a : Nat}
+
+def Nat.lemma.sub_add_cancel(a, b):
+  %Nat.lemma.add_comm(b, a) : {Nat.sub(_, b) == a : Nat}
+  Nat.lemma.add_sub(a, b)
+
 # --- multiplication ------------------------------------------------------------
 
 law Nat.lemma.zero_mul:
@@ -287,6 +320,32 @@ def Nat.lemma.mul_one(a):
     case 0n: {==}
     case 1n+p:
       %Nat.lemma.mul_one(p) : {1n+Nat.mul(p, 1n) == 1n+_ : Nat}
+      {==}
+
+law Nat.lemma.mul_succ:
+  for +a: Nat
+  for +b: Nat
+  {Nat.mul(a, 1n+b) == Nat.add(a, Nat.mul(a, b)) : Nat}
+
+def Nat.lemma.mul_succ(a, b):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      %Equal.sym(Nat, Nat.mul(p, 1n+b), Nat.add(p, Nat.mul(p, b)), Nat.lemma.mul_succ(p, b)) : {1n+Nat.add(b, _) == 1n+Nat.add(p, Nat.add(b, Nat.mul(p, b))) : Nat}
+      %Nat.fact.add_left_comm(b, p, Nat.mul(p, b)) : {1n+Nat.add(b, Nat.add(p, Nat.mul(p, b))) == 1n+_ : Nat}
+      {==}
+
+law Nat.lemma.mul_comm:
+  for +a: Nat
+  for +b: Nat
+  {Nat.mul(a, b) == Nat.mul(b, a) : Nat}
+
+def Nat.lemma.mul_comm(a, b):
+  match a:
+    case 0n: Equal.sym(Nat, Nat.mul(b, 0n), 0n, Nat.lemma.mul_zero(b))
+    case 1n+p:
+      %Equal.sym(Nat, Nat.mul(b, 1n+p), Nat.add(b, Nat.mul(b, p)), Nat.lemma.mul_succ(b, p)) : {Nat.add(b, Nat.mul(p, b)) == _ : Nat}
+      %Nat.lemma.mul_comm(p, b) : {Nat.add(b, Nat.mul(p, b)) == Nat.add(b, _) : Nat}
       {==}
 
 # --- minimum and maximum -------------------------------------------------------
@@ -342,6 +401,136 @@ law Nat.lemma.zero_max:
 
 def Nat.lemma.zero_max(a):
   {==}
+
+# --- order and arithmetic together ---------------------------------------------
+
+law Nat.lemma.le_add_right:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(a, Nat.add(a, b)) == True{} : Bool}
+
+def Nat.lemma.le_add_right(a, b):
+  match a:
+    case 0n: Nat.lemma.zero_le(b)
+    case 1n+p: Nat.lemma.le_add_right(p, b)
+
+law Nat.lemma.le_add_left:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(a, Nat.add(b, a)) == True{} : Bool}
+
+def Nat.lemma.le_add_left(a, b):
+  %Nat.lemma.add_comm(a, b) : {Nat.is_le(a, _) == True{} : Bool}
+  Nat.lemma.le_add_right(a, b)
+
+law Nat.lemma.gt_add_right:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_gt(a, Nat.add(a, b)) == False{} : Bool}
+
+def Nat.lemma.gt_add_right(a, b):
+  %Equal.sym(Bool, Nat.is_gt(a, Nat.add(a, b)), Bool.not(Nat.is_le(a, Nat.add(a, b))), Nat.fact.gt_not_le(a, Nat.add(a, b))) : {_ == False{} : Bool}
+  %Equal.sym(Bool, Nat.is_le(a, Nat.add(a, b)), True{}, Nat.lemma.le_add_right(a, b)) : {Bool.not(_) == False{} : Bool}
+  {==}
+
+law Nat.lemma.lt_add_succ:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_lt(a, Nat.add(a, 1n+b)) == True{} : Bool}
+
+def Nat.lemma.lt_add_succ(a, b):
+  match a:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.lt_add_succ(p, b)
+
+law Nat.fact.sub_le_add:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.is_le(Nat.sub(a, b), Nat.add(c, a)) == True{} : Bool}
+
+def Nat.fact.sub_le_add(a, b, c):
+  match a b:
+    case 0n _: Nat.lemma.zero_le(Nat.add(c, 0n))
+    case 1n+p 0n: Nat.lemma.le_add_left(1n+p, c)
+    case 1n+p 1n+q:
+      %Equal.sym(Nat, Nat.add(c, 1n+p), 1n+Nat.add(c, p), Nat.lemma.add_succ(c, p)) : {Nat.is_le(Nat.sub(p, q), _) == True{} : Bool}
+      Nat.fact.sub_le_add(p, q, 1n+c)
+
+law Nat.lemma.sub_le:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(Nat.sub(a, b), a) == True{} : Bool}
+
+def Nat.lemma.sub_le(a, b):
+  Nat.fact.sub_le_add(a, b, 0n)
+
+law Nat.lemma.sub_gt:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_gt(Nat.sub(a, b), a) == False{} : Bool}
+
+def Nat.lemma.sub_gt(a, b):
+  %Equal.sym(Bool, Nat.is_gt(Nat.sub(a, b), a), Bool.not(Nat.is_le(Nat.sub(a, b), a)), Nat.fact.gt_not_le(Nat.sub(a, b), a)) : {_ == False{} : Bool}
+  %Equal.sym(Bool, Nat.is_le(Nat.sub(a, b), a), True{}, Nat.lemma.sub_le(a, b)) : {Bool.not(_) == False{} : Bool}
+  {==}
+
+law Nat.lemma.ge_sub:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_ge(a, Nat.sub(a, b)) == True{} : Bool}
+
+def Nat.lemma.ge_sub(a, b):
+  %Equal.sym(Bool, Nat.is_ge(a, Nat.sub(a, b)), Nat.is_le(Nat.sub(a, b), a), Nat.lemma.ge_flip(a, Nat.sub(a, b))) : {_ == True{} : Bool}
+  Nat.lemma.sub_le(a, b)
+
+law Nat.lemma.min_le_left:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(Nat.min(a, b), a) == True{} : Bool}
+
+def Nat.lemma.min_le_left(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.lemma.min_le_left(p, q)
+
+law Nat.lemma.min_le_right:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(Nat.min(a, b), b) == True{} : Bool}
+
+def Nat.lemma.min_le_right(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.lemma.min_le_right(p, q)
+
+law Nat.lemma.le_max_left:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(a, Nat.max(a, b)) == True{} : Bool}
+
+def Nat.lemma.le_max_left(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: Nat.lemma.le_self(p)
+    case 1n+p 1n+q: Nat.lemma.le_max_left(p, q)
+
+law Nat.lemma.le_max_right:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(b, Nat.max(a, b)) == True{} : Bool}
+
+def Nat.lemma.le_max_right(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: Nat.lemma.le_self(q)
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.lemma.le_max_right(p, q)
 
 # --- booleans ------------------------------------------------------------------
 

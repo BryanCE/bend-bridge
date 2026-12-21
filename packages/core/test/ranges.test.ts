@@ -286,6 +286,49 @@ describe("loops", () => {
   });
 });
 
+describe("values computed from every item of a list", () => {
+  const ITEM: K = { k: "ref", name: "Item" };
+  const withItem = new Map(decls).set("Item", { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: ["qty", "priceCents"].map((name) => ({ ts: name, bend: name, type: NAT })) });
+  const g = (...body: Stmt[]) => checkRanges([fn("f", { items: { k: "array", item: ITEM }, xs: NATS, a: NAT }, body)], withItem);
+  const over = (how: "some" | "every" | "filter", list: Operand, body: Value): Value => ({ v: "over", how, list: v(list), item: "x", k: NAT, body, at });
+  const mapped = (list: Operand, item: string, k: K, body: Value): Value => ({ v: "over", how: "map", list: v(list), item, k, to: NAT, body, at });
+  const count = (list: Operand): Value => ({ v: "over", how: "count", list: v(list), k: NAT, at });
+
+  test("a count is 0 to 2^32 - 1", () => {
+    expect(g(ret(op("nat.add", count("xs"), 1)))).toEqual([]);
+    expect(g(ret(op("nat.mul", count("xs"), 2 ** 21)))).toEqual([]);
+    expect(g(ret(op("nat.mul", count("xs"), 2 ** 22)))).toEqual([exceeds("f", "nat.mul", (2n ** 32n - 1n) * 2n ** 22n)]);
+  });
+
+  test("a guard on a count clears the subtraction it asks for", () => {
+    const less = op("nat.sub", count("xs"), 1);
+    expect(g(ret(less))).toEqual([guard("nat.sub", "xs.length", "1")]);
+    expect(g(iff(op("nat.ge", count("xs"), 1), [ret(less)]), ret(0))).toEqual([]);
+  });
+
+  test("a body is checked with its item over its type, under what the path knows", () => {
+    expect(g(ret(mapped("items", "i", ITEM, op("nat.mul", "i.qty", "i.priceCents"))))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    const some = over("some", "xs", op("nat.gt", op("nat.sub", "a", "x"), 0));
+    expect(g(ret(some))).toEqual([guard("nat.sub", "a", "x")]);
+    expect(g(iff(op("nat.ge", "a", 5), [ret(over("every", "xs", op("nat.gt", op("nat.sub", "a", 5), "x")))]), ret(0))).toEqual([]);
+  });
+
+  test("an item mapped past its type keeps its range, through a filter too", () => {
+    const wide = mapped("xs", "x", NAT, op("nat.mul", "x", 32));
+    const twice = (list: Operand) => mapped(list, "x", NAT, op("nat.mul", "x", 2));
+    expect(g(ret(twice("xs")))).toEqual([]);
+    expect(g(ret(twice(wide)))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(each(over("filter", wide, op("nat.gt", "x", 0)), ret(op("nat.mul", "x", 2))), ret(0))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+  });
+
+  test("two values are one only when their bodies are the same", () => {
+    const above = (n: number) => count(over("filter", "xs", op("nat.gt", "x", n)));
+    const less = op("nat.sub", above(1), 1);
+    expect(g(iff(op("nat.ge", above(1), 1), [ret(less)]), ret(0))).toEqual([]);
+    expect(g(iff(op("nat.ge", above(2), 1), [ret(less)]), ret(0))).toEqual([guard("nat.sub", "xs.filter((x) => x > 1).length", "1")]);
+  });
+});
+
 describe("an Int goes below zero", () => {
   const BALANCE: K = { k: "ref", name: "Balance" };
   const withBalance = new Map(decls).set("Balance", { kind: "record", name: "Balance", bendName: "Balance", tsExpr: "App.Balance", ctor: "Balance", fields: [{ ts: "cents", bend: "cents", type: INT }] });

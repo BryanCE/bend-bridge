@@ -50,11 +50,29 @@ const swapped = (v: Extract<Value, { v: "pick" }>): readonly Change<Value>[] =>
 /** `v` answering the other way. */
 const negated = (v: Extract<Value, { v: "is" }>): Change<Value> => ({ to: { v: "op", op: "bool.not", args: [v], at: v.at }, at: v.at, change: "tests for the other tags" });
 
-/** Each `pick` in `v` swapped and each `is` negated, at any depth, as the whole of `v` with that change. */
-const changesIn = (v: Value): readonly Change<Value>[] => [
-  ...(v.v === "pick" ? swapped(v) : v.v === "is" ? [negated(v)] : []),
-  ...partsOf(v).flatMap((part, i) => around(changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)))),
-];
+/** `v` asking the other question of its items, or keeping the others. What it makes of each item, or how many there are, has no opposite. */
+const opposed = (v: Extract<Value, { v: "over" }>): readonly Change<Value>[] => {
+  switch (v.how) {
+    case "some": return [{ to: { ...v, how: "every" }, at: v.at, change: "asks for every item where it asked for some" }];
+    case "every": return [{ to: { ...v, how: "some" }, at: v.at, change: "asks for some item where it asked for every" }];
+    case "filter": return [{ to: { ...v, body: { v: "op", op: "bool.not", args: [v.body], at: v.at } }, at: v.at, change: "keeps the other items" }];
+    case "map":
+    case "count": return [];
+  }
+};
+
+/** The changes to `v` itself, leaving its parts as they are. */
+const ownChanges = (v: Value): readonly Change<Value>[] => (v.v === "pick" ? swapped(v) : v.v === "is" ? [negated(v)] : v.v === "over" ? opposed(v) : []);
+
+/** The changes to the parts of `v`, as the whole of `v` with each. A `filter` that is one tag test keeps the other items when the test is negated, so that isn't a second change. */
+const changesInside = (v: Value): readonly Change<Value>[] =>
+  partsOf(v).flatMap((part, i) => {
+    const sameAsOpposed = v.v === "over" && v.how === "filter" && part === v.body && part.v === "is";
+    return around(sameAsOpposed ? changesInside(part) : changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)));
+  });
+
+/** Each `pick` in `v` swapped, each `is` negated and each `over` opposed, at any depth, as the whole of `v` with that change. */
+const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...changesInside(v)];
 
 const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? name;
 
@@ -69,6 +87,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "is": return "a condition";
     case "op": return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
+    case "over": return value.how === "some" || value.how === "every" ? "a condition" : value.how === "count" ? "a computed value" : "a computed list";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
       if (decl?.kind === "enum") return JSON.stringify(value.tag);
@@ -310,8 +329,9 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
 /**
  * Every single change to `fn` that keeps its types, in source order: each `return` given another
- * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, and each
- * `set` of a computed value left out. None gives what `fn` already gave.
+ * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, each `some`
+ * and `every` in place of the other, each `filter` keeping the other items, and each `set` of a computed
+ * value left out. None gives what `fn` already gave.
  */
 export function mutantsOf(fn: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {
   const start: Path = { kinds: new Map(fn.params.map((p) => [p.name, p.k])), aliases: new Map(), left: new Map(), matched: new Set() };

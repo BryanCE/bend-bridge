@@ -567,7 +567,7 @@ export function findProofs(input: SearchInput): Search {
       }
       next = search.next(refused);
     }
-    return (next.done && next.value) || false;
+    return next.done ? (next.value ?? false) : false;
   };
   /** Give a law of the developer's a turn; whether it is still open. */
   const isOpen = (o: Unproven): boolean => {
