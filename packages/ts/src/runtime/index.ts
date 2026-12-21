@@ -368,7 +368,8 @@ type BendFieldsOf<BC> = Exclude<keyof BC, "$">;
 type Stale<Keys, What extends string> = [Keys] extends [never] ? unknown : Record<`ERROR: ${What} not in the TS type (rebuild)`, Keys>;
 type FieldKeys<C> = C extends { fields: infer F } ? keyof F : never;
 
-type IsOptional<TC, F extends keyof TC> = Record<never, never> extends Pick<TC, F> ? true : false;
+/** Whether TS key F is optional (`x?:`). Compared with its required form, not with `{}`: `{}` has Object's `toString`, so `toString?:` would read as required. */
+type IsOptional<TC, F extends keyof TC> = [Pick<TC, F>] extends [Required<Pick<TC, F>>] ? false : true;
 /** One TS field: which Bend field it becomes, and how. A TS `x?:` key says so with "optional", so tsc catches a stale spec. */
 type FieldFor<TV, BC, Opt extends boolean> = {
   [BF in BendFieldsOf<BC>]: Opt extends true ? readonly [BF, Codec<TV, BC[BF]>, "optional"] : readonly [BF, Codec<TV, BC[BF]>];

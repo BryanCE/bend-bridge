@@ -2,6 +2,7 @@
 // what comes back out, and the exact message for each kind of bad input.
 import { describe, expect, test } from "bun:test";
 import * as rt from "../src/runtime/index.ts";
+import { natPastMax } from "./fixtures/bend-stop.mjs";
 
 const MAX = rt.NAT_MAX;
 
@@ -303,6 +304,109 @@ describe("R3: only what the TS type allows crosses", () => {
   test("a tuple spec whose items don't match the tuple fails tsc (#10)", () => {
     // @ts-expect-error: the second item is Int | null now, and an Int codec no longer fits it
     rt.tuple<[string, rt.Int | null], { $: "A"; v0: string; v1: rt.BendInt }>()("A", [rt.string(), rt.int()]);
+    expect(true).toBe(true);
+  });
+});
+
+describe("app values are read as own data, one walk per call (R4 C1)", () => {
+  /** A stand-in for Bend's compiled Map builder: one leaf per entry, in order. */
+  const build: rt.MapBuilder = (list) => {
+    const leaves: rt.BendMap<unknown>[] = [];
+    for (let l = list; l.$ === "Con"; l = l.tail) leaves.push({ $: "MLeaf", key: l.head.fst, val: l.head.snd });
+    return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
+  };
+  type Note = { toString?: string; text: string };
+  const note = rt.record<Note, { $: "Note"; s: rt.BendMaybe<string>; text: string }>()({
+    ctor: "Note",
+    fields: { toString: ["s", rt.optional(rt.string()), "optional"], text: ["text", rt.string()] },
+  });
+  type Ev = { type: "pay"; cents: rt.Nat } | { type: "refund" };
+  const ev = rt.union<Ev, { $: "Pay"; cents: number } | { $: "Refund" }>()("type", {
+    pay: { ctor: "Pay", fields: { cents: ["cents", rt.nat()] } },
+    refund: { ctor: "Refund" },
+  });
+
+  test("an overridden Map method can't change what crosses; a fake Map is refused (#5)", () => {
+    const m = rt.js_map(rt.nat(), build);
+    const tricky = Object.assign(new Map([["usd", 50]]), { entries: () => new Map().entries(), keys: () => [1][Symbol.iterator]() });
+    expect(m.fromBend(m.toBend(tricky))).toEqual(new Map([["usd", 50]]));
+    expect(err(m, Object.create(Map.prototype))).toBe("$: expected a Map, got a Map");
+  });
+
+  test("keys and tags come from the object itself, never its prototype (#7)", () => {
+    const back: unknown = note.fromBend(note.toBend(JSON.parse('{"text":"hi"}')));
+    expect(back).toEqual({ text: "hi" });
+    expect(err(ev, Object.create({ type: "refund" }))).toBe('$.type: expected one of "pay", "refund", got nothing (field missing)');
+    expect(err(note, Object.create({ text: "inherited" }))).toBe("$.text: required field is missing (it is inherited; only the object's own data properties cross)");
+  });
+
+  test("a getter is refused, never run (P1 #7)", () => {
+    let ran = false;
+    const v = { get text(): string { ran = true; return "x"; } };
+    expect(err(note, v)).toBe("$.text: is a getter; only plain data properties cross into Bend (a getter would run app code)");
+    expect(ran).toBe(false);
+  });
+
+  test("a Record's hidden (non-enumerable) entries cross; a symbol key is refused (#8)", () => {
+    const m = rt.record_map(rt.nat(), build);
+    expect(m.fromBend(m.toBend(Object.defineProperty({}, "usd", { value: 50 })))).toEqual({ usd: 50 });
+    expect(err(m, { [Symbol("s")]: 1 })).toBe("$: has the symbol key Symbol(s); a Bend Map has string keys only");
+    expect(err(m, Object.defineProperty({}, "usd", { value: -1 }))).toBe('$["usd"]: Nat must be 0..281474976710655, got -1');
+  });
+
+  test("a cyclic Bend result is refused, not walked forever (#10)", () => {
+    const l: { $: "Con"; head: number; tail: unknown } = { $: "Con", head: 1, tail: undefined };
+    l.tail = l;
+    expect(() => rt.array(rt.nat()).fromBend(l as never)).toThrow("bend-ts: Bend returned");
+    const node: { $: "MNode"; pos: number; lo: unknown; hi: unknown } = { $: "MNode", pos: 0, lo: { $: "MTip" }, hi: undefined };
+    node.hi = node;
+    expect(() => rt.record_map(rt.nat(), build).fromBend(node as never)).toThrow("bend-ts: Bend returned");
+  });
+
+  test("deep input is a BridgeError at its path, never a stack overflow (#11)", () => {
+    type Tree = { children: Tree[] };
+    const tree: rt.Codec<Tree, { $: "T"; children: rt.BendList<unknown> }> = rt.record<Tree, { $: "T"; children: rt.BendList<unknown> }>()({ ctor: "T", fields: { children: ["children", rt.array(rt.lazy(() => tree)) as never] } });
+    const deep: unknown = JSON.parse('{"children":['.repeat(20_000) + "null" + "]}".repeat(20_000));
+    expect(err(tree, deep)).toContain(`this value is nested deeper than ${rt.MAX_DEPTH} levels`);
+    let ok: Tree = { children: [] };
+    for (let i = 0; i < rt.MAX_DEPTH / 2 - 1; i++) ok = { children: [ok] };
+    expect(tree.fromBend(tree.toBend(ok))).toEqual(ok);
+  });
+
+  test("a map key that isn't text is refused coming back too (#29)", () => {
+    expect(() => rt.js_map(rt.nat(), build).fromBend({ $: "MLeaf", key: "\udc00", val: 1 })).toThrow("a Map key result holds a Char that isn't a Unicode character");
+    expect(() => rt.record_map(rt.nat(), build).fromBend({ $: "MLeaf", key: "\udc00", val: 1 })).toThrow("a Map key result holds a Char");
+  });
+
+  test("separate calls never share a cycle check (#30)", () => {
+    const inner = rt.bind("inner", (x: { $: "A"; a: string }) => x, [rt.record<{ a: string }, { $: "A"; a: string }>()({ ctor: "A", fields: { a: ["a", rt.string()] } })], rt.record<{ a: string }, { $: "A"; a: string }>()({ ctor: "A", fields: { a: ["a", rt.string()] } }));
+    const v = { a: "ok" };
+    // A builder that calls back into another binding with the same object while the outer call has it open.
+    const reentrant: rt.MapBuilder = (list) => {
+      expect(inner(v).a).toBe("ok");
+      return build(list);
+    };
+    const outer = rt.record_map(rt.record<{ a: string }, { $: "A"; a: string }>()({ ctor: "A", fields: { a: ["a", rt.string()] } }), reentrant);
+    expect(() => outer.toBend({ k: v })).not.toThrow();
+  });
+
+  test("an ISO date with an expanded year, as Date.toISOString writes it, is accepted (#26)", () => {
+    const d = new Date("+010000-01-01T00:00:00.000Z");
+    expect(rt.date().toBend(d.toISOString())).toBe(d.getTime());
+    expect(rt.date().toBend(d)).toBe(d.getTime());
+  });
+
+  test("only Bend's own stops are BendRuntimeError; any other throw goes up as it is (P1 #3)", () => {
+    const stop = rt.bind("stop", natPastMax, [], rt.nat());
+    expect(() => stop()).toThrow(rt.BendRuntimeError);
+    const broken = new TypeError("not a function");
+    const fault = rt.bind("fault", (): number => { throw broken; }, [], rt.nat());
+    expect(() => fault()).toThrow(broken);
+  });
+
+  test("an enum spec narrower than its TS type fails tsc (#9)", () => {
+    // @ts-expect-error: Mode is string now, so the two-value spec no longer covers it
+    rt.enumOf<string, { $: "Cash" } | { $: "Card" }>()({ cash: "Cash", card: "Card" });
     expect(true).toBe(true);
   });
 });

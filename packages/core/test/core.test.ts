@@ -12,6 +12,7 @@ import {
   pascal,
   proveLaws,
   readBindings,
+  scanBend,
   unprovenLaws,
   usesInt,
   type BendFile,
@@ -45,11 +46,12 @@ const types: TypeSet = {
   renames: ["type Event is named EventData in Bend (Event is taken by Bend's Base library)"],
   maps: [{ helper: "bendts.map_from0", value: { k: "num", bend: "Int" }, styles: ["record"] }],
   inline: [],
+  aliases: [],
 };
 
 describe("emitBend", () => {
   test("user text in a Bend comment can't end the comment (#19)", () => {
-    const nl: TypeSet = { decls: [{ kind: "enum", name: "Label", bendName: "Label", tsExpr: "$App.Label", values: [{ value: "first\nsecond", ctor: "FirstSecond" }] }], problems: [], renames: ["Label \"a\nb\" is constructor X"], maps: [], inline: [] };
+    const nl: TypeSet = { decls: [{ kind: "enum", name: "Label", bendName: "Label", tsExpr: "$App.Label", values: [{ value: "first\nsecond", ctor: "FirstSecond" }] }], problems: [], renames: ["Label \"a\nb\" is constructor X"], maps: [], inline: [], aliases: [] };
     const out = emitBend(nl, "../src/types.ts");
     expect(out).toContain('  FirstSecond{}  # "first\\nsecond"');
     expect(out).toContain('#   Label "a\\nb" is constructor X');
@@ -86,7 +88,7 @@ def bendts.map_from0(kvs: List<&2, Sigma<&2, &2, String, _ => BendBridgeInt.Int>
 
   test("int.bend is imported only when Int is used", () => {
     expect(usesInt(types)).toBe(true);
-    const noInt: TypeSet = { decls: [types.decls[0]!], problems: [], renames: [], maps: [], inline: [] };
+    const noInt: TypeSet = { decls: [types.decls[0]!], problems: [], renames: [], maps: [], inline: [], aliases: [] };
     expect(usesInt(noInt)).toBe(false);
     expect(emitBend(noInt, "x")).not.toContain("int.bend");
   });
@@ -274,7 +276,7 @@ def lookup(
   });
 
   test("Int is bend-bridge's only when the types ship int.bend (#2)", () => {
-    const noInt: TypeSet = { ...types, decls: [types.decls[0]!], maps: [], inline: [] };
+    const noInt: TypeSet = { ...types, decls: [types.decls[0]!], maps: [], inline: [], aliases: [] };
     const m = file("/app/bend/payment.bend", "import ./int.bend as I\n\ndef neg(x: I.Int) -> Nat:\n  0n\n");
     expect(readBindings(m, undefined, `export default {\n  "neg": run_lib((a0) => 0, 1),\n};`, noInt, TB).skipped).toEqual([
       { def: "neg", why: "parameter x: I.Int uses I.Int, but no TS type uses Int, so bend-bridge's int.bend was not shipped (this Int is not bend-bridge's)" },
@@ -292,10 +294,49 @@ def lookup(
     ]);
   });
 
+  test("a law with a blank line still attaches to the binding (#21)", () => {
+    const spaced = file("/app/bend/LAWS.bend", "import ./payment.bend as P\n\nlaw total_empty:\n  for +n: Nat\n\n  P.total([]) == 0n\n");
+    expect(readBindings(mod, spaced, mjs, types, TB).bindings[0]!.laws).toHaveLength(1);
+  });
+
+  test("a nested Maybe return is skipped with why (#6)", () => {
+    const nested = file("/app/bend/payment.bend", "def nested() -> Maybe<&2, Maybe<&2, Nat>>:\n  None{}\n");
+    const out = `export default {\n  "nested": run_lib(() => 0, 0),\n};`;
+    const r = readBindings(nested, undefined, out, types, TB);
+    expect(r.skipped).toEqual([{ def: "nested", why: expect.stringContaining("Maybe inside a Maybe") }]);
+  });
+
   test("exports, laws and unproven laws", () => {
     expect([...exportsOfMjs(mjs)]).toEqual(["total", "lookup", "pair_of", "generic"]);
     expect(lawsOf(laws).map((l) => l.name)).toEqual(["total_empty", "unrelated"]);
     expect(unprovenLaws(laws)).toEqual(["unrelated"]);
+  });
+});
+
+describe("scanBend", () => {
+  test("law blocks include blank and comment-only lines (#21)", () => {
+    const items = scanBend("law L.a:\n  for +n: Nat\n\n  # why\n  n == n\n\ndef other() -> Nat:\n  0\n");
+    expect(items[0]).toMatchObject({ kind: "law", body: expect.stringContaining("n == n") });
+    expect(items[0]!.kind === "law" && items[0]!.text.endsWith("  n == n")).toBe(true);
+    expect(items[1]).toEqual({ kind: "def", name: "other", header: { params: "", ret: "Nat" } });
+  });
+
+  test("multi-line def headers and unclosed headers", () => {
+    const [good, bad] = scanBend("def f(\n  a: Nat,\n  b: Nat\n) -> Nat:\n  a\n\ndef g(a: Nat\n");
+    expect(good).toMatchObject({ kind: "def", name: "f", header: { params: expect.stringContaining("a: Nat") , ret: "Nat" } });
+    expect(good?.kind === "def" && good.header?.params).toContain("b: Nat");
+    expect(bad).toEqual({ kind: "def", name: "g", header: undefined });
+  });
+
+  test("comments, strings, and imports", () => {
+    expect(scanBend('def s() -> String:\n  "a#b"\n')).toHaveLength(1);
+    expect(scanBend("import ./t.bend as T  # generated\n")).toEqual([{ kind: "import", path: "./t.bend", alias: "T" }]);
+    expect(scanBend("import Base\n")).toEqual([]);
+  });
+
+  test("doc comments are part of law text", () => {
+    const [law] = scanBend("# Refunds are final.\nlaw L.b:\n  1 == 1\n");
+    expect(law?.kind === "law" && law.text.startsWith("# Refunds are final.")).toBe(true);
   });
 });
 

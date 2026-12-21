@@ -146,6 +146,14 @@
     },
     {
       "files": [
+        "packages/ts/test/fixtures/bend-stop.mjs"
+      ],
+      "rules": {
+        "typescript/only-throw-error": "off"
+      }
+    },
+    {
+      "files": [
         "packages/ts/test/fixtures/loose/**"
       ],
       "rules": {

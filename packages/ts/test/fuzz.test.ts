@@ -206,9 +206,9 @@ const checkDecode = (c: Case, b: unknown): string | undefined => {
   try {
     out = c.codec.fromBend(b);
   } catch (e) {
-    // A refusal: the wrong shape, or a value with no form in the TS type (an Int past its range, a String
-    // with a non-Unicode Char); bind reports those as BendRuntimeError.
-    const refused = e instanceof Error && (e.message.startsWith("bend-ts: Bend returned") || e.message.startsWith("an Int result") || e.message.startsWith("a String result"));
+    // A refusal: the wrong shape, or a value with no form in the TS type (an Int past its range, text
+    // with a non-Unicode Char, a result nested too deep), each phrased "a(n) ... result"; bind reports those as BendRuntimeError.
+    const refused = e instanceof Error && (e.message.startsWith("bend-ts: Bend returned") || /^an? [\w ]+ result /.test(e.message));
     return refused ? undefined : `fromBend threw ${String(e)} (not a refusal)`;
   }
   return c.domain(out) ? undefined : `fromBend returned ${Bun.inspect(out)}, outside its TS type`;

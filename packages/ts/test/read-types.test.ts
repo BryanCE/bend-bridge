@@ -48,3 +48,27 @@ test("strictNullChecks off is one clear problem (#17)", async () => {
   const loose = await readTypes(join(import.meta.dir, "fixtures", "loose", "src", "types.ts"), new Set());
   expect(loose.problems).toEqual([{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }]);
 }, 30_000);
+
+test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
+  const r4 = await readTypes(join(import.meta.dir, "fixtures", "shapes", "src", "r4.ts"), new Set());
+  expect(r4.problems.map((p) => [p.where, p.problem])).toEqual([
+    ["Invoice", "class Invoice instances can't cross yet"],
+    ["default", "a default export has no name for its Bend type"],
+    ["Label", "type Label isn't supported"],
+    ["Row.label", "type Label isn't supported"],
+  ]);
+  expect(r4.decls.some((d) => d.name === "Account")).toBe(true);
+  expect(r4.decls.some((d) => d.name === "Wallet")).toBe(true);
+  expect(r4.decls.some((d) => d.name === "Payer")).toBe(false);
+  expect(r4.aliases).toEqual([{ name: "Payer", of: "Wallet" }]);
+  const entry = r4.decls.find((d) => d.name === "Entry");
+  expect(entry?.kind === "record" ? entry.fields.find((f) => f.ts === "when")?.type.k : undefined).toBe("ref");
+  expect(r4.decls.some((d) => d.name === "Date")).toBe(true);
+  const row = r4.decls.find((d) => d.name === "Row");
+  expect(row?.kind === "record" ? row.fields.find((f) => f.ts === "label")?.type.k : undefined).not.toBe("num");
+  expect(r4.problems.some((p) => p.problem.includes("only through arrays"))).toBe(false);
+  expect(r4.decls.some((d) => d.name === "TreeNode")).toBe(true);
+  const action = r4.decls.find((d) => d.name === "Action");
+  expect(action?.kind === "union" ? action.tagKey : undefined).toBe("");
+  expect(action?.kind === "union" ? action.cases.map((c) => c.tag) : []).toEqual(["pay", "refund"]);
+}, 30_000);
