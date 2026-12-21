@@ -30,7 +30,9 @@
  * - Bend reads a file top down, so a function is written after those it calls.
  * - Inside an arm the variable is known: its fields are the arm's binders, and the variable
  *   itself is rebuilt from them (Bend's `match` consumes what it opens).
- * - A law has no helper defs, so it can't hold a `pick`, an `is` or a field of a value that isn't a variable.
+ * - A side or condition of a law that holds a `pick`, an `is` or a field is a call of a def of its own,
+ *   `law.<law>.left`, `law.<law>.right` or `law.<law>.given1`: the function of the law's parameters
+ *   that returns it, lowered as any other. Every other side is written in the law itself.
  * - A field read of a record variable opens it with a `match` first, where the read is returned.
  * - Bend picks every name; a name one path uses twice is marked `+` by the printer.
  *
@@ -158,7 +160,7 @@ const WHOLE: Readonly<Partial<Record<NumKind, { readonly max: number; readonly t
   U32: { max: 2 ** 32 - 1, top: "2^32-1", write: (n) => `${n}` },
 };
 
-/** The lowering of values, shared by functions and laws: names, scopes and problems. `lifted` is undefined for a law, which has no helper defs. */
+/** The lowering of values, shared by functions and laws: names, scopes and problems. `lifted` is undefined for what is written in a law itself, which {@link needsDef} keeps free of them. */
 function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: ReadonlyMap<string, Signature>, taken: ReadonlySet<string>, lifted: LiftedValues | undefined) {
   const problems: Problem[] = [];
   const HOLE: Expr = { t: "lit", text: "?" };
@@ -166,6 +168,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     problems.push({ where, problem: p, fix });
     return HOLE;
   };
+  /** A value that needs a def, where none can be written. */
+  const undefinable = (where: Where): Expr => problem(where, "Bend needs a function of its own for this value", "return it from a function, and call that here");
   /** A Bend name for `hint` that no def and no variable visible in `scope` has (arms are separate paths, so they may share names). */
   const fresh = (hint: string, scope: Scope, also: readonly string[] = []): string => {
     return freshName(hint, new Set([...taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => (b.kind === "plain" ? [b.bend] : b.binds))]));
@@ -200,8 +204,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return b.kind === "plain" ? { t: "var", name: b.bend } : rebuild(b);
       }
       case "field": {
-        // A function binds the value to a local before it gets here; a law has nowhere to.
-        if (v.of.v !== "var") return problem(v.at, `\`${v.field}\` is read from a computed value, and Bend reads fields only of variables`, "compare the whole value");
+        // A function binds the value to a local before it gets here.
+        if (v.of.v !== "var") return undefinable(v.at);
         const of = v.of.name;
         const b = scope.vars.get(of);
         if (!b) return problem(v.at, `\`${of}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
@@ -211,9 +215,9 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return { t: "var", name: b.binds[i]! };
       }
       case "pick":
-        return lifted ? lifted.pick(v, want, scope) : problem(v.at, "a law picks a value by a condition, and Bend needs a function of its own for that", "state the law once for each case");
+        return lifted ? lifted.pick(v, want, scope) : undefinable(v.at);
       case "is":
-        return lifted ? lifted.is(v, scope) : problem(v.at, "a law tests a value's tag, and Bend needs a function of its own for that", "state the law once for each case");
+        return lifted ? lifted.is(v, scope) : undefinable(v.at);
       case "make": {
         const decl = declOf(v.type);
         if (!decl) return problem(v.at, "this value's type isn't one of your declared types", "give the value a declared record or union type");
@@ -300,6 +304,9 @@ const unnamed = (v: Value): FieldRead | undefined => {
   }
   return v.v === "field" && v.of.v !== "var" ? v : undefined;
 };
+
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag and to read a field, and only a def's body holds a `match`. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]))].map(bendName).join("_") || "literal";
@@ -623,7 +630,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
-function lowerFunction(fn: HostFn, name: string, lowererWith: (lifted: LiftedValues) => ValueLowerer, typeOf: (k: K) => string): { readonly defs: readonly BendDef[]; readonly problems: readonly Problem[] } {
+function lowerFunction(fn: HostFn, name: string, lowererWith: (lifted: LiftedValues) => ValueLowerer, typeOf: (k: K) => string): LoweredDefs {
   const helpers: BendDef[] = [];
   const pathsOf = (returns: K): Paths => pathsTo(returns, fn, name, l, typeOf, helpers);
   const l: ValueLowerer = lowererWith({
@@ -663,44 +670,74 @@ function inCallOrder(fns: readonly HostFn[]): { readonly ordered: readonly HostF
   return { ordered: [...ordered], problems };
 }
 
+/** Defs, and what was refused on the way to them. */
+type LoweredDefs = { readonly defs: readonly BendDef[]; readonly problems: readonly Problem[] };
+
+/** Lowers a function to defs of the translated module under a def name. The module's functions have `sigs`, and are named there without an alias. */
+const moduleLowerer = (sigs: ReadonlyMap<string, Signature>, decls: ReadonlyMap<string, Decl>, defName: DefName): ((fn: HostFn, name: string) => LoweredDefs) => {
+  const names: Names = { types: `${TRANSLATION_ALIASES.types}.`, fn: defName };
+  const taken = new Set([...sigs.keys()].flatMap((id) => defName(id) ?? []));
+  return (fn, name) => lowerFunction(fn, name, (lifted) => valueLowerer(decls, names, sigs, taken, lifted), (k) => bendTypeOf(k, decls, names.types));
+};
+
 /**
  * Lower host functions to Bend defs over the types in `decls`, each after the defs it calls. A
  * function with a problem is left out and its problems are returned; the others still lower.
  */
-export function lowerFunctions(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>, defName: DefName): { readonly defs: readonly BendDef[]; readonly problems: readonly Problem[] } {
-  const names: Names = { types: `${TRANSLATION_ALIASES.types}.`, fn: defName };
-  const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
-  const taken = new Set(fns.flatMap((f) => names.fn(f.id) ?? []));
+export function lowerFunctions(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>, defName: DefName): LoweredDefs {
+  const lower = moduleLowerer(new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }])), decls, defName);
   const { ordered, problems: rings } = inCallOrder(fns);
   const defs: BendDef[] = [];
   const problems: Problem[] = [...rings];
   for (const fn of ordered) {
-    const name = names.fn(fn.id);
-    if (!name) {
-      problems.push({ where: fn.at, problem: `${fn.name} has no Bend name`, fix: "rename the function to a plain name (letters, digits and _)" });
+    const name = defName(fn.id);
+    // A keyword is no name either, so no function is named `law`, which starts the names of the laws' defs.
+    if (!name || !isBendName(name)) {
+      problems.push({ where: fn.at, problem: `${fn.name} has no Bend name`, fix: "rename the function to a plain name (letters, digits and _) that isn't a Bend keyword" });
       continue;
     }
-    const lowered = lowerFunction(fn, name, (lifted) => valueLowerer(decls, names, sigs, taken, lifted), (k) => bendTypeOf(k, decls, names.types));
+    const lowered = lower(fn, name);
     if (lowered.problems.length) problems.push(...lowered.problems);
     else defs.push(...lowered.defs);
   }
   return { defs, problems };
 }
 
-/** Lower host laws to Bend laws, over the functions with `sigs`. A law with a problem is left out and its problems are returned. */
-export function lowerLaws(laws: readonly HostLaw[], sigs: ReadonlyMap<string, Signature>, decls: ReadonlyMap<string, Decl>, defName: DefName): { readonly laws: readonly BendLaw[]; readonly problems: readonly Problem[] } {
-  const names: Names = { types: `${TRANSLATION_ALIASES.types}.`, fn: (id) => { const n = defName(id); return n && `${TRANSLATION_ALIASES.module}.${n}`; } };
+/**
+ * Lower host laws to Bend laws, over the functions with `sigs`. `defs` are those the laws call, to
+ * write in the translated module after its functions. A law with a problem is left out, with its
+ * defs, and its problems are returned.
+ */
+export function lowerLaws(laws: readonly HostLaw[], sigs: ReadonlyMap<string, Signature>, decls: ReadonlyMap<string, Decl>, defName: DefName): LoweredDefs & { readonly laws: readonly BendLaw[] } {
+  const inModule = (name: string): string => `${TRANSLATION_ALIASES.module}.${name}`;
+  const names: Names = { types: `${TRANSLATION_ALIASES.types}.`, fn: (id) => { const n = defName(id); return n && inModule(n); } };
+  const lower = moduleLowerer(sigs, decls, defName);
   const out: BendLaw[] = [];
+  const defs: BendDef[] = [];
   const problems: Problem[] = [];
   for (const law of laws) {
     const l = valueLowerer(decls, names, sigs, new Set([law.name, ...hypothesesOf(law.given)]), undefined);
     const { scope, params } = l.bindParams(law.params);
-    const given = law.given.map((when) => l.value(when, { k: "bool" }, scope));
-    const lhs = l.value(law.lhs, law.k, scope);
-    const rhs = l.value(law.rhs, law.k, scope);
+    const own: BendDef[] = [];
+    /** `v`, a side or condition of the law: a call of its own def `law.<law>.<place>` when it needs one. */
+    const side = (v: Value, k: K, place: string, what: string): Expr => {
+      if (!needsDef(v)) return l.value(v, k, scope);
+      const name = `law.${law.name}.${place}`;
+      const lowered = lower({ id: name, name, doc: [`${what} of the law ${law.name}.`], params: law.params, ret: k, body: [{ s: "return", value: v, at: law.at }], at: law.at }, name);
+      own.push(...lowered.defs);
+      l.problems.push(...lowered.problems);
+      return { t: "call", fn: inModule(name), args: params.map((p) => ({ t: "var", name: p.name })) };
+    };
+    const given = law.given.map((when, i) => side(when, { k: "bool" }, `given${i + 1}`, `Condition ${i + 1}`));
+    const lhs = side(law.lhs, law.k, "left", "The left side");
+    const rhs = side(law.rhs, law.k, "right", "The right side");
     if (!isBendName(law.name)) l.problems.push({ where: law.at, problem: `law name ${law.name} isn't a plain Bend name`, fix: "name the law with lowercase letters, digits and _" });
-    if (l.problems.length) problems.push(...l.problems);
-    else out.push({ doc: law.doc, name: law.name, params: params.map((p) => ({ name: p.name, type: bendTypeOf(p.k, decls, names.types) })), given, lhs, rhs, type: bendTypeOf(law.k, decls, names.types) });
+    if (l.problems.length) {
+      problems.push(...l.problems);
+      continue;
+    }
+    defs.push(...own);
+    out.push({ doc: law.doc, name: law.name, params: params.map((p) => ({ name: p.name, type: bendTypeOf(p.k, decls, names.types) })), given, lhs, rhs, type: bendTypeOf(law.k, decls, names.types) });
   }
-  return { laws: out, problems };
+  return { laws: out, defs, problems };
 }

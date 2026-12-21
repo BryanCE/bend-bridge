@@ -15,12 +15,19 @@ import type { Decl, K } from "./ir.ts";
 import { casesOf, ctorOf, freshName } from "./lower-host.ts";
 
 /**
- * A proof bend-bridge found: the law, and the proof body as Bend lines indented under the def. The
+ * How a proof goes. `method` is induction when an arm calls the law on a smaller value, cases when it splits and no arm does, else
+ * computation. `on` has the law's parameters it splits, in the order the law declares them. `uses` has the lemmas and laws it
+ * rewrites with, as the proof names them (`N.<lemma>`, `L.<law>`), in the order it first does.
+ */
+export type How = { readonly method: "computation" | "cases" | "induction"; readonly on: readonly string[]; readonly uses: readonly string[] };
+
+/**
+ * A proof bend-bridge found: the law, how the proof goes, and its body as Bend lines indented under the def. The
  * body is the one for the found proofs file, so it calls every law, its own included, as `L.<law>`.
  * `helps` is there when the search stated the law itself, and is the law it was stated for: such a
  * helper isn't one of the developer's laws, and the statements file needs it too.
  */
-export type FoundProof = { readonly law: BendLaw; readonly body: readonly string[]; readonly helps?: BendLaw };
+export type FoundProof = { readonly law: BendLaw; readonly body: readonly string[]; readonly how: How; readonly helps?: BendLaw };
 
 /** What a search returns: the proofs found, each after the laws it uses, and the laws still open, each with Bend's output for its last attempt. */
 export type Search = { readonly found: readonly FoundProof[]; readonly open: readonly { readonly law: BendLaw; readonly output: string }[] };
@@ -54,20 +61,23 @@ type Ways = { readonly cases: PatternsOf; readonly inductions: readonly Patterns
 /** The parameters a proof matches on, in order; none for a proof with no match. */
 type Shape = readonly Split[];
 
+/** A `%` line that rewrites a goal, and the lemma or law it rewrites with; `uses` is undefined for one of the law's own hypotheses. */
+type Step = { readonly line: string; readonly uses: string | undefined };
+
 /** How one arm is proven: by the law on the smaller value, or by computation, after rewriting its goal with each of `steps`. */
-type Ending = { readonly by: "smaller" } | { readonly by: "computation"; readonly steps: readonly string[] };
+type Ending = { readonly by: "smaller" } | { readonly by: "computation"; readonly steps: readonly Step[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
 type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
 
-/** A proof body, given the name the law goes by in the file it is written to. */
-type Proof = (self: string) => Body;
+/** A proof: how it goes, and its body, given the name the law goes by in the file it is written to. */
+type Proof = { readonly how: How; readonly bodyAs: (self: string) => Body };
 
 /** The proofs to try, in order. Each `yield` hands one over, and resumes with Bend's output when Bend refuses it. */
 type Attempts = Generator<Proof, void, string>;
 
-/** The next step for an arm whose `{==}` Bend refused: a line that rewrites its goal, or undefined when there is none to try. */
-type Rewrite = (refused: Refusal) => string | undefined;
+/** The next step for an arm whose `{==}` Bend refused: one that rewrites its goal, or undefined when there is none to try. */
+type Rewrite = (refused: Refusal) => Step | undefined;
 
 /** The most rewrites in one arm. */
 const MAX_REWRITES = 3;
@@ -145,14 +155,20 @@ function endingsOf(law: BendLaw, shape: Shape): Ending[] {
   return endings;
 }
 
-/** The proof with this shape, each arm ending as `endings` says. */
-const proofWith = (law: BendLaw, shape: Shape, endings: readonly Ending[]): Proof => (self) => {
-  const stepsOf = (arm: number): readonly string[] => {
-    const ending = endings[arm];
-    return ending?.by === "computation" ? ending.steps : [];
-  };
+/** The rewrites of an arm. */
+const stepsOf = (ending: Ending | undefined): readonly Step[] => (ending?.by === "computation" ? ending.steps : []);
+
+/** How the proof with this shape and these endings goes. */
+const howOf = (shape: Shape, endings: readonly Ending[]): How => ({
+  method: endings.some((e) => e.by === "smaller") ? "induction" : shape.length ? "cases" : "computation",
+  on: shape.map((split) => split.on),
+  uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => step.uses ?? []))],
+});
+
+/** The body of the proof with this shape, each arm ending as `endings` says, where the law goes by `self`. */
+function bodyWith(law: BendLaw, shape: Shape, endings: readonly Ending[], self: string): Body {
   // A rewrite names a variable several times, and Bend wants such a binder marked.
-  const reused = new Set(endings.flatMap((_, arm) => stepsOf(arm).flatMap((step) => step.match(/[A-Za-z_]\w*/g) ?? [])));
+  const reused = new Set(endings.flatMap(stepsOf).flatMap((step) => step.line.match(/[A-Za-z_]\w*/g) ?? []));
   const hypotheses = hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }));
   let leaf = 0;
   const tail = matchOn(shape, namesOf(law), reused, (arm) =>
@@ -162,7 +178,7 @@ const proofWith = (law: BendLaw, shape: Shape, endings: readonly Ending[]): Proo
   let arm = 0;
   for (const line of printTail(tail, "  ")) {
     const own = line.endsWith(":") ? undefined : arm++;
-    const steps = own === undefined ? [] : stepsOf(own);
+    const steps = own === undefined ? [] : stepsOf(endings[own]).map((step) => step.line);
     // An arm is one line, `case X: {==}`; with steps, they and the `{==}` go on lines of their own under it.
     const [indent = ""] = /^ */.exec(line) ?? [];
     const head = line.slice(indent.length, -COMPUTE.text.length).trimEnd();
@@ -172,7 +188,13 @@ const proofWith = (law: BendLaw, shape: Shape, endings: readonly Ending[]): Proo
     arms.push(...written.map(() => own));
   }
   return { lines, arms };
-};
+}
+
+/** The proof with this shape, each arm ending as `endings` says now. */
+function proofWith(law: BendLaw, shape: Shape, endings: readonly Ending[]): Proof {
+  const settled = [...endings];
+  return { how: howOf(shape, settled), bodyAs: (self) => bodyWith(law, shape, settled, self) };
+}
 
 /**
  * The step that closes an arm of `law` where one of its conditions is false. It rewrites `False{}` to `True{}` with that
@@ -184,7 +206,7 @@ function refutationOf(law: BendLaw): Rewrite {
   const goal = `{Bool.pick(${law.type}, _, ${printExpr(law.lhs)}, ${rhs}) == ${rhs} : ${law.type}}`;
   return ({ context }) => {
     const clash = context.find((c) => hypotheses.has(c.name) && c.type === CLASH);
-    return clash && `%${clash.name} : ${goal}`;
+    return clash && { line: `%${clash.name} : ${goal}`, uses: undefined };
   };
 }
 
@@ -232,7 +254,7 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], steps: readonly Rewri
   const start = computed.kind === "mismatch" ? computed.line : 0;
   /** Keep Bend's `output` for `proof`. */
   const answered = (proof: Proof, output: string): Answer => {
-    const { lines, arms } = proof(law.name);
+    const { lines, arms } = proof.bodyAs(law.name);
     const outcome = readBendOutcome(output);
     const answer: Answer = { output, outcome, arm: "line" in outcome ? arms[outcome.line - start] : undefined };
     answers.set(lines.join("\n"), answer);
@@ -244,7 +266,7 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], steps: readonly Rewri
     const endings = endingsOf(law, shape);
     for (;;) {
       const proof = proofWith(law, shape, endings);
-      const { outcome, arm } = answers.get(proof(law.name).lines.join("\n")) ?? answered(proof, yield proof);
+      const { outcome, arm } = answers.get(proof.bodyAs(law.name).lines.join("\n")) ?? answered(proof, yield proof);
       const ending = arm === undefined ? undefined : endings[arm];
       const next = ending && nextEnding(ending, outcome, step);
       if (arm === undefined || !next) return;
@@ -306,7 +328,7 @@ function rewriterOf(typeOf: TypeOf): (law: BendLaw, by: Rewriting) => Rewrite {
       if (!known) continue;
       for (const side of sides) {
         const step = rewriteWith(known, { lhs, rhs, type: law.type }, side);
-        if (step) return step.line;
+        if (step) return { line: step.line, uses: fact.name };
       }
     }
     return undefined;
@@ -421,10 +443,7 @@ function* helpersFor(refused: Refusal, signatureOf: (fn: string) => Signature | 
 
 /** `proofs` without the helper laws that no proof after them uses. */
 const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
-  proofs.reduceRight<readonly FoundProof[]>((later, p) => {
-    const used = `${provenName(p.law)}(`;
-    return p.helps && !later.some((q) => q.body.some((line) => line.includes(used))) ? later : [p, ...later];
-  }, []);
+  proofs.reduceRight<readonly FoundProof[]>((later, p) => (p.helps && !later.some((q) => q.how.uses.includes(provenName(p.law))) ? later : [p, ...later]), []);
 
 // --- the search ----------------------------------------------------------------
 
@@ -480,9 +499,9 @@ export function findProofs(input: SearchInput): Search {
     const search = attempts(law, open.shapes, steps, answers);
     let next = search.next();
     for (let tried = 0; !next.done && tried < limit; tried++) {
-      const refused = accepts(law, next.value(law.name).lines, found);
+      const refused = accepts(law, next.value.bodyAs(law.name).lines, found);
       if (refused === undefined) {
-        found.push({ law, body: next.value(provenName(law)).lines, ...(open.helps && { helps: open.helps }) });
+        found.push({ law, body: next.value.bodyAs(provenName(law)).lines, how: next.value.how, ...(open.helps && { helps: open.helps }) });
         facts.push(...factOf(law));
         return true;
       }

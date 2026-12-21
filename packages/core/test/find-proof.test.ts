@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lemmasOf } from "../src/bend-read.ts";
 import { printExpr } from "../src/bend-term.ts";
+import type { How } from "../src/find-proof.ts";
 import {
   declsByName,
   emitAttempt,
@@ -158,6 +159,34 @@ describe("the candidates", () => {
     expect(found).toEqual([]);
     expect(open).toEqual([{ law: firstPayWins, output: "no 1" }, { law: refundReturns, output: "no 2" }]);
   });
+
+  test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
+    const refusal = (expected: string, observed: string, note = ""): string =>
+      `SOME PROOFS FAIL\nError:\n- expected : ${expected}\n- observed : ${observed}\nContext:\n- n      : Nat\n- events : List<&2, T.PaymentEvent>\nLocation: stuck\n12 | def stuck(n):\n13>|   {==}\n   |   ^^^^\n${note}`;
+    const printed: Readonly<Record<string, string>> = {
+      "P.f.for_e": "@events:List<&2, T.PaymentEvent> -> @seen:T.PaymentState -> @n:Nat -> T.PaymentState",
+      "P.f.if_e": "@if_e:Bool -> @seen:T.PaymentState -> @n:Nat -> @next:(@_:T.PaymentState -> Nat -> T.PaymentState) -> T.PaymentState",
+    };
+    const inBody = (seen: string): string => `P.f.if_e(Nat.is_gt(n, 5n), ${seen}, 0n, P.f.for_e(events))`;
+    const goal = `P.pair(${["n", "T.Paid{n}", "T.Failed{}", "T.Pending{}", "T.Refunded{0n}"].map(inBody).join(", ")})`;
+    const helpers = new Map<string, BendLaw>();
+    const { found, open } = findProofs({
+      laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], limit: 1,
+      accepts: (l, body) => {
+        const type = printed[body.join("").trim()];
+        if (type !== undefined) return refusal("{n == n : Nat}", type);
+        if (l.name !== "stuck") helpers.set(printExpr(l.lhs), l);
+        return refusal(goal, "T.Failed{}", "Note: the left side of the equality is the expected, the right side is the observed.\n");
+      },
+    });
+    expect(found).toEqual([]);
+    expect(open.map((o) => o.law.name)).toEqual(["stuck"]);
+    expect([...helpers.keys()]).toEqual(["P.f.for_e(events, T.Paid{n}, n2)", "P.f.for_e(events, T.Failed{}, n)", "P.f.for_e(events, T.Pending{}, n)"]);
+    expect(helpers.get("P.f.for_e(events, T.Paid{n}, n2)")).toEqual({
+      doc: [], name: "stuck.helper1", given: [], type: "T.PaymentState", lhs: { t: "call", fn: "P.f.for_e", args: [{ t: "var", name: "events" }, { t: "lit", text: "T.Paid{n}" }, { t: "var", name: "n2" }] }, rhs: { t: "lit", text: "T.Paid{n}" },
+      params: [{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n2", type: "Nat" }, { name: "n", type: "Nat" }],
+    });
+  });
 });
 
 describe("with the bend binary", () => {
@@ -180,14 +209,14 @@ describe("with the bend binary", () => {
     return write;
   };
 
-  /** Search for proofs of `laws` with the real Bend, counting the attempts, and naming the facts Bend is asked to print. */
+  /** Search for proofs of `laws` with the real Bend, counting the attempts, and naming the facts and defs Bend is asked to print. */
   const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = []) => {
     const write = workspace(module);
     let attempts = 0;
     const printed: string[] = [];
     const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
       const asked = body.join("\n").trim();
-      if (/^[NL]\.[\w.]+$/.test(asked)) printed.push(asked);
+      if (/^[NLP]\.[\w.]+$/.test(asked)) printed.push(asked);
       else attempts++;
       const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", o, proven)));
       return r.ok ? undefined : r.output;
@@ -195,29 +224,31 @@ describe("with the bend binary", () => {
     return { ...findProofs({ laws, decls, lemmas, accepts, limit }), attempts, printed };
   };
 
-  /** What the gate says of the proofs of `found`, in the files it reads. */
+  /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
   const gate = (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): string => {
     const write = workspace(module);
-    write("payments-laws.bend", emitLawStatements(laws, "payments.laws.ts", "./payments-ts.bend", o));
+    write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", o));
     write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", o));
     const r = proveLaws(files, bend, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });
     return r.ok ? r.status : r.output;
   };
+  /** How a proof that is only `{==}` goes. */
+  const computed: How = { method: "computation", on: [], uses: [] };
   const PROVEN = "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)";
 
   test("the payment laws are found by computation, in one attempt each", () => {
     expect(lowered.problems).toEqual([]);
-    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"] }], open: [], attempts: 1, printed: [] });
+    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
   }, T);
 
   test("a law over every event is found by one split, when computation is stuck on the event", () => {
     // step matches the state first and never looks at the event of a refunded payment, so this one only computes.
     const final = law("refunded_is_final", { n: NAT, e: EVENT }, after(refunded(v("n")), v("e")), refunded(v("n")));
-    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"] }], open: [], attempts: 1, printed: [] });
+    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
 
     const refundable = law("paid_stays_refundable", { n: NAT, e: EVENT }, after(after(paid(v("n")), v("e")), refund), refunded(v("n")));
     const body = ["  match e:", "    case T.Pay{e_amountCents}: {==}", "    case T.Refund{}: {==}", "    case T.Decline{}: {==}"];
-    expect(search([refundable])).toEqual({ found: [{ law: refundable, body }], open: [], attempts: 2, printed: [] });
+    expect(search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], open: [], attempts: 2, printed: [] });
   }, T);
 
   test("a law over every state and event is found by a split on both", () => {
@@ -325,17 +356,22 @@ describe("with the bend binary", () => {
       expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e"]);
     });
 
-    test("a loop that only steps: found by induction on its list", () => {
+    test("a loop that only steps: found by induction on its list, with no helper law", () => {
       const { found, open, attempts } = search([refundedIsFinal]);
       expect(open).toEqual([]);
+      expect(found.map((f) => f.helps)).toEqual([undefined]);
+      expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
       expect(found.map((f) => f.body)).toEqual([["  match events:", "    case Nil{}: {==}", "    case Con{events_head, events_tail}: L.refunded_is_final(events_tail, n)"]]);
       expect(attempts).toBe(3);
     }, T);
 
-    test("a law that needs another stays open without it", () => {
+    test("a law that needs to know the loop keeps a payment's state is found with that as a helper law", () => {
       const { found, open } = search([amountIsKept]);
-      expect(found).toEqual([]);
-      expect(open[0]!.output).toContain("- expected : P.amountKept(P.replay.for_e(events_tail, T.Refunded{n}))");
+      expect(open).toEqual([]);
+      expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["amount_is_kept.helper1", "amount_is_kept"], ["amount_is_kept", undefined]]);
+      expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n", type: "Nat" }]);
+      expect(printExpr(found[0]!.law.lhs)).toBe("P.replay.for_e(events, T.Refunded{n})");
+      expect(gate([amountIsKept], found)).toBe(PROVEN);
     }, T);
 
     test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", (_, laws) => {
@@ -343,6 +379,7 @@ describe("with the bend binary", () => {
       expect(open).toEqual([]);
       expect(found.map((f) => f.law.name)).toEqual(["refunded_is_final", "amount_is_kept"]);
       expect(stepsWith(found[1]!.body, "L.refunded_is_final")).toBe(1);
+      expect(found[1]!.how.uses).toEqual(["L.refunded_is_final"]);
       expect(printed).toEqual(["L.refunded_is_final"]);
       expect(gate(laws, found)).toBe(PROVEN);
     }, T);
@@ -354,17 +391,30 @@ describe("with the bend binary", () => {
       const someStays = law("some_stays", { events: EVENTS }, of(countFrom, v("events"), some), some, [], COUNT);
 
       test("an empty list gives none, by computation", () => {
-        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"] }], open: [], attempts: 1, printed: [] });
+        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], open: [], attempts: 1, printed: [] });
       }, T);
 
-      test("only matching items never give none: open alone, for want of what the loop does once it has seen one", () => {
+      test("only matching items never give none: found with a helper law, what the loop does once it has seen one", () => {
         const { found, open } = search([paysGiveSome], 40);
-        expect(found).toEqual([]);
-        expect(open[0]!.output).toContain("- expected : P.countFrom.for_e(events_tail, T.CountSome{})");
-        expect(open[0]!.output).toContain("- observed : T.CountSome{}");
+        expect(open).toEqual([]);
+        expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["pays_give_some.helper1", "pays_give_some"], ["pays_give_some", undefined]]);
+        expect(printExpr(found[0]!.law.lhs)).toBe("P.countFrom.for_e(events, T.CountSome{})");
+        expect(printExpr(found[0]!.law.rhs)).toBe("T.CountSome{}");
+        expect(stepsWith(found[1]!.body, "L.pays_give_some.helper1")).toBe(1);
+        expect(found[1]!.how.uses).toEqual(["L.pays_give_some.helper1"]);
+        expect(gate([paysGiveSome], found)).toBe(PROVEN);
       }, T);
 
-      test("and found once a law says that", () => {
+      test("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", () => {
+        const paysGiveNone = law("pays_give_none", { events: EVENTS }, of(count, v("events")), none, [of(onlyPays, v("events"))], COUNT);
+        const { found, open, attempts } = search([paysGiveNone], 40);
+        expect(found).toEqual([]);
+        expect(open.map((o) => o.law)).toEqual([paysGiveNone]);
+        // A turn for the law, one for each of three helper laws, and one more for the law after each that is found.
+        expect(attempts).toBeLessThanOrEqual(40 * 7);
+      }, T);
+
+      test("no helper law is stated when one of the developer's laws says it", () => {
         const laws = [paysGiveSome, noneOfNothing, someStays];
         const { found, open } = search(laws, 40);
         expect(open).toEqual([]);
@@ -503,6 +553,11 @@ def drains(fast: Bool, events: List<&2, T.PaymentEvent>) -> Bool:
       expect(proofOf(stops)).toBe(headSplit("{==}", "L.stops(events_tail)", "L.stops(events_tail)"));
     }, T);
 
+    test("how a proof goes names every parameter it splits, in the order the law declares them", () => {
+      const { found } = search([drainsFirst, drainsLast], LIMIT, module);
+      expect(found.map((f) => f.how)).toEqual([{ method: "induction", on: ["fast", "events"], uses: [] }, { method: "induction", on: ["events", "fast"], uses: [] }]);
+    }, T);
+
     test("another parameter is split too, wherever it is declared", () => {
       expect(proofOf(drainsFirst)).toContain("case Con{events_head, events_tail}: L.drains_first(False{}, events_tail)");
       expect(proofOf(drainsLast)).toContain("case False{}: L.drains_last(events_tail, False{})");
@@ -600,8 +655,16 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
       expect(gate([l], found, module)).toBe(PROVEN);
     }, T);
 
-    test("two rewrites in a row", () => {
+    test("two rewrites in a row, with one lemma, which how the proof goes names once", () => {
       expect(bodyOf(eitherAtLimit)?.filter((line) => line.includes("gt_self"))).toHaveLength(2);
+      expect(all().found.find((f) => f.law === eitherAtLimit)?.how.uses).toEqual(["N.Nat.lemma.gt_self"]);
+    }, T);
+
+    test("how a proof with two rewrites goes names both lemmas, in the order the proof has them", () => {
+      const l = small("neither_over", nats("q", "p"), "tier_either", total, total, "0n", "p");
+      const { found, open } = find([l]);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.gt_self", "N.Nat.lemma.zero_gt"] }]);
     }, T);
 
     test("a false law stays open", () => {

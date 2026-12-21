@@ -40,7 +40,7 @@ export type RangeFinding =
 type OpValue = Extract<Value, { v: "op" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
-type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "int.add" | "int.sub" | "int.mul" | "int.neg";
+type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
 /** Any whole number from 0 both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
@@ -69,6 +69,8 @@ const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = 
   "nat.mul": (a, b) => ({ lo: a.lo * b.lo, hi: a.hi * b.hi }),
   "nat.div": (a, b) => ({ lo: a.lo / most(1n, b.hi), hi: a.hi / most(1n, b.lo) }),
   "nat.mod": (_, b) => ({ lo: 0n, hi: most(1n, b.hi) - 1n }),
+  "nat.min": (a, b) => ({ lo: least(a.lo, b.lo), hi: least(a.hi, b.hi) }),
+  "nat.max": (a, b) => ({ lo: most(a.lo, b.lo), hi: most(a.hi, b.hi) }),
   "int.add": (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi }),
   "int.sub": (a, b) => ({ lo: a.lo - b.hi, hi: a.hi - b.lo }),
   "int.mul": (a, b) => {
@@ -89,7 +91,7 @@ const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt:
 /** How a guard spells each operation between its two operands. */
 const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg">, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
-  "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%",
+  "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
   "u32.eq": "===", "u32.ne": "!==", "u32.lt": "<", "u32.le": "<=", "u32.gt": ">", "u32.ge": ">=",
   "int.add": "+", "int.sub": "-", "int.mul": "*",
@@ -402,6 +404,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     switch (op) {
       case "nat.add":
       case "nat.mul":
+      case "nat.min":
+      case "nat.max":
       case "int.add":
       case "int.sub":
       case "int.mul":

@@ -13,11 +13,12 @@ import type { K } from "./ir.ts";
 export type OpName =
   | "bool.not" | "bool.and" | "bool.or"
   | "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod"
+  | "nat.min" | "nat.max"
   | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
   | "int.add" | "int.sub" | "int.mul" | "int.neg"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
-  | "string.eq";
+  | "string.eq" | "string.concat";
 
 export type Op = {
   readonly args: readonly K[];
@@ -57,6 +58,8 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "nat.mul": arithmetic(NAT, "Nat.mul", (a, b) => a * b),
   "nat.div": arithmetic(NAT, "Nat.div", (a, b) => Math.floor(a / b)),
   "nat.mod": arithmetic(NAT, "Nat.mod", (a, b) => a % b),
+  "nat.min": arithmetic(NAT, "Nat.min", Math.min),
+  "nat.max": arithmetic(NAT, "Nat.max", Math.max),
   "nat.eq": comparison(NAT, "Nat.is_eq", eq),
   "nat.ne": comparison(NAT, "Nat.is_ne", ne),
   "nat.lt": comparison(NAT, "Nat.is_lt", lt),
@@ -80,4 +83,5 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.gt": comparison(INT, `${INT_ALIAS}.Int.is_gt`, gt),
   "int.ge": comparison(INT, `${INT_ALIAS}.Int.is_ge`, ge),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
+  "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
 };

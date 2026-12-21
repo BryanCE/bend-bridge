@@ -11,6 +11,7 @@ import { bendTypeOf } from "./emit-bend.ts";
 import { mapOwnValue, mapParts, ownValue, partsOf, type HostFn, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, Field, K } from "./ir.ts";
 import { casesOf } from "./lower-host.ts";
+import { OPS } from "./ops.ts";
 
 /** One deliberate change to a function: the changed function, where the change is, and what it is in plain words. */
 export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change: string };
@@ -65,8 +66,8 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "pick": return "a value picked by a condition";
     case "lit": return JSON.stringify(value.value);
     case "call": return `the result of ${value.fn}`;
-    case "is":
-    case "op": return "a condition";
+    case "is": return "a condition";
+    case "op": return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;

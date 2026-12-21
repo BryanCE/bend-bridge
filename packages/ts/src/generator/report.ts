@@ -6,6 +6,7 @@
  *
  * @module
  */
+import { TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
 import { PAST_BEND_NAT, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
@@ -17,8 +18,8 @@ export type LawReport = {
   readonly at: string;
   /** The functions it is about, by name. */
   readonly about: readonly string[];
-  /** Who proved it: bend-ts, with how in plain words ("by computation", "by cases on e"), or a proof the developer wrote, with its file. */
-  readonly proof: { readonly by: "bend-ts"; readonly how: string } | { readonly by: "you"; readonly file: string };
+  /** Who proved it: bend-ts, with how it found the proof, or a proof the developer wrote, with its file. */
+  readonly proof: { readonly by: "bend-ts"; readonly how: How } | { readonly by: "you"; readonly file: string };
   /** The inputs the law ran on. `applied`: how many met its condition, all of them for a law without one. */
   readonly sampled: { readonly cases: number; readonly applied: number; readonly pairs: Pairs };
 };
@@ -46,9 +47,20 @@ const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" :
 
 const pairsText = ({ covered, of }: Pairs): string => `${covered} of ${count(of, "case pair")}`;
 
+/** Names as a sentence lists them: `a`, `a and b`, `a, b and c`. */
+const listed = (names: readonly string[]): string => [names.slice(0, -1).join(", "), ...names.slice(-1)].filter((part) => part !== "").join(" and ");
+
+/** A law's or lemma's own name, without the alias a proof imports its file under. */
+const ownName = (used: string): string => {
+  const alias = [TRANSLATION_ALIASES.lemmas, TRANSLATION_ALIASES.laws].find((a) => used.startsWith(`${a}.`));
+  return alias === undefined ? used : used.slice(alias.length + 1);
+};
+
+const howText = ({ method, on, uses }: How): string => `by ${method}${on.length ? ` on ${listed(on)}` : ""}${uses.length ? `, using ${listed(uses.map(ownName))}` : ""}`;
+
 const proofText = (proof: LawReport["proof"]): string => {
   switch (proof.by) {
-    case "bend-ts": return `proven by bend-ts, ${proof.how}`;
+    case "bend-ts": return `proven by bend-ts, ${howText(proof.how)}`;
     case "you": return `proven by your proof in ${proof.file}`;
   }
 };

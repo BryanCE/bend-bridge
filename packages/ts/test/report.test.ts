@@ -1,12 +1,13 @@
 // The build report: exactly what was shown, as printed lines and as stable JSON.
 import { describe, expect, test } from "bun:test";
+import type { How } from "@bend-bridge/core";
 import { reportJson, reportLines, type BuildReport, type FunctionReport, type LawReport } from "../src/generator/report.ts";
 
 const firstPayWins: LawReport = {
   name: "first_pay_wins",
   at: "src/payments.laws.ts:8",
   about: ["step"],
-  proof: { by: "bend-ts", how: "by computation" },
+  proof: { by: "bend-ts", how: { method: "computation", on: [], uses: [] } },
   sampled: { cases: 200, applied: 200, pairs: { covered: 9, of: 9 } },
 };
 const refundReturns: LawReport = {
@@ -39,6 +40,18 @@ describe("reportLines", () => {
       "    takes the other side of the if",
       "trusted, not proven: bend-ts's reading of your TypeScript, Bend 2.0.41 and its kernel check (--verdict)",
     ]);
+  });
+
+  test("says how bend-ts proved a law, and which laws and lemmas the proof uses, by their own names", () => {
+    const proven = (how: How) => reportLines({ ...report, laws: [{ ...firstPayWins, proof: { by: "bend-ts", how } }] }).find((l) => l.includes("first_pay_wins"));
+    const cases: readonly (readonly [how: How, text: string])[] = [
+      [{ method: "computation", on: [], uses: [] }, "by computation"],
+      [{ method: "computation", on: [], uses: ["N.Nat.lemma.sub_self"] }, "by computation, using Nat.lemma.sub_self"],
+      [{ method: "cases", on: ["state", "event"], uses: [] }, "by cases on state and event"],
+      [{ method: "cases", on: ["a", "b", "c"], uses: ["N.Nat.lemma.ge_self", "N.Nat.lemma.sub_self"] }, "by cases on a, b and c, using Nat.lemma.ge_self and Nat.lemma.sub_self"],
+      [{ method: "induction", on: ["events"], uses: ["L.refunded_is_final"] }, "by induction on events, using refunded_is_final"],
+    ];
+    for (const [how, text] of cases) expect(proven(how)).toContain(`: proven by bend-ts, ${text}; held on 200 sampled inputs`);
   });
 
   test("a law with a condition counts only the inputs it applied to", () => {

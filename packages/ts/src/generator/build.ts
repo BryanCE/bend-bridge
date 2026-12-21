@@ -294,11 +294,10 @@ type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["fo
 /** The build's report: each law and selected function of `frontend`, with what the steps showed about it. */
 function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, uncaught }: Shown): BuildReport {
   const selected = selectedFns(frontend).map(({ fn }) => fn);
-  const bodies = new Map(found.map(({ law, body }) => [law.name, body]));
+  const hows = new Map(found.map(({ law, how }) => [law.name, how]));
   const proofOf = (name: string): LawReport["proof"] => {
-    const body = bodies.get(name);
-    if (!body) return { by: "you", file: own };
-    return { by: "bend-ts", how: body.length === 1 && body[0]?.trim() === "{==}" ? "by computation" : "by cases" };
+    const how = hows.get(name);
+    return how ? { by: "bend-ts", how } : { by: "you", file: own };
   };
   const lawReports = frontend.laws.map((l): LawReport => {
     const calls = lawTargets(l);
