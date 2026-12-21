@@ -112,7 +112,7 @@ Status: `[ ]` open, `[x]` done (with its commit).
 - [ ] C4 composition root in the CLI: `Bend` runner, config and env parsed once, passed down; the import guard
 - [x] C5 declarations step in the type reader
 - [x] C6 `ts-text.ts`; both emitters on it
-- [ ] Smaller: R4 #6, #26, #4, #27, #28, P1 #2
-- [ ] Tests for every finding above (W12: reader, scanner, text), and the fuzz test extended over the reader (accessors, prototypes, Map overrides, depth, decode cycles)
+- [x] Smaller: R4 #6, #26, #4, #27, #28, P1 #2
+- [ ] Tests for every finding above (done: C1, C2, C5, C6; left: C3, C4), and the fuzz test extended over the reader (accessors, prototypes, Map overrides, depth, decode cycles) (accessors, prototypes, Map overrides, depth, decode cycles)
 - [ ] `docs/PROVE-TS.md` rewritten around P1: slice 1 is one real export (`step`) proven, compared and routed end to end, with P1 #1, #4, #5, #12, #14, #16, #17 and #23 built into that slice
 - [ ] Next review (R5), only when Bryan says so

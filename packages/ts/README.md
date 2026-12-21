@@ -25,7 +25,8 @@ npm install -D typescript@^7.1
 ```
 
 On Linux and macOS, `npx bend-ts` runs a native build of the CLI (compiled ahead of time with Bun),
-installed for your platform as an optional dependency. Elsewhere it runs the same CLI on Node.
+installed for your platform as an optional dependency. Elsewhere it runs the same CLI on Node,
+which must be ^20.16 or >=22.3 (TypeScript 7's native client uses `process.getBuiltinModule`).
 Either way it reads your types with your project's own TypeScript.
 
 You also need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)): on PATH,
@@ -137,10 +138,12 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
   completely before Bend sees it, so `JSON.parse(body) as Order` is safe to pass.
 - **Out:** a fresh value of your TS type. It never shares memory with what you passed in.
 - **Bad input:** throws `BridgeError` with the exact path, for example
-  `replay(arg 0)[2].amountCents: expected a Nat (number), got nothing (field missing)`.
+  `replay(arg 0)[2].amountCents: required field is missing`.
 - **A result too big for Bend's numbers** (past 2^48−1): throws `BendRuntimeError`. Bend stops; for Nat and Int it never returns a wrapped or wrong value. `U32` is Bend's 32-bit unsigned number and wraps on overflow, like C's `uint32_t`: use `Nat` when wrapping would be wrong.
 - **Guarantee:** if a call returns, the proven Bend function ran on valid inputs, so every
-  law proven about it holds for this call.
+  law proven about it holds for that Bend function on this call. What is proven is the Bend
+  code: a TS function you ported to Bend by hand is as faithful as the port, so test it
+  against the original.
 
 ## The build stops when
 

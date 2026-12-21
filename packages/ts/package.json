@@ -44,7 +44,7 @@
     "CHANGELOG.md"
   ],
   "engines": {
-    "node": ">=20"
+    "node": "^20.16.0 || >=22.3.0"
   },
   "dependencies": {
     "@bend-bridge/core": "workspace:^"

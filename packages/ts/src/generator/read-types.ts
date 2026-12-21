@@ -7,7 +7,7 @@
  * @module
  */
 import { API, ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
-import type { Checker, Symbol, TupleTypeReference, Type } from "typescript/async";
+import type { Checker, Program, Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import { dirname } from "node:path";
 import { APP, RT } from "./names.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
@@ -15,8 +15,9 @@ import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K
 type StrLit = Type & { value: string };
 const has = (t: Type, f: number) => (t.flags & f) !== 0;
 const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | TypeFlags.Void);
-const membersOf = async (t: Type): Promise<readonly Type[]> =>
-  has(t, TypeFlags.Union) ? await (t as Type & { getTypes(): Promise<readonly Type[]> }).getTypes() : [t];
+/** A union or intersection, by its flags (the only types with parts). */
+const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
+const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
 
 /**
  * Read every exported type alias and interface of `typesFile` (resolved with the tsconfig that contains it).
@@ -32,13 +33,14 @@ export async function readTypes(typesFile: string, baseNames: Set<string>, tsc?:
     // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
     if ((o.strictNullChecks ?? o.strict) === false)
       return { decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] };
-    return await walk(project.checker, typesFile, baseNames);
+    return await walk(project.checker, (f) => project.program.isSourceFileDefaultLibrary(f), typesFile, baseNames);
   } finally {
     await api.close();
   }
 }
 
-async function walk(checker: Checker, typesFile: string, baseNames: Set<string>): Promise<TypeSet> {
+/** @param isLib whether a source file is one of TypeScript's own lib files (where Date, Map and the rest are declared) */
+async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary"], typesFile: string, baseNames: Set<string>): Promise<TypeSet> {
   const problems: Problem[] = [];
   const renames: string[] = [];
   const decls: Decl[] = [];
@@ -106,8 +108,8 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     (has(t, TypeFlags.Union) && (await membersOf(t)).length === 2 && (await membersOf(t)).every((x) => has(x, TypeFlags.BooleanLiteral)));
 
   const numberKind = async (t: Type): Promise<NumKind | undefined> => {
-    if (!has(t, TypeFlags.Intersection)) return undefined;
-    const parts = await (t as Type & { getTypes(): Promise<readonly Type[]> }).getTypes();
+    if (!has(t, TypeFlags.Intersection) || !hasParts(t)) return undefined;
+    const parts = await t.getTypes();
     if (!parts.some((p) => has(p, TypeFlags.Number))) return undefined;
     const marker = await checker.getPropertyOfType(t, "__bend");
     if (!marker) return undefined;
@@ -116,13 +118,11 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     return undefined;
   };
 
+  /** A symbol's name when TypeScript's own lib declares it (the built-in Date, Map, ...), else undefined: an app's own `Date` is not the built-in. */
   const builtin = async (sym: Symbol | undefined): Promise<string | undefined> => {
-    if (!sym) return undefined;
-    for (const declaration of sym.declarations) {
+    for (const declaration of sym?.declarations ?? []) {
       const node = await declaration.resolve();
-      if (!node) continue;
-      const path = node.getSourceFile().fileName.replace(/\\/g, "/");
-      if (path.includes("/node_modules/typescript/") && /\/lib\.[\w.]*\.d\.ts$/.test(path)) return sym.name;
+      if (node && (await isLib(node.getSourceFile()))) return sym?.name;
     }
     return undefined;
   };

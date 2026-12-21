@@ -12,7 +12,7 @@ bun install --os='*' --cpu='*'   # from Windows: one node_modules for Windows an
 bun run build      # tsc -b (TypeScript 7) -> packages/*/dist
 bun run test       # build, then every package's tests (about 25 s)
 bun check          # types (Bun's checker: packages, tests, scripts), then lint (.oxlintrc.json, with types)
-bun run compile    # bend-ts compiled ahead of time for this machine -> packages/ts-<platform>-<arch>/bend-ts
+bun run compile    # bend-ts compiled ahead of time -> packages/ts-<platform>-<arch>/bend-ts (Linux and macOS; on Windows run it in WSL, which builds the Linux binary)
 ```
 
 ## Layout
