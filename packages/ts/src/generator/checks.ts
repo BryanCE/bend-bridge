@@ -74,8 +74,8 @@ export function parseReport(out: string): CheckReport | string {
   for (const l of raw.laws) {
     const outcome = isRecord(l) ? outcomeOf(l) : undefined;
     const pairs = isRecord(l) ? pairsOf(l.pairs) : undefined;
-    if (!isRecord(l) || !outcome || !pairs || typeof l.name !== "string" || typeof l.cases !== "number") return "a law in the report has the wrong shape";
-    laws.push({ name: l.name, cases: l.cases, pairs, ...outcome });
+    if (!isRecord(l) || !outcome || !pairs || typeof l.name !== "string" || typeof l.cases !== "number" || typeof l.applied !== "number") return "a law in the report has the wrong shape";
+    laws.push({ name: l.name, cases: l.cases, applied: l.applied, pairs, ...outcome });
   }
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;

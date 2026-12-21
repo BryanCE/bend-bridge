@@ -13,24 +13,31 @@ import { build, BuildError, checkBuild, parseConfig, type BuildResult, type Chec
 import type { RunTs } from "./checks.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 
-/** The disk, the config, the app's TypeScript and bend, for the project whose bend-ts.json is at `configPath`. */
-function projectAt(configPath: string): CheckInput {
+/** The config file read when none is named. It may be missing: every field then has its default. */
+const CONFIG_FILE = "bend-ts.json";
+
+/**
+ * The disk, the config, the app's TypeScript and bend, for the project whose config is at `named`,
+ * or for the current folder's project when none is named. A named config must exist.
+ */
+function projectAt(named: string | undefined): CheckInput {
   const files = nodeFiles(process.platform);
+  const configPath = named ?? CONFIG_FILE;
   const path = resolve(configPath);
   const text = files.read(path);
-  if (text === undefined) throw new BuildError(`no config at ${configPath} (see the @bend-bridge/ts README for bend-ts.json)`);
-  const config = parseConfig(text, configPath);
+  if (text === undefined && named !== undefined) throw new BuildError(`no config at ${configPath} (see the @bend-bridge/ts README for bend-ts.json)`);
+  const config = parseConfig(text ?? "{}", configPath);
   const tsc = projectTsc(resolve(dirname(path), config.types));
   if (!tsc) throw new BuildError(NO_TYPESCRIPT);
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   return { config, configPath: path, files, bend, tsc };
 }
 
-/** Every change since the last build of the project at `configPath` (empty when it is current). Throws {@link BuildError} when the config can't be read. */
-export const checkProject = (configPath: string): Promise<string[]> => checkBuild(projectAt(configPath));
+/** Every change since the last build of the project at `configPath`, by default the current folder's (empty when it is current). Throws {@link BuildError} when the config can't be read. */
+export const checkProject = (configPath?: string): Promise<string[]> => checkBuild(projectAt(configPath));
 
-/** Build the project whose bend-ts.json is at `configPath`. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
-export async function buildProject(configPath: string, log: (line: string) => void = () => undefined): Promise<BuildResult> {
+/** Build the project whose config is at `configPath`, by default the current folder's. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
+export async function buildProject(configPath?: string, log: (line: string) => void = () => undefined): Promise<BuildResult> {
   const project = projectAt(configPath);
   const seedText = process.env.BEND_TS_SEED;
   const seed = seedText !== undefined && /^\d+$/.test(seedText) ? Number(seedText) : Math.floor(Math.random() * 2 ** 31);

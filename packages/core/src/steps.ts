@@ -8,6 +8,7 @@
 import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { intBendFor } from "./ir.ts";
+import { readBendOutcome } from "./bend-failure.ts";
 import { bareConstructors, scanBend } from "./bend-source.ts";
 import { unprovenLaws } from "./read-module.ts";
 import type { Bend, Files } from "./workspace.ts";
@@ -48,8 +49,16 @@ function withImports(files: Files, file: string): ReadonlyMap<string, string> {
   return found;
 }
 
-/** Bend's own verdict line, first in its output, so text a program prints is never taken for it. */
-const allCheck = (r: { readonly ok: boolean; readonly out: string }): boolean => r.ok && r.out.split("\n", 1)[0]!.trim() === "ALL PROOFS CHECK";
+/** Check `text` as a Bend file at `at` (written, checked without running, removed): undefined when every proof checks, else Bend's output. */
+export function checkText(files: Files, bend: Bend, at: string, text: string): string | undefined {
+  try {
+    files.write(at, text);
+    const res = bend([basename(at), "--check-only"], dirname(at));
+    return res.ok && readBendOutcome(res.out).kind === "checks" ? undefined : res.out;
+  } finally {
+    files.remove(at);
+  }
+}
 
 /**
  * Check every law in a laws file (each law followed by its proof), without running its `main`.
@@ -65,13 +74,13 @@ export function proveLaws(files: Files, bend: Bend, lawsFile: string, opts: { re
   );
   if (bare.length) return { ok: false, reason: "bare-constructor", output: bare.join("\n") };
   const res = bend([basename(lawsFile), "--check-only"], cwd);
-  if (!allCheck(res)) return { ok: false, reason: "failed", output: res.out };
+  if (!res.ok || readBendOutcome(res.out).kind !== "checks") return { ok: false, reason: "failed", output: res.out };
   let status = "ALL PROOFS CHECK";
   let output = res.out;
   if (opts.verdict) {
     const v = bend([basename(lawsFile), "--verdict"], cwd);
     output += `\n${v.out}`;
-    if (!allCheck(v)) return { ok: false, reason: "verdict-failed", output };
+    if (!v.ok || readBendOutcome(v.out).kind !== "checks") return { ok: false, reason: "verdict-failed", output };
     status += " (also --verdict, the Lean-proven kernel)";
   }
   return { ok: true, status, output };

@@ -1,6 +1,6 @@
 // Laws about the app's payment logic, written in TypeScript against the real `step`.
 // `bend-ts build` runs each as a property test against src/payments.ts, translates it to a Bend law
-// about the translated `step`, and proves it with bend/proofs.bend.
+// about the translated `step`, and finds its proof. The build fails when `step` breaks one.
 import { eq, law, type Nat } from "@bend-bridge/ts";
 import { step } from "./payments.ts";
 

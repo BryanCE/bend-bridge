@@ -29,39 +29,9 @@ export const first_pay_wins = law((a: Nat, b: Nat) =>
 6. **Compare** the original and the translation on generated inputs. A certificate cannot catch a mistake in step 1, and this can.
 7. **Report** false, not proved yet, or proved, with every assumption printed beside the law.
 
-Steps 2, 3 and 6 exist in some form in the working tree. The proof search and the certificate exist only as experiments.
+Steps 2, 3 and 6 are built, and core has a first proof search (computation, then case splits). The certificate exists only as an experiment.
 
-## Decided
-
-The plan's rules are in PROVE-TS.md under "The design". This table says what each one changes in the slice 1 build.
-
-| Question | Decision | What it changes |
-|---|---|---|
-| Which code runs in the app? | Always the original TypeScript | Slice 1 drops `payments.proven.ts`, the import switch and the route check |
-| What selects a function? | The `@bend-ts` tag for one function. `prove` in `bend-ts.json` for every export of a file or folder | A law on a function that isn't selected fails |
-| What language are laws in? | TypeScript, in `<file>.laws.ts` | Laws anywhere else fail |
-| Who writes proofs? | `bend-ts` searches for them and commits the result. A handwritten proof is the last resort | `proofs.bend` stops being a normal step |
-
-**Why run the original.** The law then names the function that runs, and the app needs no new imports, wrappers or runtime package. If the app runs compiled Bend, generated code replaces the function, and a translator bug changes what the app does. Compiled Bend has one real advantage: it stops at 2^48 where JavaScript would round. That suits money math ([07](07-trusting-the-translation.md)).
-
-**The condition on that choice.** `a < a + 1` is provable in Bend and false in JavaScript at 2^53. Until `bend-ts` can check number ranges, it refuses arithmetic. `step` does no arithmetic.
-
-## Fix first
-
-One bug from the reports is still open: `emitLawsEntry` in `packages/core/src/emit-translation.ts` writes helper proofs after the laws that use them, and Bend refuses that. The fix is task D10 in [S1-step.md](../docs/slices/S1-step.md).
-
-## Build order
-
-1. The fixes above.
-2. `step` end to end with the recommended design, trying `{==}` before asking for a proof.
-3. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so it can be generated. This is the best return for payments, permissions and workflows ([08](08-effects-state-and-hard-features.md)).
-4. `implies` for laws with conditions. The build fails when no tested input meets the condition.
-5. The host IR interpreter in Bend, then a certificate per function.
-6. Locals, boolean `if` and loops. Each running-total loop ships with a generated helper law, because its proof is hard without one ([09](09-proof-automation.md)).
-7. Number ranges, and a larger lemma library.
-8. Typed errors, then classes with private state, then `await` on outside services. The service's answer becomes an input, so the law holds for any answer.
-
-File and module support comes from steps 2, 3 and 8. A module is a set of functions with laws about sequences of their calls.
+The decisions and the build order are in [docs/PROVE-TS.md](../docs/PROVE-TS.md).
 
 ## What stays hard
 

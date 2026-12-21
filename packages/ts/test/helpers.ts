@@ -26,6 +26,13 @@ const walk = (dir: string): string[] =>
     return statSync(p).isDirectory() ? walk(p) : [p];
   });
 
+/** The Bend files a build writes, by name, in the example's bend/. */
+const GENERATED_BEND = ["types", "int", "proven-ts", "laws-ts", "proofs-ts", "check-ts"];
+const GENERATED_BEND_FILE = new RegExp(`[\\\\/]bend[\\\\/](${GENERATED_BEND.join("|")})\\.bend$`);
+
+/** The JSON files a build writes beside bend-ts.json. */
+const GENERATED_JSON = ["bend-ts.lock.json", "bend-ts.report.json"];
+
 /**
  * A fresh copy of the example in test/.work/<name>, WITHOUT any generated file,
  * so every test starts from what a developer writes by hand.
@@ -38,8 +45,8 @@ export function workCopy(name: string): string {
     filter: (src) =>
       !/[\\/]node_modules([\\/]|$)/.test(src) &&
       !/[\\/]src[\\/]bend([\\/]|$)/.test(src) &&
-      !/[\\/]bend[\\/](types|int|proven-ts|laws-ts)\.bend$/.test(src) &&
-      !src.endsWith("bend-ts.lock.json"),
+      !GENERATED_BEND_FILE.test(src) &&
+      !GENERATED_JSON.some((n) => src.endsWith(n)),
   });
   // The copy sits elsewhere, so repoint its tsconfig at the repo's base config.
   const ts = join(dir, "tsconfig.json");
@@ -85,8 +92,8 @@ export function edit(file: string, from: string, to: string): void {
 
 /** Path -> contents of every generated file, to compare before and after a build. */
 export function generated(dir: string): Record<string, string> {
-  const files = ["types", "int", "proven-ts", "laws-ts"].map((n) => join(dir, "bend", `${n}.bend`));
-  files.push(join(dir, "bend-ts.lock.json"));
+  const files = GENERATED_BEND.map((n) => join(dir, "bend", `${n}.bend`));
+  files.push(...GENERATED_JSON.map((n) => join(dir, n)));
   if (existsSync(join(dir, "src", "bend"))) files.push(...walk(join(dir, "src", "bend")));
   const out: Record<string, string> = {};
   for (const f of files) if (existsSync(f)) out[relative(dir, f).replace(/\\/g, "/")] = readFileSync(f, "utf8");

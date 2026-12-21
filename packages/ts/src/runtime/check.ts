@@ -10,7 +10,7 @@
  * @module
  */
 import type { Decl, K } from "@bend-bridge/core";
-import { isLaw } from "./laws.ts";
+import { isClaim, isLaw } from "./laws.ts";
 import { BendRuntimeError, NAT_MAX, U32_MAX } from "./index.ts";
 
 /** A source of numbers in [0, 1), seeded: the same seed gives the same cases. */
@@ -187,6 +187,8 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
     shapes: (k: K, r: Random): unknown[] => split(k).map((s) => s.make(r)),
     /** Which of `shapes(k)` the value `v` is, or -1 when it is none of them (a number off its bounds). */
     shapeOf: (v: unknown, k: K): number => split(k).findIndex((s) => s.holds(v)),
+    /** How many of `shapes(k)` there are. */
+    shapeCount: (k: K): number => split(k).length,
     smaller,
   };
 }
@@ -194,6 +196,32 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
 /** Every way to take one index below each count, in order. */
 const combinations = (counts: readonly number[]): number[][] =>
   counts.reduce<number[][]>((rows, n) => rows.flatMap((row) => Array.from({ length: n }, (_, x) => [...row, x])), [[]]);
+
+/** How many rows `combinations(counts)` has. */
+const combinationCount = (counts: readonly number[]): number => counts.reduce((product, n) => product * n, 1);
+
+/**
+ * The argument rows for parameters of kinds `params`: every combination of their top-level cases,
+ * then random rows, `runs` in total. When the combinations outnumber `runs`, one row per case of
+ * each parameter takes their place, and all of those are made even past `runs`. The same seed
+ * gives the same rows.
+ */
+export function caseRows(decls: ReadonlyMap<string, Decl>, params: readonly K[], seed: number, runs: number): readonly unknown[][] {
+  const gen = generator(decls);
+  const r = seeded(seed);
+  /** One row: shape `fixed[j]` of parameter j where given, a random value where not. */
+  const row = (fixed: readonly (number | undefined)[]): unknown[] =>
+    params.map((k, j) => {
+      const x = fixed[j];
+      return x === undefined ? gen.value(k, r) : gen.shapes(k, r)[x];
+    });
+  // `shapes` draws from `r`, so this count is part of what a seed gives.
+  const counts = params.map((k) => gen.shapes(k, r).length);
+  const first = combinationCount(counts) <= runs
+    ? combinations(counts).map(row)
+    : counts.flatMap((n, i) => Array.from({ length: n }, (_, x) => row(params.map((__, j) => (i === j ? x : undefined)))));
+  return [...first, ...Array.from({ length: Math.max(0, runs - first.length) }, () => row([]))];
+}
 
 /** Whole numbers between `n` and 0, closest to 0 first, halving the distance: a failing bound is found in log steps. */
 const towardZero = (n: number): number[] => {
@@ -228,8 +256,8 @@ export const show = (v: unknown): string =>
   : JSON.stringify(v);
 
 /** What happened on one input: a value, a Bend stop, or another throw. */
-type Outcome = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "stop"; readonly message: string } | { readonly kind: "threw"; readonly message: string };
-const attempt = (f: () => unknown): Outcome => {
+type Outcome<T> = { readonly kind: "value"; readonly value: T } | { readonly kind: "stop"; readonly message: string } | { readonly kind: "threw"; readonly message: string };
+const attempt = <T>(f: () => T): Outcome<T> => {
   try {
     return { kind: "value", value: f() };
   } catch (e) {
@@ -255,7 +283,8 @@ export type Pairs = { readonly covered: number; readonly of: number };
 /** The runner's report, one entry per law and per function. A failure carries the shrunk case and the seed that found it. */
 export type CheckReport = {
   readonly seed: number;
-  readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  /** `applied`: how many of the cases run met every condition of the law, so reached an `eq`. */
+  readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly pairs: Pairs } &({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
   readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly agreed: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };
 
@@ -280,14 +309,28 @@ const shrink = (args: unknown[], why: string, failure: (a: unknown[]) => string 
   return { args: best.args.map(show).join(", "), why: best.why };
 };
 
-/** Why one law case fails, or undefined when it holds. */
+/** One law case: its `eq` held, a condition was false so there was nothing to check, or it failed. */
+type Verdict = { readonly kind: "held" } | { readonly kind: "inapplicable" } | { readonly kind: "failed"; readonly why: string };
+const failed = (why: string): Verdict => ({ kind: "failed", why });
+
+const judgeClaim = (said: unknown): Verdict => {
+  if (!isClaim(said)) return failed("the law didn't return eq(lhs, rhs) or implies(when, claim)");
+  switch (said.kind) {
+    case "eq": return same(said.lhs, said.rhs) ? { kind: "held" } : failed(`left side ${show(said.lhs)} isn't the right side ${show(said.rhs)}`);
+    case "implies": return said.when ? judgeClaim(said.claim()) : { kind: "inapplicable" };
+  }
+};
+
+const judge = (law: unknown, args: unknown[]): Verdict => {
+  if (!isLaw(law)) return failed("this export isn't a law(...) (the build read it as one)");
+  const run = attempt(() => judgeClaim(law.holds(...args)));
+  return run.kind === "value" ? run.value : failed(`the law threw: ${run.message}`);
+};
+
+/** Why one law case fails, or undefined when it holds or doesn't apply (so a shrunk case still meets the conditions). */
 const lawFailure = (law: unknown, args: unknown[]): string | undefined => {
-  if (!isLaw(law)) return "this export isn't a law(...) (the build read it as one)";
-  const run = attempt(() => law.holds(...args));
-  if (run.kind !== "value") return `the law threw: ${run.message}`;
-  const claim = run.value;
-  if (typeof claim !== "object" || claim === null || !("lhs" in claim) || !("rhs" in claim)) return "the law didn't return eq(lhs, rhs)";
-  return same(claim.lhs, claim.rhs) ? undefined : `left side ${show(claim.lhs)} isn't the right side ${show(claim.rhs)}`;
+  const verdict = judge(law, args);
+  return verdict.kind === "failed" ? verdict.why : undefined;
 };
 
 /** Why the candidate disagrees with the original on one input, or undefined when they agree (or the input is outside the original's domain). */
@@ -301,37 +344,28 @@ const disagreement = (c: CompareCase, args: unknown[]): string | undefined => {
 
 /** Run every law against the originals and compare every original with its candidate, on `runs` cases each. */
 export function runChecks(input: { readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
-  const gen = generator(new Map(input.decls.map((d) => [d.name, d])));
-  /**
-   * The cases of one law or function: every combination of its parameters' shapes, then random ones.
-   * When the combinations outnumber `runs`, one row per shape of each parameter takes their place,
-   * and all of those run even past `runs`.
-   */
+  const decls = new Map(input.decls.map((d) => [d.name, d]));
+  const gen = generator(decls);
+  /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover. */
   const cases = (params: readonly K[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
-    const r = seeded(input.seed ^ salt);
-    /** One row: shape `fixed[j]` of parameter j where given, a random value where not. */
-    const row = (fixed: readonly (number | undefined)[]): unknown[] =>
-      params.map((k, j) => {
-        const x = fixed[j];
-        return x === undefined ? gen.value(k, r) : gen.shapes(k, r)[x];
-      });
-    const counts = params.map((k) => gen.shapes(k, r).length);
-    const of = counts.reduce((product, n) => product * n, 1);
-    const first = of <= input.runs
-      ? combinations(counts).map(row)
-      : counts.flatMap((n, i) => Array.from({ length: n }, (_, x) => row(params.map((__, j) => (i === j ? x : undefined)))));
-    const rows = [...first, ...Array.from({ length: Math.max(0, input.runs - first.length) }, () => row([]))];
+    const rows = caseRows(decls, params, input.seed ^ salt, input.runs);
+    const of = combinationCount(params.map(gen.shapeCount));
     // Read before any run: a function under test may write to its arguments.
     const hit = rows.map((args) => params.map((k, j) => gen.shapeOf(args[j], k)));
     return { rows, pairs: (ran) => ({ covered: new Set(hit.slice(0, ran).filter((h) => !h.includes(-1)).map(String)).size, of }) };
   };
   const laws = input.laws.map((l, i) => {
     const { rows, pairs } = cases(l.params, i + 1);
+    let applied = 0;
     for (const [n, args] of rows.entries()) {
-      const why = lawFailure(l.law, args);
-      if (why !== undefined) return { name: l.name, cases: rows.length, pairs: pairs(n + 1), ok: false as const, ...shrink(args, why, (a) => lawFailure(l.law, a), l.params, gen.smaller) };
+      const verdict = judge(l.law, args);
+      if (verdict.kind !== "inapplicable") applied++;
+      if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, pairs: pairs(n + 1), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l.law, a), l.params, gen.smaller) };
     }
-    return { name: l.name, cases: rows.length, pairs: pairs(rows.length), ok: true as const };
+    const ran = { name: l.name, cases: rows.length, applied, pairs: pairs(rows.length) };
+    return applied === 0
+      ? { ...ran, ok: false as const, args: "(every case)", why: `the law's condition held on none of the ${rows.length} generated inputs, so nothing was tested` }
+      : { ...ran, ok: true as const };
   });
   const compared = input.compare.map((c, i) => {
     const { rows, pairs } = cases(c.params, 1000 + i);

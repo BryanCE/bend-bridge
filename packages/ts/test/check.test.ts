@@ -1,7 +1,7 @@
 // The property runner: laws against the original, the original against its candidate, shrunk and seeded.
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import type { Decl, K } from "@bend-bridge/core";
-import { BendRuntimeError, eq, law, NAT_MAX, type Nat } from "../src/runtime/index.ts";
+import { BendRuntimeError, eq, implies, law, NAT_MAX, type Nat } from "../src/runtime/index.ts";
 import { generator, runChecks, same } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
 
@@ -76,8 +76,39 @@ describe("runChecks", () => {
         { name: "wrong", params: [NAT], law: law((n: Nat) => eq(pay({ status: "open" }, n), { status: "paid", cents: 0 })) },
       ],
     });
-    expect(r.laws[0]).toEqual({ name: "holds", cases: 200, pairs: { covered: 3, of: 3 }, ok: true });
-    expect(r.laws[1]).toEqual({ name: "wrong", cases: 200, pairs: { covered: 2, of: 3 }, ok: false, args: "1", why: 'left side { "status": "paid", "cents": 1 } isn\'t the right side { "status": "paid", "cents": 0 }' });
+    expect(r.laws[0]).toEqual({ name: "holds", cases: 200, applied: 200, pairs: { covered: 3, of: 3 }, ok: true });
+    expect(r.laws[1]).toEqual({ name: "wrong", cases: 200, applied: 2, pairs: { covered: 2, of: 3 }, ok: false, args: "1", why: 'left side { "status": "paid", "cents": 1 } isn\'t the right side { "status": "paid", "cents": 0 }' });
+  });
+
+  /** One law over a Nat, run: its report entry. */
+  const runLaw = (holds: Parameters<typeof law<[Nat]>>[0]) => runChecks({ ...base, compare: [], laws: [{ name: "l", params: [NAT], law: law(holds) }] }).laws[0]!;
+
+  test("a law with a condition counts the cases the condition held on", () => {
+    const entry = runLaw((a) => implies(a > 5, () => eq(pay({ status: "open" }, a), { status: "paid", cents: a })));
+    expect(entry.ok).toBe(true);
+    expect(entry.applied).toBeGreaterThan(0);
+    expect(entry.applied).toBeLessThan(entry.cases);
+  });
+
+  test("a law whose condition never holds fails: nothing was tested", () => {
+    expect(runLaw((a) => implies(a < 0, () => eq(a, 0)))).toMatchObject({ ok: false, applied: 0, args: "(every case)", why: "the law's condition held on none of the 200 generated inputs, so nothing was tested" });
+  });
+
+  test("a claim false where its condition holds fails, shrunk to an input that meets the condition", () => {
+    expect(runLaw((a) => implies(a > 5, () => eq(a, 0)))).toMatchObject({ ok: false, args: "6", why: "left side 6 isn't the right side 0" });
+  });
+
+  test("the claim runs only when the condition holds", () => {
+    const claim = mock(() => eq(0, 0));
+    const entry = runLaw((a) => implies(a === 1, claim));
+    expect(entry.ok).toBe(true);
+    expect(entry.applied).toBeGreaterThan(0);
+    expect(claim).toHaveBeenCalledTimes(entry.applied);
+  });
+
+  test("a condition inside a condition: both must hold", () => {
+    const entry = runLaw((a) => implies(a > 5, () => implies(a < 100, () => eq(a, 0))));
+    expect(entry).toMatchObject({ ok: false, args: "6" });
   });
 
   test("a candidate that disagrees with the original is caught, shrunk to the smallest disagreement", () => {
@@ -110,7 +141,8 @@ describe("runChecks", () => {
   });
 
   test("the report is parsed at the boundary: app output around it is ignored, a bad report is refused", () => {
-    const r = runChecks({ ...base, laws: [], compare: [{ name: "pay", params: [STATE, NAT], original: pay, candidate: pay }] });
+    const paidOnce = law((n: Nat) => implies(n > 0, () => eq(pay({ status: "open" }, n), { status: "paid", cents: n })));
+    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [NAT], law: paidOnce }], compare: [{ name: "pay", params: [STATE, NAT], original: pay, candidate: pay }] });
     expect(parseReport(`app log line\nbend-ts-report ${JSON.stringify(r)}\nmore output`)).toEqual(r);
     expect(parseReport("no report here")).toBe("the property runner printed no report");
     expect(parseReport('bend-ts-report {"seed":1,"laws":[{"name":1}],"compared":[]}')).toBe("a law in the report has the wrong shape");

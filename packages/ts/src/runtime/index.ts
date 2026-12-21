@@ -685,4 +685,4 @@ export type MapValue<M> = M extends ReadonlyMap<string, infer V> ? V : M extends
 
 // ---------------------------------------------------------------------------
 // Laws in TypeScript (see laws.ts)
-export { eq, isLaw, law, type Claim, type Law } from "./laws.ts";
+export { eq, implies, isLaw, law, type Claim, type Law } from "./laws.ts";

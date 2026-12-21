@@ -1,5 +1,5 @@
 // Which functions a build proves, and which laws it accepts: a tag or a "prove" entry selects,
-// a law lives beside its source, and every way to get it wrong names the place and the fix.
+// what a selected function calls is read with it, a law lives beside its source, and every way to get it wrong names the place and the fix.
 import { describe, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -67,6 +67,51 @@ describe("which functions are selected", () => {
     expect(names(await read(dir, ["src/**"]))).toEqual(["step", "settle"]);
   }, T);
 
+  test("a tagged arrow const is selected like a function", async () => {
+    const { dir, payments } = withSettle("select-arrow");
+    appendFileSync(payments, "\n/**\n * Keeps the state.\n * @bend-ts\n */\nexport const keep = (state: PaymentState): PaymentState => state;\n");
+    const f = await read(dir);
+    expect(f.problems).toEqual([]);
+    expect(names(f)).toEqual(["step", "keep"]);
+    expect(f.fns.find((x) => x.name === "keep")?.doc).toEqual(["Keeps the state."]);
+  }, T);
+
+  test("a listed file selects an exported arrow const, and a function its export list names", async () => {
+    const { dir, payments } = withSettle("select-forms");
+    untag(payments);
+    edit(payments, "export function settle", "function settle");
+    appendFileSync(payments, "\nexport const LIMIT = 5;\nexport const keep = (state: PaymentState): PaymentState => settle(state);\nexport { settle };\n");
+    const f = await read(dir, ["src/payments.ts"]);
+    expect(f.problems).toEqual([]);
+    expect(names(f)).toEqual(["step", "settle", "keep"]);
+    expect(f.fns.find((x) => x.name === "keep")?.body).toMatchObject([{ s: "return", value: { v: "call", fn: "src/payments.ts#settle" } }]);
+  }, T);
+
+  test("a function exported only under another name fails", async () => {
+    const { dir, payments } = withSettle("select-renamed");
+    untag(payments);
+    edit(payments, "export function settle", "function settle");
+    appendFileSync(payments, "\nexport { settle as finish };\n");
+    const f = await read(dir, ["src/payments.ts"]);
+    expect(f.problems).toEqual([
+      { where: `src/payments.ts:${lineOf(payments, "function settle")}`, problem: "settle is exported only as finish, and its laws need its own name", fix: "export it as `settle`" },
+    ]);
+  }, T);
+
+  test("a tag on something that isn't a function fails", async () => {
+    const { dir, payments } = withSettle("select-constant");
+    appendFileSync(payments, "\n/** @bend-ts */\nexport const LIMIT = 5;\n");
+    expect((await read(dir)).problems).toEqual([
+      { where: `src/payments.ts:${lineOf(payments, "export const LIMIT")}`, problem: "@bend-ts marks something that isn't a named function", fix: "put @bend-ts on `export function name(...)` or `export const name = (...) => ...`" },
+    ]);
+  }, T);
+
+  test('a "prove" entry with no source file fails', async () => {
+    const { dir } = withSettle("select-missing");
+    const missing = (path: string) => ({ where: "bend-ts.json", problem: `"prove" lists ${path}, and no source file is there`, fix: "fix the path, or remove the entry" });
+    expect((await read(dir, ["src/paymnts.ts", "src/billing/**"])).problems).toEqual([missing("src/paymnts.ts"), missing("src/billing/**")]);
+  }, T);
+
   test("a tag inside a listed file fails", async () => {
     const { dir, payments } = withSettle("select-both");
     const f = await read(dir, ["src/payments.ts"]);
@@ -77,6 +122,67 @@ describe("which functions are selected", () => {
         fix: "remove the tag: every exported function in a listed file is proven",
       },
     ]);
+  }, T);
+});
+
+describe("what a selected function calls", () => {
+  const idsOf = (f: Frontend): string[] => f.helpers.map((h) => h.id);
+
+  test("untagged, unexported functions are read as helpers, in the same file, in another, and from a helper", async () => {
+    const { dir, payments } = withSettle("helper-files");
+    edit(payments, "export function settle", "function settle");
+    writeFileSync(
+      join(dir, "src", "fees.ts"),
+      'import type { PaymentState } from "./types.ts";\nconst inner = (state: PaymentState): PaymentState => state;\nexport function waive(state: PaymentState): PaymentState {\n  return inner(state);\n}\nexport function unused(state: PaymentState): PaymentState {\n  return state;\n}\n',
+    );
+    appendFileSync(payments, '\nimport { waive as drop } from "./fees.ts";\n/** @bend-ts */\nexport const finish = (state: PaymentState): PaymentState => drop(settle(settle(state)));\n');
+    const f = await read(dir);
+    // No law is about a helper, and that is no problem.
+    expect(f.problems).toEqual([]);
+    expect(names(f)).toEqual(["step", "finish"]);
+    expect(idsOf(f)).toEqual(["src/fees.ts#waive", "src/payments.ts#settle", "src/fees.ts#inner"]);
+    expect(f.fns.map((x) => x.name)).toEqual(["step", "finish", "waive", "settle", "inner"]);
+    expect(f.fns.find((x) => x.name === "finish")?.body).toMatchObject([{ s: "return", value: { v: "call", fn: "src/fees.ts#waive", args: [{ v: "call", fn: "src/payments.ts#settle" }] } }]);
+  }, T);
+
+  test("a law that calls a helper directly fails", async () => {
+    const { dir, payments } = withSettle("helper-law");
+    appendFileSync(payments, "\n/** @bend-ts */\nexport const finish = (state: PaymentState): PaymentState => settle(state);\n");
+    const laws = join(dir, "src", "payments.laws.ts");
+    appendFileSync(laws, 'import { settle } from "./payments.ts";\nimport type { PaymentState } from "./types.ts";\nexport const settle_keeps = law((s: PaymentState) => eq(settle(s), s));\n');
+    const f = await read(dir);
+    expect(idsOf(f)).toEqual(["src/payments.ts#settle"]);
+    expect(f.problems).toEqual([
+      {
+        where: `src/payments.laws.ts:${lineOf(laws, "export const settle_keeps")}`,
+        problem: "law settle_keeps calls settle, which isn't selected for proving",
+        fix: 'add @bend-ts above settle in src/payments.ts, or list src/payments.ts under "prove" in bend-ts.json',
+      },
+    ]);
+  }, T);
+
+  test("a problem in a helper is reported once, where the helper is", async () => {
+    const { dir, payments } = withSettle("helper-problem");
+    edit(payments, "export function settle(state: PaymentState)", "async function settle(state: PaymentState)");
+    appendFileSync(payments, "\n/** @bend-ts */\nexport const one = (state: PaymentState): PaymentState => settle(state);\n/** @bend-ts */\nexport const two = (state: PaymentState): PaymentState => settle(state);\n");
+    expect((await read(dir)).problems.map((p) => [p.where, p.problem])).toEqual([[`src/payments.ts:${lineOf(payments, "async function settle")}`, "settle is async or a generator"]]);
+  }, T);
+
+  test("a call to a package's function is refused, imported by name, whole, or through a file of the app", async () => {
+    const { dir, payments } = withSettle("helper-package");
+    writeFileSync(join(dir, "src", "paths.ts"), 'export { isAbsolute as rooted } from "node:path";\n');
+    appendFileSync(
+      payments,
+      '\nimport { isLaw } from "@bend-bridge/ts";\nimport * as path from "node:path";\nimport { rooted } from "./paths.ts";\n/** @bend-ts */\nexport const named = (state: PaymentState): boolean => isLaw(state);\n/** @bend-ts */\nexport const whole = (name: string): boolean => path.isAbsolute(name);\n/** @bend-ts */\nexport const passed = (name: string): boolean => rooted(name);\n',
+    );
+    const f = await read(dir);
+    const fix = "call it outside the proven function and pass its result in";
+    expect(f.problems.map((p) => [p.problem, p.fix])).toEqual([
+      ["isLaw comes from @bend-bridge/ts, which bend-ts doesn't read", fix],
+      ["path.isAbsolute comes from node:path, which bend-ts doesn't read", fix],
+      ["rooted comes from node:path, which bend-ts doesn't read", fix],
+    ]);
+    expect(f.helpers).toEqual([]);
   }, T);
 });
 

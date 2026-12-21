@@ -1,0 +1,53 @@
+// The Nat lemma library: Bend proves every law in nat.bend, and every law the proof search rewrites with is there.
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nodeBend } from "../src/index.ts";
+
+const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
+
+/** Each law's name after `Nat.lemma.`, with what it states. */
+const LAWS: Readonly<Record<string, string>> = {
+  eq_self: "Nat.is_eq(a, a) == True{} : Bool",
+  ne_self: "Nat.is_ne(a, a) == False{} : Bool",
+  lt_self: "Nat.is_lt(a, a) == False{} : Bool",
+  gt_self: "Nat.is_gt(a, a) == False{} : Bool",
+  le_self: "Nat.is_le(a, a) == True{} : Bool",
+  ge_self: "Nat.is_ge(a, a) == True{} : Bool",
+  lt_zero: "Nat.is_lt(a, 0n) == False{} : Bool",
+  ge_zero: "Nat.is_ge(a, 0n) == True{} : Bool",
+  zero_le: "Nat.is_le(0n, a) == True{} : Bool",
+  zero_gt: "Nat.is_gt(0n, a) == False{} : Bool",
+  gt_flip: "Nat.is_gt(a, b) == Nat.is_lt(b, a) : Bool",
+  ge_flip: "Nat.is_ge(a, b) == Nat.is_le(b, a) : Bool",
+  ge_not_lt: "Nat.is_ge(a, b) == Bool.not(Nat.is_lt(a, b)) : Bool",
+  le_not_gt: "Nat.is_le(a, b) == Bool.not(Nat.is_gt(a, b)) : Bool",
+  ne_not_eq: "Nat.is_ne(a, b) == Bool.not(Nat.is_eq(a, b)) : Bool",
+  add_zero: "Nat.add(a, 0n) == a : Nat",
+  zero_add: "Nat.add(0n, a) == a : Nat",
+  add_comm: "Nat.add(a, b) == Nat.add(b, a) : Nat",
+  add_assoc: "Nat.add(Nat.add(a, b), c) == Nat.add(a, Nat.add(b, c)) : Nat",
+  not_not: "Bool.not(Bool.not(b)) == b : Bool",
+};
+
+describe("nat.bend", () => {
+  const source = readFileSync(NAT_BEND_PATH, "utf8");
+
+  test("starts with the line that marks it as bend-bridge's own", () => {
+    expect(source.split("\n", 1)[0]).toBe("# bend-bridge Nat: lemmas about Base's Nat, each proven.");
+  });
+
+  test.each(Object.entries(LAWS))("states Nat.lemma.%s", (name, statement) => {
+    const law = source.split("\n\n").find((block) => block.startsWith(`law Nat.lemma.${name}:\n`));
+    expect(law?.split("\n").at(-1)?.trim()).toBe(`{${statement}}`);
+  });
+
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
+    const { ok, out } = bend([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
+    expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
+    expect(ok).toBe(true);
+  }, { timeout: 120_000 });
+});

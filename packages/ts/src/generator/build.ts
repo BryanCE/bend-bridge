@@ -2,32 +2,48 @@
  * The `bend-ts build` pipeline, usable from code as well as from the CLI.
  *
  *   1. read your TS types (TS 7 native API) -> types.bend (+ int.bend if used)
- *   2. prove the laws file (each law with its proof under it; optionally --verdict).
- *      The build stops if any law fails, and no TS file is written.
- *   3. write types.gen.ts, compile each Bend module with Bend's own compiler -> .mjs
- *   4. write <module>.gen.ts: the proven functions, typed with your types
+ *   2. run the TS laws against your own functions
+ *   3. translate the selected functions and their laws to Bend
+ *   4. prove the laws file (each law with its proof under it), then find a proof of each TS law
+ *      and check them all (optionally also --verdict). The build stops if any law is left
+ *      unproven, and no TS file is written.
+ *   5. write types.gen.ts, compile each Bend module with Bend's own compiler -> .mjs, and write
+ *      <module>.gen.ts: its functions, typed with your types
+ *   6. compare the translation with your functions, find the changes no law catches, then report
+ *      what was shown, law by law
  *
  * @module
  */
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   bendBaseNames,
   bendVersion,
+  checkText,
   compileModule,
   declsByName,
+  emitAttempt,
   emitBend,
-  emitLawsEntry,
+  emitFoundProofs,
+  emitLawStatements,
+  emitProofsEntry,
   emitTranslatedModule,
+  findProofs,
   intBendFile,
   printLaw,
+  proofStub,
   proveLaws,
   readBindings,
+  scanBend,
   TRANSLATED_MARK,
+  TRANSLATION_ALIASES,
   usesInt,
   type Bend,
+  type BendLaw,
   type Files,
   type Problem,
+  type Search,
+  type TranslationImports,
   type TypeSet,
 } from "@bend-bridge/core";
 import type { CheckReport } from "../runtime/check.ts";
@@ -36,30 +52,40 @@ import { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
 import { LOCK_FILE, lockChanges, lockOf, lockText, parseLock } from "./lock.ts";
 import { readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
+import { REPORT_FILE, reportJson, reportLines, type BuildReport, type LawReport } from "./report.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
-import { translate, translationPaths, type TranslationPaths } from "./translation.ts";
+import { lawTargets, selectedFns, translate, translationPaths, type TranslationPaths } from "./translation.ts";
 import { relativeSpecifier, specifierProblem } from "./ts-text.ts";
 import { withProject } from "./ts-project.ts";
+import { weakLaws, type WeakLaws } from "./weak-laws.ts";
 
-/** The `bend-ts.json` config. Paths are relative to the config file. */
+/** The `bend-ts.json` config, with every default filled in by {@link parseConfig}. Paths are relative to the config file. */
 export type Config = {
   /** Your TS types file. */
   readonly types: string;
-  /** Where to write the generated Bend types (your Bend code imports it). */
+  /** Where to write the generated Bend types (your Bend code imports it). Default `bend-ts/types.bend`. */
   readonly bendTypes: string;
-  /** Where to write the generated codecs. */
+  /** Where to write the generated codecs. Default `bend-ts/types.gen.ts`. */
   readonly codecs: string;
+  /** Your own Bend proofs of TS laws bend-ts can't prove. Default `bend/proofs.bend`; the file may be missing. */
+  readonly proofs: string;
   /** Laws, each followed by its proof. Proven before anything TS-side is written. */
   readonly laws?: string;
   /** Also recheck the proofs with Bend's Lean-proven kernel. Default true. */
-  readonly verdict?: boolean;
-  /** Files, and folders ending in `/**`, whose every exported function is proven, with no tags. */
-  readonly prove?: readonly string[];
-  /** Bend modules to compile and bind. `out` is the path without extension. */
+  readonly verdict: boolean;
+  /** Files, and folders ending in `/**`, whose every exported function is proven, with no tags. Default none. */
+  readonly prove: readonly string[];
+  /** Bend modules to compile and bind. `out` is the path without extension. Default none. */
   readonly modules: readonly { readonly bend: string; readonly out: string }[];
   /** Extension for relative imports in generated files. Default ".js" (nodenext). */
-  readonly importExtension?: ".js" | ".ts";
+  readonly importExtension: ".js" | ".ts";
 };
+
+/**
+ * The folder the generated files go in by default. It has no leading dot because Bend refuses an
+ * import path with one, and the developer's proofs import the files in it.
+ */
+const GENERATED_FOLDER = "bend-ts";
 
 /** Why a build stopped. `problems` is set when your types can't cross into Bend. */
 export class BuildError extends Error {
@@ -91,7 +117,7 @@ const isString = (x: unknown): x is string => typeof x === "string" && x.length 
 const isModule = (x: unknown): x is Config["modules"][number] =>
   typeof x === "object" && x !== null && "bend" in x && "out" in x && isString(x.bend) && isString(x.out);
 
-/** bend-ts.json's text -> a {@link Config}. Throws {@link BuildError} naming the first field that is wrong. */
+/** bend-ts.json's text -> a {@link Config}, each missing field at its default. Throws {@link BuildError} naming the first field that is wrong. */
 export function parseConfig(text: string, where: string): Config {
   let raw: unknown;
   try {
@@ -104,33 +130,70 @@ export function parseConfig(text: string, where: string): Config {
   };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return bad("(the file)", "a JSON object");
   const fields: Record<string, unknown> = { ...raw };
-  const { types, bendTypes, codecs, laws, verdict, prove, importExtension, modules } = fields;
+  const {
+    types,
+    laws,
+    bendTypes = `${GENERATED_FOLDER}/types.bend`,
+    codecs = `${GENERATED_FOLDER}/types.gen.ts`,
+    proofs = "bend/proofs.bend",
+    verdict = true,
+    prove = [],
+    importExtension = ".js",
+    modules = [],
+  } = fields;
+  if (types === undefined) throw new BuildError('bend-ts needs to know where your types are: add { "types": "src/types.ts" } to bend-ts.json');
   if (!isString(types)) return bad("types", "a path");
   if (!isString(bendTypes)) return bad("bendTypes", "a path");
   if (!isString(codecs)) return bad("codecs", "a path");
+  if (!isString(proofs)) return bad("proofs", "a path");
   if (laws !== undefined && !isString(laws)) return bad("laws", "a path");
-  if (verdict !== undefined && typeof verdict !== "boolean") return bad("verdict", "true or false");
-  if (prove !== undefined && !(Array.isArray(prove) && prove.every(isString))) return bad("prove", 'a list of paths, e.g. ["src/payments.ts", "src/billing/**"]');
-  if (importExtension !== undefined && importExtension !== ".js" && importExtension !== ".ts") return bad("importExtension", '".js" or ".ts"');
+  if (typeof verdict !== "boolean") return bad("verdict", "true or false");
+  if (!Array.isArray(prove) || !prove.every(isString)) return bad("prove", 'a list of paths, e.g. ["src/payments.ts", "src/billing/**"]');
+  if (importExtension !== ".js" && importExtension !== ".ts") return bad("importExtension", '".js" or ".ts"');
   if (!Array.isArray(modules) || !modules.every(isModule)) return bad("modules", 'a list of { "bend": path, "out": path }');
-  return {
-    types,
-    bendTypes,
-    codecs,
-    modules,
-    ...(laws !== undefined ? { laws } : {}),
-    ...(verdict !== undefined ? { verdict } : {}),
-    ...(prove !== undefined ? { prove } : {}),
-    ...(importExtension !== undefined ? { importExtension } : {}),
-  };
+  return { types, bendTypes, codecs, proofs, verdict, prove, importExtension, modules, ...(laws !== undefined ? { laws } : {}) };
 }
 
 /** The config's "prove" list as entries. Throws {@link BuildError} when a pattern is wrong. */
 const provedEntries = (cfg: Config, configPath: string): readonly ProveEntry[] => {
-  const r = proveEntries(cfg.prove ?? [], dirname(configPath));
+  const r = proveEntries(cfg.prove, dirname(configPath));
   if ("problem" in r) throw new BuildError(`${r.problem} (in ${basename(configPath)}; nothing was written)`);
   return r.entries;
 };
+
+/** The config's paths of a translation's files, absolute. */
+const pathsOf = (cfg: Config, root: string): TranslationPaths => translationPaths(resolve(root, cfg.bendTypes), resolve(root, cfg.codecs), resolve(root, cfg.proofs));
+
+/**
+ * Keep a new {@link GENERATED_FOLDER} out of git. Only the build that first generates into it does
+ * this, so a developer who deletes the .gitignore to commit the files keeps it deleted; and a
+ * folder that also holds an input is left alone, because ignoring it would hide the developer's file.
+ */
+function ignoreGenerated(files: Files, root: string, outputs: readonly string[], inputs: readonly string[]): void {
+  const folder = join(root, GENERATED_FOLDER);
+  const inside = (f: string) => f.startsWith(folder + sep);
+  const generated = outputs.filter(inside);
+  const ignore = join(folder, ".gitignore");
+  if (generated.length && !inputs.some(inside) && [ignore, ...generated].every((f) => files.read(f) === undefined)) files.write(ignore, "*\n");
+}
+
+/** Write `outputs`, then run `confirm` on them. If anything throws, every file is put back as it was. */
+function promote<A>(files: Files, outputs: readonly (readonly [string, string])[], write: (f: string, text: string) => void, confirm: () => A): A {
+  const before = outputs.map(([f]) => [f, files.read(f)] as const);
+  let kept = false;
+  try {
+    for (const [f, text] of outputs) write(f, text);
+    const confirmed = confirm();
+    kept = true;
+    return confirmed;
+  } finally {
+    if (!kept)
+      for (const [f, text] of before) {
+        if (text === undefined) files.remove(f);
+        else files.write(f, text);
+      }
+  }
+}
 
 /** Declares a compiled Bend module for tsc: untyped; the generated files type each def. */
 const RAW_MODULE_DTS = "// Generated by @bend-bridge/ts: the raw module, untyped. Import the .gen.ts instead.\ndeclare const core: Record<string, unknown>;\nexport default core;\n";
@@ -167,12 +230,76 @@ const PROOF_STOP: Record<"bare-constructor" | "failed" | "verdict-failed", (laws
   "verdict-failed": (f) => `--verdict rejected the proofs in ${f}`,
 };
 
+/** The most candidate proofs tried for one law. */
+const ATTEMPTS = 40;
+
+/** Find a proof of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
+function searchProofs(files: Files, bend: Bend, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, imports: TranslationImports): { readonly search: Search; readonly owned: number; readonly own: boolean } {
+  const own = files.read(paths.proofs);
+  const proofs = new Set(scanBend(own ?? "").flatMap((item) => (item.kind === "def" ? [item.name] : [])));
+  const unowned = laws.filter((l) => !proofs.has(`${TRANSLATION_ALIASES.laws}.${l.name}`));
+  const attempt = join(dirname(paths.module), ".bend-ts-attempt.bend");
+  const accepts = (law: BendLaw, body: readonly string[]) => checkText(files, bend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports));
+  return { search: findProofs(unowned, declsByName(types), accepts, ATTEMPTS), owned: laws.length - unowned.length, own: own !== undefined };
+}
+
+/** The import lines the developer's proofs file needs: those of the found proofs, from where it sits. `imports` are its own. */
+const proofImports = (paths: TranslationPaths, imports: TranslationImports): string[] =>
+  emitFoundProofs([], relativeSpecifier(paths.proofs, paths.laws), relativeSpecifier(paths.proofs, paths.module), imports).split("\n").filter((l) => l.startsWith("import "));
+
+/** The laws the search left open, as a build error's details: each statement, Bend's last output, and the stub to add to `proofs`. `header` is what that file must start with, when it doesn't exist yet. */
+const openLaws = (open: Search["open"], proofs: string, header: readonly string[]): string => {
+  const indented = (lines: readonly string[]) => lines.map((l) => `    ${l}`.trimEnd());
+  return [
+    ...open.flatMap(({ law, output }) => [
+      ...indented(printLaw(law).map((l) => `# ${l}`)),
+      "  Bend's output for the last attempt:",
+      ...indented(output.trim().split("\n")),
+      `  prove it by hand: add it to ${proofs}`,
+      ...indented(proofStub(law, TRANSLATION_ALIASES.laws)),
+      "",
+    ]),
+    ...(header.length ? [`  ${proofs} doesn't exist yet; start it with:`, ...indented(header)] : []),
+  ].join("\n");
+};
+
 /** Problems as a build error's details. */
 const listed = (problems: readonly Problem[]): string => problems.map((x) => `  - ${x.where}\n      ${x.problem}\n      fix: ${x.fix}`).join("\n\n");
 
 /** A failed check entry, as the build reports it. */
 const failedLines = (report: CheckReport, what: "laws" | "compared"): string[] =>
   report[what].flatMap((e) => (e.ok ? [] : [`  - ${e.name}: ${e.why}\n      on: ${e.args}`]));
+
+/** What the property runner reported about `name`. */
+const entryOf = <E extends { readonly name: string }>(entries: readonly E[], name: string): E => {
+  const entry = entries.find((e) => e.name === name);
+  if (!entry) throw new BuildError(`the property runner reported nothing about ${name}`);
+  return entry;
+};
+
+/** What a build's steps showed: the laws' runs, the proofs found (every other law is proven in `own`, the developer's proofs file), the comparison, and the changes no law catches. */
+type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["found"]; readonly own: string; readonly compared: CheckReport["compared"]; readonly uncaught: WeakLaws["uncaught"] };
+
+/** The build's report: each law and selected function of `frontend`, with what the steps showed about it. */
+function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, uncaught }: Shown): BuildReport {
+  const selected = selectedFns(frontend).map(({ fn }) => fn);
+  const bodies = new Map(found.map(({ law, body }) => [law.name, body]));
+  const proofOf = (name: string): LawReport["proof"] => {
+    const body = bodies.get(name);
+    if (!body) return { by: "you", file: own };
+    return { by: "bend-ts", how: body.length === 1 && body[0]?.trim() === "{==}" ? "by computation" : "by cases" };
+  };
+  const lawReports = frontend.laws.map((l): LawReport => {
+    const calls = lawTargets(l);
+    const { cases, applied, pairs } = entryOf(sampled, l.name);
+    return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), sampled: { cases, applied, pairs } };
+  });
+  const functions = selected.map((f) => {
+    const { cases, agreed, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, agreed, pairs }, uncaught: uncaught.get(f.id) };
+  });
+  return { ...tools, laws: lawReports, functions };
+}
 
 /**
  * Run the whole pipeline for one config. Progress lines go to `log`.
@@ -195,7 +322,8 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   };
   const version = bendVersion(bend, root);
   const pkg = packageOf(files);
-  const paths = translationPaths(p(cfg.bendTypes), p(cfg.codecs));
+  const paths = pathsOf(cfg, root);
+  const { verdict } = cfg;
 
   log(`[1] reading TS from ${show(p(cfg.types))}: your types, @${TARGET_TAG} functions and laws`);
   const app = await readApp(p(cfg.types), bendBaseNames(bend, root), tsc, pkg.name, show, prove);
@@ -221,46 +349,47 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
       files.remove(runner);
     }
   };
+  let sampled: CheckReport["laws"] = [];
   if (translation) {
     log(`[2] running ${frontend.laws.length} law(s) against your TS, ${RUNS} cases each (seed ${seed})`);
     const report = run([]);
     const failed = failedLines(report, "laws");
     if (failed.length) throw new BuildError(`${failed.length} law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+    sampled = report.laws;
   }
 
   const bendTypes = p(cfg.bendTypes);
   // Bend compiles a module's own defs only, so the Map builders in the types file get their own module.
   const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
   const intBend = usesInt(types) ? intBendFile(files, bendTypes) : undefined;
-  const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"]] as const : [];
-  const collision = outputCollision(
-    files.identity,
-    [
-      [bendTypes, "the Bend types (bendTypes)"],
-      ...(intBend ? [[intBend.path, "int.bend, beside the Bend types"] as const] : []),
-      ...generatedBend,
-      ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
-      [p(cfg.codecs), "the codecs (codecs)"],
-      ...cfg.modules.flatMap((m) => [[`${p(m.out)}.mjs`, `${m.bend}'s compiled module (out)`], [`${p(m.out)}.d.mts`, `${m.bend}'s declarations (out)`], [`${p(m.out)}.gen.ts`, `${m.bend}'s bindings (out)`]] as const),
-      ...(translation ? [[`${paths.out}.mjs`, "the translation's compiled module"] as const, [`${paths.out}.d.mts`, "the translation's declarations"] as const, [`${paths.out}.gen.ts`, "the translation's bindings"] as const] : []),
-      [join(root, LOCK_FILE), `the lock (${LOCK_FILE})`],
-    ],
-    [
-      [configPath, `the config (${basename(configPath)})`],
-      [p(cfg.types), "your TS types (types)"],
-      ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []),
-      ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const),
-      ...(translation ? [[paths.proofs, "your proofs of the TS laws"] as const] : []),
-      ...app.sources.map((f) => [f, `your source ${show(f)}`] as const),
-    ],
-    show,
-  );
+  const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
+  const outputPaths: readonly (readonly [string, string])[] = [
+    [bendTypes, "the Bend types (bendTypes)"],
+    ...(intBend ? [[intBend.path, "int.bend, beside the Bend types"] as const] : []),
+    ...generatedBend,
+    ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
+    [p(cfg.codecs), "the codecs (codecs)"],
+    ...cfg.modules.flatMap((m) => [[`${p(m.out)}.mjs`, `${m.bend}'s compiled module (out)`], [`${p(m.out)}.d.mts`, `${m.bend}'s declarations (out)`], [`${p(m.out)}.gen.ts`, `${m.bend}'s bindings (out)`]] as const),
+    ...(translation ? [[`${paths.out}.mjs`, "the translation's compiled module"] as const, [`${paths.out}.d.mts`, "the translation's declarations"] as const, [`${paths.out}.gen.ts`, "the translation's bindings"] as const] : []),
+    ...(translation ? [[join(root, REPORT_FILE), `the report (${REPORT_FILE})`] as const] : []),
+    [join(root, LOCK_FILE), `the lock (${LOCK_FILE})`],
+  ];
+  const inputPaths: readonly (readonly [string, string])[] = [
+    [configPath, `the config (${basename(configPath)})`],
+    [p(cfg.types), "your TS types (types)"],
+    ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []),
+    ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const),
+    ...(translation ? [[paths.proofs, "your proofs of the TS laws (proofs)"] as const] : []),
+    ...app.sources.map((f) => [f, `your source ${show(f)}`] as const),
+  ];
+  const collision = outputCollision(files.identity, outputPaths, inputPaths, show);
   if (collision) throw new BuildError(`${collision}; give them different paths in ${basename(configPath)} (nothing was written)`);
   if (intBend && "taken" in intBend)
     throw new BuildError(`your types use Int, so bend-ts puts its int.bend at ${show(intBend.path)}, but ${intBend.taken}; rename or move your file (nothing was written)`);
   const takenBend = generatedBend.find(([f]) => !(files.read(f)?.startsWith(TRANSLATED_MARK) ?? true));
   if (takenBend) throw new BuildError(`bend-ts writes ${takenBend[1]} to ${show(takenBend[0])}, but a file of your own is there; rename or move it (nothing was written)`);
 
+  ignoreGenerated(files, root, outputPaths.map(([f]) => f), inputPaths.map(([f]) => f));
   write(bendTypes, emitBend(types, relative(dirname(bendTypes), p(cfg.types)).replace(/\\/g, "/")));
   log(`    ${types.decls.length} Bend types${types.maps.length ? `, ${types.maps.length} map builder(s)` : ""} -> ${show(bendTypes)}`);
   for (const x of types.renames) log(`    renamed: ${x}`);
@@ -268,26 +397,16 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     write(intBend.path, intBend.text);
     log(`    Int -> ${show(intBend.path)}`);
   }
-  const imports = { types: relativeSpecifier(paths.module, bendTypes), int: intBend ? relativeSpecifier(paths.module, intBend.path) : undefined };
+  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend ? relativeSpecifier(f, intBend.path) : undefined });
+  const imports = importsFrom(paths.module);
   if (translation) {
-    log(`[3] translating ${translation.bindings.length} function(s) to Bend`);
+    log(`[3] translating ${translation.defs.length} function(s) to Bend`);
     const sources = translation.sources.map((f) => relativeSpecifier(paths.module, f)).join(", ");
     write(paths.module, emitTranslatedModule(translation.defs, sources, imports));
     log(`    -> ${show(paths.module)}`);
     const lawSources = [...new Set(frontend.laws.map((l) => relativeSpecifier(paths.laws, l.file)))].join(", ");
-    const entry = emitLawsEntry(translation.laws, { label: basename(paths.proofs), source: files.read(paths.proofs) ?? "" }, lawSources, relativeSpecifier(paths.laws, paths.module), imports);
-    const statement = new Map(translation.laws.map((l) => [l.name, printLaw(l)]));
-    if (!entry.ok)
-      throw new BuildError(
-        `${entry.missing.length === 1 ? "this law needs" : "these laws need"} a proof in ${show(paths.proofs)}: ${entry.missing.map((m) => m.law).join(", ")}`,
-        [
-          `  The translation is in ${show(paths.module)} (as P), your types in ${show(bendTypes)} (as T).`,
-          `  Add to ${show(paths.proofs)} (\`{==}\` proves a law that holds by computation; see ${show(paths.module)} for what to prove about):`,
-          "",
-          ...entry.missing.flatMap((m) => [...(statement.get(m.law) ?? []).map((l) => `    # ${l}`), ...m.stub.split("\n").map((l) => `    ${l}`), ""]),
-        ].join("\n"),
-      );
-    write(paths.laws, entry.text);
+    write(paths.laws, emitLawStatements(translation.laws, lawSources, relativeSpecifier(paths.laws, paths.module), imports));
+    log(`    -> ${show(paths.laws)}`);
   }
 
   // First run: the Bend types now exist, so the developer can write the Bend side.
@@ -306,9 +425,8 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const source = (f: string): string => files.read(f) ?? "";
 
   const statuses: string[] = [];
-  for (const lawsFile of [...(cfg.laws ? [p(cfg.laws)] : []), ...(translation ? [paths.laws] : [])]) {
-    log(`[4] proving ${show(lawsFile)} with Bend ${version}`);
-    const res = proveLaws(files, bend, lawsFile, { verdict: cfg.verdict ?? true });
+  const gate = (lawsFile: string): void => {
+    const res = proveLaws(files, bend, lawsFile, { verdict });
     if (!res.ok) {
       if (res.reason === "unproven")
         throw new BuildError(
@@ -319,12 +437,27 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     }
     statuses.push(res.status);
     log(`    ${res.status}`);
+  };
+  if (cfg.laws) {
+    log(`[4] proving ${show(p(cfg.laws))} with Bend ${version}`);
+    gate(p(cfg.laws));
+  }
+  let found: Search["found"] = [];
+  if (translation) {
+    const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, imports);
+    log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length} found by bend-ts, ${owned} from ${show(paths.proofs)}`);
+    if (search.open.length)
+      throw new BuildError(`bend-ts couldn't find a proof for: ${search.open.map((o) => o.law.name).join(", ")}`, openLaws(search.open, show(paths.proofs), own ? [] : proofImports(paths, importsFrom(paths.proofs))));
+    write(paths.found, emitFoundProofs(search.found, relativeSpecifier(paths.found, paths.laws), relativeSpecifier(paths.found, paths.module), imports));
+    write(paths.entry, emitProofsEntry(relativeSpecifier(paths.entry, paths.found), own ? relativeSpecifier(paths.entry, paths.proofs) : undefined));
+    gate(paths.entry);
+    found = search.found;
   }
   const proofStatus = statuses.length ? [...new Set(statuses)].join("; ") : "no laws file configured (functions are compiled but nothing was proven)";
 
   // Every TS-side file and compiled module waits here until every compile succeeded, so the app
   // never sees part of a build, nor types whose Bend code failed its proofs.
-  const opts: EmitOptions = { runtime: pkg.name, importExtension: cfg.importExtension ?? ".js" };
+  const opts: EmitOptions = { runtime: pkg.name, importExtension: cfg.importExtension };
   const outputs: [string, string][] = [];
   if (builders) {
     const c = compileModule(files, bend, bendTypes);
@@ -357,37 +490,39 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     for (const s of skipped) log(`    not exported to TS: ${s.def}: ${s.why}`);
   }
 
-  // Promote the whole bundle, then compare the translation with the original through it; on a
-  // disagreement the bundle is taken back, so the app keeps its last good build.
-  const before = outputs.map(([f]) => [f, files.read(f)] as const);
-  for (const [f, text] of outputs) write(f, text);
-  log(`    codecs -> ${show(p(cfg.codecs))}`);
-  if (translation) {
+  // Promote the whole bundle, then compare the translation with the original through it, and try
+  // the laws on broken copies of each function. When any of that stops, the app keeps its last good build.
+  const shown = promote(files, outputs, write, (): BuildReport | undefined => {
+    log(`    codecs -> ${show(p(cfg.codecs))}`);
+    if (!translation) return undefined;
     log(`[6] comparing the translation with your TS on ${RUNS} generated inputs each`);
-    const report = run(frontend.fns.map((f) => {
-      const t = frontend.targets.find((x) => x.id === f.id);
-      return { name: f.name, params: f.params.map((x) => x.k), original: { file: t?.file ?? "", name: f.name }, candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: f.name } };
-    }));
+    const report = run(selectedFns(frontend).map(({ fn, target }) => ({
+      name: fn.name,
+      params: fn.params.map((x) => x.k),
+      original: { file: target.file, name: fn.name },
+      candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: fn.name },
+    })));
     const failed = failedLines(report, "compared");
-    if (failed.length) {
-      for (const [f, text] of before) {
-        if (text === undefined) files.remove(f);
-        else files.write(f, text);
-      }
-      throw new BuildError(`the translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
-    }
-    for (const c of report.compared) log(`    ${c.name}: agrees on ${c.agreed} of ${c.cases} inputs`);
+    if (failed.length) throw new BuildError(`the translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+    const { uncaught, misread } = weakLaws({ fns: frontend.fns, laws: frontend.laws, decls: types.decls, seed, runs: RUNS });
+    if (misread.length)
+      throw new BuildError(`bend-ts read ${misread.length} law(s) differently from your TypeScript; this is a bug in bend-ts, please report it`, misread.map((m) => `  - ${m.law}: ${m.why}\n      on: ${m.args}`).join("\n\n"));
+    return reportOf({ bend: version, bendTs: pkg.version, verdict }, frontend, { sampled, found, own: show(paths.proofs), compared: report.compared, uncaught });
+  });
+  if (shown) {
+    for (const line of reportLines(shown)) log(line);
+    write(join(root, REPORT_FILE), reportJson(shown));
   }
 
-  write(join(root, LOCK_FILE), lockText(lockOf(files, { bend: version, bendTs: pkg.version }, lockInputs(cfg, configPath, app, paths), written, show)));
+  write(join(root, LOCK_FILE), lockText(lockOf(files, { bend: version, bendTs: pkg.version }, lockInputs(files, cfg, configPath, app, paths), written, show)));
   return { proofStatus, bendVersion: version, written };
 }
 
-/** Every input a build's proof depends on: the config, the types, the hand-written Bend, and the translated sources, laws and proofs. */
-const lockInputs = (cfg: Config, configPath: string, app: AppReading, paths: TranslationPaths): string[] => {
+/** Every input a build's proof depends on: the config, the types, the hand-written Bend, and the translated sources and laws, and the developer's own proofs when there are any. */
+const lockInputs = (files: Files, cfg: Config, configPath: string, app: AppReading, paths: TranslationPaths): string[] => {
   const p = (x: string) => resolve(dirname(configPath), x);
   const translated = app.frontend.targets.length > 0 || app.frontend.laws.length > 0;
-  return [configPath, p(cfg.types), ...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend)), ...app.sources, ...(translated ? [paths.proofs] : [])];
+  return [configPath, p(cfg.types), ...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend)), ...app.sources, ...(translated && files.read(paths.proofs) !== undefined ? [paths.proofs] : [])];
 };
 
 /** What `bend-ts check` reads: a build's input, without proving, comparing or writing. */
@@ -406,9 +541,9 @@ export async function checkBuild({ config: cfg, configPath, files, bend, tsc }: 
   const last = parseLock(text);
   if (!last) return [`${LOCK_FILE} isn't a bend-ts lock: run bend-ts build`];
   const pkg = packageOf(files);
-  const paths = translationPaths(resolve(root, cfg.bendTypes), resolve(root, cfg.codecs));
+  const paths = pathsOf(cfg, root);
   const app = await readApp(resolve(root, cfg.types), bendBaseNames(bend, root), tsc, pkg.name, show, prove);
-  const now = lockOf(files, { bend: bendVersion(bend, root), bendTs: pkg.version }, lockInputs(cfg, configPath, app, paths), Object.keys(last.outputs).map((f) => resolve(root, f)), show);
+  const now = lockOf(files, { bend: bendVersion(bend, root), bendTs: pkg.version }, lockInputs(files, cfg, configPath, app, paths), Object.keys(last.outputs).map((f) => resolve(root, f)), show);
   return lockChanges(last, now);
 }
 
@@ -422,9 +557,9 @@ type AppReading = { readonly types: TypeSet; readonly frontend: Frontend; readon
 async function readApp(typesFile: string, baseNames: Set<string>, tsc: string, runtime: string, show: (f: string) => string, prove: readonly ProveEntry[]): Promise<AppReading> {
   return withProject(typesFile, tsc, async (project) => {
     const reading = await readTypes(project, typesFile, baseNames);
-    const empty = { targets: [], fns: [], laws: [], problems: [] };
+    const empty = { targets: [], helpers: [], fns: [], laws: [], problems: [] };
     if (reading.types.problems.length) return { types: reading.types, frontend: empty, sources: [] };
     const frontend = await readFunctions(project, reading.kOf, declsByName(reading.types), runtime, show, prove);
-    return { types: reading.types, frontend, sources: [...new Set([...frontend.targets, ...frontend.laws].map((x) => x.file))] };
+    return { types: reading.types, frontend, sources: [...new Set([...frontend.targets, ...frontend.helpers, ...frontend.laws].map((x) => x.file))] };
   });
 }

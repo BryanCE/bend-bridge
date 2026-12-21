@@ -16,17 +16,25 @@
 const CLAIM: unique symbol = Symbol("bend-bridge claim");
 const LAW: unique symbol = Symbol("bend-bridge law");
 
-/** What a law says: its two sides are equal (as data, field by field). */
-export type Claim = { readonly [CLAIM]: true; readonly lhs: unknown; readonly rhs: unknown };
+/** What a law says: its two sides are equal, or a claim that holds whenever a condition does. */
+export type Claim =
+  | { readonly [CLAIM]: true; readonly kind: "eq"; readonly lhs: unknown; readonly rhs: unknown }
+  | { readonly [CLAIM]: true; readonly kind: "implies"; readonly when: boolean; readonly claim: () => Claim };
 
 /** A law: for every value of its parameters, `holds` gives a claim that is true. */
 export type Law<A extends readonly unknown[]> = { readonly [LAW]: true; readonly holds: (...args: A) => Claim };
 
-/** `lhs` and `rhs` are equal. The right side is typed by the left. */
-export const eq = <T>(lhs: T, rhs: NoInfer<T>): Claim => ({ [CLAIM]: true, lhs, rhs });
+/** `lhs` and `rhs` are equal (as data, field by field). The right side is typed by the left. */
+export const eq = <T>(lhs: T, rhs: NoInfer<T>): Claim => ({ [CLAIM]: true, kind: "eq", lhs, rhs });
+
+/** When `when` is true, `claim()` must hold. `claim` runs only when `when` is true. */
+export const implies = (when: boolean, claim: () => Claim): Claim => ({ [CLAIM]: true, kind: "implies", when, claim });
 
 /** A law over the parameters of `holds`. Their types say which values it is for (e.g. `Nat`). */
 export const law = <A extends readonly unknown[]>(holds: (...args: A) => Claim): Law<A> => ({ [LAW]: true, holds });
+
+/** Whether `x` is a {@link Claim} (what the property runner checks before judging one). */
+export const isClaim = (x: unknown): x is Claim => typeof x === "object" && x !== null && CLAIM in x;
 
 /** Whether `x` is a {@link Law} (what the property runner checks before running one). */
 export const isLaw = (x: unknown): x is Law<readonly unknown[]> => typeof x === "object" && x !== null && LAW in x;

@@ -1,0 +1,184 @@
+/**
+ * Host IR run in TypeScript, on the same values the app's own functions take. With it a build can
+ * set the developer's function, the IR a frontend read it as and the Bend translation side by side.
+ *
+ * Calls are kept on a list of their own, not on the JS stack, so endless recursion ends as `stuck`.
+ *
+ * @module
+ */
+import type { HostFn, Stmt, Value } from "./host-ir.ts";
+import type { Decl, K } from "./ir.ts";
+import { OPS } from "./ops.ts";
+
+/** The result of running a host function: its value, or why it has none. */
+export type HostRun = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "stuck"; readonly why: string };
+
+const MAX_DEPTH = 10_000;
+
+/** Ends a run with no value, from any depth. */
+class Stuck extends Error {}
+
+const stuck = (why: string): never => {
+  throw new Stuck(why);
+};
+
+/** A call a running body asks for; it is resumed with the callee's value. */
+type Call = { readonly fn: string; readonly args: readonly unknown[] };
+type Running<T> = Generator<Call, T, unknown>;
+
+type Program = { readonly fns: ReadonlyMap<string, HostFn>; readonly decls: ReadonlyMap<string, Decl> };
+
+/** The variables of one call: their values, and their types for a branch to read the tag by. */
+type Frame = { readonly vars: Map<string, unknown>; readonly kinds: Map<string, K> };
+
+/** What a statement list did when it returned; undefined when it ran past its end. */
+type Flow = { readonly returned: unknown } | undefined;
+
+const read = (vars: ReadonlyMap<string, unknown>, name: string, at: string): unknown => (vars.has(name) ? vars.get(name) : stuck(`\`${name}\` isn't bound (${at})`));
+
+const fieldOf = (of: unknown, field: string): unknown => (typeof of === "object" && of !== null ? Reflect.get(of, field) : stuck(`\`${field}\` is read from a value that isn't an object`));
+
+/** A value of declared type `decl`, as the app spells it. */
+function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, unknown>): unknown {
+  switch (decl.kind) {
+    case "union":
+      return { [decl.tagKey]: tag, ...Object.fromEntries(fields) };
+    case "record":
+      return Object.fromEntries(fields);
+    case "tuple":
+      return decl.items.map((_, i) => fields.get(String(i)));
+    case "enum":
+      return tag;
+  }
+}
+
+/** The tag a branch picks its arm by: a union's tag key, else (an enum or a bool) the value itself. */
+const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
+  const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
+  return String(decl?.kind === "union" ? fieldOf(on, decl.tagKey) : on);
+};
+
+function* evaluateAll(values: readonly Value[], vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<readonly unknown[]> {
+  const out: unknown[] = [];
+  for (const value of values) out.push(yield* evaluate(value, vars, decls));
+  return out;
+}
+
+function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  switch (value.v) {
+    case "var":
+      return read(vars, value.name, value.at);
+    case "field":
+      return fieldOf(read(vars, value.of, value.at), value.field);
+    case "make": {
+      const decl = (value.type.k === "ref" ? decls.get(value.type.name) : undefined) ?? stuck(`no declared type for the value at ${value.at}`);
+      const fields = new Map<string, unknown>();
+      for (const [name, field] of value.fields) fields.set(name, yield* evaluate(field, vars, decls));
+      return build(decl, value.tag, fields);
+    }
+    case "call":
+      return yield { fn: value.fn, args: yield* evaluateAll(value.args, vars, decls) };
+    case "list":
+      return yield* evaluateAll(value.items, vars, decls);
+    case "lit":
+      return value.value;
+    case "op":
+      return OPS[value.op].js(...(yield* evaluateAll(value.args, vars, decls)));
+  }
+}
+
+/** Run an `each`: its body once per item, in order, until one returns. */
+function* loop(s: Extract<Stmt, { s: "each" }>, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
+  const list = yield* evaluate(s.list, frame.vars, decls);
+  const items: readonly unknown[] = Array.isArray(list) ? list : stuck(`the loop's list isn't an array (${s.at})`);
+  for (const item of items) {
+    frame.vars.set(s.item, item);
+    frame.kinds.set(s.item, s.k);
+    const flow = yield* block(s.body, frame, decls);
+    if (flow) return flow;
+  }
+  frame.vars.delete(s.item);
+  return undefined;
+}
+
+function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
+  // A `let` is seen only by the statements after it in its own list.
+  const frame: Frame = { vars: new Map(outer.vars), kinds: new Map(outer.kinds) };
+  for (const s of stmts) {
+    let flow: Flow;
+    switch (s.s) {
+      case "return":
+        return { returned: yield* evaluate(s.value, frame.vars, decls) };
+      case "let":
+        frame.vars.set(s.name, yield* evaluate(s.value, frame.vars, decls));
+        frame.kinds.set(s.name, s.k);
+        break;
+      case "set":
+        frame.vars.set(s.name, yield* evaluate(s.value, frame.vars, decls));
+        break;
+      case "each":
+        flow = yield* loop(s, frame, decls);
+        break;
+      case "branch": {
+        const tag = tagOf(read(frame.vars, s.on, s.at), frame.kinds.get(s.on), decls);
+        flow = yield* block(s.arms.find((a) => a.tags.includes(tag))?.body ?? s.otherwise, frame, decls);
+        break;
+      }
+      case "if":
+        flow = yield* block((yield* evaluate(s.cond, frame.vars, decls)) === true ? s.yes : s.no, frame, decls);
+        break;
+    }
+    if (flow) return flow;
+  }
+  // A `set` outlives this list; a `let` does not.
+  for (const name of outer.vars.keys()) outer.vars.set(name, frame.vars.get(name));
+  return undefined;
+}
+
+function* invoke({ fns, decls }: Program, id: string, args: readonly unknown[]): Running<unknown> {
+  const fn = fns.get(id) ?? stuck(`no function \`${id}\``);
+  // A parameter given no argument stays unbound.
+  const given = fn.params.slice(0, args.length);
+  const frame: Frame = { vars: new Map(given.map((p, i) => [p.name, args[i]])), kinds: new Map(given.map((p) => [p.name, p.k])) };
+  const flow = yield* block(fn.body, frame, decls);
+  return flow ? flow.returned : stuck(`${fn.name} reaches its end without returning (${fn.at})`);
+}
+
+/** Run `first` to its value, running each call it and its callees ask for. */
+function drive(program: Program, first: Running<unknown>): HostRun {
+  const callers: Running<unknown>[] = [];
+  let running = first;
+  let returned: unknown;
+  try {
+    for (;;) {
+      const next = running.next(returned);
+      if (!next.done) {
+        if (callers.length === MAX_DEPTH) return { kind: "stuck", why: `more than ${MAX_DEPTH} calls deep, at \`${next.value.fn}\`` };
+        callers.push(running);
+        running = invoke(program, next.value.fn, next.value.args);
+        continue;
+      }
+      const caller = callers.pop();
+      if (!caller) return { kind: "value", value: next.value };
+      running = caller;
+      returned = next.value;
+    }
+  } catch (error) {
+    if (error instanceof Stuck) return { kind: "stuck", why: error.message };
+    throw error;
+  }
+}
+
+/**
+ * Run host function `id` on host values, the same values the app's own function takes:
+ * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string.
+ */
+export function runHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, id: string, args: readonly unknown[]): HostRun {
+  const program = { fns, decls };
+  return drive(program, invoke(program, id, args));
+}
+
+/** A host value expression, evaluated with `vars` in scope. Laws are checked with it. */
+export function evalHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, value: Value, vars: ReadonlyMap<string, unknown>): HostRun {
+  return drive({ fns, decls }, evaluate(value, vars, decls));
+}

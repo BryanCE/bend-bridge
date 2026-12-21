@@ -33,7 +33,7 @@ describe("the example builds and runs", () => {
   test("build proves every law (also --verdict) and writes everything", () => {
     expect(b.code).toBe(0);
     expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
-    for (const f of ["bend/types.bend", "bend/int.bend", "src/bend/types.gen.ts", "src/bend/payment.mjs", "src/bend/payment.d.mts", "src/bend/payment.gen.ts"])
+    for (const f of ["bend/types.bend", "bend/int.bend", "src/bend/types.gen.ts", "src/bend/payment.mjs", "src/bend/payment.d.mts", "src/bend/payment.gen.ts", "bend-ts.lock.json", "bend-ts.report.json"])
       expect(existsSync(join(dir, f))).toBe(true);
   }, T);
 
@@ -241,7 +241,7 @@ describe("the CLI", () => {
     expect(r.code).toBe(1);
     expect(r.out).toContain('bend-ts.json: "prove" must be a list of paths, e.g. ["src/payments.ts", "src/billing/**"] (see the @bend-bridge/ts README for bend-ts.json)');
     expect(generated(wrong)).toEqual({});
-  });
+  }, T);
 
   test("generated code imports the runtime by package name, relative files with .js", () => {
     expect(build(dir).code).toBe(0);

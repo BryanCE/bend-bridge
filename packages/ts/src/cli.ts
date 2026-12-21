@@ -2,7 +2,7 @@
 /**
  * bend-ts: build proven Bend code into typed TypeScript.
  *
- *   bend-ts build [config]    default config: ./bend-ts.json
+ *   bend-ts build [config]    default config: ./bend-ts.json, which may be missing
  *   bend-ts check [config]    fails when anything changed since the last build
  *   bend-ts --version
  *   bend-ts --help
@@ -19,7 +19,7 @@ const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your
 usage:
   bend-ts build [config]   read your TS types and @bend-ts functions, translate them to Bend,
                            prove the laws, compile, write typed bindings and proven entries
-                           (config defaults to ./bend-ts.json)
+                           (config defaults to ./bend-ts.json; every field but "types" has a default)
   bend-ts check [config]   exit 1 when a source, law, proof or output changed since the last
                            build (run it in your app's build or CI)
   bend-ts --version
@@ -41,7 +41,7 @@ async function loadBuild(): Promise<typeof Pipeline | undefined> {
 }
 
 async function main(argv: string[]): Promise<number> {
-  const [cmd, config = "bend-ts.json", ...rest] = argv;
+  const [cmd, config, ...rest] = argv;
   if (cmd === "--version" || cmd === "-v") return console.log(version()), 0;
   if (!cmd || cmd === "--help" || cmd === "-h") return console.log(HELP), cmd ? 0 : 1;
   if ((cmd !== "build" && cmd !== "check") || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;

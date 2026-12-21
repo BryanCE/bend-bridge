@@ -1,0 +1,68 @@
+/**
+ * The operations a host expression may apply, one row each: its types, the Bend def that computes
+ * it, and the same operation on host values. A frontend picks the op; an op with no row is refused.
+ * The arithmetic rows do not clamp or check. Where JavaScript and Bend differ (a negative difference,
+ * a zero divisor, a result past 2^53 - 1), `js` gives JavaScript's answer: ranges.ts refuses those inputs.
+ *
+ * @module
+ */
+import type { K } from "./ir.ts";
+
+export type OpName =
+  | "bool.not" | "bool.and" | "bool.or"
+  | "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod"
+  | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
+  | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
+  | "string.eq";
+
+export type Op = {
+  readonly args: readonly K[];
+  readonly ret: K;
+  /** The Base def that computes it. */
+  readonly bend: string;
+  /** The same operation on host values: booleans, strings, and whole numbers for `Nat` and `U32`. */
+  readonly js: (...args: readonly unknown[]) => unknown;
+};
+
+const BOOL: K = { k: "bool" };
+const STRING: K = { k: "string" };
+const NAT: K = { k: "num", bend: "Nat" };
+const U32: K = { k: "num", bend: "U32" };
+
+const connective = (bend: string, js: (a: boolean, b: boolean) => boolean): Op => ({ args: [BOOL, BOOL], ret: BOOL, bend, js: (a, b) => js(a === true, b === true) });
+
+type Ordering = (a: number, b: number) => boolean;
+const eq: Ordering = (a, b) => a === b;
+const ne: Ordering = (a, b) => a !== b;
+const lt: Ordering = (a, b) => a < b;
+const le: Ordering = (a, b) => a <= b;
+const gt: Ordering = (a, b) => a > b;
+const ge: Ordering = (a, b) => a >= b;
+
+const comparison = (on: K, bend: string, js: Ordering): Op => ({ args: [on, on], ret: BOOL, bend, js: (a, b) => js(Number(a), Number(b)) });
+
+const arithmetic = (bend: string, js: (a: number, b: number) => number): Op => ({ args: [NAT, NAT], ret: NAT, bend, js: (a, b) => js(Number(a), Number(b)) });
+
+export const OPS: Readonly<Record<OpName, Op>> = {
+  "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
+  "bool.and": connective("Bool.and", (a, b) => a && b),
+  "bool.or": connective("Bool.or", (a, b) => a || b),
+  "nat.add": arithmetic("Nat.add", (a, b) => a + b),
+  "nat.sub": arithmetic("Nat.sub", (a, b) => a - b),
+  "nat.mul": arithmetic("Nat.mul", (a, b) => a * b),
+  "nat.div": arithmetic("Nat.div", (a, b) => Math.floor(a / b)),
+  "nat.mod": arithmetic("Nat.mod", (a, b) => a % b),
+  "nat.eq": comparison(NAT, "Nat.is_eq", eq),
+  "nat.ne": comparison(NAT, "Nat.is_ne", ne),
+  "nat.lt": comparison(NAT, "Nat.is_lt", lt),
+  "nat.le": comparison(NAT, "Nat.is_le", le),
+  "nat.gt": comparison(NAT, "Nat.is_gt", gt),
+  "nat.ge": comparison(NAT, "Nat.is_ge", ge),
+  "u32.eq": comparison(U32, "U32.is_eq", eq),
+  "u32.ne": comparison(U32, "U32.is_ne", ne),
+  "u32.lt": comparison(U32, "U32.is_lt", lt),
+  "u32.le": comparison(U32, "U32.is_le", le),
+  "u32.gt": comparison(U32, "U32.is_gt", gt),
+  "u32.ge": comparison(U32, "U32.is_ge", ge),
+  "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
+};

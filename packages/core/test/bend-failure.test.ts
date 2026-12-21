@@ -1,0 +1,132 @@
+// Reading Bend's output: every shape comes from the real binary, so a new Bend that words one differently fails here.
+import { describe, expect, test } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { nodeBend } from "../src/bend.ts";
+import { readBendOutcome } from "../src/bend-failure.ts";
+
+const T = { timeout: 120_000 };
+
+describe("Bend's output as text", () => {
+  const sample = [
+    "SOME PROOFS FAIL",
+    "Error:",
+    "- expected : T.flip(T.flip(c))",
+    "- observed : c",
+    "Context:",
+    "- c : T.Color",
+    "Location: L.flip_twice",
+    "6 | def L.flip_twice(c):",
+    "7>|   {==}",
+    "  |   ^^^^",
+    "8 | ",
+    "Note: the left side of the equality is the expected, the right side is the observed.",
+  ].join("\n");
+  const read = { kind: "mismatch", expected: "T.flip(T.flip(c))", observed: "c", context: [{ name: "c", type: "T.Color" }], def: "L.flip_twice", line: 7 } as const;
+
+  test("a failed equality gives its sides, its variables and its place", () => {
+    expect(readBendOutcome(sample)).toEqual(read);
+    expect(readBendOutcome(sample.replaceAll("\n", "\r\n"))).toEqual(read);
+  });
+
+  test("a side or a variable's type over several lines is joined with one space", () => {
+    const wrapped = sample
+      .replace("- expected : T.flip(T.flip(c))", "- expected : T.flip(\n    T.flip(c))")
+      .replace("- observed : c", "- observed : T.pick(c,\n  c)")
+      .replace("- c : T.Color", "- c : T.Pair<T.Color,\n      T.Color>\n- long_name : Nat");
+    expect(readBendOutcome(wrapped)).toEqual({ ...read, expected: "T.flip( T.flip(c))", observed: "T.pick(c, c)", context: [{ name: "c", type: "T.Pair<T.Color, T.Color>" }, { name: "long_name", type: "Nat" }] });
+  });
+
+  test("only the exact verdict line is a pass, and text of no known shape is kept whole", () => {
+    for (const text of ["", "ALL PROOFS CHECKED", " ALL PROOFS CHECK", "warning\nALL PROOFS CHECK", "SOME PROOFS FAIL", "SOME PROOFS FAIL\nError:\nLocation: f"]) {
+      expect(readBendOutcome(text)).toEqual({ kind: "other", text });
+    }
+  });
+});
+
+describe("with the bend binary", () => {
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  const dir = mkdtempSync(join(tmpdir(), "bend-bridge-failure-"));
+  const write = (name: string, lines: readonly string[]) => writeFileSync(join(dir, name), [...lines, ""].join("\n"));
+  const imports = ["import Base", "import ./types.bend as T", ""];
+  write("types.bend", [
+    "import Base",
+    "",
+    "type Color is Data:",
+    "  Red{}",
+    "  Green{}",
+    "",
+    "type Box is Data:",
+    "  Full{inner: Color, size: Nat}",
+    "  Empty{}",
+    "",
+    "def flip(c: Color) -> Color:",
+    "  match c:",
+    "    case Red{}: Green{}",
+    "    case Green{}: Red{}",
+  ]);
+
+  /** Bend's output for a file of `lines`, and what is read from it. */
+  const run = (name: string, ...lines: string[]) => {
+    write(name, [...imports, ...lines]);
+    const { out } = bend([name, "--check-only"], dir);
+    return { out, outcome: readBendOutcome(out) };
+  };
+
+  test("a file whose proofs hold checks", () => {
+    expect(run("pass.bend", "law red:", "  {T.flip(T.Red{}) == T.Green{} : T.Color}", "def red():", "  {==}").outcome).toEqual({ kind: "checks" });
+  }, T);
+
+  test("laws without a proof are counted", () => {
+    const open = (name: string) => [`law ${name}:`, "  for c: T.Color", "  {T.flip(c) == c : T.Color}", ""];
+    expect(run("one.bend", ...open("a")).outcome).toEqual({ kind: "todo", count: 1 });
+    expect(run("two.bend", ...open("a"), ...open("b")).outcome).toEqual({ kind: "todo", count: 2 });
+  }, T);
+
+  test("a proof by computation that fails on a union", () => {
+    const { outcome } = run("union.bend", "law flip_twice:", "  for c: T.Color", "  {T.flip(T.flip(c)) == c : T.Color}", "def flip_twice(c):", "  {==}");
+    expect(outcome).toEqual({ kind: "mismatch", expected: "T.flip(T.flip(c))", observed: "c", context: [{ name: "c", type: "T.Color" }], def: "flip_twice", line: 8 });
+  }, T);
+
+  test("a proof that fails inside a match arm has the arm's binders in scope", () => {
+    const { outcome } = run("arm.bend",
+      "def inner(b: T.Box) -> T.Color:",
+      "  match b:",
+      "    case T.Full{inner, size}: inner",
+      "    case T.Empty{}: T.Red{}",
+      "",
+      "law arm:",
+      "  for b: T.Box",
+      "  for c: T.Color",
+      "  {inner(b) == c : T.Color}",
+      "def arm(b, c):",
+      "  match b:",
+      "    case T.Full{x, y}:",
+      "      {==}",
+      "    case T.Empty{}:",
+      "      {==}",
+    );
+    expect(outcome).toEqual({ kind: "mismatch", expected: "x", observed: "c", context: [{ name: "x", type: "T.Color" }, { name: "y", type: "Nat" }, { name: "c", type: "T.Color" }], def: "arm", line: 16 });
+  }, T);
+
+  test("a long side and long variable names are read whole", () => {
+    const names = ["a_rather_long_first_parameter_name", "a_longer_still_second_parameter_name", "third"];
+    const side = `[${names.flatMap((n) => Array.from({ length: 4 }, () => `T.flip(T.flip(${n}))`)).join(", ")}]`;
+    const { outcome } = run("long.bend", "law wide:", ...names.map((n) => `  for +${n}: T.Color`), `  {${side} == [] : List<T.Color>}`, `def wide(${names.join(", ")}):`, "  {==}");
+    expect(outcome).toEqual({ kind: "mismatch", expected: side, observed: "[]", context: names.map((name) => ({ name, type: "T.Color" })), def: "wide", line: 10 });
+  }, T);
+
+  test("a syntax error, an unknown name and a wrong type are kept whole", () => {
+    const broken = {
+      "syntax.bend": ["def f( -> Nat:", "  0n"],
+      "unknown.bend": ["def f(n: Nat) -> Nat:", "  g(n)"],
+      "type.bend": ["def f(n: Nat) -> Bool:", "  n"],
+    };
+    for (const [name, lines] of Object.entries(broken)) {
+      const { out, outcome } = run(name, ...lines);
+      expect(out).toStartWith("SOME PROOFS FAIL");
+      expect(outcome).toEqual({ kind: "other", text: out });
+    }
+  }, T);
+});

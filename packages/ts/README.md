@@ -5,8 +5,8 @@ Call **formally proven [Bend 2](https://github.com/bendlang/bend) code** from Ty
 
 You keep your types and your functions in TypeScript. Mark a function `/** @bend-ts */` and write
 laws about it in TypeScript: bend-ts translates it to Bend, proves the laws about the translation,
-checks it against your function, and gives you the proven version with the original's exact type
-(see [Prove an existing TS function](#prove-an-existing-ts-function)). You can also write
+and compares the translation with your function. The build fails until the laws hold, and your app
+keeps calling your function (see [Prove an existing TS function](#prove-an-existing-ts-function)). You can also write
 functions in Bend by hand over the generated Bend types. Every value is checked at the boundary.
 
 ```ts
@@ -118,11 +118,10 @@ def refunded_is_final(events, n):
 **6. Build:** `npx bend-ts build`
 
 ```
-[1] reading TS types from src/types.ts
-[2] proving bend/LAWS.bend with Bend 2.0.40
+[1] reading TS from src/types.ts: your types, @bend-ts functions and laws
+[4] proving bend/LAWS.bend with Bend 2.0.40
     ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)
-[3] compiling bend/payment.bend with Bend's own compiler
-[4] generating typed bindings
+[5] compiling bend/payment.bend with Bend's own compiler
     -> src/bend/payment.gen.ts: step, replay (1 law)
 ```
 
@@ -135,51 +134,117 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 
 ## Prove an existing TS function
 
-Mark the function, write its laws in TypeScript, and prove them in `bend/proofs.bend`:
+Your function stays in TypeScript, and your app keeps calling it. You do three things.
+
+**1. Tag the function.**
 
 ```ts
-// src/payments.ts: your code, as it is
+// src/payments.ts
 /** @bend-ts */
 export function step(state: PaymentState, event: PaymentEvent): PaymentState {
-  switch (state.status) { /* ... */ }
+  switch (state.status) { /* your code, as it is */ }
 }
+```
 
-// src/payments.laws.ts: laws about the real function
+**2. Write a law** in `src/payments.laws.ts`, beside it.
+
+```ts
 import { eq, law, type Nat } from "@bend-bridge/ts";
 import { step } from "./payments.ts";
+
+/** A second pay never overwrites the first amount. */
 export const first_pay_wins = law((a: Nat, b: Nat) =>
   eq(step(step({ status: "pending" }, { type: "pay", amountCents: a }), { type: "pay", amountCents: b }),
      { status: "paid", amountCents: a }));
 ```
 
-```
-# bend/proofs.bend: the proof of each law, by name (the build prints the stub to paste)
-def first_pay_wins(a, b):
-  {==}
+**3. Build** with `npx bend-ts build`. The build fails until `step` obeys the law. bend-ts finds the
+proof, so you write no Bend.
+
+`bend-ts.json` needs these four keys. `modules` lists hand-written Bend, so it is `[]` here.
+
+```json
+{
+  "types": "src/types.ts",
+  "bendTypes": "bend/types.bend",
+  "codecs": "src/bend/types.gen.ts",
+  "modules": []
+}
 ```
 
-Then `bend-ts build`:
+The build does this, writing its Bend files beside your Bend types:
 
 1. Runs each law as a property test against your TS. A counterexample stops the build, shrunk, with `BEND_TS_SEED` to replay it.
-2. Translates `step` to Bend (`bend/proven-ts.bend`), and each law to a Bend law about the translation (`bend/laws-ts.bend`).
-3. Proves the laws, also with `--verdict`. A marked function with no law fails the build.
-4. Compares the translation with your TS on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
-5. Writes `src/payments.proven.ts`. Its `step` has the original's exact type, checked by `tsc`, and runs the proven translation:
+2. Translates `step` to Bend in `bend/proven-ts.bend`, and states each law about the translation in `bend/laws-ts.bend`.
+3. Finds a proof of each law. It tries computation, then a split on one parameter, then on two. The proofs it finds go in `bend/proofs-ts.bend`.
+4. Has Bend check every proof through `bend/check-ts.bend`, also with `--verdict`.
+5. Compares the translation with your TS on generated inputs. A disagreement, or a Bend stop where your TS returned a value, puts the TS side back and stops.
 
-```ts
-import { step } from "./payments.proven.js"; // in place of "./payments.js"
-```
-
-Any code that still imports the original fails the build, with its file and line. `bend-ts check`
-exits 1 once a source, law, proof or output changes after the build (`bend-ts.lock.json`), so put
-it in your app's build or CI.
+In [`examples/payments`](../../examples/payments), bend-ts proves both laws about `step` by
+computation, and `step` agrees with its translation on 200 of 200 inputs, 12 of 12 case pairs.
 
 What is claimed: the Bend translation is proven to obey the laws, and it agreed with your TS on
 every input it was compared on. It is not a proof about JavaScript itself.
 
-The translator reads `switch` and `if` on a union's tag, `return`, field reads, object literals,
-literals, and calls between `@bend-ts` functions. Anything else is refused with where, why and the
-fix. Locals, arithmetic, lists and loops come next.
+`bend-ts check` exits 1 once a source, law, proof or output changes after the build
+(`bend-ts.lock.json`), so put it in your app's build or CI.
+
+### Choose what to prove
+
+Tag one exported function with `@bend-ts`, or list a file or a folder in `bend-ts.json` to select
+every function it exports:
+
+```json
+"prove": ["src/payments.ts", "src/billing/**"]
+```
+
+- Each selected function needs a law that calls it.
+- Laws live only in `<file>.laws.ts` beside `<file>.ts`.
+- A law that calls a function you didn't select fails the build.
+- A tag inside a listed file fails the build.
+
+### When bend-ts can't find a proof
+
+The search stops at two parameters. A law that needs a split on three, such as
+`eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2))`, stops the build. It prints the law as
+a Bend statement, Bend's last output and a stub:
+
+```
+bend-ts couldn't find a proof for: repeat_changes_nothing
+  ...
+  prove it by hand: add it to bend/proofs.bend
+    def L.repeat_changes_nothing(s, e1, e2):
+      {==}
+```
+
+Put the stub in `bend/proofs.bend` and replace `{==}` with your proof, usually a `match` on each
+value that matters. When the file doesn't exist yet, the build also prints the import lines to start
+it with. bend-ts never writes this file.
+
+### What it reads and what it refuses
+
+Inside a selected function, bend-ts reads:
+
+- `switch` and `if` on a tag, which is a union's tag field or a string-literal union
+- `if` on a boolean condition
+- `return` and `const` locals
+- field reads, object literals and literals
+- calls between selected functions
+- `<`, `<=`, `>`, `>=`, `===` and `!==` on `Nat`
+- `!`, `&&` and `||` on booleans
+
+A tag test works only as an `if` condition. For `return state.status === "paid"`, write an `if` that
+returns `true` or `false`.
+
+Loops and arrays are refused for now. So is arithmetic, until bend-ts checks number ranges:
+
+```
+  - src/payments.ts:12
+      arithmetic (`+`) isn't translated yet
+      fix: bend-ts doesn't prove arithmetic yet: JavaScript rounds past 2^53 where Bend doesn't, so a law could pass and be false in your app. Keep the arithmetic outside the proven function for now
+```
+
+Every other form it can't translate is refused the same way, with where, why and the fix.
 
 ## What goes in, what comes out
 
@@ -201,9 +266,9 @@ fix. Locals, arithmetic, lists and loops come next.
 | A law isn't proven, or a change broke a proof | The failing proof step. No TS file is written. |
 | A law has no proof at all | `this law has no proof: <name>` |
 | A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
-| A `@bend-ts` function has no law, a proof is missing, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
+| A selected function has no law, a selection rule is broken, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
+| bend-ts can't find a proof of a TS law | The law, Bend's last output, and the stub to prove by hand. No TS file is written. |
 | The translation disagrees with your TS | The input and both results. The TS side is put back as it was. |
-| App code calls the original instead of `.proven.ts` | The file and line of each call. |
 | You added a case to a TS type | Bend refuses until your Bend code handles it (`this match doesn't cover …`) |
 | You changed TS types but didn't rebuild | `tsc` fails in `types.gen.ts` |
 | A type can't cross into Bend | Every such type listed at once, each with a fix. Nothing is written. |
@@ -246,8 +311,8 @@ not copy it. Copy each generated `.mjs` next to its compiled binding after `tsc`
 
 ## Limits
 
-- Bend proves **Bend** code. A `@bend-ts` function is translated to Bend, which is what is proven and
-  what `.proven.ts` runs; the comparison ties it to your TS on generated inputs, not on all of them.
+- Bend proves **Bend** code. A selected function is translated to Bend, which is what is proven.
+  Your app runs your TS; the comparison ties the two on generated inputs, not on all of them.
   A function written in Bend by hand runs as written.
 - A def is exposed to TS only if every parameter and its return type have a TS type, and no
   parameter is erased (`-x`) or a template (`~x`). The build lists every def it skipped, and why.

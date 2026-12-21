@@ -1,0 +1,89 @@
+// The build report: exactly what was shown, as printed lines and as stable JSON.
+import { describe, expect, test } from "bun:test";
+import { reportJson, reportLines, type BuildReport, type FunctionReport, type LawReport } from "../src/generator/report.ts";
+
+const firstPayWins: LawReport = {
+  name: "first_pay_wins",
+  at: "src/payments.laws.ts:8",
+  about: ["step"],
+  proof: { by: "bend-ts", how: "by computation" },
+  sampled: { cases: 200, applied: 200, pairs: { covered: 9, of: 9 } },
+};
+const refundReturns: LawReport = {
+  name: "refund_returns_the_amount",
+  at: "src/payments.laws.ts:13",
+  about: ["step"],
+  proof: { by: "you", file: "bend/proofs.bend" },
+  sampled: { cases: 200, applied: 200, pairs: { covered: 3, of: 3 } },
+};
+const step: FunctionReport = {
+  name: "step",
+  at: "src/payments.ts:10",
+  laws: ["first_pay_wins", "refund_returns_the_amount"],
+  compared: { cases: 200, agreed: 200, pairs: { covered: 12, of: 12 } },
+  uncaught: [`returns state where it returned { status: "failed" }`, "takes the other side of the if"],
+};
+const report: BuildReport = { bend: "2.0.41", bendTs: "0.1.0", verdict: true, laws: [firstPayWins, refundReturns], functions: [step] };
+
+describe("reportLines", () => {
+  test("says what was shown for each law and function, then what is trusted", () => {
+    expect(reportLines(report)).toEqual([
+      "step (src/payments.ts:10)",
+      "  runs: your original TypeScript",
+      "  proven for its Bend translation: 2 laws",
+      "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 200 sampled inputs, 9 of 9 case pairs",
+      "    refund_returns_the_amount (src/payments.laws.ts:13): proven by your proof in bend/proofs.bend; held on 200 sampled inputs, 3 of 3 case pairs",
+      "  compared with the translation: agreed on 200 of 200 inputs, 12 of 12 case pairs",
+      "  changes no law catches: 2",
+      `    returns state where it returned { status: "failed" }`,
+      "    takes the other side of the if",
+      "trusted, not proven: bend-ts's reading of your TypeScript, Bend 2.0.41 and its kernel check (--verdict)",
+    ]);
+  });
+
+  test("a law with a condition counts only the inputs it applied to", () => {
+    const held = (applied: number) => reportLines({ ...report, laws: [{ ...firstPayWins, sampled: { ...firstPayWins.sampled, applied } }] }).find((l) => l.includes("first_pay_wins"));
+    expect(held(200)).toEndWith("; held on 200 sampled inputs, 9 of 9 case pairs");
+    expect(held(150)).toEndWith("; held on the 150 of 200 sampled inputs its condition applied to, 9 of 9 case pairs");
+  });
+
+  test("claims no kernel check when --verdict is off", () => {
+    expect(reportLines({ ...report, verdict: false }).at(-1)).toBe("trusted, not proven: bend-ts's reading of your TypeScript, Bend 2.0.41 (its checker only: --verdict is off)");
+  });
+
+  test("says every change was caught only when the check ran", () => {
+    const caught = reportLines({ ...report, functions: [{ ...step, uncaught: [] }] });
+    expect(caught).toContain("  every deliberate change was caught by a law");
+    const unchecked = reportLines({ ...report, functions: [{ ...step, uncaught: undefined }] });
+    expect(unchecked.filter((l) => l.includes("change"))).toEqual([]);
+  });
+
+  test("lists a law about two functions under each", () => {
+    const shared: LawReport = { ...firstPayWins, about: ["step", "replay"], sampled: { cases: 1, applied: 1, pairs: { covered: 1, of: 1 } } };
+    const one = { cases: 1, agreed: 1, pairs: { covered: 1, of: 1 } };
+    const fn = (name: string): FunctionReport => ({ name, at: "src/payments.ts:10", laws: [shared.name], compared: one, uncaught: undefined });
+    const block = (name: string): string[] => [
+      `${name} (src/payments.ts:10)`,
+      "  runs: your original TypeScript",
+      "  proven for its Bend translation: 1 law",
+      "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation; held on 1 sampled input, 1 of 1 case pair",
+      "  compared with the translation: agreed on 1 of 1 input, 1 of 1 case pair",
+    ];
+    expect(reportLines({ ...report, laws: [shared], functions: [fn("step"), fn("replay")] }).slice(0, -1)).toEqual([...block("step"), ...block("replay")]);
+  });
+});
+
+describe("reportJson", () => {
+  test("parses back to the report", () => {
+    expect(JSON.parse(reportJson(report))).toEqual(report);
+  });
+
+  test("gives the same text whatever order the keys were filled in", () => {
+    const { bend, bendTs, verdict, laws, functions } = report;
+    const text = reportJson(report);
+    expect(reportJson(report)).toBe(text);
+    expect(reportJson({ functions, laws, verdict, bendTs, bend })).toBe(text);
+    expect(text).toStartWith(`{\n  "bend": "2.0.41",\n`);
+    expect(text).toEndWith("}\n");
+  });
+});

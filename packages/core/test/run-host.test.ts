@@ -1,0 +1,174 @@
+// The host IR run in TypeScript, on the app's own values. `step` is the IR translate.test.ts builds
+// for examples/payments/src/payments.ts, and the expected states are what that function returns.
+import { describe, expect, test } from "bun:test";
+import { declsByName } from "../src/emit-bend.ts";
+import type { HostFn, Stmt, Value } from "../src/host-ir.ts";
+import type { K, TypeSet } from "../src/ir.ts";
+import { evalHost, runHost } from "../src/run-host.ts";
+
+const NAT: K = { k: "num", bend: "Nat" };
+const BOOL: K = { k: "bool" };
+const STRING: K = { k: "string" };
+const STATE: K = { k: "ref", name: "PaymentState" };
+const EVENT: K = { k: "ref", name: "PaymentEvent" };
+const WAY: K = { k: "ref", name: "Way" };
+const PAIR: K = { k: "ref", name: "Pair" };
+const types: TypeSet = {
+  decls: [
+    {
+      kind: "union", name: "PaymentState", bendName: "PaymentState", tsExpr: "App.PaymentState", tagKey: "status",
+      cases: [
+        { tag: "pending", ctor: "Pending", fields: [] },
+        { tag: "paid", ctor: "Paid", fields: [{ ts: "amountCents", bend: "amountCents", type: NAT }] },
+        { tag: "refunded", ctor: "Refunded", fields: [{ ts: "amountCents", bend: "amountCents", type: NAT }] },
+        { tag: "failed", ctor: "Failed", fields: [] },
+      ],
+    },
+    {
+      kind: "union", name: "PaymentEvent", bendName: "PaymentEvent", tsExpr: "App.PaymentEvent", tagKey: "type",
+      cases: [
+        { tag: "pay", ctor: "Pay", fields: [{ ts: "amountCents", bend: "amountCents", type: NAT }] },
+        { tag: "refund", ctor: "Refund", fields: [] },
+        { tag: "decline", ctor: "Decline", fields: [] },
+      ],
+    },
+    { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }] },
+    { kind: "tuple", name: "Pair", bendName: "Pair", tsExpr: "App.Pair", ctor: "Pair", items: [WAY, NAT] },
+  ],
+  problems: [], renames: [], maps: [], inline: [], aliases: [],
+};
+const decls = declsByName(types);
+const at = "payments.ts";
+const v = (name: string): Value => ({ v: "var", name, at });
+const make = (type: K, tag: string | undefined, fields: Record<string, Value> = {}): Value => ({ v: "make", type, tag, fields: new Map(Object.entries(fields)), at });
+const lit = (k: K, value: string | number | boolean): Value => ({ v: "lit", k, value, at });
+const ret = (value: Value): Stmt => ({ s: "return", value, at });
+const iff = (cond: Value, yes: Stmt[], no: Stmt[] = []): Stmt => ({ s: "if", cond, yes, no, at });
+const call = (fn: string, ...args: Value[]): Value => ({ v: "call", fn, args, at });
+const fn = (name: string, params: Record<string, K>, r: K, ...body: Stmt[]): HostFn => ({ id: name, name, doc: [], at, params: Object.entries(params).map(([n, k]) => ({ name: n, k })), ret: r, body });
+const fns = (...list: HostFn[]) => new Map(list.map((f) => [f.id, f]));
+
+const step = fn("step", { state: STATE, event: EVENT }, STATE, {
+  s: "branch", on: "state", at, otherwise: [],
+  arms: [
+    { tags: ["pending"], body: [{ s: "branch", on: "event", at, otherwise: [], arms: [
+      { tags: ["pay"], body: [ret(make(STATE, "paid", { amountCents: { v: "field", of: "event", field: "amountCents", at } }))] },
+      { tags: ["refund"], body: [ret(v("state"))] },
+      { tags: ["decline"], body: [ret(make(STATE, "failed"))] },
+    ] }] },
+    { tags: ["paid"], body: [
+      { s: "branch", on: "event", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(make(STATE, "refunded", { amountCents: { v: "field", of: "state", field: "amountCents", at } }))] }] },
+      ret(v("state")),
+    ] },
+    { tags: ["refunded", "failed"], body: [ret(v("state"))] },
+  ],
+});
+
+describe("host IR, run in TypeScript", () => {
+  test("step gives what the app's function gives on all 12 state and event pairs", () => {
+    const pending = { status: "pending" };
+    const paid = { status: "paid", amountCents: 7 };
+    const refunded = { status: "refunded", amountCents: 7 };
+    const failed = { status: "failed" };
+    const pay = { type: "pay", amountCents: 5 };
+    const refund = { type: "refund" };
+    const decline = { type: "decline" };
+    const expected: readonly (readonly [object, object, object])[] = [
+      [pending, pay, { status: "paid", amountCents: 5 }], [pending, refund, pending], [pending, decline, failed],
+      [paid, pay, paid], [paid, refund, refunded], [paid, decline, paid],
+      [refunded, pay, refunded], [refunded, refund, refunded], [refunded, decline, refunded],
+      [failed, pay, failed], [failed, refund, failed], [failed, decline, failed],
+    ];
+    for (const [state, event, next] of expected) expect(runHost(fns(step), decls, "step", [state, event])).toEqual({ kind: "value", value: next });
+  });
+
+  test("a law's sides are expressions over its variables", () => {
+    const twice = call("step", call("step", make(STATE, "pending"), make(EVENT, "pay", { amountCents: v("a") })), make(EVENT, "pay", { amountCents: v("b") }));
+    expect(evalHost(fns(step), decls, twice, new Map([["a", 3], ["b", 9]]))).toEqual({ kind: "value", value: { status: "paid", amountCents: 3 } });
+  });
+
+  test("a let, an if on it and a comparison", () => {
+    const tier = fn("tier", { amount: NAT, limit: NAT }, STRING,
+      { s: "let", name: "over", k: BOOL, value: { v: "op", op: "nat.gt", args: [v("amount"), v("limit")], at }, at },
+      iff(v("over"), [ret(lit(STRING, "large"))]),
+      ret(lit(STRING, "small")),
+    );
+    const of = (amount: number, limit: number) => runHost(fns(tier), decls, "tier", [amount, limit]);
+    expect([of(5, 3), of(3, 5), of(3, 3)]).toEqual([{ kind: "value", value: "large" }, { kind: "value", value: "small" }, { kind: "value", value: "small" }]);
+  });
+
+  test("enums and tuples are spelled as the app spells them, and a bool is branched on", () => {
+    const pick = fn("pick", { up: BOOL }, PAIR, { s: "branch", on: "up", at, arms: [{ tags: ["true"], body: [ret(make(PAIR, undefined, { "0": make(WAY, "a"), "1": lit(NAT, 1) }))] }], otherwise: [ret(make(PAIR, undefined, { "0": make(WAY, "b"), "1": lit(NAT, 2) }))] });
+    expect(runHost(fns(pick), decls, "pick", [true])).toEqual({ kind: "value", value: ["a", 1] });
+    expect(runHost(fns(pick), decls, "pick", [false])).toEqual({ kind: "value", value: ["b", 2] });
+  });
+
+  test("a call between two functions", () => {
+    const small = fn("small", { n: NAT }, BOOL, ret({ v: "op", op: "nat.lt", args: [v("n"), lit(NAT, 10)], at }));
+    const large = fn("large", { n: NAT }, BOOL, ret({ v: "op", op: "bool.not", args: [call("small", v("n"))], at }));
+    expect(runHost(fns(small, large), decls, "large", [12])).toEqual({ kind: "value", value: true });
+  });
+
+  test("a path with no return is stuck", () => {
+    const some = fn("some", { x: WAY }, NAT, { s: "branch", on: "x", at, otherwise: [], arms: [{ tags: ["a"], body: [ret(lit(NAT, 1))] }] });
+    expect(runHost(fns(some), decls, "some", ["b"])).toEqual({ kind: "stuck", why: "some reaches its end without returning (payments.ts)" });
+  });
+
+  const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+  const each = (item: string, k: K, list: Value, ...body: Stmt[]): Stmt => ({ s: "each", item, k, list, body, at });
+  const list = (k: K, ...items: Value[]): Value => ({ v: "list", k, items, at });
+  const EVENTS: K = { k: "array", item: EVENT };
+  const replay = fn("replay", { events: EVENTS, start: STATE }, STATE,
+    { s: "let", name: "state", k: STATE, value: v("start"), at },
+    each("e", EVENT, v("events"), set("state", call("step", v("state"), v("e")))),
+    ret(v("state")),
+  );
+  const pay = make(EVENT, "pay", { amountCents: lit(NAT, 5) });
+  const refund = make(EVENT, "refund");
+
+  test("replay runs step over each event in order, past the call depth limit", () => {
+    const of = (events: readonly object[]) => runHost(fns(step, replay), decls, "replay", [events, { status: "pending" }]);
+    expect(of([])).toEqual({ kind: "value", value: { status: "pending" } });
+    expect(of([{ type: "pay", amountCents: 5 }, { type: "refund" }])).toEqual({ kind: "value", value: { status: "refunded", amountCents: 5 } });
+    expect(of(Array.from({ length: 100_000 }, () => ({ type: "pay", amountCents: 5 })))).toEqual({ kind: "value", value: { status: "paid", amountCents: 5 } });
+  });
+
+  test("a set inside an if inside a loop keeps its value for the next item and after the loop", () => {
+    // How many events are `pay`, counted without arithmetic.
+    const count = fn("count", { events: EVENTS }, STRING,
+      { s: "let", name: "seen", k: STRING, value: lit(STRING, "none"), at },
+      each("e", EVENT, v("events"),
+        { s: "branch", on: "e", at, otherwise: [], arms: [{ tags: ["pay"], body: [
+          iff({ v: "op", op: "string.eq", args: [v("seen"), lit(STRING, "none")], at }, [set("seen", lit(STRING, "one"))], [set("seen", lit(STRING, "many"))]),
+        ] }] },
+      ),
+      ret(v("seen")),
+    );
+    const of = (...types: string[]) => runHost(fns(count), decls, "count", [types.map((type) => ({ type }))]);
+    expect([of("refund"), of("pay", "refund"), of("pay", "refund", "pay")]).toEqual([{ kind: "value", value: "none" }, { kind: "value", value: "one" }, { kind: "value", value: "many" }]);
+  });
+
+  test("a return inside a loop ends the function", () => {
+    const refunds = fn("refunds", { events: EVENTS }, BOOL,
+      each("e", EVENT, v("events"), { s: "branch", on: "e", at, otherwise: [], arms: [{ tags: ["refund"], body: [ret(lit(BOOL, true))] }] }),
+      ret(lit(BOOL, false)),
+    );
+    const of = (...types: string[]) => runHost(fns(refunds), decls, "refunds", [types.map((type) => ({ type }))]);
+    expect([of(), of("pay", "decline"), of("pay", "refund", "pay")]).toEqual([{ kind: "value", value: false }, { kind: "value", value: false }, { kind: "value", value: true }]);
+  });
+
+  test("a list literal is an array of its items", () => {
+    const paidThenRefunded = call("replay", list(EVENT, pay, refund), make(STATE, "pending"));
+    expect(evalHost(fns(step, replay), decls, paidThenRefunded, new Map())).toEqual({ kind: "value", value: { status: "refunded", amountCents: 5 } });
+  });
+
+  test("a function calling itself forever is stuck", () => {
+    const loop = fn("loop", { n: NAT }, NAT, ret(call("loop", v("n"))));
+    expect(runHost(fns(loop), decls, "loop", [0])).toEqual({ kind: "stuck", why: "more than 10000 calls deep, at `loop`" });
+  });
+
+  test("an unknown function or variable is stuck", () => {
+    expect(runHost(fns(), decls, "gone", [])).toEqual({ kind: "stuck", why: "no function `gone`" });
+    expect(evalHost(fns(), decls, v("x"), new Map())).toEqual({ kind: "stuck", why: "`x` isn't bound (payments.ts)" });
+  });
+});

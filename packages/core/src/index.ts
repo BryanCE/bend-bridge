@@ -22,8 +22,12 @@ export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type B
 export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, Files } from "./workspace.ts";
-export { compileModule, INT_BEND_PATH, intBendFile, proveLaws, type CompileResult, type ProveResult } from "./steps.ts";
+export { checkText, compileModule, INT_BEND_PATH, intBendFile, proveLaws, type CompileResult, type ProveResult } from "./steps.ts";
 export { callsIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+export { OPS, type Op, type OpName } from "./ops.ts";
 export { isBendName, lowerFunctions, lowerLaws, type DefName, type Signature } from "./lower-host.ts";
 export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, TRANSLATED_MARK, TRANSLATION_ALIASES, type TranslationImports } from "./emit-translation.ts";
 export { findProofs, type FoundProof, type Search } from "./find-proof.ts";
+export { evalHost, runHost, type HostRun } from "./run-host.ts";
+export { mutantsOf, type Mutant } from "./mutate.ts";
+export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";

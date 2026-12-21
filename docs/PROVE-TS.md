@@ -6,25 +6,26 @@ app keeps running it. A change that breaks a law fails the build.
 
 ## Where it stands
 
-Slice 1 works end to end (docs/slices/S1-step.md). Mark an existing TS function `/** @bend-ts */`,
-write its laws in TS with `law((a: Nat) => eq(lhs, rhs))`, and put each proof in `bend/proofs.bend`.
-`bend-ts build` then:
+Slice 1 proves an existing TS function, `step`, end to end (docs/slices/S1-step.md). Built and
+committed:
 
-- runs the laws as property tests against your TS;
-- translates the function to Bend through core's language-neutral host IR;
-- proves the laws about the translation, also with `--verdict`;
-- compares the translation with your TS on generated inputs;
-- writes `src/<file>.proven.ts`, with the original's exact type, which the app imports.
-
-A reference to the original outside the laws fails the build, and `bend-ts check` fails once any
-input or output changes after the build.
+- A function is selected by a `@bend-ts` tag, or by listing its file or folder under `"prove"` in
+  `bend-ts.json`. A tag inside a listed file fails the build.
+- Laws live only in `<file>.laws.ts`. A law that calls an unselected function fails and names the
+  function and its file.
+- Arithmetic is refused, and the message says why.
+- `findProofs`, core's proof search, tries `{==}`, then a split on one parameter, then on two. Bend
+  checks every candidate.
+- There are three proof files. `laws-ts.bend` holds the open statements, `proofs-ts.bend` the found
+  proofs, and `check-ts.bend` is the entry the gate checks. The entry also imports the developer's
+  optional `proofs.bend`.
+- The comparison runs every combination of the parameters' top-level cases before random inputs, and
+  reports how many ran.
 
 The translator (core `lower-host.ts`) owns the rules every frontend shares. The TS frontend
 (`read-functions.ts`) only reads TypeScript into the host IR and refuses what JavaScript means
-differently. So far it reads branches on tags (`switch`, `if`), `return`, field reads, object
-literals, calls between translated functions, and literals. The next lowerings (locals, arithmetic,
-lists and loops) and the host-neutral cleanup of the type IR are in S1-step.md under Next, from
-docs/research/language-neutral-bridge.md.
+differently. It reads branches on tags (`switch`, `if`), `return`, field reads, object literals, calls
+between translated functions, and literals. What is in progress and what comes next is under "Order".
 
 ## The design
 
@@ -44,8 +45,8 @@ One way to do each thing. The build fails on anything else.
 7. **bend-ts finds the proofs** by computation, case splits, induction and rewriting, and commits them as
    generated files. When it is stuck it asks for a helper law. A handwritten Bend proof is the last resort.
 
-The build under "Where it stands" still needs a handwritten proof and the `.proven.ts` import.
-The tasks that move it to this design are in docs/slices/S1-step.md, under "Move to the direct tie".
+The tasks still moving the build to this design are in docs/slices/S1-step.md, under "Move to the
+direct tie".
 The evidence is in WebResearch/ (start with its README).
 
 ## What gets claimed
@@ -107,9 +108,9 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
 
 **What runs is what was checked** (P1 #5, partly built in R4).
 - R4 already stages compiles and writes every TS-side file only after every proof and compile passed.
-- Still to build: the fingerprint above; promotion of a whole staged bundle; blocking the dependents of a
-  refused target while unaffected targets keep their diagnostics. The last good bundle is kept for
-  rollback, never as evidence about the current source.
+- The build writes the fingerprint (`bend-ts.lock.json`) and promotes the whole staged bundle. Still to
+  build: blocking the dependents of a refused target while unaffected targets keep their diagnostics. The
+  last good bundle is kept for rollback, never as evidence about the current source.
 
 **A stop is never agreement** (P1 #3, partly built in R4).
 - R4 fixed `bind`: only Bend's own stops become `BendRuntimeError`; any other throw goes up unchanged.
@@ -195,7 +196,8 @@ past it, a continuation def.
 must be closed). A callback that captures locals becomes a generated recursive def that takes them as
 extra parameters.
 
-**Numbers**: prove Bend's meaning, and refuse every TS form whose JS meaning differs.
+**Numbers**: prove Bend's meaning, and refuse every TS form whose JS meaning differs. All arithmetic is
+refused until bend-ts checks number ranges; these rules apply from then.
 - `Nat` `+` and `*` are fine: past 2^48−1 Bend stops, and that surfaces as `BendRuntimeError`.
 - Bounds and non-zero facts are tracked on the current version of each operand, across assignments,
   calls, joins and loops: a guard stops counting once its operand is reassigned (P1 #10's
@@ -228,11 +230,41 @@ units or locale, so they are refused; the fix is to normalize outside the proven
 
 1. Done: the R3 and R4 review fixes (docs/reviews/), since the translator sits on the type reader, the
    codecs, the Bend reader and the build.
-2. Done: research on how existing translators do this (docs/research/ts-to-bend-translation.md),
-   folded in above. Still to check there: Creusot, Verus, Prusti, and translation validation work.
+2. Done: research on how existing translators do this (docs/research/ts-to-bend-translation.md), folded
+   in above. WebResearch/02 covers Creusot, Verus and Prusti, and WebResearch/07 translation validation.
 3. Done: the product review (docs/reviews/P1-report.md), folded in above.
 4. Done: slice 1, `step`, end to end (docs/slices/S1-step.md).
-5. Next: move slice 1 to the design above (docs/slices/S1-step.md, "Move to the direct tie").
-6. Number ranges, so proven functions can do arithmetic.
-7. `replay`; then `quote`, grants and the ledger, each lowering with its three tests.
-8. The same product review again, on the built slices.
+5. Done: D1 to D6, D8 and D9, the proof search in core, the three proof files and the case-pair
+   comparison.
+6. In progress: D7, D10, D11 and D12. The app runs the original, and the build uses the search.
+7. In progress: N2, which brings `const`, `if` on a condition and `Nat` comparisons. The host IR gets
+   `let` and an `op` node whose name carries its meaning, such as `nat.add`, `u32.add.wrap` or
+   `int.div.trunc`. A frontend picks the op or refuses. Division, indexing and map lookup take their guard
+   from an enclosing branch.
+8. In progress: N5, a TypeScript runner for the host IR. It allows a three-way comparison of host, IR and
+   Bend that shows whether the frontend or the core is wrong.
+9. In progress: a `Nat` lemma library for the proof search.
+10. In progress: mutants of each function, for a "changes no law catches" report.
+11. Next: number ranges, so proven functions can do arithmetic, with a larger lemma library.
+12. N1: host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`,
+    `map.style` and `readonly` move to the frontend's own tables; unions become plain named cases, and
+    each frontend owns how a case is told apart.
+13. N3: join points in core. A large continuation becomes a lifted def behind one size limit, instead of
+    a copy in each arm.
+14. N4: lists and loops, as `each` and `repeat` with carried locals. Slice 2 is `replay`, and needs an
+    induction proof recipe. Each running-total loop ships with a generated helper law.
+15. `quote`, grants and the ledger, each lowering with its three tests.
+16. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so
+    bend-ts generates it.
+17. `implies` for laws with conditions. The build fails when no tested input meets the condition.
+18. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated
+    function does what the host IR says for every input.
+19. N6: run the laws' TS predicates on the candidate too. The Bend proof covers the candidate, and
+    agreement on generated inputs ties it to the original.
+20. The product review again, on the built slices.
+21. Beyond the first subset: typed errors, then classes with private state, then `await` on outside
+    services, where the service's answer is an input and the law holds for any answer.
+22. N7: Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and
+    `go/types`, Python with `ast` and mypy.
+23. N8, open: the marker name. It is `@bend-ts` today. The proposal is `@bend`, with `//bend:prove` in Go
+    and `@bend.prove` in Python.

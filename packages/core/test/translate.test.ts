@@ -24,6 +24,7 @@ import {
   type HostFn,
   type HostLaw,
   type K,
+  type OpName,
   type Stmt,
   type TypeSet,
   type Value,
@@ -186,7 +187,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }],
+      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -194,8 +195,8 @@ describe("host IR -> Bend", () => {
     const fn = (name: string, params: Record<string, K>, r: K, ...body: Stmt[]): HostFn => ({ id: name, name, doc: [], at, params: Object.entries(params).map(([n, k]) => ({ name: n, k })), ret: r, body });
     const lower = (...fns: HostFn[]) => lowerFunctions(fns, declsByName(ways), (id) => (fns.some((f) => f.id === id) ? id : undefined));
 
-    /** The Bend `fns` lower to, once Bend accepts it and every equation in `holds` (each `lhs == rhs : type`, by computation). */
-    const proven = (fns: HostFn[], holds: string[]): string => {
+    /** The Bend `fns` lower to and the folder it is in, once Bend accepts it and every equation in `holds` (each `lhs == rhs : type`, by computation). */
+    const checked = (fns: HostFn[], holds: string[]): { dir: string; module: string } => {
       const { defs, problems } = lower(...fns);
       expect(problems).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-shape-"));
@@ -205,7 +206,22 @@ describe("host IR -> Bend", () => {
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
       const r = proveLaws(files, bend, join(dir, "LAWS.bend"), { verdict: true });
       expect(r.ok ? "" : r.output).toBe("");
-      return module;
+      return { dir, module };
+    };
+    const proven = (fns: HostFn[], holds: string[]): string => checked(fns, holds).module;
+
+    /** `fns` checked and compiled by Bend: the Bend text, and `run`, which calls a compiled function (a case comes back as its constructor's name). */
+    const compiled = async (...fns: HostFn[]) => {
+      const { dir, module } = checked(fns, []);
+      const c = compileModule(files, bend, join(dir, "m.bend"));
+      expect(c.ok ? "" : c.output).toBe("");
+      writeFileSync(join(dir, "m.mjs"), c.ok ? c.js : "");
+      const { default: defs } = (await import(join(dir, "m.mjs"))) as { default: Record<string, (...args: unknown[]) => unknown> };
+      const run = (name: string, ...args: unknown[]): unknown => {
+        const got = defs[name]!(...args);
+        return typeof got === "object" && got !== null && "$" in got ? got.$ : got;
+      };
+      return { module, run };
     };
 
     test("early returns in a row share one `_` arm each, so the output grows by the line", () => {
@@ -252,6 +268,92 @@ describe("host IR -> Bend", () => {
     test("functions that call each other are refused, naming the ring", () => {
       const calls = (name: string, other: string) => fn(name, { x: WAY }, BOOL, ret({ v: "call", fn: other, args: [v("x")], at }));
       expect(lower(calls("even", "odd"), calls("odd", "even")).problems).toEqual([{ where: at, problem: "these functions call each other: even -> odd -> even", fix: "merge them into one function (Bend has no mutual recursion)" }]);
+    });
+
+    const SIZE: K = { k: "ref", name: "Size" };
+    const large = ret(make(SIZE, "large"));
+    const small = ret(make(SIZE, "small"));
+    const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const local = (name: string, k: K, value: Value): Stmt => ({ s: "let", name, k, value, at });
+    const iff = (cond: Value, yes: Stmt[], no: Stmt[] = []): Stmt => ({ s: "if", cond, yes, no, at });
+    const TWO = { amount: NAT, limit: NAT };
+    const over = op("nat.gt", v("amount"), v("limit"));
+
+    test("a local is passed to a helper that can branch on it", async () => {
+      const { module, run } = await compiled(fn("tier", TWO, SIZE, local("over", BOOL, over), iff(v("over"), [large]), small));
+      expect([run("tier", 5, 3), run("tier", 3, 5), run("tier", 3, 3)]).toEqual(["Large", "Small", "Small"]);
+      expect(module).toContain([
+        "# tier, after its local over.",
+        "def tier.let_over(over: Bool) -> T.Size:",
+        "  match over:",
+        "    case True{}: T.Large{}",
+        "    case False{}: T.Small{}",
+        "",
+        "def tier(amount: Nat, limit: Nat) -> T.Size:",
+        "  tier.let_over(Nat.is_gt(amount, limit))",
+      ].join("\n"));
+    }, T);
+
+    test("an `if` runs its side, and a side that doesn't return goes on after it", async () => {
+      const { module, run } = await compiled(
+        fn("either", TWO, SIZE, iff(over, [large], [small])),
+        fn("through", TWO, NAT, iff(over, [iff(op("nat.eq", v("limit"), nat(0)), [ret(nat(1))])], [iff(op("nat.eq", v("amount"), nat(0)), [ret(nat(2))])]), iff(op("nat.lt", v("amount"), nat(9)), [ret(nat(3))]), ret(v("amount"))),
+      );
+      expect([run("either", 5, 3), run("either", 3, 3)]).toEqual(["Large", "Small"]);
+      expect([[5, 0], [0, 5], [5, 3], [3, 5], [12, 3], [10, 11]].map(([a, b]) => Number(run("through", a, b)))).toEqual([1, 2, 3, 3, 12, 10]);
+      expect(module).toContain("def either.if_amount_limit(if_amount_limit: Bool) -> T.Size:");
+      // What follows the first `if` is written once, though both of its sides reach it.
+      expect(module.match(/Nat\.is_lt\(amount, 9n\)/g)).toHaveLength(1);
+    }, T);
+
+    test("an `if` inside a union's arm, and a branch on a union inside an `if`", async () => {
+      const paid: Value = { v: "field", of: "state", field: "amountCents", at };
+      const { run } = await compiled(
+        fn("inArm", { state: STATE, limit: NAT }, SIZE, when("state", "paid", iff(op("nat.gt", paid, v("limit")), [large])), small),
+        fn("inIf", { state: STATE, ...TWO }, NAT, iff(over, [when("state", "paid", ret(paid)), when("state", "failed", ret(nat(1)))]), ret(v("limit"))),
+      );
+      const isPaid = (n: number) => ({ $: "Paid", amountCents: n });
+      expect([run("inArm", isPaid(5), 3), run("inArm", isPaid(3), 3), run("inArm", { $: "Pending" }, 3)]).toEqual(["Large", "Small", "Small"]);
+      expect([run("inIf", isPaid(7), 5, 3), run("inIf", { $: "Failed" }, 5, 3), run("inIf", { $: "Pending" }, 5, 3), run("inIf", isPaid(7), 3, 5)].map(Number)).toEqual([7, 1, 3, 5]);
+    }, T);
+
+    test("and, or and not in one condition", async () => {
+      const { run } = await compiled(fn("f", { a: BOOL, b: BOOL, c: BOOL }, SIZE, iff(op("bool.or", op("bool.and", v("a"), op("bool.not", v("b"))), v("c")), [large]), small));
+      const both = [true, false];
+      for (const a of both) for (const b of both) for (const c of both) expect(run("f", a, b, c)).toBe((a && !b) || c ? "Large" : "Small");
+    }, T);
+
+    test("a local bound to a variable is that variable: no helper, and it shares what a branch learns", async () => {
+      const f = fn("f", { state: STATE }, NAT, local("s", STATE, v("state")), when("state", "paid", ret({ v: "field", of: "s", field: "amountCents", at })), ret(nat(0)));
+      const { module, run } = await compiled(f);
+      expect(module.match(/^def /gm)).toHaveLength(1);
+      expect([run("f", { $: "Paid", amountCents: 7 }), run("f", { $: "Pending" })].map(Number)).toEqual([7, 0]);
+    }, T);
+
+    test("a branch on a local declared in the same arm still goes on to the code after", async () => {
+      const f = fn("f", { x: WAY, ...TWO }, NAT, when("x", "a", local("big", BOOL, over), iff(v("big"), [ret(nat(1))])), iff(op("nat.eq", v("limit"), nat(0)), [ret(nat(2))]), ret(nat(3)));
+      const { run } = await compiled(f);
+      const x = (ctor: string) => ({ $: ctor });
+      expect([run("f", x("Aa"), 5, 3), run("f", x("Aa"), 0, 0), run("f", x("Aa"), 3, 5), run("f", x("Bb"), 5, 0), run("f", x("Cc"), 5, 3)].map(Number)).toEqual([1, 2, 3, 2, 3]);
+    }, T);
+
+    test("an unrelated `if` above another leaves its helper's name alone", async () => {
+      const last = [iff(over, [large]), small];
+      const extra = iff(op("nat.eq", v("other"), nat(0)), [small]);
+      const params = { ...TWO, other: NAT };
+      const helpers = (module: string) => [...module.matchAll(/^def (f\.\w+)/gm)].map((m) => m[1]);
+      const before = await compiled(fn("f", params, SIZE, ...last));
+      const after = await compiled(fn("f", params, SIZE, extra, ...last));
+      expect(helpers(before.module)).toEqual(["f.if_amount_limit"]);
+      expect(helpers(after.module)).toEqual(["f.if_amount_limit", "f.if_other"]);
+      expect([after.run("f", 5, 3, 0), after.run("f", 5, 3, 1), after.run("f", 3, 5, 1)]).toEqual(["Small", "Large", "Small"]);
+    }, T);
+
+    test("a name bound twice, a wrong argument count and a call to itself after an `if` are refused", () => {
+      const problems = (...body: Stmt[]) => lower(fn("f", TWO, SIZE, ...body)).problems.map((p) => p.problem);
+      expect(problems(iff(over, [local("limit", NAT, nat(1)), large]), small)).toEqual(["`limit` is bound again where it already has a value"]);
+      expect(problems(iff(op("nat.gt", v("amount")), [large]), small)).toEqual(["nat.gt takes 2 argument(s), given 1"]);
+      expect(problems(iff(over, [large]), ret({ v: "call", fn: "f", args: [v("limit"), v("amount")], at }))).toEqual(["f calls itself after a condition that Bend needs in a function of its own"]);
     });
   });
 });
