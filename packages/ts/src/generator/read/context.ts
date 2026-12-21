@@ -12,7 +12,9 @@ import type { Target } from "../read-functions.ts";
 import type { KindOf } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 
-// 2. Values and statements, in a scope.
+/** A variable's type, and how it was declared. */
+export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" };
+
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
  * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with those the app didn't write:
@@ -20,10 +22,9 @@ import type { SourceFile, TsProject } from "../ts-project.ts";
  * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
  */
-export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" };
-
 export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly law: string | undefined };
 
+/** A variable just bound: its name in the IR, and the scope that holds it. */
 type Named = { readonly name: string; readonly scope: Scope };
 
 /** A function as the app wrote it: its name, the function itself, and the statement that holds its tag and doc. */

@@ -18,7 +18,6 @@ import { docOf, isExported, moduleNamedAt, returnedBy } from "./syntax.ts";
 /** The name a source file and its laws file share: `payments` for payments.ts and payments.laws.ts. */
 const stemOf = (file: string): string => basename(file).replace(/(\.laws)?\.[cm]?tsx?$/, "");
 
-// 4. Laws: `export const name = law((params) => eq(lhs, rhs))`, or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file.
 const fromRuntime = async (cx: Context, callee: Expression, name: string): Promise<boolean> => {
   if (!isIdentifier(callee)) return false;
   const s = await cx.checker.getSymbolAtLocation(callee);
