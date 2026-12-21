@@ -6,10 +6,12 @@ import type { Adjustment, Ledger, Order, PaymentEvent, PaymentState } from "./ty
 
 // --- compile-time: the bindings take and return exactly the app's types ----
 type Equal<A, B> = (<X>() => X extends A ? 1 : 2) extends <X>() => X extends B ? 1 : 2 ? true : false;
-const assert = <T extends true>() => {};
-assert<Equal<Parameters<typeof payment.replay>, [PaymentEvent[], PaymentState]>>();
-assert<Equal<ReturnType<typeof payment.replay>, PaymentState>>();
-assert<Equal<Parameters<typeof payment.order_total>, [Order]>>();
+type Expect<T extends true> = T;
+type _BindingsUseAppTypes = [
+  Expect<Equal<Parameters<typeof payment.replay>, [PaymentEvent[], PaymentState]>>,
+  Expect<Equal<ReturnType<typeof payment.replay>, PaymentState>>,
+  Expect<Equal<Parameters<typeof payment.order_total>, [Order]>>,
+];
 
 // --- a request handler, the usual unchecked JSON cast ------------------------
 function handle(raw: string): { code: number; body: unknown } {
@@ -81,14 +83,14 @@ console.log("balance_of alice:", payment.balance_of(after, "alice"), "(expect -2
 console.log("balance_of nobody:", payment.balance_of(after, "carol"), "(expect 0)");
 const added = payment.apply_adjustment(after, ["carol", 42]);
 console.log("new account carol:", payment.balance_of(added, "carol"), "keys:", Object.keys(added.balances).sort().join(","));
-const tricky = payment.apply_adjustment({ balances: { __proto__: 1 } as never, limits: new Map() }, ["__proto__", 1]);
-console.log("key __proto__ survives:", Object.keys(tricky.balances), tricky.balances["__proto__"]);
+const tricky = payment.apply_adjustment({ balances: { __proto__: 1 }, limits: new Map() }, ["__proto__", 1]);
+console.log("key __proto__ survives:", Object.keys(tricky.balances), tricky.balances.__proto__);
 // Compile-time: the TS shapes are exactly the app's
 const _l: Ledger = after;
 const _n: number = payment.balance_of(after, "x");
 void _l; void _n;
 for (const [label, call] of [
-  ["Int fractional", () => payment.net([1.5 as never])],
+  ["Int fractional", () => payment.net([1.5])],
   ["Int too small", () => payment.net([-(2 ** 48)])],
   ["tuple too short", () => payment.apply_adjustment(ledger, ["alice"] as never)],
   ["tuple too long", () => payment.apply_adjustment(ledger, ["alice", 1, 2] as never)],

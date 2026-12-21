@@ -2,6 +2,8 @@
 node_modules
 
 # build output
+packages/ts-*/bend-ts
+examples/*/dist/
 dist/
 *.tsbuildinfo
 *.tgz

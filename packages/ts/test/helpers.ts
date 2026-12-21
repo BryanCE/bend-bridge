@@ -38,7 +38,8 @@ export function workCopy(name: string): string {
   const base = relative(dir, join(REPO, "tsconfig.base.json")).replace(/\\/g, "/");
   writeFileSync(ts, readFileSync(ts, "utf8").replace('"../../tsconfig.base.json"', JSON.stringify(base)));
   // Installs are isolated per workspace: give the copy the example's dependencies.
-  symlinkSync(join(EXAMPLE, "node_modules"), join(dir, "node_modules"), "dir");
+  // A junction on Windows: unlike a directory symlink it needs no admin rights (other systems ignore the type).
+  symlinkSync(join(EXAMPLE, "node_modules"), join(dir, "node_modules"), "junction");
   return dir;
 }
 
@@ -59,6 +60,9 @@ export const cliWithoutTypescript = (args: string[], dir: string): Run => {
   const r = spawnSync("node", ["--import", pathToFileURL(join(import.meta.dir, "fixtures", "no-typescript.mjs")).href, CLI, ...args], { cwd: dir, encoding: "utf8" });
   return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 };
+
+/** A module the build generated in a work copy, typed as the test uses it (it exists only after the build). */
+export const importGenerated = async <M>(file: string): Promise<M> => (await import(file)) as M;
 
 /** tsc (TypeScript 7) on the project in `dir`. */
 export const tsc = (dir: string): Run => run([TSC, "-p", dir], REPO);

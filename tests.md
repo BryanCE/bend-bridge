@@ -1,0 +1,71 @@
+bun test v1.5.0 (9749a871a)
+
+packages\core\test\core.test.ts:
+(pass) emitBend > exact Bend for enums, unions, tuples, records, maps, Int [0.43ms]
+(pass) emitBend > int.bend is imported only when Int is used [0.05ms]
+(pass) emitBend > pascal [0.17ms]
+(pass) readBindings > typed params/returns, laws attached by mention, skips explained [0.75ms]
+(pass) readBindings > CRLF sources read the same as LF [0.20ms]
+(pass) readBindings > a header over several lines is read; one with no return type is skipped with why [0.08ms]
+(pass) readBindings > a law attaches only through the laws file's import of this module [0.29ms]
+(pass) readBindings > a call inside another call's arguments still attaches the law [0.30ms]
+(pass) readBindings > exports, laws and unproven laws [0.13ms]
+(pass) with the bend binary > bend is found and reports a version [477.29ms]
+(pass) with the bend binary > int.bend: every law proven, also by the Lean-proven kernel [451.92ms]
+(pass) with the bend binary > a law without a proof is named before Bend runs [13.02ms]
+(pass) with the bend binary > a wrong proof fails with Bend's message [237.64ms]
+
+packages\ts\test\build.test.ts:
+(pass) the example builds and runs > build proves every law (also --verdict) and writes everything [0.24ms]
+(pass) the example builds and runs > tsc (TypeScript 7) accepts the app, including the @ts-expect-error misuse checks [87.93ms]
+(pass) the example builds and runs > each binding carries the laws proven about it [0.28ms]
+(pass) the example builds and runs > calls run the compiled Bend with the app's own types [9.32ms]
+(pass) the example builds and runs > bad input is a BridgeError with the path; overflow is a BendRuntimeError [0.33ms]
+(pass) exported aliases and self-referencing types > aliases of maps, arrays and nullable numbers are used inline, not as Bend types [92.21ms]
+(pass) exported aliases and self-referencing types > a self-referencing type's codec imports and round-trips [3.98ms]
+(pass) the build stops > TS types changed but not rebuilt: tsc fails in the generated codecs [1899.77ms]
+(pass) the build stops > TS values, cases or fields removed but not rebuilt: tsc names the stale ones [1874.34ms]
+(pass) the build stops > TS types changed and rebuilt: Bend refuses until the Bend code handles the new case [2559.07ms]
+(pass) the build stops > a code change breaks a law: the failing proof is shown, the TS side is untouched [2532.08ms]
+(pass) the build stops > first run, before any Bend code exists: writes the Bend types and says what to write next [629.14ms]
+(pass) the build stops > a law with no proof stops the build [628.71ms]
+(pass) the CLI > --version and --help [46.30ms]
+(pass) the CLI > without TypeScript installed, --help and --version work and build says what to install [171.03ms]
+(pass) the CLI > unknown arguments exit 2 with the usage [26.05ms]
+(pass) the CLI > a missing config says what's missing [49.59ms]
+(pass) the CLI > generated code imports the runtime by package name, relative files with .js [1802.72ms]
+
+packages\ts\test\runtime.test.ts:
+(pass) numbers > Nat accepts 0..2^48-1 whole numbers only [0.18ms]
+(pass) numbers > U32 stops at 2^32-1 [0.04ms]
+(pass) numbers > F32 rounds to single precision [0.05ms]
+(pass) numbers > Int: sign + magnitude, one form per number, symmetric range [0.21ms]
+(pass) strings, booleans, dates > messages name what arrived [0.10ms]
+(pass) strings, booleans, dates > Date <-> milliseconds since 1970 [0.10ms]
+(pass) arrays and optional values > array <-> List, with the failing index in the path [0.06ms]
+(pass) arrays and optional values > nullable comes back as null, optional as undefined [0.06ms]
+(pass) arrays and optional values > a codec can refer to itself (the array is built before the codec exists) [0.08ms]
+(pass) tuples > round trip [0.07ms]
+(pass) tuples > exact length, array only, item paths [0.05ms]
+(pass) maps > Record <-> Bend Map, built by Bend's compiled builder [0.15ms]
+(pass) maps > __proto__ is an ordinary key on the way back [0.03ms]
+(pass) maps > Map <-> Bend Map comes back as a Map [0.06ms]
+(pass) maps > messages [0.07ms]
+(pass) unions, records, enums > round trip, extra properties dropped [0.03ms]
+(pass) unions, records, enums > messages [0.04ms]
+(pass) unions, records, enums > enum [0.06ms]
+(pass) bind > checks every argument and the count [0.11ms]
+(pass) bind > a string thrown by Bend's runtime becomes BendRuntimeError [0.05ms]
+(pass) bind > an Int result past -(2^48-1) is a BendRuntimeError, never a wrong number [0.08ms]
+
+packages\ts\test\unsupported.test.ts:
+(pass) unsupported types > every problem, in order, with its exact message [0.09ms]
+(pass) unsupported types > every problem comes with a fix [0.04ms]
+(pass) unsupported types > the supported fields next to them are fine [0.08ms]
+(pass) unsupported types > the build lists them all, exits 1 and writes nothing [565.75ms]
+(pass) a type TS itself can't resolve is reported, not guessed [57.54ms]
+
+ 57 pass
+ 0 fail
+ 267 expect() calls
+Ran 57 tests across 4 files. [18.29s]

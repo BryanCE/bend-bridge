@@ -200,7 +200,7 @@ Argument of type '{ pending: …; paid: …; refunded: … }' is not assignable 
   '… & { "ERROR: these Bend constructors have no TS case": "Failed" }'
 ```
 
-The target format, for every **no** row: `{ "❌ cannot cross into Bend": <what>; "how to fix": <fix> }`.
+The target format, for every **no** row: `{ "cannot cross into Bend": <what>; "how to fix": <fix> }`.
 TS prints both strings verbatim in the error, so the developer sees the fix without opening docs.
 
 ## Gaps

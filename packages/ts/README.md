@@ -24,8 +24,12 @@ npm install @bend-bridge/ts
 npm install -D typescript@^7.1
 ```
 
+On Linux and macOS, `npx bend-ts` runs a native build of the CLI (compiled ahead of time with Bun),
+installed for your platform as an optional dependency. Elsewhere it runs the same CLI on Node.
+Either way it reads your types with your project's own TypeScript.
+
 You also need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)): on PATH,
-at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS (on Windows, use WSL).
+at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS; on Windows, install it in WSL and bend-ts runs it through `wsl.exe`.
 Only the build needs Bend; your app at run time needs nothing but this package.
 
 ## Quick start

@@ -32,7 +32,7 @@ coverage table are in [docs/DESIGN.md](docs/DESIGN.md).
 ## Develop
 
 ```sh
-bun install && bun run test    # needs Bun 1.4+ and the bend binary (Linux/macOS/WSL)
+bun install && bun run test    # needs Bun 1.5+ and the bend binary (Linux/macOS, or WSL from Windows)
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) · MIT License

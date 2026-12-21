@@ -139,7 +139,8 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
     return undefined;
   };
 
-  const lawList = laws ? lawsOf(laws.source) : [];
+  // Every qualified name a law calls (`P.replay(`, `total(`), read once per law.
+  const lawList = (laws ? lawsOf(laws.source) : []).map((l) => ({ text: l.text, calls: new Set([...l.body.matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!)) }));
   const prefixes = laws ? prefixesIn({ path: laws.path, source: laws.source.replace(/\r\n/g, "\n") }, module) : [];
   const bindings: Binding[] = [];
   const skipped: Skipped[] = [];
@@ -178,10 +179,8 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
       skipped.push({ def, why: why ?? "unknown" });
       continue;
     }
-    const name = def.replace(/\./g, "\\.");
-    const mentions = new RegExp(`(^|[^\\w.])(?:${prefixes.map((p) => p.replace(/\./g, "\\.")).join("|")})${name}\\(`);
     const header = `def ${def}(${splitTop(paramSrc).join(", ")}) -> ${retSrc.trim()}:`;
-    bindings.push({ def, params, ret, laws: prefixes.length ? lawList.filter((l) => mentions.test(l.body)).map((l) => l.text) : [], header });
+    bindings.push({ def, params, ret, laws: lawList.filter((l) => prefixes.some((p) => l.calls.has(`${p}${def}`))).map((l) => l.text), header });
   }
   return { bindings, skipped };
 }

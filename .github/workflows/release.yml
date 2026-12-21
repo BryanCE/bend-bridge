@@ -1,0 +1,61 @@
+# Run by hand (Actions > Release > Run workflow) after `bun changeset version` is merged.
+# bun compile builds only for the machine it runs on, so each platform's bend-ts binary is built
+# on its own runner, then one job publishes every package whose version isn't on npm yet.
+# Standard GitHub-hosted runners are free on public repositories.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish to npm (off: only build and check the binaries)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  binaries:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, pkg: ts-linux-x64 }
+          - { runner: ubuntu-24.04-arm, pkg: ts-linux-arm64 }
+          - { runner: macos-15, pkg: ts-darwin-arm64 }
+          - { runner: macos-15-intel, pkg: ts-darwin-x64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run compile
+      - run: packages/${{ matrix.pkg }}/bend-ts --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.pkg }}
+          path: packages/${{ matrix.pkg }}/bend-ts
+          if-no-files-found: error
+
+  publish:
+    needs: binaries
+    if: ${{ inputs.publish }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          path: binaries
+      # Artifacts drop the executable bit.
+      - run: for p in ts-linux-x64 ts-linux-arm64 ts-darwin-arm64 ts-darwin-x64; do install -m 755 "binaries/$p/bend-ts" "packages/$p/bend-ts"; done
+      - run: bun run pack
+      - run: bun publish --recursive
+        env:
+          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}

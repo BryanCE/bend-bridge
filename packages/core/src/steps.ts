@@ -35,13 +35,13 @@ export function proveLaws(lawsFile: string, opts: { readonly verdict?: boolean }
   if (unproven.length) return { ok: false, reason: "unproven", unproven, output: "" };
   const cwd = dirname(lawsFile);
   const res = runBend([basename(lawsFile)], cwd);
-  if (!res.ok || !/ALL PROOFS CHECK/.test(res.out)) return { ok: false, reason: "failed", output: res.out };
+  if (!res.ok || !res.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "failed", output: res.out };
   let status = "ALL PROOFS CHECK";
   let output = res.out;
   if (opts.verdict) {
     const v = runBend([basename(lawsFile), "--verdict"], cwd);
     output += `\n${v.out}`;
-    if (!v.ok || !/ALL PROOFS CHECK/.test(v.out)) return { ok: false, reason: "verdict-failed", output };
+    if (!v.ok || !v.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "verdict-failed", output };
     status += " (also --verdict, the Lean-proven kernel)";
   }
   return { ok: true, status, output };

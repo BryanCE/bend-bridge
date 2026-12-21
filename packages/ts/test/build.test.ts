@@ -6,10 +6,21 @@ import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
-import { build, cli, cliWithoutTypescript, edit, generated, tsc, workCopy } from "./helpers.ts";
+import { build, cli, cliWithoutTypescript, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
 const MAX = 2 ** 48 - 1;
+
+/** The parts of the example's generated `payment` module these tests call. */
+type Payment = {
+  readonly replay: (events: readonly unknown[], state: unknown) => unknown;
+  readonly order_total: (order: unknown) => number;
+  readonly net: (deltas: readonly number[]) => number;
+  readonly apply_adjustment: (ledger: unknown, adjustment: readonly [string, number]) => { balances: Record<string, number>; limits: Map<string, number> };
+  readonly balance_of: (ledger: unknown, account: string) => number;
+};
+/** A generated codec, as the tests round-trip it. */
+type GeneratedCodec = { readonly toBend: (v: unknown) => unknown; readonly fromBend: (b: unknown) => unknown };
 
 /** The TS side of the generated output (everything under src/bend). */
 const tsSide = (dir: string) => Object.fromEntries(Object.entries(generated(dir)).filter(([k]) => k.startsWith("src/")));
@@ -40,7 +51,7 @@ describe("the example builds and runs", () => {
   }, T);
 
   test("calls run the compiled Bend with the app's own types", async () => {
-    const { payment } = await import(join(dir, "src/bend/payment.gen.ts"));
+    const { payment } = await importGenerated<{ payment: Payment }>(join(dir, "src/bend/payment.gen.ts"));
     // state machine
     const paid = payment.replay([{ type: "pay", amountCents: 1999 }, { type: "pay", amountCents: 1 }], { status: "pending" });
     expect(paid).toEqual({ status: "paid", amountCents: 1999 });
@@ -66,7 +77,7 @@ describe("the example builds and runs", () => {
   }, T);
 
   test("bad input is a BridgeError with the path; overflow is a BendRuntimeError", async () => {
-    const { payment } = await import(join(dir, "src/bend/payment.gen.ts"));
+    const { payment } = await importGenerated<{ payment: Payment }>(join(dir, "src/bend/payment.gen.ts"));
     const thrown = (f: () => unknown) => { try { f(); } catch (e) { return e as Error; } throw new Error("did not throw"); };
     const e1 = thrown(() => payment.replay([{ type: "refnud" }], { status: "pending" }));
     expect(e1).toBeInstanceOf(BridgeError);
@@ -112,7 +123,7 @@ export interface TreeNode {
   }, T);
 
   test("a self-referencing type's codec imports and round-trips", async () => {
-    const T = await import(join(dir, "src/bend/types.gen.ts"));
+    const T = await importGenerated<{ TreeNode: GeneratedCodec }>(join(dir, "src/bend/types.gen.ts"));
     const tree = { label: "a", children: [{ label: "b", children: [] }] };
     expect(T.TreeNode.fromBend(T.TreeNode.toBend(tree))).toEqual(tree);
   }, T);
@@ -227,8 +238,10 @@ describe("the CLI", () => {
     const bindings = readFileSync(join(dir, "src/bend/payment.gen.ts"), "utf8");
     expect(codecs).toContain('import * as rt from "@bend-bridge/ts";');
     expect(codecs).toContain('import type * as App from "../types.js";');
+    expect(codecs).toContain('import Builders from "./types.mjs";');
     expect(bindings).toContain('import * as T from "./types.gen.js";');
     expect(bindings).toContain('import Core from "./payment.mjs";');
+    expect(bindings).not.toContain("moduleCtx");
     expect(bindings).toMatch(/Proof status at build time: .*; Bend \d+\.\d+\.\d+/);
   }, T);
 });

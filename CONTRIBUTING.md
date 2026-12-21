@@ -3,15 +3,16 @@
 ## Setup
 
 You need [Bun](https://bun.sh) 1.5+ and [Bend 2](https://github.com/bendlang/bend) (`bend` on
-PATH, at `~/.bend/bin/bend`, or set `BEND_BIN`). On Windows, run everything inside WSL: Bend
-doesn't run natively on Windows.
+PATH, at `~/.bend/bin/bend`, or set `BEND_BIN`). Bend runs on Linux and macOS only: on Windows,
+install it in WSL, and bend-bridge runs it through `wsl.exe`, so every command works from
+PowerShell or WSL.
 
 ```sh
-bun install
+bun install --os='*' --cpu='*'   # from Windows: one node_modules for Windows and WSL
 bun run build      # tsc -b (TypeScript 7) -> packages/*/dist
 bun run test       # build, then every package's tests (about 25 s)
-bun run typecheck  # bun check -b: Bun's type checker (tsc's errors, less memory, no emit)
-bun run lint       # bun lint, Bun's built-in linter
+bun check          # types (Bun's checker: packages, tests, scripts), then lint (.oxlintrc.json, with types)
+bun run compile    # bend-ts compiled ahead of time for this machine -> packages/ts-<platform>-<arch>/bend-ts
 ```
 
 ## Layout
@@ -39,3 +40,9 @@ Use `packages/ts` as the reference. Its tests show what a target must guarantee.
 
 Every user-visible change needs a changeset: `bun changeset`.
 Keep sources LF (`.gitattributes` enforces it): Bend and the generator's readers expect LF.
+
+## Releases
+
+`.github/workflows/release.yml` builds the compiled `bend-ts` on each platform (bun compile can't
+cross-compile) and publishes every package whose version isn't on npm yet. Run it by hand from the
+Actions tab after `bun changeset version` is merged; it needs the `NPM_TOKEN` secret.

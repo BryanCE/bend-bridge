@@ -8,9 +8,9 @@ import { readTypes } from "../src/generator/read-types.ts";
 import { build, WORK } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
+const r = await readTypes(join(FIXTURE, "src", "types.ts"), bendBaseNames(FIXTURE));
 
-describe("unsupported types", async () => {
-  const r = await readTypes(join(FIXTURE, "src", "types.ts"), bendBaseNames(FIXTURE));
+describe("unsupported types", () => {
 
   test("every problem, in order, with its exact message", () => {
     expect(r.problems.map((p) => [p.where, p.problem])).toEqual([

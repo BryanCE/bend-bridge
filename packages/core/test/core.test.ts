@@ -182,6 +182,11 @@ law other_total:
     expect(readBindings(mod, undefined, mjs, types).bindings[0]!.laws).toEqual([]);
   });
 
+  test("a call inside another call's arguments still attaches the law", () => {
+    const nested = file("/app/bend/LAWS.bend", "import ./payment.bend as P\n\nlaw nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}\n");
+    expect(readBindings(mod, nested, mjs, types).bindings[0]!.laws).toEqual(["law nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}"]);
+  });
+
   test("exports, laws and unproven laws", () => {
     expect([...exportsOfMjs(mjs)]).toEqual(["total", "lookup", "pair_of", "generic"]);
     expect(lawsOf(laws).map((l) => l.name)).toEqual(["total_empty", "unrelated"]);

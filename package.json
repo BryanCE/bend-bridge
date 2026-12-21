@@ -7,17 +7,18 @@
   "workspaces": ["packages/*", "examples/*"],
   "scripts": {
     "build": "tsc -b",
+    "check": "bun scripts/check.ts",
     "clean": "bun scripts/clean.ts",
     "check:lf": "bun scripts/check-lf.ts",
-    "test": "bun run build && bun test packages",
-    "typecheck": "bun check -b && bun --filter '*' typecheck",
-    "lint": "bun lint packages scripts examples/payments/src",
+    "test": "bun run build && bun test",
     "pack": "bun run build && bun scripts/pack.ts",
+    "compile": "bun run build && bun scripts/compile.ts",
     "changeset": "changeset",
     "version": "changeset version"
   },
   "devDependencies": {
     "@changesets/cli": "^2.29.0",
+    "@types/bun": "^1.5.0",
     "@types/node": "^22.0.0",
     "typescript": "7.1.2"
   },

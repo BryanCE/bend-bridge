@@ -24,7 +24,7 @@
   "type": "module",
   "sideEffects": false,
   "bin": {
-    "bend-ts": "./dist/cli.js"
+    "bend-ts": "./dist/bin.js"
   },
   "exports": {
     ".": {
@@ -48,6 +48,12 @@
   },
   "dependencies": {
     "@bend-bridge/core": "workspace:^"
+  },
+  "optionalDependencies": {
+    "@bend-bridge/ts-darwin-arm64": "workspace:*",
+    "@bend-bridge/ts-darwin-x64": "workspace:*",
+    "@bend-bridge/ts-linux-arm64": "workspace:*",
+    "@bend-bridge/ts-linux-x64": "workspace:*"
   },
   "peerDependencies": {
     "typescript": ">=7.1.0 <8"

@@ -1,0 +1,11 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "types": ["bun"]
+  },
+  "include": ["."],
+  "exclude": ["fixtures", ".work"],
+  "references": [{ "path": ".." }]
+}

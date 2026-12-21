@@ -17,9 +17,12 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 const membersOf = async (t: Type): Promise<readonly Type[]> =>
   has(t, TypeFlags.Union) ? await (t as Type & { getTypes(): Promise<readonly Type[]> }).getTypes() : [t];
 
-/** Read every exported type alias and interface of `typesFile` (resolved with the tsconfig that contains it). */
-export async function readTypes(typesFile: string, baseNames: Set<string>): Promise<TypeSet> {
-  const api = new API({ cwd: dirname(typesFile) });
+/**
+ * Read every exported type alias and interface of `typesFile` (resolved with the tsconfig that contains it).
+ * @param tsc the TypeScript binary to read with (`projectTsc`); default: the one next to the typescript package bend-ts imports
+ */
+export async function readTypes(typesFile: string, baseNames: Set<string>, tsc?: string): Promise<TypeSet> {
+  const api = new API({ cwd: dirname(typesFile), tsserverPath: tsc });
   try {
     const snapshot = await api.createSnapshot({ openFiles: [typesFile] });
     const project = await snapshot.getDefaultProjectForFile(typesFile);
@@ -146,7 +149,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       return problem(
         where,
         "plain `number` doesn't say which Bend number it is",
-        "import { Nat, Int, U32, F32 } from \"@bend-bridge/ts\" and use one here (Nat: whole number ≥ 0, like cents or a count; Int: whole number that can be negative, like a balance); your code keeps using ordinary numbers",
+        "import { Nat, Int, U32, F32 } from \"@bend-bridge/ts\" and use one here (Nat: whole number 0 or more, like cents or a count; Int: whole number that can be negative, like a balance); your code keeps using ordinary numbers",
       );
     if (has(t, TypeFlags.String)) return { k: "string" };
     if (has(t, TypeFlags.TemplateLiteral)) return problem(where, "template literal types aren't supported yet", "use `string` (the pattern can be stated as a law in Bend)");

@@ -43,24 +43,42 @@ export class BridgeError extends Error {
  * T is the app's TS type, B the Bend value. Both are invariant on purpose:
  * a mapping must match each side exactly, not just be assignable.
  */
-export interface Codec<T, B> {
+export type Codec<T, B> = {
   /** Check an untrusted value shaped like T and build the Bend value. */
-  readonly toBend: (v: unknown, path?: string, ctx?: Ctx) => B;
+  readonly toBend: (v: unknown, path?: string) => B;
   /** Turn a Bend value (it came out of proven code) back into T. */
   readonly fromBend: (b: B) => T;
   readonly __variance?: (t: T, b: B) => [T, B];
-}
+};
 
-export type TsOf<C> = C extends Codec<infer T, any> ? T : never;
-export type BendOf<C> = C extends Codec<any, infer B> ? B : never;
+// Codec halves, for generic constraints and for storage: Codec itself is invariant in both sides.
+/** Builds Bend values of type B. */
+type Encodes<B> = { readonly toBend: (v: unknown, path?: string) => B };
+/** Gives back TS values of type T. */
+type Decodes<T> = { readonly fromBend: (b: never) => T };
+/** A codec whose types were checked where it was made, as specs and bindings store it (a method parameter accepts every codec). */
+type StoredCodec = { toBend(v: unknown, path?: string): unknown; fromBend(b: unknown): unknown };
+
+export type TsOf<C> = C extends Decodes<infer T> ? T : never;
+export type BendOf<C> = C extends Encodes<infer B> ? B : never;
 
 const fail = (path: string, problem: string, value: unknown): never => {
   throw new BridgeError(path, problem, value);
 };
 
-const describe = (v: unknown): string =>
-  v === null ? "null" : v === undefined ? "nothing (field missing)" : Array.isArray(v) ? "an array" : typeof v === "string" ? `string ${JSON.stringify(v)}`
-  : typeof v === "object" ? `an object with keys ${Object.keys(v).join(", ") || "(none)"}` : `${typeof v} ${String(v)}`;
+const describe = (v: unknown): string => {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "an array";
+  switch (typeof v) {
+    case "undefined": return "nothing (field missing)";
+    case "string": return `string ${JSON.stringify(v)}`;
+    case "object": return `an object with keys ${Object.keys(v).join(", ") || "(none)"}`;
+    case "function": return "a function";
+    case "symbol": return `symbol ${v.toString()}`;
+    case "number": case "boolean": case "bigint": return `${typeof v} ${String(v)}`;
+  }
+  return fail("$", "unsupported value", v);
+};
 
 // ---------------------------------------------------------------------------
 // Numbers: TS has one `number`; Bend has three with different rules.
@@ -111,14 +129,14 @@ export const date = (): Codec<Date, number> => ({
 
 /** Refer to a codec defined later (recursive and mutually recursive types). */
 export const lazy = <T, B>(get: () => Codec<T, B>): Codec<T, B> => ({
-  toBend: (v, path, ctx) => get().toBend(v, path, ctx),
+  toBend: (v, path) => get().toBend(v, path),
   fromBend: (b) => get().fromBend(b),
 });
 
 /** TS string literal union `"a" | "b"` <-> Bend constructors with no fields. */
 export const enumOf =
   <T extends string, B extends Ctor>() =>
-  <const S extends { readonly [V in T]: B["$"] }>(
+  <const S extends Readonly<Record<T, B["$"]>>>(
     spec: S & ([Exclude<B["$"], S[keyof S]>] extends [never] ? unknown : { "ERROR: these Bend constructors have no TS value": Exclude<B["$"], S[keyof S]> }) & Stale<Exclude<keyof S, T>, "these values are">,
   ): Codec<T, B> => {
     const toCtor = spec as unknown as Record<string, string>;
@@ -142,10 +160,10 @@ export const enumOf =
 
 /** TS `T[]` <-> Bend `List<B>`. */
 export const array = <T, B>(item: Codec<T, B>): Codec<T[], BendList<B>> => ({
-  toBend: (v, path = "$", ctx) => {
+  toBend: (v, path = "$") => {
     if (!Array.isArray(v)) return fail(path, `expected an array, got ${describe(v)}`, v);
     let out: BendList<B> = { $: "Nil" };
-    for (let i = v.length - 1; i >= 0; i--) out = { $: "Con", head: item.toBend(v[i], `${path}[${i}]`, ctx), tail: out };
+    for (let i = v.length - 1; i >= 0; i--) out = { $: "Con", head: item.toBend(v[i], `${path}[${i}]`), tail: out };
     return out;
   },
   fromBend: (b) => {
@@ -157,13 +175,13 @@ export const array = <T, B>(item: Codec<T, B>): Codec<T[], BendList<B>> => ({
 
 /** TS `T | null` <-> Bend `Maybe<B>`. */
 export const nullable = <T, B>(inner: Codec<T, B>): Codec<T | null, BendMaybe<B>> => ({
-  toBend: (v, path = "$", ctx) => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path, ctx) }),
+  toBend: (v, path = "$") => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
   fromBend: (b) => (b.$ === "Some" ? inner.fromBend(b.value) : null),
 });
 
 /** TS optional `T | undefined` (e.g. `x?: T`) <-> Bend `Maybe<B>`. */
 export const optional = <T, B>(inner: Codec<T, B>): Codec<T | undefined, BendMaybe<B>> => ({
-  toBend: (v, path = "$", ctx) => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path, ctx) }),
+  toBend: (v, path = "$") => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
   fromBend: (b) => (b.$ === "Some" ? inner.fromBend(b.value) : undefined),
 });
 
@@ -175,7 +193,7 @@ type CtorOf<B extends Ctor, N> = Extract<B, { $: N }>;
 type BendFieldsOf<BC> = Exclude<keyof BC, "$">;
 
 /** A tsc error naming spec keys the TS type no longer has: the generated file is older than your types (rebuild). */
-type Stale<Keys, What extends string> = [Keys] extends [never] ? unknown : { [M in `ERROR: ${What} not in the TS type (rebuild)`]: Keys };
+type Stale<Keys, What extends string> = [Keys] extends [never] ? unknown : Record<`ERROR: ${What} not in the TS type (rebuild)`, Keys>;
 type FieldKeys<C> = C extends { fields: infer F } ? keyof F : never;
 
 /** One TS field: which Bend field it becomes, and how. */
@@ -184,7 +202,7 @@ type FieldFor<TV, BC> = {
 }[BendFieldsOf<BC>];
 
 type FieldsFor<TC, BC, K extends PropertyKey> = [Exclude<keyof TC, K>] extends [never]
-  ? { readonly fields?: {} }
+  ? { readonly fields?: Record<string, never> }
   : { readonly fields: { readonly [F in Exclude<keyof TC, K>]-?: FieldFor<TC[F], BC> } };
 
 /** One TS case: which Bend constructor it is, and its fields. */
@@ -192,7 +210,7 @@ type CaseFor<TC, B extends Ctor, K extends PropertyKey> = {
   [N in B["$"]]: { readonly ctor: N } & FieldsFor<TC, CtorOf<B, N>, K>;
 }[B["$"]];
 
-type Variant<T, K extends keyof T, V> = Extract<T, { [P in K]: V }>;
+type Variant<T, K extends keyof T, V> = Extract<T, Record<K, V>>;
 
 type UnionSpec<T, B extends Ctor, K extends keyof T> = {
   readonly [V in T[K] & string]: CaseFor<Variant<T, K, V>, B, K>;
@@ -201,7 +219,7 @@ type UnionSpec<T, B extends Ctor, K extends keyof T> = {
 // Coverage the type system can check on the inferred spec:
 type CtorsUsed<S> = { [V in keyof S]: S[V] extends { ctor: infer N } ? N : never }[keyof S];
 type BendFieldsUsed<C> = C extends { fields: infer F }
-  ? { [k in keyof F]: F[k] extends readonly [infer BF, any] ? BF : never }[keyof F]
+  ? { [k in keyof F]: F[k] extends readonly [infer BF, unknown] ? BF : never }[keyof F]
   : never;
 type FieldGaps<B extends Ctor, S> = {
   [V in keyof S]: S[V] extends { ctor: infer N } ? Exclude<BendFieldsOf<CtorOf<B, N>>, BendFieldsUsed<S[V]>> : never;
@@ -211,7 +229,7 @@ type Covered<B extends Ctor, S> = ([Exclude<B["$"], CtorsUsed<S>>] extends [neve
   : { "ERROR: these Bend constructors have no TS case": Exclude<B["$"], CtorsUsed<S>> }) &
   ([FieldGaps<B, S>] extends [never] ? unknown : { "ERROR: these Bend fields are never filled": FieldGaps<B, S> });
 
-type RuntimeCase = { ctor: string; fields?: Record<string, readonly [string, Codec<any, any>]> };
+type RuntimeCase = { ctor: string; fields?: Record<string, readonly [string, StoredCodec]> };
 
 /**
  * Map a TS discriminated union onto a Bend data type.
@@ -235,7 +253,7 @@ export const union =
     }
     const tags = Object.keys(cases);
     return {
-      toBend: (v, path = "$", ctx) => {
+      toBend: (v, path = "$") => {
         if (typeof v !== "object" || v === null || Array.isArray(v)) return fail(path, `expected an object, got ${describe(v)}`, v);
         const tag = (v as Record<string, unknown>)[tagKey];
         if (typeof tag !== "string" || !Object.hasOwn(cases, tag))
@@ -243,7 +261,7 @@ export const union =
         const c = cases[tag]!;
         const out: Record<string, unknown> = { $: c.ctor };
         for (const [tsField, [bendField, codec]] of Object.entries(c.fields ?? {}))
-          out[bendField] = codec.toBend((v as Record<string, unknown>)[tsField], `${path}.${tsField}`, ctx);
+          out[bendField] = codec.toBend((v as Record<string, unknown>)[tsField], `${path}.${tsField}`);
         return out as B;
       },
       fromBend: (b) => {
@@ -264,11 +282,11 @@ export const record =
   <const S extends CaseFor<T, B, never>>(spec: S & Covered<B, { only: S }> & Stale<Exclude<FieldKeys<S>, keyof T>, "these fields are">): Codec<T, B> => {
     const c = spec as unknown as RuntimeCase;
     return {
-      toBend: (v, path = "$", ctx) => {
+      toBend: (v, path = "$") => {
         if (typeof v !== "object" || v === null || Array.isArray(v)) return fail(path, `expected an object, got ${describe(v)}`, v);
         const out: Record<string, unknown> = { $: c.ctor };
         for (const [tsField, [bendField, codec]] of Object.entries(c.fields ?? {}))
-          out[bendField] = codec.toBend((v as Record<string, unknown>)[tsField], `${path}.${tsField}`, ctx);
+          out[bendField] = codec.toBend((v as Record<string, unknown>)[tsField], `${path}.${tsField}`);
         return out as B;
       },
       fromBend: (b) => {
@@ -291,19 +309,18 @@ export const record =
 export const bind = <
   P extends readonly unknown[],
   R,
-  const A extends { readonly [I in keyof P]: Codec<any, P[I]> },
-  C extends Codec<any, R>,
+  const A extends { readonly [I in keyof P]: Encodes<P[I]> } & readonly unknown[],
+  C extends { readonly fromBend: (b: R) => unknown },
 >(
   name: string,
   f: (...args: P) => R,
   args: A,
   ret: C,
-  ctx?: Ctx,
-): ((...args: { -readonly [I in keyof A]: TsOf<A[I]> }) => TsOf<C>) => {
-  const codecs = args as unknown as readonly Codec<any, any>[];
+): ((...args: { -readonly [I in keyof P]: TsOf<A[I]> }) => TsOf<C>) => {
+  const codecs = args as unknown as readonly StoredCodec[];
   return ((...xs: unknown[]) => {
     if (xs.length !== codecs.length) throw new BridgeError(name, `expected ${codecs.length} arguments, got ${xs.length}`, xs);
-    const bendArgs = codecs.map((c, i) => c.toBend(xs[i], `${name}(arg ${i})`, ctx));
+    const bendArgs = codecs.map((c, i) => c.toBend(xs[i], `${name}(arg ${i})`));
     let out: R;
     try {
       out = (f as unknown as (...a: unknown[]) => R)(...bendArgs);
@@ -328,20 +345,6 @@ export class BendRuntimeError extends Error {
     this.name = "BendRuntimeError";
   }
 }
-
-// ---------------------------------------------------------------------------
-// Module context: lets a codec call a helper the compiled Bend module exports
-// (Bend Maps can only be built by Bend's own Map functions).
-
-export type Ctx = { readonly call: (helper: string, arg: unknown) => unknown };
-
-export const moduleCtx = (core: Record<string, unknown>): Ctx => ({
-  call: (helper, arg) => {
-    const f = core[helper];
-    if (typeof f !== "function") throw new Error(`bend-ts: the compiled module has no ${helper} (rebuild)`);
-    return (f as (a: unknown) => unknown)(arg);
-  },
-});
 
 // ---------------------------------------------------------------------------
 // Int: a signed whole number. Bend's Base has none; bend-ts ships int.bend.
@@ -376,14 +379,14 @@ export const int = (): Codec<Int, BendInt> => ({
 
 export const tuple =
   <T extends readonly unknown[], B extends Ctor>() =>
-  (ctor: B["$"], items: { readonly [I in keyof T]: Codec<T[I], any> }): Codec<T, B> => {
-    const codecs = items as unknown as readonly Codec<any, any>[];
+  (ctor: B["$"], items: { readonly [I in keyof T]: Decodes<T[I]> & Encodes<unknown> }): Codec<T, B> => {
+    const codecs = items as unknown as readonly StoredCodec[];
     return {
-      toBend: (v, path = "$", ctx) => {
+      toBend: (v, path = "$") => {
         if (!Array.isArray(v)) return fail(path, `expected a ${codecs.length}-item array, got ${describe(v)}`, v);
         if (v.length !== codecs.length) return fail(path, `expected exactly ${codecs.length} items, got ${v.length}`, v);
         const out: Record<string, unknown> = { $: ctor };
-        codecs.forEach((c, i) => (out[`v${i}`] = c.toBend(v[i], `${path}[${i}]`, ctx)));
+        codecs.forEach((c, i) => (out[`v${i}`] = c.toBend(v[i], `${path}[${i}]`)));
         return out as B;
       },
       fromBend: (b) => codecs.map((c, i) => c.fromBend((b as Record<string, unknown>)[`v${i}`])) as unknown as T,
@@ -392,19 +395,21 @@ export const tuple =
 
 // ---------------------------------------------------------------------------
 // Maps: Record<string, V> / Map<string, V> <-> Bend Map<V> (string keys).
-// Built with Bend's own Map.from_list (via a generated helper), so Bend's
+// Built by Bend's own Map.from_list (a builder compiled from the Bend types file), so Bend's
 // Map invariants hold; read back by walking the map's leaves.
 
 export type BendMap<V> = { $: "MTip" } | { $: "MLeaf"; key: string; val: V } | { $: "MNode"; pos: number; lo: BendMap<V>; hi: BendMap<V> };
 
-const mapToBend = <V, BV>(entries: [string, unknown][], value: Codec<V, BV>, helper: string, path: string, ctx: Ctx | undefined): BendMap<BV> => {
-  if (!ctx) throw new Error("bend-ts: a Map can only be built inside a bound Bend function");
+/** One builder per map value type, compiled from the Bend types file (`bendts.map_fromN`). */
+export type MapBuilder = (kvs: BendList<{ $: "Tuple"; fst: string; snd: unknown }>) => unknown;
+
+const mapToBend = <V, BV>(entries: [string, unknown][], value: Codec<V, BV>, build: MapBuilder, path: string): BendMap<BV> => {
   let list: BendList<{ $: "Tuple"; fst: string; snd: BV }> = { $: "Nil" };
   for (let i = entries.length - 1; i >= 0; i--) {
     const [k, raw] = entries[i]!;
-    list = { $: "Con", head: { $: "Tuple", fst: k, snd: value.toBend(raw, `${path}[${JSON.stringify(k)}]`, ctx) }, tail: list };
+    list = { $: "Con", head: { $: "Tuple", fst: k, snd: value.toBend(raw, `${path}[${JSON.stringify(k)}]`) }, tail: list };
   }
-  return ctx.call(helper, list) as BendMap<BV>;
+  return build(list) as BendMap<BV>;
 };
 
 const mapLeaves = <BV>(m: BendMap<BV>, out: [string, BV][] = []): [string, BV][] => {
@@ -418,11 +423,11 @@ const mapLeaves = <BV>(m: BendMap<BV>, out: [string, BV][] = []): [string, BV][]
 };
 
 /** TS `Record<string, V>` / `{ [k: string]: V }` <-> Bend `Map<V>`. */
-export const record_map = <V, BV>(value: Codec<V, BV>, helper: string): Codec<Record<string, V>, BendMap<BV>> => ({
-  toBend: (v, path = "$", ctx) => {
+export const record_map = <V, BV>(value: Codec<V, BV>, build: MapBuilder): Codec<Record<string, V>, BendMap<BV>> => ({
+  toBend: (v, path = "$") => {
     if (typeof v !== "object" || v === null || Array.isArray(v) || v instanceof Map)
       return fail(path, `expected a plain object of string keys, got ${v instanceof Map ? "a Map" : describe(v)}`, v);
-    return mapToBend(Object.entries(v), value, helper, path, ctx);
+    return mapToBend(Object.entries(v), value, build, path);
   },
   fromBend: (b) => {
     const out: Record<string, V> = {};
@@ -433,11 +438,11 @@ export const record_map = <V, BV>(value: Codec<V, BV>, helper: string): Codec<Re
 });
 
 /** TS `Map<string, V>` <-> Bend `Map<V>`. */
-export const js_map = <V, BV>(value: Codec<V, BV>, helper: string): Codec<Map<string, V>, BendMap<BV>> => ({
-  toBend: (v, path = "$", ctx) => {
+export const js_map = <V, BV>(value: Codec<V, BV>, build: MapBuilder): Codec<Map<string, V>, BendMap<BV>> => ({
+  toBend: (v, path = "$") => {
     if (!(v instanceof Map)) return fail(path, `expected a Map, got ${describe(v)}`, v);
     for (const k of v.keys()) if (typeof k !== "string") return fail(`${path}.keys`, `Map keys must be strings, got ${describe(k)}`, k);
-    return mapToBend([...v.entries()] as [string, unknown][], value, helper, path, ctx);
+    return mapToBend([...v.entries()] as [string, unknown][], value, build, path);
   },
   fromBend: (b) => new Map(mapLeaves(b).map(([k, x]) => [k, value.fromBend(x)])),
 });

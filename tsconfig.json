@@ -1,4 +1,10 @@
 {
   "files": [],
-  "references": [{ "path": "packages/core" }, { "path": "packages/ts" }]
+  "references": [
+    { "path": "packages/core" },
+    { "path": "packages/ts" },
+    { "path": "packages/core/test" },
+    { "path": "packages/ts/test" },
+    { "path": "scripts" }
+  ]
 }

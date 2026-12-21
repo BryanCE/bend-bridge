@@ -6,9 +6,9 @@ import * as rt from "../src/runtime/index.ts";
 const MAX = rt.NAT_MAX;
 
 /** toBend's error message, or "ok" when it accepted. */
-const err = (c: rt.Codec<any, any>, v: unknown, ctx?: rt.Ctx): string => {
+const err = (c: { readonly toBend: (v: unknown, path?: string) => unknown }, v: unknown): string => {
   try {
-    c.toBend(v, "$", ctx);
+    c.toBend(v, "$");
     return "ok";
   } catch (e) {
     expect(e).toBeInstanceOf(rt.BridgeError);
@@ -117,52 +117,45 @@ describe("tuples", () => {
 });
 
 describe("maps", () => {
-  // A stand-in for the compiled module's Map builder: any tree shape works for the
-  // codec, which only reads leaves. Real Bend Maps are covered by the build tests.
-  const calls: string[] = [];
-  const fakeCtx: rt.Ctx = {
-    call: (helper, list) => {
-      calls.push(helper);
-      const leaves: rt.BendMap<unknown>[] = [];
-      for (let l = list as rt.BendList<{ fst: string; snd: unknown }>; l.$ === "Con"; l = l.tail) leaves.push({ $: "MLeaf", key: l.head.fst, val: l.head.snd });
-      return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
-    },
+  let calls = 0;
+  const build: rt.MapBuilder = (list) => {
+    calls++;
+    const leaves: rt.BendMap<unknown>[] = [];
+    for (let l = list; l.$ === "Con"; l = l.tail) leaves.push({ $: "MLeaf", key: l.head.fst, val: l.head.snd });
+    return leaves.reduceRight<rt.BendMap<unknown>>((hi, lo) => ({ $: "MNode", pos: 0, lo, hi }), { $: "MTip" });
   };
 
-  test("Record <-> Bend Map, built by the named helper", () => {
-    const m = rt.record_map(rt.int(), "types:bendts.map_from0");
-    const b = m.toBend({ alice: -5, bob: 7 }, "$", fakeCtx);
-    expect(calls.at(-1)).toBe("types:bendts.map_from0");
+  test("Record <-> Bend Map, built by Bend's compiled builder", () => {
+    const m = rt.record_map(rt.int(), build);
+    const before = calls;
+    const b = m.toBend({ alice: -5, bob: 7 });
+    expect(calls).toBe(before + 1);
     expect(m.fromBend(b)).toEqual({ alice: -5, bob: 7 });
   });
 
   test("__proto__ is an ordinary key on the way back", () => {
-    const m = rt.record_map(rt.nat(), "h");
+    const m = rt.record_map(rt.nat(), build);
     const out = m.fromBend({ $: "MLeaf", key: "__proto__", val: 1 });
     expect(Object.keys(out)).toEqual(["__proto__"]);
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
   });
 
   test("Map <-> Bend Map comes back as a Map", () => {
-    const m = rt.js_map(rt.nat(), "h");
-    const back = m.fromBend(m.toBend(new Map([["a", 1]]), "$", fakeCtx));
+    const m = rt.js_map(rt.nat(), build);
+    const back = m.fromBend(m.toBend(new Map([["a", 1]])));
     expect(back).toBeInstanceOf(Map);
     expect([...back]).toEqual([["a", 1]]);
   });
 
   test("messages", () => {
-    const rec = rt.record_map(rt.int(), "h");
-    const map = rt.js_map(rt.nat(), "h");
-    expect(err(rec, new Map(), fakeCtx)).toBe("$: expected a plain object of string keys, got a Map");
-    expect(err(rec, [], fakeCtx)).toBe("$: expected a plain object of string keys, got an array");
-    expect(err(rec, { alice: "5" }, fakeCtx)).toBe('$["alice"]: expected an Int (number), got string "5"');
-    expect(err(map, { bob: 1 }, fakeCtx)).toBe("$: expected a Map, got an object with keys bob");
-    expect(err(map, new Map([[1, 1]]), fakeCtx)).toBe("$.keys: Map keys must be strings, got number 1");
-    expect(err(map, new Map([["bob", -1]]), fakeCtx)).toBe('$["bob"]: Nat must be 0..281474976710655, got -1');
-  });
-
-  test("a map outside a bound function says why it can't be built", () => {
-    expect(() => rt.record_map(rt.nat(), "h").toBend({})).toThrow("a Map can only be built inside a bound Bend function");
+    const rec = rt.record_map(rt.int(), build);
+    const map = rt.js_map(rt.nat(), build);
+    expect(err(rec, new Map())).toBe("$: expected a plain object of string keys, got a Map");
+    expect(err(rec, [])).toBe("$: expected a plain object of string keys, got an array");
+    expect(err(rec, { alice: "5" })).toBe('$["alice"]: expected an Int (number), got string "5"');
+    expect(err(map, { bob: 1 })).toBe("$: expected a Map, got an object with keys bob");
+    expect(err(map, new Map([[1, 1]]))).toBe("$.keys: Map keys must be strings, got number 1");
+    expect(err(map, new Map([["bob", -1]]))).toBe('$["bob"]: Nat must be 0..281474976710655, got -1');
   });
 });
 
@@ -204,6 +197,7 @@ describe("bind", () => {
   });
 
   test("a string thrown by Bend's runtime becomes BendRuntimeError", () => {
+    // oxlint-disable-next-line typescript/only-throw-error -- Bend's compiled runtime throws strings; this stands in for it.
     const f = rt.bind("big", (_n: number): number => { throw "bend: a Nat past the largest immediate 2^48-1"; }, [rt.nat()], rt.nat());
     try {
       f(1);
