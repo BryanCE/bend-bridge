@@ -245,3 +245,28 @@ describe("the CLI", () => {
     expect(bindings).toMatch(/Proof status at build time: .*; Bend \d+\.\d+\.\d+/);
   }, T);
 });
+
+describe("output paths and optional nullable fields", () => {
+  test("an output that would overwrite another stops the build before anything is written", () => {
+    const dir = workCopy("collision");
+    edit(join(dir, "bend-ts.json"), '"out": "src/bend/payment"', '"out": "src/bend/types"');
+    const b = build(dir);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("bend/payment.bend's compiled module (out) and the Map builders (beside codecs) are both src/bend/types.mjs; give them different paths in bend-ts.json (nothing was written)");
+    expect(generated(dir)).toEqual({});
+  }, T);
+
+  test("`x?: T | null` builds, passes strict tsc, and both absences cross", async () => {
+    const dir = workCopy("nullish");
+    appendFileSync(join(dir, "src/types.ts"), "\nexport type Memo = { text?: string | null };\n");
+    const b = build(dir);
+    expect(b.code).toBe(0);
+    const t = tsc(dir);
+    expect(t.out).toBe("");
+    expect(t.code).toBe(0);
+    const { Memo } = await importGenerated<{ Memo: GeneratedCodec }>(join(dir, "src/bend/types.gen.ts"));
+    expect(Memo.fromBend(Memo.toBend({}))).toEqual({ text: null });
+    expect(Memo.fromBend(Memo.toBend({ text: null }))).toEqual({ text: null });
+    expect(Memo.fromBend(Memo.toBend({ text: "hi" }))).toEqual({ text: "hi" });
+  }, T);
+});

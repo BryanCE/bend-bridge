@@ -16,6 +16,7 @@ import {
   bendVersion,
   compileModule,
   emitBend,
+  intBendFor,
   proveLaws,
   readBindings,
   shipIntBend,
@@ -66,6 +67,17 @@ const write = (file: string, text: string, written: string[]) => {
   written.push(file);
 };
 
+/** The first output written twice, or over an input, as a message; undefined when every path is distinct. */
+function outputCollision(outputs: readonly (readonly [string, string])[], inputs: readonly (readonly [string, string])[], show: (f: string) => string): string | undefined {
+  const seen = new Map<string, string>(inputs.map(([f, what]) => [resolve(f), `${what}, an input`]));
+  for (const [f, what] of outputs) {
+    const other = seen.get(resolve(f));
+    if (other) return `${what} and ${other} are both ${show(f)}`;
+    seen.set(resolve(f), what);
+  }
+  return undefined;
+}
+
 /**
  * Run the whole pipeline for a config file. Progress lines go to `log`.
  * Throws {@link BuildError} when the build stops.
@@ -88,6 +100,20 @@ export async function build(configPath: string, log: (line: string) => void = ()
     throw new BuildError(`${types.problems.length} type(s) can't cross into Bend; fix them and rebuild (nothing was written)`, details, types.problems);
   }
   const bendTypes = p(cfg.bendTypes);
+  // Bend compiles a module's own defs only, so the Map builders in the types file get their own module.
+  const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
+  const collision = outputCollision(
+    [
+      [bendTypes, "the Bend types (bendTypes)"],
+      ...(usesInt(types) ? [[intBendFor(bendTypes), "int.bend, beside the Bend types"] as const] : []),
+      ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
+      [p(cfg.codecs), "the codecs (codecs)"],
+      ...cfg.modules.flatMap((m) => [[`${p(m.out)}.mjs`, `${m.bend}'s compiled module (out)`], [`${p(m.out)}.d.mts`, `${m.bend}'s declarations (out)`], [`${p(m.out)}.gen.ts`, `${m.bend}'s bindings (out)`]] as const),
+    ],
+    [[p(cfg.types), "your TS types (types)"], ...(cfg.laws ? [[p(cfg.laws), "the laws (laws)"] as const] : []), ...cfg.modules.map((m) => [p(m.bend), `the Bend module ${m.bend}`] as const)],
+    show,
+  );
+  if (collision) throw new BuildError(`${collision}; give them different paths in ${basename(configPath)} (nothing was written)`);
   write(bendTypes, emitBend(types, relative(dirname(bendTypes), p(cfg.types)).replace(/\\/g, "/")), written);
   log(`    ${types.decls.length} Bend types${types.maps.length ? `, ${types.maps.length} map builder(s)` : ""} -> ${show(bendTypes)}`);
   for (const x of types.renames) log(`    renamed: ${x}`);
@@ -123,10 +149,7 @@ export async function build(configPath: string, log: (line: string) => void = ()
   // TS-side files are written only once the laws hold, so the app never
   // compiles against types whose Bend code failed its proofs.
   const opts: EmitOptions = { runtime: RUNTIME, importExtension: cfg.importExtension ?? ".js" };
-  // Bend compiles a module's own defs only, so the Map builders in the types file get their own module.
-  let builders: string | undefined;
-  if (types.maps.length) {
-    builders = join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs"));
+  if (builders) {
     const c = compileModule(bendTypes, builders);
     if (!c.ok) throw new BuildError(`bend could not compile ${show(bendTypes)}`, c.output);
     written.push(builders);
@@ -147,7 +170,7 @@ export async function build(configPath: string, log: (line: string) => void = ()
     log(`    -> ${show(mjs)}`);
 
     log(`[4] generating typed bindings`);
-    const { bindings, skipped } = readBindings({ path: src, source: readFileSync(src, "utf8") }, cfg.laws ? { path: p(cfg.laws), source: readFileSync(p(cfg.laws), "utf8") } : undefined, readFileSync(mjs, "utf8"), types);
+    const { bindings, skipped } = readBindings({ path: src, source: readFileSync(src, "utf8") }, cfg.laws ? { path: p(cfg.laws), source: readFileSync(p(cfg.laws), "utf8") } : undefined, readFileSync(mjs, "utf8"), types, bendTypes);
     const name = basename(m.out);
     write(gen, emitBindings(name, bindings, types, { out: gen, mjs, codecs: p(cfg.codecs), types: p(cfg.types) }, `${proofStatus}; Bend ${version}`, opts), written);
     log(`    -> ${show(gen)}: ${bindings.map((b) => `${b.def}${b.laws.length ? ` (${b.laws.length} law${b.laws.length > 1 ? "s" : ""})` : ""}`).join(", ")}`);

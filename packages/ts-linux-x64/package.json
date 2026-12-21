@@ -14,6 +14,7 @@
   },
   "os": ["linux"],
   "cpu": ["x64"],
+  "libc": ["glibc"],
   "files": ["bend-ts", "README.md", "LICENSE", "CHANGELOG.md"],
   "publishConfig": {
     "access": "public"

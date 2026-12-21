@@ -9,7 +9,7 @@
 import { API, ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Checker, TupleTypeReference, Type } from "typescript/async";
 import { dirname } from "node:path";
-import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapHelper, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
+import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
 const has = (t: Type, f: number) => (t.flags & f) !== 0;
@@ -37,15 +37,15 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   const problems: Problem[] = [];
   const renames: string[] = [];
   const decls: Decl[] = [];
-  const maps: MapHelper[] = [];
-  // One Bend builder per map value type.
-  const mapHelper = (value: K): string => {
+  const maps: { helper: string; value: K; styles: MapStyle[] }[] = [];
+  const inline: K[] = [];
+  // One Bend builder per map value type, with every host shape it is used with.
+  const mapHelper = (value: K, style: MapStyle): string => {
     const key = JSON.stringify(value);
-    const found = maps.find((m) => JSON.stringify(m.value) === key);
-    if (found) return found.helper;
-    const helper = `bendts.map_from${maps.length}`;
-    maps.push({ helper, value });
-    return helper;
+    let found = maps.find((m) => JSON.stringify(m.value) === key);
+    if (!found) maps.push((found = { helper: `bendts.map_from${maps.length}`, value, styles: [] }));
+    if (!found.styles.includes(style)) found.styles.push(style);
+    return found.helper;
   };
   const named = new Map<number, string>(); // TS type id -> decl name
   const exportNames = new Map<number, string>(); // TS type id -> its exported alias or interface name
@@ -109,7 +109,8 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
   for (const s of await checker.getExportsOfModule(moduleSym)) {
     if (!(s.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) || s.flags & SymbolFlags.Alias) continue;
     const t = await checker.getDeclaredTypeOfSymbol(s);
-    if ((await numberKind(t)) || has(t, TypeFlags.Number)) continue; // number aliases are used inline
+    const kind = await numberKind(t);
+    if (kind || has(t, TypeFlags.Number)) { if (kind) inline.push({ k: "num", bend: kind }); continue; } // number aliases are used inline
     exportNames.set(t.id, s.name);
     usedDeclNames.add(s.name);
     pending.push({ name: s.name, type: t });
@@ -135,10 +136,12 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (has(t, TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol)) return problem(where, "symbols can't cross into Bend", "use a string");
 
     if (has(t, TypeFlags.Union) && (await membersOf(t)).some(isNullish)) {
-      const hasNull = (await membersOf(t)).some((x) => has(x, TypeFlags.Null));
+      const members = await membersOf(t);
+      const hasNull = members.some((x) => has(x, TypeFlags.Null));
+      const hasUndefined = members.some((x) => has(x, TypeFlags.Undefined | TypeFlags.Void));
       const rest = await checker.getNonNullableType(t);
       if (isNullish(rest) || has(rest, TypeFlags.Never)) return problem(where, "a field that is only null/undefined carries no data", "remove it");
-      return { k: "maybe", inner: await convert(rest, `NonNullable<${expr}>`, where, hint), style: hasNull ? "null" : "undefined" };
+      return { k: "maybe", inner: await convert(rest, `NonNullable<${expr}>`, where, hint), style: hasNull && hasUndefined ? "nullish" : hasNull ? "null" : "undefined" };
     }
     if (isNullish(t)) return problem(where, "a field that is only null/undefined carries no data", "remove it");
     if (await isBoolean(t)) return { k: "bool" };
@@ -179,7 +182,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
         const [kt, vt] = await checker.getTypeArguments(t as never);
         if (!kt || !has(kt, TypeFlags.String)) return problem(where, `Map keys must be string (Bend maps are keyed by String), got ${kt ? await checker.typeToString(kt) : "?"}`, "key the map by a string, e.g. String(id)");
         const value = await convert(vt!, `rt.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
-        return { k: "map", value, style: "map", helper: mapHelper(value) };
+        return { k: "map", value, style: "map", helper: mapHelper(value, "map") };
       }
       const indexes = await checker.getIndexInfosOfType(t);
       if (indexes.length > 0) {
@@ -188,7 +191,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
           return problem(where, `index signatures must be keyed by string (got ${await checker.typeToString(indexes[0]!.keyType)})`, "use Record<string, V>; for number keys, use String(n) as the key");
         if (props.length) return problem(where, "an object with both named fields and an index signature can't be one Bend type", "move the dynamic keys into their own field, e.g. extras: Record<string, V>");
         const value = await convert(indexes[0]!.valueType, `rt.MapValue<${expr}>`, `${where}[key]`, `${hint}Value`);
-        return { k: "map", value, style: "record", helper: mapHelper(value) };
+        return { k: "map", value, style: "record", helper: mapHelper(value, "record") };
       }
       if ((await checker.getSignaturesOfType(t, SignatureKind.Call)).length > 0) return problem(where, "functions can't cross into Bend", "pass data; write the logic in Bend");
       if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${symName} instances can't cross yet`, "use a plain object type with the same fields");
@@ -208,6 +211,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       const optional = (p.flags & SymbolFlags.Optional) !== 0;
       let type = await convert(pt, `${ownerExpr}[${JSON.stringify(p.name)}]`, `${where}.${p.name}`, `${ownerHint}${pascal(p.name)}`);
       if (optional && type.k !== "maybe") type = { k: "maybe", inner: type, style: "undefined" };
+      else if (optional && type.k === "maybe" && type.style === "null") type = { ...type, style: "nullish" };
       out.push({ ts: p.name, bend: fieldName(p.name, used), type });
     }
     return out;
@@ -276,6 +280,6 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     problem(where, `union ${name} mixes objects and primitives (or several primitive types)`, 'use a tagged union of objects, e.g. { type: "amount"; value: Nat } | { type: "label"; value: string }');
   };
 
-  for (const { name, type } of pending) await convert(type, `App.${name}`, name, name);
-  return { decls, problems, renames, maps };
+  for (const { name, type } of pending) { const k = await convert(type, `App.${name}`, name, name); if (k.k !== "ref") inline.push(k); }
+  return { decls, problems, renames, maps, inline };
 }

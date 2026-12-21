@@ -3,7 +3,7 @@
  *
  * Found via the BEND_BIN environment variable, then `bend` on PATH, then the
  * installer's default location (~/.bend/bin/bend). Bend runs on Linux and macOS
- * only, so on Windows it is always the `bend` installed in WSL, run through wsl.exe.
+ * only, so on Windows it is always the `bend` installed in WSL, run through wsl.exe (BEND_BIN, if set, is its Linux path).
  *
  * @module
  */
@@ -43,7 +43,9 @@ const localBends = (): BendCommand[] =>
 /** How to run the bend binary. */
 export function findBend(): BendCommand {
   if (cached) return cached;
-  const candidates = process.platform === "win32" ? [wslBend()].filter((c): c is BendCommand => !!c) : localBends();
+  const candidates = process.platform === "win32"
+    ? [...(process.env.BEND_BIN ? [{ exe: "wsl.exe", prefix: ["-e", process.env.BEND_BIN] }] : []), wslBend()].filter((c): c is BendCommand => !!c)
+    : localBends();
   for (const c of candidates) if (works(c)) return (cached = c);
   throw new BendNotFoundError(
     "bend-bridge: the `bend` command was not found. Install Bend 2 (https://github.com/bendlang/bend), " +

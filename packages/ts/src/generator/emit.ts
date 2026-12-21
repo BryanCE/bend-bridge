@@ -37,7 +37,7 @@ const codecOf = (k: K, refPrefix = ""): string => {
     case "num": return `rt.${k.bend.toLowerCase()}()`;
     case "date": return "rt.date()";
     case "array": return `rt.array(${c(k.item)})`;
-    case "maybe": return `rt.${k.style === "null" ? "nullable" : "optional"}(${c(k.inner)})`;
+    case "maybe": return `rt.${k.style === "null" ? "nullable" : k.style === "nullish" ? "nullish" : "optional"}(${c(k.inner)})`;
     case "map": return `rt.${k.style === "map" ? "js_map" : "record_map"}(${c(k.value)}, ${refPrefix}mapBuilders[${JSON.stringify(k.helper)}])`;
     case "ref": return refPrefix ? `${refPrefix}${k.name}` : `rt.lazy(() => ${k.name})`;
   }
@@ -50,7 +50,7 @@ const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
     case "num": return k.bend;
     case "date": return "Date";
     case "array": return `${tsTypeOf(k.item, decls)}[]`;
-    case "maybe": return `${tsTypeOf(k.inner, decls)} | null`;
+    case "maybe": return `${tsTypeOf(k.inner, decls)} | ${k.style === "undefined" ? "undefined" : k.style === "nullish" ? "null | undefined" : "null"}`;
     case "map": return k.style === "map" ? `Map<string, ${tsTypeOf(k.value, decls)}>` : `Record<string, ${tsTypeOf(k.value, decls)}>`;
     case "ref": return decls.get(k.name)?.tsExpr.replace(/^App\./, "") ?? k.name;
   }

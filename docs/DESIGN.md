@@ -224,7 +224,8 @@ Still open:
    side waits for the proofs.
 5. **Error text for big unions is long** in the Bend-first mapping path.
 6. **A Map parameter on a function needs a builder for its value type.** The builder exists only
-   if your TS types use a map of that value type somewhere; otherwise the def is skipped with a note.
+   if your TS types use a map of that value type somewhere, and its TS shape (Record or Map) comes
+   from that use; otherwise, or when the types use it both ways, the def is skipped with a note.
 7. **Write Bend helpers that run on big numbers with Base's Nat ops** (`Nat.add/sub/mul/is_lt`),
    which compile to one JS operation. Hand-written recursion on a Nat runs once per unit: the
    first `Int.nat_sub` took 2^48 steps for `MAX − MAX` and hung. Its proofs then go through small

@@ -20,6 +20,8 @@ function platformBinary(): string | undefined {
   }
 }
 
+// A binary that can't start here (e.g. a glibc build on musl) falls back to the JavaScript CLI; a CLI that ran keeps its exit code.
 const exe = platformBinary();
-if (exe) process.exitCode = spawnSync(exe, process.argv.slice(2), { stdio: "inherit" }).status ?? 1;
+const run = exe ? spawnSync(exe, process.argv.slice(2), { stdio: "inherit" }) : undefined;
+if (run && !run.error) process.exitCode = run.status ?? 1;
 else await import("./cli.ts");

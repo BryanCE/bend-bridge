@@ -7,8 +7,9 @@
  *
  * @module
  */
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { bendTypeOf, declsByName } from "./emit-bend.ts";
+import { intBendFor } from "./ir.ts";
 import type { K, TypeSet } from "./ir.ts";
 
 /** A Bend def a host can call, typed in the IR. */
@@ -45,10 +46,10 @@ const defHeaders = (source: string): Header[] =>
     return r ? { def: m[1]!, ok: true, params: source.slice(open, i - 1).replace(/#[^\n]*/g, ""), ret: r[1]! } : { def: m[1]!, ok: false };
   });
 
-/** How `laws` names `module`'s defs: `P.` for `import ./m.bend as P`, "" for an import without `as`. */
-const prefixesIn = (laws: BendFile, module: BendFile): string[] =>
-  [...laws.source.matchAll(/^import\s+(\S+\.bend)(?:\s+as\s+(\w+))?[ \t]*$/gm)]
-    .filter((m) => resolve(dirname(laws.path), m[1]!) === resolve(module.path))
+/** How `from` names `target`'s defs and types: `P.` for `import ./m.bend as P`, "" for an import without `as`. */
+const importPrefixes = (from: BendFile, target: string): string[] =>
+  [...from.source.matchAll(/^import\s+(\S+\.bend)(?:\s+as\s+(\w+))?[ \t]*$/gm)]
+    .filter((m) => resolve(dirname(from.path), m[1]!) === resolve(target))
     .map((m) => (m[2] ? `${m[2]}.` : ""));
 
 const splitTop = (s: string): string[] => {
@@ -106,42 +107,54 @@ export const unprovenLaws = (lawsSource: string): string[] => {
  * @param laws the laws file; a law is attached to a def it mentions through the laws file's import of this module
  * @param mjsSource the module compiled by `bend <file> -o <file>.mjs`
  * @param types the type set the module's types came from
+ * @param typesBend the generated Bend types file; a type resolves only through the module's import of it
  */
-export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSource: string, types: TypeSet): { bindings: Binding[]; skipped: Skipped[] } {
+export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSource: string, types: TypeSet, typesBend: string): { bindings: Binding[]; skipped: Skipped[] } {
   const bendSource = module.source.replace(/\r\n/g, "\n");
   const exported = exportsOfMjs(mjsSource);
   const byBendName = new Map(types.decls.map((d) => [d.bendName, d]));
   const byName = declsByName(types);
+  const here: BendFile = { path: module.path, source: bendSource };
+  const typePrefixes = importPrefixes(here, typesBend);
+  const intPrefixes = importPrefixes(here, intBendFor(typesBend));
+  const localTypes = new Set([...bendSource.matchAll(/^type\s+([A-Za-z_]\w*)/gm)].map((m) => m[1]!));
+  const NO_HOST = "has no host type (define it in your types, or keep this def internal)";
 
-  const toK = (t: BT): K | undefined => {
-    const base = t.name.split(".").pop()!;
+  // A string result says why the type has no host type.
+  const toK = (t: BT): K | string => {
+    const dot = t.name.lastIndexOf(".");
+    const [q, base] = [t.name.slice(0, dot + 1), t.name.slice(dot + 1)];
     if (!t.args.length) {
-      if (base === "Nat" || base === "U32" || base === "F32" || base === "Int") return { k: "num", bend: base };
-      if (base === "String") return { k: "string" };
-      if (base === "Bool") return { k: "bool" };
+      if (base === "Int") return intPrefixes.includes(q) ? { k: "num", bend: "Int" } : `uses ${t.name}, which is not bend-bridge's Int (import ./int.bend and use its Int)`;
+      if (q === "" && (base === "Nat" || base === "U32" || base === "F32")) return { k: "num", bend: base };
+      if (q === "" && base === "String") return { k: "string" };
+      if (q === "" && base === "Bool") return { k: "bool" };
       const d = byBendName.get(base);
-      return d ? { k: "ref", name: d.name } : undefined;
+      if (!d) return NO_HOST;
+      if (!typePrefixes.includes(q) || (q === "" && localTypes.has(base)))
+        return `uses ${t.name}, which is not the generated ${base} (import ${basename(typesBend)} and use its ${base})`;
+      return { k: "ref", name: d.name };
     }
-    if (base === "List" && t.args.length === 1) {
-      const i = toK(t.args[0]!);
-      return i && { k: "array", item: i };
+    if (q !== "") return NO_HOST;
+    const inner = toK(t.args[0]!);
+    if (typeof inner === "string" || t.args.length !== 1) return typeof inner === "string" ? inner : NO_HOST;
+    if (base === "List") return { k: "array", item: inner };
+    if (base === "Maybe") return { k: "maybe", inner, style: "null" };
+    if (base === "Map") {
+      // A Map needs a builder for its value type, and one host shape for it; both come from the host types.
+      const h = types.maps.find((m) => bendTypeOf(m.value, byName) === bendTypeOf(inner, byName));
+      if (!h) return "is a Map whose value type no map in your types uses (so it has no builder)";
+      if (h.styles.length !== 1) return "is a Map your types use both as Record and as Map, so its TS shape is ambiguous (use one of the two)";
+      return { k: "map", value: inner, style: h.styles[0]!, helper: h.helper };
     }
-    if (base === "Maybe" && t.args.length === 1) {
-      const i = toK(t.args[0]!);
-      return i && { k: "maybe", inner: i, style: "null" };
-    }
-    if (base === "Map" && t.args.length === 1) {
-      // A Map parameter needs a builder for its value type; one exists if the host types use that map.
-      const v = toK(t.args[0]!);
-      const h = v && types.maps.find((m) => bendTypeOf(m.value, byName) === bendTypeOf(v, byName));
-      return v && h ? { k: "map", value: v, style: "record", helper: h.helper } : undefined;
-    }
-    return undefined;
+    return NO_HOST;
   };
 
-  // Every qualified name a law calls (`P.replay(`, `total(`), read once per law.
-  const lawList = (laws ? lawsOf(laws.source) : []).map((l) => ({ text: l.text, calls: new Set([...l.body.matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!)) }));
-  const prefixes = laws ? prefixesIn({ path: laws.path, source: laws.source.replace(/\r\n/g, "\n") }, module) : [];
+  // Every qualified name a law calls (`P.replay(`, `total(`), read once per law; strings and `#` comments don't count.
+  const callsIn = (body: string): Set<string> =>
+    new Set([...body.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, "").matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!));
+  const lawList = (laws ? lawsOf(laws.source) : []).map((l) => ({ text: l.text, calls: callsIn(l.body) }));
+  const prefixes = laws ? importPrefixes({ path: laws.path, source: laws.source.replace(/\r\n/g, "\n") }, module.path) : [];
   const bindings: Binding[] = [];
   const skipped: Skipped[] = [];
   for (const h of defHeaders(bendSource)) {
@@ -165,17 +178,17 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
         break;
       }
       const bt = parseBendType(pm[3]!);
-      const k = bt && toK(bt);
-      if (!k) {
-        why = `parameter ${pm[2]}: ${pm[3]} has no host type (define it in your types, or keep this def internal)`;
+      const k = bt ? toK(bt) : NO_HOST;
+      if (typeof k === "string") {
+        why = `parameter ${pm[2]}: ${pm[3]} ${k}`;
         break;
       }
       params.push({ name: pm[2]!, k });
     }
     const rbt = !why ? parseBendType(retSrc) : undefined;
-    const ret = rbt && toK(rbt);
-    if (!why && !ret) why = `return type ${retSrc.trim()} has no host type`;
-    if (why || !ret) {
+    const ret = why ? undefined : rbt ? toK(rbt) : NO_HOST;
+    if (!why && typeof ret === "string") why = `return type ${retSrc.trim()} ${ret}`;
+    if (why || ret === undefined || typeof ret === "string") {
       skipped.push({ def, why: why ?? "unknown" });
       continue;
     }

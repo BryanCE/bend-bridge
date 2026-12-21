@@ -43,7 +43,8 @@ const types: TypeSet = {
   ],
   problems: [],
   renames: ["type Event is named EventData in Bend (Event is taken by Bend's Base library)"],
-  maps: [{ helper: "bendts.map_from0", value: { k: "num", bend: "Int" } }],
+  maps: [{ helper: "bendts.map_from0", value: { k: "num", bend: "Int" }, styles: ["record"] }],
+  inline: [],
 };
 
 describe("emitBend", () => {
@@ -77,7 +78,7 @@ def bendts.map_from0(kvs: List<&2, Sigma<&2, &2, String, _ => BendBridgeInt.Int>
 
   test("int.bend is imported only when Int is used", () => {
     expect(usesInt(types)).toBe(true);
-    const noInt: TypeSet = { decls: [types.decls[0]!], problems: [], renames: [], maps: [] };
+    const noInt: TypeSet = { decls: [types.decls[0]!], problems: [], renames: [], maps: [], inline: [] };
     expect(usesInt(noInt)).toBe(false);
     expect(emitBend(noInt, "x")).not.toContain("int.bend");
   });
@@ -126,11 +127,12 @@ law unrelated:
   {0n == 0n : Nat}
 `;
   const file = (path: string, source: string): BendFile => ({ path, source });
+  const TB = "/app/bend/types.bend";
   const mod = file("/app/bend/payment.bend", src);
   const lawsFile = file("/app/bend/LAWS.bend", laws);
 
   test("typed params/returns, laws attached by mention, skips explained", () => {
-    const { bindings, skipped } = readBindings(mod, lawsFile, mjs, types);
+    const { bindings, skipped } = readBindings(mod, lawsFile, mjs, types, TB);
     expect(bindings.map((b) => b.def)).toEqual(["total", "lookup"]);
     expect(bindings[0]!.params).toEqual([{ name: "events", k: { k: "array", item: { k: "ref", name: "Event" } } }]);
     expect(bindings[0]!.header).toBe("def total(events: List<&2, T.EventData>) -> Nat:");
@@ -145,7 +147,7 @@ law unrelated:
   });
 
   test("CRLF sources read the same as LF", () => {
-    const crlf = readBindings(file(mod.path, src.replace(/\n/g, "\r\n")), file(lawsFile.path, laws.replace(/\n/g, "\r\n")), mjs, types);
+    const crlf = readBindings(file(mod.path, src.replace(/\n/g, "\r\n")), file(lawsFile.path, laws.replace(/\n/g, "\r\n")), mjs, types, TB);
     expect(crlf.bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 1], ["lookup", 0]]);
   });
 
@@ -162,7 +164,7 @@ def untyped(n):
   n
 `);
     const out = `export default {\n  "total": run_lib((a0,a1) => 0, 2),\n  "untyped": run_lib((a0) => 0, 1),\n};`;
-    const { bindings, skipped } = readBindings(multi, lawsFile, out, types);
+    const { bindings, skipped } = readBindings(multi, lawsFile, out, types, TB);
     expect(bindings.map((b) => [b.def, b.header, b.laws.length])).toEqual([["total", "def total(events: List<&2, T.EventData>, n: Nat) -> Nat:", 1]]);
     expect(bindings[0]!.params.map((p) => p.name)).toEqual(["events", "n"]);
     expect(skipped).toEqual([{ def: "untyped", why: "can't read its header (expected `def name(params) -> Type:`)" }]);
@@ -175,16 +177,72 @@ import ./other.bend as Q
 law other_total:
   {Q.total([]) == 0n : Nat}
 `);
-    expect(readBindings(mod, two, mjs, types).bindings[0]!.laws).toEqual([]);
-    expect(readBindings(file("/app/bend/other.bend", src), two, mjs, types).bindings[0]!.laws).toEqual(["law other_total:\n  {Q.total([]) == 0n : Nat}"]);
+    expect(readBindings(mod, two, mjs, types, TB).bindings[0]!.laws).toEqual([]);
+    expect(readBindings(file("/app/bend/other.bend", src), two, mjs, types, TB).bindings[0]!.laws).toEqual(["law other_total:\n  {Q.total([]) == 0n : Nat}"]);
     const bare = file("/app/LAWS.bend", "import ./bend/payment.bend\n\nlaw plain:\n  {total([]) == 0n : Nat}\n");
-    expect(readBindings(mod, bare, mjs, types).bindings[0]!.laws).toEqual(["law plain:\n  {total([]) == 0n : Nat}"]);
-    expect(readBindings(mod, undefined, mjs, types).bindings[0]!.laws).toEqual([]);
+    expect(readBindings(mod, bare, mjs, types, TB).bindings[0]!.laws).toEqual(["law plain:\n  {total([]) == 0n : Nat}"]);
+    expect(readBindings(mod, undefined, mjs, types, TB).bindings[0]!.laws).toEqual([]);
   });
 
   test("a call inside another call's arguments still attaches the law", () => {
     const nested = file("/app/bend/LAWS.bend", "import ./payment.bend as P\n\nlaw nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}\n");
-    expect(readBindings(mod, nested, mjs, types).bindings[0]!.laws).toEqual(["law nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}"]);
+    expect(readBindings(mod, nested, mjs, types, TB).bindings[0]!.laws).toEqual(["law nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}"]);
+  });
+
+  test("a type resolves only through the module's import of the generated types", () => {
+    const own = file("/app/bend/payment.bend", `import ./types.bend as T
+import ./other.bend as O
+import ./int.bend as I
+
+type Ledger is Data:
+  Ledger{n: String}
+
+def mine(l: Ledger) -> Nat:
+  0n
+
+def theirs(l: O.Ledger) -> Nat:
+  0n
+
+def ours(l: T.Ledger) -> Nat:
+  0n
+
+def signed(x: I.Int) -> Nat:
+  0n
+
+def bare(x: Int) -> Nat:
+  0n
+`);
+    const out = `export default {\n${["mine", "theirs", "ours", "signed", "bare"].map((d) => `  "${d}": run_lib((a0) => 0, 1),`).join("\n")}\n};`;
+    const r = readBindings(own, undefined, out, types, TB);
+    expect(r.bindings.map((b) => b.def)).toEqual(["ours", "signed"]);
+    expect(r.skipped).toEqual([
+      { def: "mine", why: "parameter l: Ledger uses Ledger, which is not the generated Ledger (import types.bend and use its Ledger)" },
+      { def: "theirs", why: "parameter l: O.Ledger uses O.Ledger, which is not the generated Ledger (import types.bend and use its Ledger)" },
+      { def: "bare", why: "parameter x: Int uses Int, which is not bend-bridge's Int (import ./int.bend and use its Int)" },
+    ]);
+  });
+
+  test("calls in comments and strings don't attach a law", () => {
+    const noisy = file("/app/bend/LAWS.bend", `import ./payment.bend as P
+
+law quiet:
+  # P.total(events) would be the obvious one
+  {P.lookup(l, "P.total(") == None{} : Maybe<&2, String>}
+`);
+    expect(readBindings(mod, noisy, mjs, types, TB).bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 0], ["lookup", 1]]);
+  });
+
+  test("a Map parameter takes the one host shape the types use for it", () => {
+    const m = file("/app/bend/payment.bend", "import ./types.bend as T\nimport ./int.bend as I\n\ndef sum(m: Map<&2, I.Int>) -> Nat:\n  0n\n\ndef count(m: Map<&2, Nat>) -> Nat:\n  0n\n");
+    const out = `export default {\n  "sum": run_lib((a0) => 0, 1),\n  "count": run_lib((a0) => 0, 1),\n};`;
+    const withStyles = (styles: ("record" | "map")[]): TypeSet => ({ ...types, maps: [{ ...types.maps[0]!, styles }] });
+    const style = (styles: ("record" | "map")[]) => readBindings(m, undefined, out, withStyles(styles), TB);
+    expect(style(["record"]).bindings[0]!.params[0]!.k).toEqual({ k: "map", value: { k: "num", bend: "Int" }, style: "record", helper: "bendts.map_from0" });
+    expect(style(["map"]).bindings[0]!.params[0]!.k).toEqual({ k: "map", value: { k: "num", bend: "Int" }, style: "map", helper: "bendts.map_from0" });
+    expect(style(["record", "map"]).skipped).toEqual([
+      { def: "sum", why: "parameter m: Map<&2, I.Int> is a Map your types use both as Record and as Map, so its TS shape is ambiguous (use one of the two)" },
+      { def: "count", why: "parameter m: Map<&2, Nat> is a Map whose value type no map in your types uses (so it has no builder)" },
+    ]);
   });
 
   test("exports, laws and unproven laws", () => {

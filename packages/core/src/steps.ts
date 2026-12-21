@@ -5,17 +5,18 @@
  * @module
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, dirname, join, relative } from "node:path";
+import { basename, dirname, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runBend } from "./bend.ts";
+import { intBendFor } from "./ir.ts";
 import { unprovenLaws } from "./read-module.ts";
 
 /** Path of bend-bridge's Int library (bend/int.bend in this package). */
 export const INT_BEND_PATH: string = fileURLToPath(new URL("../bend/int.bend", import.meta.url));
 
-/** Copy int.bend next to the generated types file, so Bend code can `import ./int.bend as I`. */
+/** Copy int.bend next to the generated types file (see {@link intBendFor}). */
 export function shipIntBend(typesBendFile: string): string {
-  const dest = join(dirname(typesBendFile), "int.bend");
+  const dest = intBendFor(typesBendFile);
   copyFileSync(INT_BEND_PATH, dest);
   return dest;
 }

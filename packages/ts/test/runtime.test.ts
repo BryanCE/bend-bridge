@@ -58,6 +58,7 @@ describe("strings, booleans, dates", () => {
     expect(err(rt.string(), undefined)).toBe("$: expected a string, got nothing (field missing)");
     expect(err(rt.string(), { a: 1, b: 2 })).toBe("$: expected a string, got an object with keys a, b");
     expect(err(rt.string(), [])).toBe("$: expected a string, got an array");
+    expect(err(rt.string(), new Map())).toBe("$: expected a string, got a Map");
   });
 
   test("Date <-> milliseconds since 1970", () => {
@@ -66,6 +67,7 @@ describe("strings, booleans, dates", () => {
     expect(rt.date().fromBend(d.getTime())).toEqual(d);
     expect(err(rt.date(), new Date("1960-01-01"))).toBe("$: dates before 1970 cannot be a Bend Nat, got 1960-01-01T00:00:00.000Z");
     expect(err(rt.date(), "not a date")).toBe('$: expected a Date or ISO date string, got string "not a date"');
+    expect(err(rt.date(), "1")).toBe('$: expected a Date or ISO date string, got string "1"');
     expect(rt.date().toBend(new Date(MAX))).toBe(MAX);
     expect(err(rt.date(), new Date(MAX + 1))).toBe(`$: dates after ${new Date(MAX).toISOString()} cannot be a Bend Nat, got ${new Date(MAX + 1).toISOString()}`);
   });
@@ -84,6 +86,20 @@ describe("arrays and optional values", () => {
     expect(rt.nullable(rt.nat()).fromBend({ $: "None" })).toBeNull();
     expect(rt.optional(rt.nat()).fromBend({ $: "None" })).toBeUndefined();
     expect(rt.nullable(rt.nat()).toBend(7)).toEqual({ $: "Some", value: 7 });
+  });
+
+  test("a required nullable refuses a missing value; an optional refuses null; nullish takes both", () => {
+    expect(err(rt.nullable(rt.string()), undefined)).toBe("$: expected a string, got nothing (field missing)");
+    expect(rt.nullable(rt.string()).toBend(null)).toEqual({ $: "None" });
+    expect(err(rt.optional(rt.nat()), null)).toBe("$: expected a Nat (number), got null");
+    expect(rt.optional(rt.nat()).toBend(undefined)).toEqual({ $: "None" });
+    const n = rt.nullish(rt.string());
+    expect(n.toBend(null)).toEqual({ $: "None" });
+    expect(n.toBend(undefined)).toEqual({ $: "None" });
+    expect(n.fromBend({ $: "None" })).toBeNull();
+    expect(n.fromBend(n.toBend("a"))).toBe("a");
+    const rec = rt.record<{ note: string | null }, { $: "R"; note: rt.BendMaybe<string> }>()({ ctor: "R", fields: { note: ["note", rt.nullable(rt.string())] } });
+    expect(err(rec, {})).toBe("$.note: expected a string, got nothing (field missing)");
   });
 
   test("a codec can refer to itself (the array is built before the codec exists)", () => {
@@ -151,6 +167,10 @@ describe("maps", () => {
     const rec = rt.record_map(rt.int(), build);
     const map = rt.js_map(rt.nat(), build);
     expect(err(rec, new Map())).toBe("$: expected a plain object of string keys, got a Map");
+    expect(err(rec, new Set(["a"]))).toBe("$: expected a plain object of string keys, got a Set");
+    expect(err(rec, new Date(0))).toBe("$: expected a plain object of string keys, got a Date");
+    const bare = Object.assign(Object.create(null) as Record<string, number>, { a: 1 });
+    expect(rec.fromBend(rec.toBend(bare))).toEqual({ a: 1 });
     expect(err(rec, [])).toBe("$: expected a plain object of string keys, got an array");
     expect(err(rec, { alice: "5" })).toBe('$["alice"]: expected an Int (number), got string "5"');
     expect(err(map, { bob: 1 })).toBe("$: expected a Map, got an object with keys bob");

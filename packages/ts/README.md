@@ -29,7 +29,7 @@ installed for your platform as an optional dependency. Elsewhere it runs the sam
 Either way it reads your types with your project's own TypeScript.
 
 You also need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)): on PATH,
-at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS; on Windows, install it in WSL and bend-ts runs it through `wsl.exe`.
+at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS; on Windows, install it in WSL and bend-ts runs it through `wsl.exe` (there `BEND_BIN` is its Linux path).
 Only the build needs Bend; your app at run time needs nothing but this package.
 
 ## Quick start
@@ -163,10 +163,10 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 | objects, interfaces | a record type | Nested anonymous objects get named types. |
 | discriminated unions | one constructor per case | Any tag field: `type`, `kind`, `status`… |
 | `T[]` | `List<T>` | |
-| `T \| null`, `x?: T` | `Maybe<T>` | Comes back as `null` or a missing field, as your type says. |
+| `T \| null`, `x?: T`, `x?: T \| null` | `Maybe<T>` | Comes back as `null` or a missing field, as your type says (`x?: T \| null` comes back as `null`). A required `T \| null` field that is missing is an error, and so is `null` in an `x?: T` field. |
 | `[A, B]` (fixed length) | a generated record | |
-| `Record<string, T>`, `Map<string, T>` | Bend `Map<T>` | Comes back as the same JS shape. |
-| `Date` | `Nat` (ms since 1970) | Dates before 1970 are rejected. |
+| `Record<string, T>`, `Map<string, T>` | Bend `Map<T>` | Comes back as the same JS shape. A `Record` takes plain objects only (not a `Set`, `Date` or class instance). |
+| `Date` | `Nat` (ms since 1970) | Also takes an ISO date string (`2026-12-20`). Dates before 1970 are rejected. |
 | `any`, `unknown`, plain `number`, `bigint`, `Set`, number-keyed maps, optional/rest tuple elements, functions, `Promise`, classes, template literal types, symbols, open generics, untagged unions | | Build error, with a fix for each. |
 
 An exported alias of a map, array, nullable or number type (`type Balances = Record<string, Int>`)

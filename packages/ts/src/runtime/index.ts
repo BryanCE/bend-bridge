@@ -72,7 +72,14 @@ const describe = (v: unknown): string => {
   switch (typeof v) {
     case "undefined": return "nothing (field missing)";
     case "string": return `string ${JSON.stringify(v)}`;
-    case "object": return `an object with keys ${Object.keys(v).join(", ") || "(none)"}`;
+    case "object": {
+      const proto: unknown = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) {
+        const name = (v as { constructor?: { name?: string } }).constructor?.name;
+        return name ? `a ${name}` : "a non-plain object";
+      }
+      return `an object with keys ${Object.keys(v).join(", ") || "(none)"}`;
+    }
     case "function": return "a function";
     case "symbol": return `symbol ${v.toString()}`;
     case "number": case "boolean": case "bigint": return `${typeof v} ${String(v)}`;
@@ -115,10 +122,13 @@ export const bool = (): Codec<boolean, boolean> => ({
   fromBend: (b) => b,
 });
 
+/** An ISO 8601 date or date-time (`2026-12-20`, `2026-12-20T10:00:00.000Z`). Date.parse alone also reads "1" as 2001. */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/;
+
 /** TS `Date` <-> Bend `Nat` (milliseconds since 1970-01-01 UTC). */
 export const date = (): Codec<Date, number> => ({
   toBend: (v, path = "$") => {
-    const ms = v instanceof Date ? v.getTime() : typeof v === "string" ? Date.parse(v) : NaN;
+    const ms = v instanceof Date ? v.getTime() : typeof v === "string" && ISO_DATE.test(v) ? Date.parse(v) : NaN;
     if (Number.isNaN(ms)) return fail(path, `expected a Date or ISO date string, got ${describe(v)}`, v);
     if (ms < 0) return fail(path, `dates before 1970 cannot be a Bend Nat, got ${new Date(ms).toISOString()}`, v);
     if (ms > NAT_MAX) return fail(path, `dates after ${new Date(NAT_MAX).toISOString()} cannot be a Bend Nat, got ${new Date(ms).toISOString()}`, v);
@@ -173,16 +183,22 @@ export const array = <T, B>(item: Codec<T, B>): Codec<T[], BendList<B>> => ({
   },
 });
 
-/** TS `T | null` <-> Bend `Maybe<B>`. */
+/** TS `T | null` <-> Bend `Maybe<B>`. A missing value (undefined) is refused: the field is required. */
 export const nullable = <T, B>(inner: Codec<T, B>): Codec<T | null, BendMaybe<B>> => ({
-  toBend: (v, path = "$") => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
+  toBend: (v, path = "$") => (v === null ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
   fromBend: (b) => (b.$ === "Some" ? inner.fromBend(b.value) : null),
 });
 
-/** TS optional `T | undefined` (e.g. `x?: T`) <-> Bend `Maybe<B>`. */
+/** TS optional `T | undefined` (e.g. `x?: T`) <-> Bend `Maybe<B>`. An explicit null is refused. */
 export const optional = <T, B>(inner: Codec<T, B>): Codec<T | undefined, BendMaybe<B>> => ({
-  toBend: (v, path = "$") => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
+  toBend: (v, path = "$") => (v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
   fromBend: (b) => (b.$ === "Some" ? inner.fromBend(b.value) : undefined),
+});
+
+/** TS `x?: T | null`: either absence crosses as Bend `None`, which comes back as `null`. */
+export const nullish = <T, B>(inner: Codec<T, B>): Codec<T | null | undefined, BendMaybe<B>> => ({
+  toBend: (v, path = "$") => (v === null || v === undefined ? { $: "None" } : { $: "Some", value: inner.toBend(v, path) }),
+  fromBend: (b) => (b.$ === "Some" ? inner.fromBend(b.value) : null),
 });
 
 // ---------------------------------------------------------------------------
@@ -425,9 +441,9 @@ const mapLeaves = <BV>(m: BendMap<BV>, out: [string, BV][] = []): [string, BV][]
 /** TS `Record<string, V>` / `{ [k: string]: V }` <-> Bend `Map<V>`. */
 export const record_map = <V, BV>(value: Codec<V, BV>, build: MapBuilder): Codec<Record<string, V>, BendMap<BV>> => ({
   toBend: (v, path = "$") => {
-    if (typeof v !== "object" || v === null || Array.isArray(v) || v instanceof Map)
-      return fail(path, `expected a plain object of string keys, got ${v instanceof Map ? "a Map" : describe(v)}`, v);
-    return mapToBend(Object.entries(v), value, build, path);
+    const proto: unknown = typeof v === "object" && v !== null ? Object.getPrototypeOf(v) : undefined;
+    if (proto !== Object.prototype && proto !== null) return fail(path, `expected a plain object of string keys, got ${describe(v)}`, v);
+    return mapToBend(Object.entries(v as object), value, build, path);
   },
   fromBend: (b) => {
     const out: Record<string, V> = {};

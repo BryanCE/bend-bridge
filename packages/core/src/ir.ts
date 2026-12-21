@@ -20,10 +20,10 @@ export type K =
   /** A point in time, as a Bend Nat of milliseconds since 1970. */
   | { readonly k: "date" }
   | { readonly k: "array"; readonly item: K }
-  /** `style` records how the host spells "absent" (TS: `null` or a missing field). */
-  | { readonly k: "maybe"; readonly inner: K; readonly style: "null" | "undefined" }
+  /** `style` records how the host spells "absent": TS `null`, a missing field (`undefined`), or either (`nullish`, read back as `null`). */
+  | { readonly k: "maybe"; readonly inner: K; readonly style: "null" | "undefined" | "nullish" }
   /** A string-keyed map. `style` is the host shape; `helper` names its Bend builder def. */
-  | { readonly k: "map"; readonly value: K; readonly style: "record" | "map"; readonly helper: string }
+  | { readonly k: "map"; readonly value: K; readonly style: MapStyle; readonly helper: string }
   /** A named declaration (see {@link Decl}). */
   | { readonly k: "ref"; readonly name: string };
 
@@ -70,8 +70,11 @@ export type Decl =
       readonly items: readonly K[];
     };
 
-/** A Bend def that builds a Map with Bend's own Map.from_list, one per map value type. */
-export type MapHelper = { readonly helper: string; readonly value: K };
+/** A host's two shapes of a string-keyed map. */
+export type MapStyle = "record" | "map";
+
+/** A Bend def that builds a Map with Bend's own Map.from_list, one per map value type. `styles`: the host shapes the types use it with. */
+export type MapHelper = { readonly helper: string; readonly value: K; readonly styles: readonly MapStyle[] };
 
 /** A problem in the app's types, with where it is and how to fix it. */
 export type Problem = { readonly where: string; readonly problem: string; readonly fix: string };
@@ -83,6 +86,8 @@ export type TypeSet = {
   /** Human-readable notes about names changed to avoid Bend's own names. */
   readonly renames: readonly string[];
   readonly maps: readonly MapHelper[];
+  /** The types of exported aliases used inline (no Bend type of their own), so what they use still ships. */
+  readonly inline: readonly K[];
 };
 
 /** Words Bend reserves; never used as generated names. */
@@ -90,6 +95,9 @@ export const BEND_KEYWORDS: ReadonlySet<string> = new Set([
   "import", "type", "def", "law", "for", "exs", "where", "match", "case", "do", "return",
   "is", "as", "let", "in", "Data", "Type", "Kind", "Quant", "True", "False",
 ]);
+
+/** Where int.bend ships: next to the generated Bend types file, so Bend code can `import ./int.bend as I`. */
+export const intBendFor = (typesBendFile: string): string => typesBendFile.replace(/[^/\\]*$/, "int.bend");
 
 /** Names declared by bend-bridge's own Bend library (bend/int.bend). */
 export const BRIDGE_BEND_NAMES: readonly string[] = ["Int", "IntPos", "IntNeg"];
@@ -116,4 +124,4 @@ export const typesIn = (d: Decl): readonly K[] =>
 
 /** True if any type in the set uses bend-bridge's Int (so int.bend must ship with it). */
 export const usesInt = (t: TypeSet): boolean =>
-  [...t.decls.flatMap(typesIn), ...t.maps.map((m) => m.value)].some((k) => someK(k, (x) => x.k === "num" && x.bend === "Int"));
+  [...t.decls.flatMap(typesIn), ...t.maps.map((m) => m.value), ...t.inline].some((k) => someK(k, (x) => x.k === "num" && x.bend === "Int"));
