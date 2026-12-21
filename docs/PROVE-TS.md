@@ -19,21 +19,26 @@ compares the translation with the original. `examples/access` is the test bed, a
   condition, and Bend gets the condition as a hypothesis. A law that calls an unselected function fails
   and names the function and its file.
 - **What the TS reader takes.** `switch` and `if` on a tag, `if` on a condition, `const` and `let`,
-  assignment, `for...of` over an array, field reads, object and array literals, calls between translated
-  functions, comparisons on `Nat`, `U32` and strings, `&&`, `||`, `!`, and `Nat` arithmetic (`+`, `-`,
-  `*`, `%`, `Math.floor(a / b)`, `+=`). It refuses what JavaScript means differently, with the fix.
+  assignment, `for...of` over an array, `x++`, field reads and property chains (`order.customer.name`,
+  `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), object and array literals,
+  object spread, record destructuring, module constants, calls between translated functions, comparisons
+  on `Nat`, `U32` and strings, `&&`, `||`, `!`, and `Nat` arithmetic (`+`, `-`, `*`, `%`,
+  `Math.floor(a / b)`, `+=`). It refuses what JavaScript means differently, with the fix.
 - **Number ranges.** core `ranges.ts` walks every function and law. A subtraction that can go below zero
   and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused.
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, `Nat`
   induction and list induction. Then it rewrites the goal Bend prints with the proven lemmas in
-  `packages/core/bend/nat.bend`. It closes a case a law's condition rules out by refuting the condition.
-  Bend checks every candidate.
+  `packages/core/bend/nat.bend` and with the project's own laws it has already proved. For a loop it states
+  and proves the helper law itself. It closes a case a law's condition rules out by refuting the
+  condition. A law Bend shows false in one case is reported as false, with the case. Bend checks every
+  candidate, and each found proof says how it was found.
 - **Proof files.** `laws-ts.bend` holds the open statements, `proofs-ts.bend` the found proofs, and
   `check-ts.bend` is the entry the gate checks. The entry also imports the developer's optional
   `bend/proofs.bend`.
-- **Comparison.** The original TS and the compiled translation run on every combination of the
-  parameters' top-level cases, then on random inputs. An input past what compiled Bend holds (2^48 - 1)
-  is counted apart.
+- **Comparison.** The original TS runs against bend-ts's reading of it (the host IR) and against the
+  compiled translation, on every combination of the parameters' top-level cases, then on random inputs. A
+  difference says whether the reader or the translator is wrong. An input past what compiled Bend holds
+  (2^48 - 1) is compared with the reading only.
 - **Report.** The build prints, and writes to `bend-ts.report.json`, each function's laws, how each was
   proven, the comparison counts, and the deliberate changes to the function that no law catches.
 
@@ -250,15 +255,14 @@ units or locale, so they are refused; the fix is to normalize outside the proven
 5. Done: `const`, `let`, `if` on a condition, comparisons, loops over arrays, a TypeScript runner for the
    host IR, mutants for the "changes no law catches" report, the `Nat` lemma library, number ranges with
    `Nat` arithmetic, zero config, and laws with conditions.
-6. In progress: property chains (`order.customer.name`, `f(x).total`), `cond ? a : b`, and a tag test
-   as a value (`action !== "delete"`), in functions and in laws.
-7. In progress: the search uses a project's proved laws as facts for its other laws, and proves laws
-   about loops.
-8. In progress: `Int` comparisons and arithmetic as ops, with an `Int` lemma library.
-9. Next: compare the host IR's reading with the original on every generated input, so a misreading shows
-   without compiled Bend's 2^48 limit. The host IR becomes JSON-safe for it.
-10. Next: `break` and `continue`, array methods (`length`, `some`, `every`, `map`, `filter`), string
-    concatenation, and `Math.min` and `Math.max`.
+6. Done: property chains, `cond ? a : b`, tag tests as values, object spread, destructuring and module
+   constants in the reader; laws take every value a function takes; the reading comparison; `Int` ops with
+   an `Int` lemma library; array methods, `Math.min`, `Math.max` and string concat in core.
+7. In progress: the reader for array methods, `Math.min`, `Math.max`, template literals and `Int`.
+8. In progress: the search splits on a condition it can't compute, by stating the helper law that makes
+   the condition a variable.
+9. In progress: optional values (`T | undefined`, `null`, `??`) in core, then in the reader.
+10. Next: `[first, ...rest]`, `break` and `continue`; then the reader split by concern (`read/`).
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses every counter and running total in a loop.
 12. N1: host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`,

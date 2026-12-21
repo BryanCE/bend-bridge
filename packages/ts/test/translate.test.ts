@@ -107,6 +107,44 @@ describe("a helper the selected function calls", () => {
   }, T);
 });
 
+describe("a law that needs a helper law", () => {
+  test("the helper bend-ts stated is proven with the laws, and only the report of the law it helps mentions it", () => {
+    const dir = workCopy("helper-law");
+    const file = join(dir, "src/payments.ts");
+    edit(file, 'import type { PaymentEvent, PaymentState } from "./types.ts";', 'import type { Nat } from "@bend-bridge/ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";');
+    appendFileSync(file, [
+      "",
+      "/** @bend-ts */",
+      "export function replay(events: PaymentEvent[], start: PaymentState): PaymentState {",
+      "  let state = start;",
+      "  for (const e of events) state = step(state, e);",
+      "  return state;",
+      "}",
+      "",
+      "/** @bend-ts */",
+      "export function amountKept(state: PaymentState): Nat {",
+      '  if (state.status === "paid") return state.amountCents;',
+      '  if (state.status === "refunded") return state.amountCents;',
+      "  return 0;",
+      "}",
+      "",
+    ].join("\n"));
+    const laws = join(dir, "src/payments.laws.ts");
+    edit(laws, 'import { step } from "./payments.ts";\n', 'import { amountKept, replay, step } from "./payments.ts";\nimport type { PaymentEvent } from "./types.ts";\n');
+    appendFileSync(laws, '\nexport const amount_is_kept = law((events: PaymentEvent[], n: Nat) => eq(amountKept(replay(events, { status: "paid", amountCents: n })), n));\n');
+    const r = build(dir);
+    expect(r.out).toContain("[4] proving 3 law(s) with Bend");
+    expect(r.out).toContain(": 3 found by bend-ts, 0 from bend/proofs.bend");
+    expect(r.out).toMatch(/ {2}proven for its Bend translation: 1 law\n {4}amount_is_kept \(src\/payments\.laws\.ts:\d+\): proven by bend-ts, by induction on events, with a helper law it stated itself; held on /);
+    expect(r.out).not.toContain("amount_is_kept.helper1");
+    expect(r.code).toBe(0);
+    expect(readFileSync(join(dir, "bend/laws-ts.bend"), "utf8")).toContain("law amount_is_kept.helper1:");
+    const report = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as { laws: { name: string }[] };
+    expect(report.laws.map((l) => l.name)).toEqual(["first_pay_wins", "refund_returns_the_amount", "amount_is_kept"]);
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+  }, T);
+});
+
 /** What a proofs file of the example imports, with the generated files in `folder`. */
 const importsFrom = (folder: string): string[] => ["import Base", `import ${folder}/types.bend as T`, `import ${folder}/int.bend as BendBridgeInt`, `import ${folder}/proven-ts.bend as P`, `import ${folder}/laws-ts.bend as L`];
 const IMPORTS = importsFrom(".");
@@ -216,6 +254,54 @@ describe("the bridge stops", () => {
     expect(proven.out).toMatch(/ {4}repeat_changes_nothing \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
     expect(proven.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(proven.code).toBe(0);
+  }, T);
+
+  test("a law that is false only in a case the generated inputs miss is reported as false, with the case", () => {
+    const dir = workCopy("false-law");
+    const zones = ["north", "south", "east", "west", "coast", "island", "desert", "alpine"];
+    writeFileSync(join(dir, "src/shipping.ts"), [
+      'import type { Nat } from "@bend-bridge/ts";',
+      "",
+      `export type Zone = ${zones.map((z) => JSON.stringify(z)).join(" | ")};`,
+      'export type Parcel = { status: "sent"; grams: Nat; fragile: boolean } | { status: "refused" };',
+      "",
+      "/** @bend-ts */",
+      "export function ship(from: Zone, to: Zone, grams: Nat, fragile: boolean): Parcel {",
+      '  if (from === "east") {',
+      '    if (to === "island") return { status: "refused" };',
+      "  }",
+      '  return { status: "sent", grams, fragile };',
+      "}",
+      "",
+    ].join("\n"));
+    writeFileSync(join(dir, "src/shipping.laws.ts"), [
+      'import { eq, law, type Nat } from "@bend-bridge/ts";',
+      'import { ship, type Zone } from "./shipping.ts";',
+      "",
+      "export const every_parcel_is_sent = law((from: Zone, to: Zone, grams: Nat, fragile: boolean) =>",
+      '  eq(ship(from, to, grams, fragile), { status: "sent", grams, fragile }),',
+      ");",
+      "",
+    ].join("\n"));
+    // The parameters have 384 combinations of cases, more than the 200 runs, so the rows are random. Seed 1 never pairs "east" with "island".
+    process.env.BEND_TS_SEED = "1";
+    const r = build(dir);
+    delete process.env.BEND_TS_SEED;
+    // Step [4] runs only after every law held on its generated inputs.
+    expect(r.out).toContain("[4] proving 3 law(s) with Bend");
+    expect(r.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
+    expect(r.out).toContain([
+      "bend-ts: this law is false: every_parcel_is_sent (src/shipping.laws.ts:4)",
+      "  when from is T.East{}",
+      "  when to is T.Island{}",
+      "  the left side is T.Refused{}",
+      "  the right side is T.Sent{grams, fragile}",
+      "  fix the function or the law",
+    ].join("\n"));
+    expect(r.out).not.toContain("couldn't find a proof");
+    expect(r.out).not.toContain("prove it by hand");
+    expect(r.code).toBe(1);
+    expect(srcSide(generated(dir))).toEqual({});
   }, T);
 
   test("a property runner that breaks during the comparison leaves the TS side as it was", () => {

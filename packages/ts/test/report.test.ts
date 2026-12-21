@@ -7,7 +7,7 @@ const firstPayWins: LawReport = {
   name: "first_pay_wins",
   at: "src/payments.laws.ts:8",
   about: ["step"],
-  proof: { by: "bend-ts", how: { method: "computation", on: [], uses: [] } },
+  proof: { by: "bend-ts", how: { method: "computation", on: [], uses: [] }, helpers: 0 },
   sampled: { cases: 200, applied: 200, pairs: { covered: 9, of: 9 } },
 };
 const refundReturns: LawReport = {
@@ -25,6 +25,9 @@ const step: FunctionReport = {
   uncaught: [`returns state where it returned { status: "failed" }`, "takes the other side of the if"],
 };
 const report: BuildReport = { bend: "2.0.41", bendTs: "0.1.0", verdict: true, laws: [firstPayWins, refundReturns], functions: [step] };
+
+/** The line of a law bend-ts proved this way, with this many helper laws. */
+const proven = (how: How, helpers: number) => reportLines({ ...report, laws: [{ ...firstPayWins, proof: { by: "bend-ts", how, helpers } }] }).find((l) => l.includes("first_pay_wins"));
 
 describe("reportLines", () => {
   test("says what was shown for each law and function, then what is trusted", () => {
@@ -44,7 +47,6 @@ describe("reportLines", () => {
   });
 
   test("says how bend-ts proved a law, and which laws and lemmas the proof uses, by their own names", () => {
-    const proven = (how: How) => reportLines({ ...report, laws: [{ ...firstPayWins, proof: { by: "bend-ts", how } }] }).find((l) => l.includes("first_pay_wins"));
     const cases: readonly (readonly [how: How, text: string])[] = [
       [{ method: "computation", on: [], uses: [] }, "by computation"],
       [{ method: "computation", on: [], uses: ["N.Nat.lemma.sub_self"] }, "by computation, using Nat.lemma.sub_self"],
@@ -52,7 +54,14 @@ describe("reportLines", () => {
       [{ method: "cases", on: ["a", "b", "c"], uses: ["N.Nat.lemma.ge_self", "N.Nat.lemma.sub_self"] }, "by cases on a, b and c, using Nat.lemma.ge_self and Nat.lemma.sub_self"],
       [{ method: "induction", on: ["events"], uses: ["L.refunded_is_final"] }, "by induction on events, using refunded_is_final"],
     ];
-    for (const [how, text] of cases) expect(proven(how)).toContain(`: proven by bend-ts, ${text}; held on 200 sampled inputs`);
+    for (const [how, text] of cases) expect(proven(how, 0)).toContain(`: proven by bend-ts, ${text}; held on 200 sampled inputs`);
+  });
+
+  test("says when the proof uses helper laws bend-ts stated itself", () => {
+    const onEvents: How = { method: "induction", on: ["events"], uses: [] };
+    expect(proven(onEvents, 1)).toContain(": proven by bend-ts, by induction on events, with a helper law it stated itself; held on 200 sampled inputs");
+    expect(proven(onEvents, 2)).toContain(": proven by bend-ts, by induction on events, with 2 helper laws it stated itself; held on 200 sampled inputs");
+    expect(proven({ ...onEvents, uses: ["L.refunded_is_final"] }, 1)).toContain(", using refunded_is_final, with a helper law it stated itself;");
   });
 
   test("a law with a condition counts only the inputs it applied to", () => {

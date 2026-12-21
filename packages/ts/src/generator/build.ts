@@ -42,6 +42,7 @@ import {
   usesInt,
   type Bend,
   type BendLaw,
+  type Disproof,
   type Files,
   type Lemma,
   type Problem,
@@ -274,6 +275,18 @@ const openLaws = (open: Search["open"], proofs: string, header: readonly string[
   ].join("\n");
 };
 
+/** The case that makes a law false, a line each. */
+const caseLines = ({ when, left, right }: Disproof): string[] => [
+  ...when.map(({ param, value }) => `  when ${param} is ${value}`),
+  `  the left side is ${left}`,
+  `  the right side is ${right}`,
+];
+
+/** What the build says of the laws Bend showed false: each of `laws` that is in `refuted`, with its place, its case and what to do. */
+const falseLaws = (refuted: Search["refuted"], laws: Frontend["laws"]): string =>
+  laws.flatMap(({ name, at }) =>
+    refuted.filter(({ law }) => law.name === name).map((disproof) => [`this law is false: ${name} (${at})`, ...caseLines(disproof), "  fix the function or the law"].join("\n"))).join("\n\n");
+
 /** Problems as a build error's details. */
 const listed = (problems: readonly Problem[]): string => problems.map((x) => `  - ${x.where}\n      ${x.problem}\n      fix: ${x.fix}`).join("\n\n");
 
@@ -298,9 +311,12 @@ type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["fo
 function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, uncaught }: Shown): BuildReport {
   const selected = selectedFns(frontend).map(({ fn }) => fn);
   const hows = new Map(found.map(({ law, how }) => [law.name, how]));
+  const helpers = new Set(found.flatMap(({ law, helps }) => (helps ? [`${TRANSLATION_ALIASES.laws}.${law.name}`] : [])));
   const proofOf = (name: string): LawReport["proof"] => {
     const how = hows.get(name);
-    return how ? { by: "bend-ts", how } : { by: "you", file: own };
+    if (!how) return { by: "you", file: own };
+    const uses = how.uses.filter((used) => !helpers.has(used));
+    return { by: "bend-ts", how: { ...how, uses }, helpers: how.uses.length - uses.length };
   };
   const lawReports = frontend.laws.map((l): LawReport => {
     const calls = lawTargets(l);
@@ -420,13 +436,17 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   }
   const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path) });
   const imports = importsFrom(paths.module);
+  /** The statements file with `laws` in it. */
+  const statementsOf = (laws: readonly BendLaw[]): string => {
+    const lawSources = [...new Set(frontend.laws.map((l) => relativeSpecifier(paths.laws, l.file)))].join(", ");
+    return emitLawStatements(laws, lawSources, relativeSpecifier(paths.laws, paths.module), imports);
+  };
   if (translation) {
     log(`[3] translating ${frontend.fns.length} function(s) to Bend`);
     const sources = translation.sources.map((f) => relativeSpecifier(paths.module, f)).join(", ");
     write(paths.module, emitTranslatedModule(translation.defs, sources, imports));
     log(`    -> ${show(paths.module)}`);
-    const lawSources = [...new Set(frontend.laws.map((l) => relativeSpecifier(paths.laws, l.file)))].join(", ");
-    write(paths.laws, emitLawStatements(translation.laws, lawSources, relativeSpecifier(paths.laws, paths.module), imports));
+    write(paths.laws, statementsOf(translation.laws));
     log(`    -> ${show(paths.laws)}`);
   }
 
@@ -466,9 +486,13 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   let found: Search["found"] = [];
   if (translation) {
     const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, natBend ? lemmasOf(natBend.text, TRANSLATION_ALIASES.lemmas) : [], imports);
-    log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length} found by bend-ts, ${owned} from ${show(paths.proofs)}`);
+    const helpers = search.found.flatMap(({ law, helps }) => (helps ? [law] : []));
+    log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length - helpers.length} found by bend-ts, ${owned} from ${show(paths.proofs)}`);
+    if (search.refuted.length) throw new BuildError(falseLaws(search.refuted, frontend.laws));
     if (search.open.length)
       throw new BuildError(`bend-ts couldn't find a proof for: ${search.open.map((o) => o.law.name).join(", ")}`, openLaws(search.open, show(paths.proofs), own ? [] : proofImports(paths, importsFrom(paths.proofs))));
+    // The helper laws are known only now, and the found proofs need their statements too.
+    if (helpers.length) files.write(paths.laws, statementsOf([...translation.laws, ...helpers]));
     write(paths.found, emitFoundProofs(search.found, relativeSpecifier(paths.found, paths.laws), relativeSpecifier(paths.found, paths.module), imports));
     write(paths.entry, emitProofsEntry(relativeSpecifier(paths.entry, paths.found), own ? relativeSpecifier(paths.entry, paths.proofs) : undefined));
     gate(paths.entry);

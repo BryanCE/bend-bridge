@@ -6,7 +6,7 @@ import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
 
-const SUMS: Fixture = { file: "sums", imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\n' };
+const SUMS: Fixture = { file: "sums", imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\n' };
 
 const NAT = { k: "num", bend: "Nat" };
 const v = (name: string) => ({ v: "var", name });
@@ -89,24 +89,36 @@ test("arithmetic that JavaScript and Bend could compute differently is refused, 
   expect(refused.problems).toEqual(cases.map(([, problem, fix], i) => ({ where: `src/sums.ts:${4 + 2 * i}`, problem, fix })));
 }, T);
 
+test("Int arithmetic is refused where it leaves what JavaScript holds exactly, on either side of zero", async () => {
+  const both = "bound an operand first, e.g. if (x >= -1000000 && x <= 1000000) { ... }";
+  const { problems } = await read(SUMS, "arithmetic-int", "export function grows(a: Int, b: Int): Int { return a * b; }\nexport function sinks(a: Int, b: Nat): Int { if (a < 0) { return a * TOP; } return 0; }\nexport function fits(a: Int, b: Int): Int { return a - b; }\nconst TOP: Int = 1000;\n");
+  expect(problems.map((p) => [p.problem, p.fix])).toEqual([
+    [`this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, both],
+    [`this can reach ${-NAT_TOP * 1000n}, below -(2^53 - 1) (-9007199254740991), where JavaScript stops being exact`, both],
+  ]);
+}, T);
+
 test("arithmetic with no translation is refused, naming the type it is on", async () => {
-  const ONLY_NAT = "isn't translated yet (only Nat arithmetic is translated: +, -, *, % and Math.floor(a / b))";
-  const INSTEAD = "write it with those on Nat values, or compute it outside the proven function and pass the result in";
+  const ONLY = "isn't translated yet (only +, -, *, % and Math.floor(a / b) on Nat are, +, - and * on Int, and + on string)";
+  const INSTEAD = "write it with those, or compute it outside the proven function and pass the result in";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return a / b;", "a / b gives a fraction in JavaScript", "write Math.floor(a / b) for whole-number division"],
     ["let x = a; x /= b + 1; return x;", "x / (b + 1) gives a fraction in JavaScript", "write Math.floor(x / (b + 1)) for whole-number division"],
-    ["return a ** b;", `** on Nat ${ONLY_NAT}`, INSTEAD],
-    ["return -a;", `- on Nat ${ONLY_NAT}`, INSTEAD],
-    ["return small + 1;", `+ on U32 ${ONLY_NAT}`, INSTEAD],
-    ["return a + small;", `+ on U32 ${ONLY_NAT}`, INSTEAD],
-    ["const longer = name + \"!\"; return a;", `+ on string ${ONLY_NAT}`, INSTEAD],
+    ["return a ** b;", `** on Nat ${ONLY}`, INSTEAD],
+    ["return -a;", `- on Nat ${ONLY}`, INSTEAD],
+    ["return small + 1;", `+ on U32 ${ONLY}`, INSTEAD],
+    ["return a + small;", `+ on U32 ${ONLY}`, INSTEAD],
+    ["const shorter = name - 1; return a;", `- on string ${ONLY}`, INSTEAD],
+    ["const half = signed / 2; return a;", `/ on Int ${ONLY}`, INSTEAD],
+    ["const half = Math.floor(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
+    ["const rest = signed % 2; return a;", `% on Int ${ONLY}`, INSTEAD],
     ["let x = a; const y = x++; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
     ["let x = a; return b + --x;", "`--` isn't translated yet", "write `x -= 1` on a line of its own"],
-    ["let x = small; x++; return a;", `++ on U32 ${ONLY_NAT}`, INSTEAD],
+    ["let x = small; x++; return a;", `++ on U32 ${ONLY}`, INSTEAD],
     ["a++; return a;", "`a` is a parameter, and it is assigned here", "copy it into a let local first"],
     ["let x = a; const y = (x += 1); return y;", "an assignment used as a value isn't translated yet", "put the assignment on a line of its own, and use the local after it"],
   ];
-  const refused = await read(SUMS, "arithmetic-forms", cases.map(([code], i) => `export function f${i}(a: Nat, b: Nat, small: U32, name: string): Nat { ${code} }\n`).join(""));
+  const refused = await read(SUMS, "arithmetic-forms", cases.map(([code], i) => `export function f${i}(a: Nat, b: Nat, small: U32, signed: Int, name: string): Nat { ${code} }\n`).join(""));
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
 }, T);
 

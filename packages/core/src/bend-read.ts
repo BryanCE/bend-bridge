@@ -218,6 +218,9 @@ function matches(pattern: Term, x: Term, params: ReadonlySet<string>, bound: Map
 export const substitute = (x: Term, bound: ReadonlyMap<string, Term>): Term =>
   x.t === "var" ? (bound.get(x.name) ?? x) : mapChildren(x, (child) => substitute(child, bound));
 
+/** `x` with `to` at every place `from` is. */
+export const replaceTerm = (x: Term, from: Term, to: Term): Term => (same(x, from) ? to : mapChildren(x, (child) => replaceTerm(child, from, to)));
+
 /** Bend type text with each bound variable replaced by its value. */
 const substituteType = (type: string, bound: ReadonlyMap<string, Term>): string =>
   type.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {

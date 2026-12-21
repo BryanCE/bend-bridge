@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { lemmasOf } from "../src/bend-read.ts";
 import { printExpr } from "../src/bend-term.ts";
 import type { How } from "../src/find-proof.ts";
+import type { OpName } from "../src/ops.ts";
 import {
   declsByName,
   emitAttempt,
@@ -39,11 +40,14 @@ const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url)
 const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
+const STRING: K = { k: "string" };
 const ref = (name: string): K => ({ k: "ref", name });
 const STATE = ref("PaymentState");
 const EVENT = ref("PaymentEvent");
 const EVENTS: K = { k: "array", item: EVENT };
 const COUNT = ref("Count");
+const ITEM = ref("Item");
+const COUPON = ref("Coupon");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -54,6 +58,8 @@ const types: TypeSet = {
     { kind: "enum", name: "Nine", bendName: "Nine", tsExpr: "App.Nine", values: Array.from({ length: 9 }, (_, i) => ({ value: `n${i}`, ctor: `N${i}` })) },
     { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] },
     { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "some", ctor: "CountSome" }] },
+    { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: STRING }, { ts: "priceCents", bend: "priceCents", type: NAT }, { ts: "qty", bend: "qty", type: NAT }] },
+    { kind: "union", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", tagKey: "kind", cases: [{ tag: "none", ctor: "NoCoupon", fields: [] }, { tag: "flat", ctor: "Flat", fields: cents }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -108,7 +114,20 @@ const countFrom = fnOf("countFrom", { events: EVENTS, start: COUNT }, COUNT, loc
 const count = fnOf("count", { events: EVENTS }, COUNT, ret({ v: "call", fn: countFrom.id, args: [v("events"), none], at }));
 /** Whether there are events and each is a payment. */
 const onlyPays = fnOf("onlyPays", { events: EVENTS }, BOOL, local("only", BOOL, lit(BOOL, false)), eachEvent(ifPay([set("only", lit(BOOL, true))], [ret(lit(BOOL, false))])), ret(v("only")));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays];
+const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+// `if (item.priceCents <= 100000000 && item.qty <= 10000) return item.priceCents * item.qty; return 0;`
+const lineTotal = fnOf("lineTotal", { item: ITEM }, NAT, {
+  s: "if", at, no: [],
+  cond: op("bool.and", op("nat.le", field("item", "priceCents"), lit(NAT, 100_000_000)), op("nat.le", field("item", "qty"), lit(NAT, 10_000))),
+  yes: [ret(op("nat.mul", field("item", "priceCents"), field("item", "qty")))],
+}, ret(lit(NAT, 0)));
+// A flat coupon gives `amountCents > total ? 0 : total - amountCents`; no coupon gives `total`.
+const applyCoupon = fnOf("applyCoupon", { total: NAT, coupon: COUPON }, NAT, on("coupon", {
+  flat: [ret({ v: "pick", cond: op("nat.gt", field("coupon", "amountCents"), v("total")), yes: lit(NAT, 0), no: op("nat.sub", v("total"), field("coupon", "amountCents")), at })],
+}), ret(v("total")));
+// `return a > b ? a : b;`
+const higher = fnOf("higher", { a: NAT, b: NAT }, NAT, ret({ v: "pick", cond: op("nat.gt", v("a"), v("b")), yes: v("a"), no: v("b"), at }));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, lineTotal, applyCoupon, higher];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
@@ -448,6 +467,54 @@ describe("with the bend binary", () => {
         expect(gate(laws, found)).toBe(PROVEN);
       }, T);
     });
+  });
+
+  describe("stuck on a condition Bend can't compute", () => {
+    const yes = lit(BOOL, true);
+    const flat = make(COUPON, "flat", { amountCents: v("amount") });
+    const freeItem: Value = { v: "make", type: ITEM, tag: undefined, fields: new Map([["sku", v("sku")], ["priceCents", v("price")], ["qty", lit(NAT, 0)]]), at };
+    const noneOfItem = law("none_of_item", { sku: STRING, price: NAT }, of(lineTotal, freeItem), lit(NAT, 0), [], NAT);
+    const flatNeverAdds = law("flat_never_adds", { total: NAT, amount: NAT }, op("nat.le", of(applyCoupon, v("total"), flat), v("total")), yes, [], BOOL);
+    const couponNeverAdds = law("coupon_never_adds", { total: NAT, coupon: COUPON }, op("nat.le", of(applyCoupon, v("total"), v("coupon")), v("total")), yes, [], BOOL);
+    const totalNeverLess = law("total_never_less", { total: NAT, amount: NAT }, yes, op("nat.ge", v("total"), of(applyCoupon, v("total"), flat)), [], BOOL);
+    const searchWith = (l: BendLaw) => search([l], LIMIT, undefined, natLemmas);
+
+    test.each([
+      { name: "none_of_item", l: noneOfItem, others: ["price"] },
+      { name: "flat_never_adds", l: flatNeverAdds, others: ["amount", "total"] },
+      { name: "coupon_never_adds, in one arm of a split", l: couponNeverAdds, others: ["coupon_amountCents", "total"] },
+      { name: "total_never_less, stuck on the right", l: totalNeverLess, others: ["amount", "total"] },
+    ])("a law true on both sides of the condition is found with a helper law: $name", ({ l, others }) => {
+      const { found, open } = searchWith(l);
+      expect(open).toEqual([]);
+      expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1`, l.name], [l.name, undefined]]);
+      const [helper, proof] = found;
+      expect(helper!.law.params[0]).toEqual({ name: "b", type: "Bool" });
+      expect(helper!.law.params.slice(1).map((p) => p.name).toSorted()).toEqual(others);
+      expect(helper!.how).toMatchObject({ method: "cases", on: ["b"] });
+      expect(proof!.how.uses).toContain(`L.${l.name}.helper1`);
+      expect(gate([l], found)).toBe(PROVEN);
+    }, T);
+
+    test("the helper law is the goal with a variable for the condition", () => {
+      const [helper] = searchWith(noneOfItem).found;
+      expect(printExpr(helper!.law.lhs)).toMatch(/^P\.lineTotal\.if_item\(b, /);
+      expect(printExpr(helper!.law.rhs)).toBe("0n");
+      expect(helper!.how.uses).toEqual(["N.Nat.lemma.mul_zero"]);
+    }, T);
+
+    test.each([
+      { why: "is false", l: law("flat_takes_all", { total: NAT, amount: NAT }, of(applyCoupon, v("total"), flat), lit(NAT, 0), [], NAT) },
+      { why: "holds only because of what the condition says", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL) },
+    ])("a law that $why stays open, inside the limit of its own turn and its helper laws'", ({ l }) => {
+      const { found, refuted, open, attempts } = searchWith(l);
+      expect(found).toEqual([]);
+      expect(refuted).toEqual([]);
+      expect(open.map((o) => o.law)).toEqual([l]);
+      expect(open[0]!.output).toContain("observed");
+      // A turn for the law and one for each of three helper laws: none is found, so the law has no other.
+      expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+    }, T);
   });
 
   describe("by induction", () => {

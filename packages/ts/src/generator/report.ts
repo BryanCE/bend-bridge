@@ -18,8 +18,11 @@ export type LawReport = {
   readonly at: string;
   /** The functions it is about, by name. */
   readonly about: readonly string[];
-  /** Who proved it: bend-ts, with how it found the proof, or a proof the developer wrote, with its file. */
-  readonly proof: { readonly by: "bend-ts"; readonly how: How } | { readonly by: "you"; readonly file: string };
+  /**
+   * Who proved it: bend-ts, with how it found the proof, or a proof the developer wrote, with its file.
+   * `helpers`: how many laws bend-ts stated itself the proof uses; `how.uses` leaves those out.
+   */
+  readonly proof: { readonly by: "bend-ts"; readonly how: How; readonly helpers: number } | { readonly by: "you"; readonly file: string };
   /** The inputs the law ran on. `applied`: how many met its condition, all of them for a law without one. */
   readonly sampled: { readonly cases: number; readonly applied: number; readonly pairs: Pairs };
 };
@@ -61,9 +64,11 @@ const ownName = (used: string): string => {
 
 const howText = ({ method, on, uses }: How): string => `by ${method}${on.length ? ` on ${listed(on)}` : ""}${uses.length ? `, using ${listed(uses.map(ownName))}` : ""}`;
 
+const helpersText = (helpers: number): string => (helpers === 0 ? "" : `, with ${helpers === 1 ? "a helper law" : count(helpers, "helper law")} it stated itself`);
+
 const proofText = (proof: LawReport["proof"]): string => {
   switch (proof.by) {
-    case "bend-ts": return `proven by bend-ts, ${howText(proof.how)}`;
+    case "bend-ts": return `proven by bend-ts, ${howText(proof.how)}${helpersText(proof.helpers)}`;
     case "you": return `proven by your proof in ${proof.file}`;
   }
 };

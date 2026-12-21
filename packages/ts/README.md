@@ -306,6 +306,7 @@ Every other form it can't translate is refused the same way, with where, why and
 | A law has no proof at all | `this law has no proof: <name>` |
 | A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
 | A selected function has no law, a selection rule is broken, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
+| A TS law is false in a case the generated inputs missed, and Bend shows it | `this law is false: <name> (<file>:<line>)`, the case, and what each side is there. No TS file is written. |
 | bend-ts can't find a proof of a TS law | The law, Bend's last output, and the stub to prove by hand. No TS file is written. |
 | bend-ts's reading or its translation disagrees with your TS | The input, both results, and which of the two is wrong. The TS side is put back as it was. |
 | You added a case to a TS type | Bend refuses until your Bend code handles it (`this match doesn't cover …`) |

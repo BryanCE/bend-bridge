@@ -7,7 +7,7 @@
  * @module
  */
 import { neverEqual, readBendOutcome, type BendOutcome, type Refusal } from "./bend-failure.ts";
-import { childrenOf, printedLemma, readTerm, rewriteWith, showTerm, substitute, type Lemma, type Side, type Term } from "./bend-read.ts";
+import { childrenOf, printedLemma, readTerm, replaceTerm, rewriteWith, showTerm, substitute, type Lemma, type Side, type Term } from "./bend-read.ts";
 import { hypothesesOf, printExpr, printTail, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
 import { bendTypeOf } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
@@ -463,25 +463,34 @@ function* stuckLoops({ expected, observed }: Refusal, signatureOf: (fn: string) 
   }
 }
 
-/** A helper law without its name: what it says, and its list parameter. */
-type Helper = { readonly law: Omit<BendLaw, "name">; readonly list: string };
+/** A helper law without its name: what it says, and the parameter every proof of it splits. */
+type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: string };
+
+/** The names of the variables in `x`. */
+const variablesOf = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
+
+/** `names` as parameters, with the types they have where a goal was refused; undefined when one has none there. */
+function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Param[] | undefined {
+  const types = new Map(context.map((c) => [c.name, c.type]));
+  const params = [...names].flatMap((name): Param[] => {
+    const type = types.get(name);
+    return type === undefined ? [] : [{ name, type }];
+  });
+  return params.length === names.size ? params : undefined;
+}
 
 /**
- * The helper laws for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the type the
- * loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
+ * The helper laws about loops for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the
+ * type the loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
  */
-function* helpersFor(refused: Refusal, signatureOf: (fn: string) => Signature | undefined): Generator<Helper> {
-  const types = new Map(refused.context.map((c) => [c.name, c.type]));
+function* loopHelpers(refused: Refusal, signatureOf: (fn: string) => Signature | undefined): Generator<Helper> {
   for (const { fn, signature, values } of stuckLoops(refused, signatureOf)) {
     for (const carried of signature.params.slice(1)) {
       const c = values.get(carried.name);
       if (!c || c.t === "var" || c.t === "call" || carried.type !== signature.ret) continue;
-      const names = new Set([...termsIn(c)].flatMap((x) => (x.t === "var" ? [x.name] : [])));
-      const free = [...names].flatMap((name): Param[] => {
-        const type = types.get(name);
-        return type === undefined ? [] : [{ name, type }];
-      });
-      if (free.length < names.size) continue;
+      const names = variablesOf(c);
+      const free = typedIn(refused, names);
+      if (!free) continue;
       const from: Expr = { t: "lit", text: showTerm(c) };
       const others: Param[] = [];
       const args = signature.params.map((p): Expr => {
@@ -492,8 +501,39 @@ function* helpersFor(refused: Refusal, signatureOf: (fn: string) => Signature | 
         return { t: "var", name };
       });
       const [list] = others;
-      if (list) yield { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: from, type: signature.ret }, list: list.name };
+      if (list) yield { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: from, type: signature.ret }, splits: list.name };
     }
+  }
+}
+
+/** The def an `if` or a `pick` calls, as `lowerFunctions` names it. It takes the condition first, a Bool. */
+const CHOICE = new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.(?:if|pick)_\\w+$`);
+
+/**
+ * The helper laws about conditions for a refused goal of Bend type `type`: for each `if` or `pick` in it whose condition `c` Bend
+ * can't compute, the goal with a Bool variable in place of `c`, for every value of that and of the goal's other variables. The goal is
+ * the helper law at `c`.
+ *
+ * The helper law forgets what `c` says, so both sides of the split must be provable without it, also the one the law's own conditions
+ * rule out. Where one needs it (`a > b ? a : b` is at least `b` only because `a > b`), the helper law is false and the law stays open.
+ */
+function* choiceHelpers(refused: Refusal, type: string): Generator<Helper> {
+  const [expected, observed] = [readTerm(refused.expected), readTerm(refused.observed)];
+  if (!expected || !observed) return;
+  for (const at of [...termsIn(expected), ...termsIn(observed)]) {
+    const c = at.t === "call" && CHOICE.test(at.fn) ? at.args[0] : undefined;
+    // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
+    if (c?.t !== "call") continue;
+    const splits = freshName("b", new Set([...variablesOf(expected), ...variablesOf(observed)]));
+    const goal = [expected, observed].map((side) => replaceTerm(side, c, { t: "var", name: splits }));
+    const names = new Set(goal.flatMap((side) => [...variablesOf(side)]));
+    names.delete(splits);
+    const free = typedIn(refused, names);
+    // A rewrite with the helper law reads each parameter off its left side, so that is the side that has them all.
+    const lhs = goal.find((side) => variablesOf(side).size === names.size + 1);
+    const rhs = goal.find((side) => side !== lhs);
+    if (!free || !lhs || !rhs) continue;
+    yield { law: { doc: [], params: [{ name: splits, type: "Bool" }, ...free], given: [], lhs: { t: "lit", text: showTerm(lhs) }, rhs: { t: "lit", text: showTerm(rhs) }, type }, splits };
   }
 }
 
@@ -533,8 +573,10 @@ const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.va
  * Every law has a turn, in order. While a turn finds a law, those left open before it have another, which is step 6 alone.
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
- * `c`", at most three. Each has turns of its own, with induction on the loop's list. One that is found is a law like the others,
- * and the open laws have their turns again; one that isn't is dropped.
+ * `c`", each proven by induction on the loop's list. After those come helper laws for each goal Bend refused, in order, that is stuck
+ * on a condition it can't compute: the goal for either value of the condition, proven by a split on it. A law gets at most three helper
+ * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
+ * isn't is dropped.
  */
 export function findProofs(input: SearchInput): Search {
   const { laws, decls, lemmas, accepts, limit } = input;
@@ -577,20 +619,24 @@ export function findProofs(input: SearchInput): Search {
   };
   /** The helper laws tried so far, for any law. */
   const stated = new Set<string>();
-  /** Try the helper laws for the goal `open` is stuck on; whether one was found. */
+  /** The helper laws for the goals `open` is stuck on, first the one to try. */
+  const helpersFor = function* (open: Unproven): Generator<Helper> {
+    const { law, answers } = open;
+    const last = lastAnswer(open)?.outcome;
+    if (last?.kind === "mismatch") yield* loopHelpers(last, (fn) => readSignature(typeOf(fn, law) ?? ""));
+    for (const { outcome } of answers.values()) if (outcome.kind === "mismatch") yield* choiceHelpers(outcome, law.type);
+  };
+  /** Try the helper laws for `open`; whether one was found. */
   const help = (open: Unproven): boolean => {
     const { law } = open;
-    const outcome = lastAnswer(open)?.outcome;
-    if (outcome?.kind !== "mismatch") return false;
-    const signatureOf = (fn: string): Signature | undefined => readSignature(typeOf(fn, law) ?? "");
-    for (const helper of helpersFor(outcome, signatureOf)) {
+    for (const helper of helpersFor(open)) {
       if (open.helpers === MAX_HELPERS) return false;
-      const statement = printExpr(helper.law.lhs);
+      const statement = `${printExpr(helper.law.lhs)} == ${printExpr(helper.law.rhs)}`;
       if (stated.has(statement)) continue;
       stated.add(statement);
       open.helpers++;
       const named: BendLaw = { ...helper.law, name: `${law.name}.helper${found.filter((p) => p.helps === law).length + 1}` };
-      const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.list));
+      const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.splits));
       if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, helpers: 0 }) === true) return true;
     }
     return false;
