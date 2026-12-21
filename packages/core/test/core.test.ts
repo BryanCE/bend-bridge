@@ -1,25 +1,33 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import {
   bendBaseNames,
   bendVersion,
   emitBend,
   exportsOfMjs,
+  compileModule,
   INT_BEND_PATH,
+  intBendFile,
   lawsOf,
+  nodeBend,
+  nodeFiles,
   pascal,
   proveLaws,
   readBindings,
   scanBend,
   unprovenLaws,
   usesInt,
+  type Bend,
   type BendFile,
+  type Files,
   type TypeSet,
 } from "../src/index.ts";
 
 const T = { timeout: 120_000 };
+/** The lexical identity: these tests' Bend files live nowhere on disk. */
+const ID = (path: string): string => resolve(path);
 
 // A small type set, as a target's reader would produce it.
 const types: TypeSet = {
@@ -142,7 +150,7 @@ law unrelated:
   const lawsFile = file("/app/bend/LAWS.bend", laws);
 
   test("typed params/returns, laws attached by mention, skips explained", () => {
-    const { bindings, skipped } = readBindings(mod, lawsFile, mjs, types, TB);
+    const { bindings, skipped } = readBindings(mod, lawsFile, mjs, types, TB, ID);
     expect(bindings.map((b) => b.def)).toEqual(["total", "lookup"]);
     expect(bindings[0]!.params).toEqual([{ name: "events", k: { k: "array", item: { k: "ref", name: "Event" } } }]);
     expect(bindings[0]!.header).toBe("def total(events: List<&2, T.EventData>) -> Nat:");
@@ -157,7 +165,7 @@ law unrelated:
   });
 
   test("CRLF sources read the same as LF", () => {
-    const crlf = readBindings(file(mod.path, src.replace(/\n/g, "\r\n")), file(lawsFile.path, laws.replace(/\n/g, "\r\n")), mjs, types, TB);
+    const crlf = readBindings(file(mod.path, src.replace(/\n/g, "\r\n")), file(lawsFile.path, laws.replace(/\n/g, "\r\n")), mjs, types, TB, ID);
     expect(crlf.bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 1], ["lookup", 0]]);
   });
 
@@ -174,7 +182,7 @@ def untyped(n):
   n
 `);
     const out = `export default {\n  "total": run_lib((a0,a1) => 0, 2),\n  "untyped": run_lib((a0) => 0, 1),\n};`;
-    const { bindings, skipped } = readBindings(multi, lawsFile, out, types, TB);
+    const { bindings, skipped } = readBindings(multi, lawsFile, out, types, TB, ID);
     expect(bindings.map((b) => [b.def, b.header, b.laws.length])).toEqual([["total", "def total(events: List<&2, T.EventData>, n: Nat) -> Nat:", 1]]);
     expect(bindings[0]!.params.map((p) => p.name)).toEqual(["events", "n"]);
     expect(skipped).toEqual([{ def: "untyped", why: "can't read its header (expected `def name(params) -> Type:`)" }]);
@@ -187,16 +195,16 @@ import ./other.bend as Q
 law other_total:
   {Q.total([]) == 0n : Nat}
 `);
-    expect(readBindings(mod, two, mjs, types, TB).bindings[0]!.laws).toEqual([]);
-    expect(readBindings(file("/app/bend/other.bend", src), two, mjs, types, TB).bindings[0]!.laws).toEqual(["law other_total:\n  {Q.total([]) == 0n : Nat}"]);
+    expect(readBindings(mod, two, mjs, types, TB, ID).bindings[0]!.laws).toEqual([]);
+    expect(readBindings(file("/app/bend/other.bend", src), two, mjs, types, TB, ID).bindings[0]!.laws).toEqual(["law other_total:\n  {Q.total([]) == 0n : Nat}"]);
     const bare = file("/app/LAWS.bend", "import ./bend/payment.bend\n\nlaw plain:\n  {total([]) == 0n : Nat}\n");
-    expect(readBindings(mod, bare, mjs, types, TB).bindings[0]!.laws).toEqual(["law plain:\n  {total([]) == 0n : Nat}"]);
-    expect(readBindings(mod, undefined, mjs, types, TB).bindings[0]!.laws).toEqual([]);
+    expect(readBindings(mod, bare, mjs, types, TB, ID).bindings[0]!.laws).toEqual(["law plain:\n  {total([]) == 0n : Nat}"]);
+    expect(readBindings(mod, undefined, mjs, types, TB, ID).bindings[0]!.laws).toEqual([]);
   });
 
   test("a call inside another call's arguments still attaches the law", () => {
     const nested = file("/app/bend/LAWS.bend", "import ./payment.bend as P\n\nlaw nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}\n");
-    expect(readBindings(mod, nested, mjs, types, TB).bindings[0]!.laws).toEqual(["law nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}"]);
+    expect(readBindings(mod, nested, mjs, types, TB, ID).bindings[0]!.laws).toEqual(["law nested:\n  {Nat.add(P.total([]), 0n) == 0n : Nat}"]);
   });
 
   test("a type resolves only through the module's import of the generated types", () => {
@@ -223,7 +231,7 @@ def bare(x: Int) -> Nat:
   0n
 `);
     const out = `export default {\n${["mine", "theirs", "ours", "signed", "bare"].map((d) => `  "${d}": run_lib((a0) => 0, 1),`).join("\n")}\n};`;
-    const r = readBindings(own, undefined, out, types, TB);
+    const r = readBindings(own, undefined, out, types, TB, ID);
     expect(r.bindings.map((b) => b.def)).toEqual(["ours", "signed"]);
     expect(r.skipped).toEqual([
       { def: "mine", why: "parameter l: Ledger uses Ledger, which is not the generated Ledger (import types.bend and use its Ledger)" },
@@ -239,14 +247,14 @@ law quiet:
   # P.total(events) would be the obvious one
   {P.lookup(l, "P.total(") == None{} : Maybe<&2, String>}
 `);
-    expect(readBindings(mod, noisy, mjs, types, TB).bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 0], ["lookup", 1]]);
+    expect(readBindings(mod, noisy, mjs, types, TB, ID).bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 0], ["lookup", 1]]);
   });
 
   test("a Map parameter takes the one host shape the types use for it", () => {
     const m = file("/app/bend/payment.bend", "import ./types.bend as T\nimport ./int.bend as I\n\ndef sum(m: Map<&2, I.Int>) -> Nat:\n  0n\n\ndef count(m: Map<&2, Nat>) -> Nat:\n  0n\n");
     const out = `export default {\n  "sum": run_lib((a0) => 0, 1),\n  "count": run_lib((a0) => 0, 1),\n};`;
     const withStyles = (styles: ("record" | "map")[]): TypeSet => ({ ...types, maps: [{ ...types.maps[0]!, styles }] });
-    const style = (styles: ("record" | "map")[]) => readBindings(m, undefined, out, withStyles(styles), TB);
+    const style = (styles: ("record" | "map")[]) => readBindings(m, undefined, out, withStyles(styles), TB, ID);
     expect(style(["record"]).bindings[0]!.params[0]!.k).toEqual({ k: "map", value: { k: "num", bend: "Int" }, style: "record", helper: "bendts.map_from0" });
     expect(style(["map"]).bindings[0]!.params[0]!.k).toEqual({ k: "map", value: { k: "num", bend: "Int" }, style: "map", helper: "bendts.map_from0" });
     expect(style(["record", "map"]).skipped).toEqual([
@@ -269,7 +277,7 @@ def lookup(
   None{}
 `);
     const lawsC = file("/app/bend/LAWS.bend", "import ./payment.bend as P  # the module\n\nlaw total_empty:   \n  {P.total([]) == 0n : Nat}\n\ndef total_empty():\n  {==}\n");
-    const r = readBindings(commented, lawsC, mjs, types, TB);
+    const r = readBindings(commented, lawsC, mjs, types, TB, ID);
     expect(r.bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 1], ["lookup", 0]]);
     expect(r.bindings[1]!.header).toBe("def lookup(l: T.Ledger, key: String) -> Maybe<&2, String>:");
     expect(unprovenLaws(lawsC.source)).toEqual([]);
@@ -278,7 +286,7 @@ def lookup(
   test("Int is bend-bridge's only when the types ship int.bend (#2)", () => {
     const noInt: TypeSet = { ...types, decls: [types.decls[0]!], maps: [], inline: [], aliases: [] };
     const m = file("/app/bend/payment.bend", "import ./int.bend as I\n\ndef neg(x: I.Int) -> Nat:\n  0n\n");
-    expect(readBindings(m, undefined, `export default {\n  "neg": run_lib((a0) => 0, 1),\n};`, noInt, TB).skipped).toEqual([
+    expect(readBindings(m, undefined, `export default {\n  "neg": run_lib((a0) => 0, 1),\n};`, noInt, TB, ID).skipped).toEqual([
       { def: "neg", why: "parameter x: I.Int uses I.Int, but no TS type uses Int, so bend-bridge's int.bend was not shipped (this Int is not bend-bridge's)" },
     ]);
   });
@@ -289,21 +297,22 @@ def lookup(
       { helper: "bendts.map_from1", value: { k: "num", bend: "Nat" }, styles: ["map"] },
     ] };
     const m = file("/app/bend/payment.bend", "import ./types.bend as T\ndef count(m: Map<&2, Nat>) -> Nat:\n  0n\n");
-    expect(readBindings(m, undefined, `export default {\n  "count": run_lib((a0) => 0, 1),\n};`, both, TB).skipped).toEqual([
+    expect(readBindings(m, undefined, `export default {\n  "count": run_lib((a0) => 0, 1),\n};`, both, TB, ID).skipped).toEqual([
       { def: "count", why: "parameter m: Map<&2, Nat> is a Map your types use both as Record and as Map, so its TS shape is ambiguous (use one of the two)" },
     ]);
   });
 
   test("a law with a blank line still attaches to the binding (#21)", () => {
     const spaced = file("/app/bend/LAWS.bend", "import ./payment.bend as P\n\nlaw total_empty:\n  for +n: Nat\n\n  P.total([]) == 0n\n");
-    expect(readBindings(mod, spaced, mjs, types, TB).bindings[0]!.laws).toHaveLength(1);
+    expect(readBindings(mod, spaced, mjs, types, TB, ID).bindings[0]!.laws).toHaveLength(1);
   });
 
   test("a nested Maybe return is skipped with why (#6)", () => {
     const nested = file("/app/bend/payment.bend", "def nested() -> Maybe<&2, Maybe<&2, Nat>>:\n  None{}\n");
     const out = `export default {\n  "nested": run_lib(() => 0, 0),\n};`;
-    const r = readBindings(nested, undefined, out, types, TB);
-    expect(r.skipped).toEqual([{ def: "nested", why: expect.stringContaining("Maybe inside a Maybe") }]);
+    const r = readBindings(nested, undefined, out, types, TB, ID);
+    expect(r.skipped.map((x) => x.def)).toEqual(["nested"]);
+    expect(r.skipped[0]?.why).toContain("Maybe inside a Maybe");
   });
 
   test("exports, laws and unproven laws", () => {
@@ -311,19 +320,28 @@ def lookup(
     expect(lawsOf(laws).map((l) => l.name)).toEqual(["total_empty", "unrelated"]);
     expect(unprovenLaws(laws)).toEqual(["unrelated"]);
   });
+
+  test("imports match by file, not spelling (R4 #20)", () => {
+    const folded = (p: string): string => resolve(p).toLowerCase();
+    const m = file("/app/bend/payment.bend", "import ./Types.bend as T\n\ndef total(events: List<&2, T.EventData>) -> Nat:\n  0n\n");
+    const out = `export default {\n  "total": run_lib((a0) => 0, 1),\n};`;
+    expect(readBindings(m, undefined, out, types, TB, ID).bindings).toEqual([]);
+    expect(readBindings(m, undefined, out, types, TB, folded).bindings.map((b) => b.def)).toEqual(["total"]);
+  });
 });
 
 describe("scanBend", () => {
   test("law blocks include blank and comment-only lines (#21)", () => {
     const items = scanBend("law L.a:\n  for +n: Nat\n\n  # why\n  n == n\n\ndef other() -> Nat:\n  0\n");
-    expect(items[0]).toMatchObject({ kind: "law", body: expect.stringContaining("n == n") });
+    expect(items[0]?.kind === "law" && items[0].body).toContain("n == n");
     expect(items[0]!.kind === "law" && items[0]!.text.endsWith("  n == n")).toBe(true);
     expect(items[1]).toEqual({ kind: "def", name: "other", header: { params: "", ret: "Nat" } });
   });
 
   test("multi-line def headers and unclosed headers", () => {
     const [good, bad] = scanBend("def f(\n  a: Nat,\n  b: Nat\n) -> Nat:\n  a\n\ndef g(a: Nat\n");
-    expect(good).toMatchObject({ kind: "def", name: "f", header: { params: expect.stringContaining("a: Nat") , ret: "Nat" } });
+    expect(good?.kind === "def" && good.name === "f" && good.header?.ret).toBe("Nat");
+    expect(good?.kind === "def" && good.header?.params).toContain("a: Nat");
     expect(good?.kind === "def" && good.header?.params).toContain("b: Nat");
     expect(bad).toEqual({ kind: "def", name: "g", header: undefined });
   });
@@ -341,29 +359,112 @@ describe("scanBend", () => {
 });
 
 describe("with the bend binary", () => {
+  // This test file is a composition root: the real bend and disk, built once from the environment.
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  const files = nodeFiles(process.platform);
+
   test("bend is found and reports a version", () => {
-    expect(bendVersion()).toMatch(/^\d+\.\d+\.\d+$/);
-    const base = bendBaseNames();
+    expect(bendVersion(bend, process.cwd())).toMatch(/^\d+\.\d+\.\d+$/);
+    const base = bendBaseNames(bend, process.cwd());
     for (const n of ["Nat", "List", "Maybe", "Map", "Event"]) expect(base.has(n)).toBe(true);
   }, T);
 
   test("int.bend: every law proven, also by the Lean-proven kernel", () => {
-    const r = proveLaws(INT_BEND_PATH, { verdict: true });
+    const r = proveLaws(files, bend, INT_BEND_PATH, { verdict: true });
     expect(r).toMatchObject({ ok: true, status: "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)" });
   }, T);
 
   test("a law without a proof is named before Bend runs", () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-"));
     writeFileSync(join(dir, "LAWS.bend"), "import Base\n\nlaw lonely:\n  {0n == 0n : Nat}\n");
-    expect(proveLaws(join(dir, "LAWS.bend"))).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
+    expect(proveLaws(files, bend, join(dir, "LAWS.bend"))).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
   }, T);
 
   test("a wrong proof fails with Bend's message", () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-"));
     writeFileSync(join(dir, "LAWS.bend"), "import Base\n\nlaw wrong:\n  {0n == 1n : Nat}\n\ndef wrong():\n  {==}\n");
-    const r = proveLaws(join(dir, "LAWS.bend"));
+    const r = proveLaws(files, bend, join(dir, "LAWS.bend"));
     expect(r.ok).toBe(false);
     expect(r.ok === false && r.reason).toBe("failed");
     expect(r.output).toContain("SOME PROOFS FAIL");
   }, T);
+});
+
+describe("the build steps, on the Files and Bend they are given", () => {
+  /** Files in memory: a path is its own identity. */
+  const memFiles = (seed: Record<string, string> = {}): Files & { readonly all: Map<string, string> } => {
+    const all = new Map(Object.entries(seed));
+    return { all, read: (p) => all.get(p), write: (p, t) => void all.set(p, t), remove: (p) => void all.delete(p), identity: (p) => resolve(p) };
+  };
+  /** A Bend that must not run. */
+  const noBend: Bend = (args) => {
+    throw new Error(`bend ran: ${args.join(" ")}`);
+  };
+  const ownInt = readFileSync(INT_BEND_PATH, "utf8");
+
+  test("int.bend goes beside the types, over an older one of bend-bridge's, never over the developer's own (R4 #1)", () => {
+    expect(intBendFile(memFiles({ [INT_BEND_PATH]: ownInt }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
+    expect(intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "# bend-bridge Int: older\n" }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
+    const taken = intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "type MyInt:\n" }), "/app/bend/types.bend");
+    expect("taken" in taken && taken.taken).toContain("a file of your own is there");
+  });
+
+  test("a compile hands back the module's text and leaves nothing beside it (P1 #5)", () => {
+    const files = memFiles();
+    const bend: Bend = (args, cwd) => {
+      files.write(join(cwd, args[2]!), "export default {};");
+      return { ok: true, out: "" };
+    };
+    expect(compileModule(files, bend, "/app/bend/payment.bend")).toEqual({ ok: true, js: "export default {};", output: "" });
+    expect([...files.all.keys()]).toEqual([]);
+    const failing: Bend = (args, cwd) => {
+      files.write(join(cwd, args[2]!), "half");
+      return { ok: false, out: "parse error" };
+    };
+    expect(compileModule(files, failing, "/app/bend/payment.bend")).toEqual({ ok: false, output: "parse error" });
+    expect([...files.all.keys()]).toEqual([]);
+  });
+
+  test("a law without a proof is named without running bend", () => {
+    const files = memFiles({ "/app/bend/LAWS.bend": "law lonely:\n  {0n == 0n : Nat}\n" });
+    expect(proveLaws(files, noBend, "/app/bend/LAWS.bend")).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
+  });
+
+});
+
+describe("nodeFiles: identity on a real disk", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bend-bridge-id-"));
+  const at = (p: string) => join(dir, p);
+  mkdirSync(at("src"));
+  writeFileSync(at("src/types.ts"), "export {};");
+
+  test("a hard link and a symlink are the file they point at (R4 #2)", () => {
+    const files = nodeFiles("linux");
+    linkSync(at("src/types.ts"), at("src/hard.ts"));
+    symlinkSync(at("src/types.ts"), at("src/soft.ts"));
+    expect(files.identity(at("src/hard.ts"))).toBe(files.identity(at("src/types.ts")));
+    expect(files.identity(at("src/soft.ts"))).toBe(files.identity(at("src/types.ts")));
+  });
+
+  test("a dangling symlink is the file it would create (R4 #3)", () => {
+    const files = nodeFiles("linux");
+    symlinkSync("payment.bend", at("src/types.bend"));
+    expect(files.identity(at("src/types.bend"))).toBe(files.identity(at("src/payment.bend")));
+    expect(files.identity(at("src/types.bend"))).not.toBe(files.identity(at("src/other.bend")));
+  });
+
+  test("a file not written yet: letter case counts only where the platform keeps it", () => {
+    expect(nodeFiles("linux").identity(at("src/New.ts"))).not.toBe(nodeFiles("linux").identity(at("src/new.ts")));
+    expect(nodeFiles("darwin").identity(at("src/New.ts"))).toBe(nodeFiles("darwin").identity(at("src/new.ts")));
+  });
+
+  test("writing replaces a link at the path, never what it points at", () => {
+    const files = nodeFiles("linux");
+    symlinkSync(at("src/types.ts"), at("src/out.ts"));
+    files.write(at("src/out.ts"), "generated");
+    expect(readFileSync(at("src/types.ts"), "utf8")).toBe("export {};");
+    expect(files.read(at("src/out.ts"))).toBe("generated");
+    expect(files.read(at("src/missing.ts"))).toBeUndefined();
+    expect(files.read(dirname(at("src/types.ts")))).toBeUndefined();
+  });
 });

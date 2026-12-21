@@ -32,11 +32,16 @@ type BT = { name: string; args: BT[] };
 /** A Bend source file: where it lives (imports resolve against it) and its text. */
 export type BendFile = { readonly path: string; readonly source: string };
 
-/** How `from` names `target`'s defs and types: `P.` for `import ./m.bend as P`, "" for an import without `as`. */
-const importPrefixes = (from: BendFile, target: string): string[] =>
-  scanBend(from.source)
-    .filter((item) => item.kind === "import" && resolve(dirname(from.path), item.path) === resolve(target))
-    .map((item) => (item.kind === "import" && item.alias ? `${item.alias}.` : ""));
+/** A path's file identity (`Files.identity`): two spellings of one file give the same string. */
+export type Identity = (path: string) => string;
+
+/** How `from` names `target`'s defs and types: `P.` for `import ./m.bend as P`, "" for an import without `as`. Imports match by file, not spelling. */
+const importPrefixes = (from: BendFile, target: string, identity: Identity): string[] => {
+  const want = identity(target);
+  return scanBend(from.source).flatMap((item) =>
+    item.kind === "import" && identity(resolve(dirname(from.path), item.path)) === want ? [item.alias ? `${item.alias}.` : ""] : [],
+  );
+};
 
 const splitTop = (s: string): string[] => {
   const out: string[] = [];
@@ -91,15 +96,15 @@ export const unprovenLaws = (lawsSource: string): string[] => {
  * @param mjsSource the module compiled by `bend <file> -o <file>.mjs`
  * @param types the type set the module's types came from
  * @param typesBend the generated Bend types file; a type resolves only through the module's import of it
+ * @param identity a path's file identity, so an import matches its file however it is spelled
  */
-export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSource: string, types: TypeSet, typesBend: string): { bindings: Binding[]; skipped: Skipped[] } {
+export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSource: string, types: TypeSet, typesBend: string, identity: Identity): { bindings: Binding[]; skipped: Skipped[] } {
   const items = scanBend(module.source);
   const exported = exportsOfMjs(mjsSource);
   const byBendName = new Map(types.decls.map((d) => [d.bendName, d]));
   const byName = declsByName(types);
-  const here: BendFile = { path: module.path, source: module.source };
-  const typePrefixes = importPrefixes(here, typesBend);
-  const intPrefixes = importPrefixes(here, intBendFor(typesBend));
+  const typePrefixes = importPrefixes(module, typesBend, identity);
+  const intPrefixes = importPrefixes(module, intBendFor(typesBend), identity);
   const localTypes = new Set(items.flatMap((item) => (item.kind === "type" ? [item.name] : [])));
   const NO_HOST = "has no host type (define it in your types, or keep this def internal)";
 
@@ -144,7 +149,7 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
   const callsIn = (body: string): Set<string> =>
     new Set([...body.replace(/"(?:[^"\\\n]|\\.)*"/g, "").matchAll(/(?<![\w.])([A-Za-z_][\w.]*)\(/g)].map((m) => m[1]!));
   const lawList = (laws ? lawsOf(laws.source) : []).map((l) => ({ text: l.text, calls: callsIn(l.body) }));
-  const prefixes = laws ? importPrefixes(laws, module.path) : [];
+  const prefixes = laws ? importPrefixes(laws, module.path, identity) : [];
   const bindings: Binding[] = [];
   const skipped: Skipped[] = [];
   for (const h of items) {

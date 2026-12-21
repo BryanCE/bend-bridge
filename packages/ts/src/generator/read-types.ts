@@ -233,7 +233,7 @@ async function walk(checker: Checker, isLib: Program["isSourceFileDefaultLibrary
         return { k: "map", value, style: "record", helper: mapHelper(value, "record") };
       }
       if ((await checker.getSignaturesOfType(t, SignatureKind.Call)).length > 0) return problem(where, "functions can't cross into Bend", "pass data; write the logic in Bend");
-      if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${symName} instances can't cross yet`, "use a plain object type with the same fields");
+      if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${sym.name} instances can't cross yet`, "use a plain object type with the same fields");
       if ((t as Type & { objectFlags: number }).objectFlags & ObjectFlags.Reference && (await checker.getTypeArguments(t as never)).length)
         return problem(where, `generic type ${await checker.typeToString(t)} isn't supported yet`, "export a concrete type with the fields spelled out");
       return declare(t, expr, where, hint);

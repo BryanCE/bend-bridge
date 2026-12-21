@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { BendNotFoundError } from "@bend-bridge/core";
 import { NO_TYPESCRIPT } from "./generator/project-typescript.ts";
-import type * as Pipeline from "./generator/build.ts";
+import type * as Pipeline from "./generator/index.ts";
 
 const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your own types.
 
@@ -29,7 +29,7 @@ const version = (): string =>
 /** The build pipeline reads your types with TypeScript (an optional peer), so it loads only for `build`. */
 async function loadBuild(): Promise<typeof Pipeline | undefined> {
   try {
-    return await import("./generator/build.ts");
+    return await import("./generator/index.ts");
   } catch (e) {
     if (e instanceof Error && "code" in e && e.code === "ERR_MODULE_NOT_FOUND" && e.message.includes("typescript")) return undefined;
     throw e;
@@ -43,9 +43,9 @@ async function main(argv: string[]): Promise<number> {
   if (cmd !== "build" || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;
   const pipeline = await loadBuild();
   if (!pipeline) return console.error(`bend-ts: ${NO_TYPESCRIPT}`), 1;
-  const { build, BuildError } = pipeline;
+  const { buildProject, BuildError } = pipeline;
   try {
-    const r = await build(config, (l) => console.log(l));
+    const r = await buildProject(config, (l) => console.log(l));
     console.log(`\nbend-ts: done. ${r.proofStatus}.`);
     return 0;
   } catch (e) {

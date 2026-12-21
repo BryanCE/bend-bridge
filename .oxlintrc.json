@@ -146,6 +146,51 @@
     },
     {
       "files": [
+        "packages/ts/test/fixtures/shapes/src/r4.ts",
+        "packages/ts/test/fixtures/shapes/src/r4-domain.ts"
+      ],
+      "rules": {
+        "typescript/consistent-type-definitions": "off",
+        "import/no-default-export": "off"
+      }
+    },
+    {
+      "files": [
+        "packages/*/src/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              { "name": "node:fs", "message": "Take a Files (from @bend-bridge/core) as a parameter; only the adapters and composition roots touch the disk." },
+              { "name": "node:child_process", "message": "Take a Bend (from @bend-bridge/core) as a parameter; only the adapters start programs." },
+              { "name": "node:os", "message": "Read the machine at the composition root and pass what you need." }
+            ]
+          }
+        ],
+        "no-restricted-globals": [
+          "error",
+          { "name": "process", "message": "Read the environment at the composition root (cli.ts, generator/project.ts) and pass what you need." }
+        ]
+      }
+    },
+    {
+      "files": [
+        "packages/core/src/bend.ts",
+        "packages/core/src/node-files.ts",
+        "packages/ts/src/bin.ts",
+        "packages/ts/src/cli.ts",
+        "packages/ts/src/generator/project-typescript.ts",
+        "packages/ts/src/generator/project.ts"
+      ],
+      "rules": {
+        "no-restricted-imports": "off",
+        "no-restricted-globals": "off"
+      }
+    },
+    {
+      "files": [
         "packages/ts/test/fixtures/bend-stop.mjs"
       ],
       "rules": {

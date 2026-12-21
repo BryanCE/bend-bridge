@@ -30,7 +30,8 @@ bun run compile    # bend-ts compiled ahead of time -> packages/ts-<platform>-<a
 A target is a package `packages/<lang>` that:
 1. reads the host language's types into core's `TypeSet` (with a `Problem` and a fix for
    everything that can't cross),
-2. calls core's `emitBend`, `proveLaws`, `compileModule` and `readBindings`,
+2. calls core's `emitBend`, `proveLaws`, `compileModule` and `readBindings` with the `Files` and
+   `Bend` its composition root built (`nodeFiles`, `nodeBend`),
 3. emits host code for the codecs and bindings, plus a small runtime that checks values at
    the boundary.
 

@@ -5,6 +5,7 @@
  *
  * @module
  */
-export { build, BuildError, type BuildResult, type Config } from "./build.ts";
+export { build, BuildError, parseConfig, type BuildInput, type BuildResult, type Config } from "./build.ts";
+export { buildProject } from "./project.ts";
 export { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
 export { readTypes } from "./read-types.ts";

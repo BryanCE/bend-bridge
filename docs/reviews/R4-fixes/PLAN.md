@@ -108,11 +108,12 @@ Status: `[ ]` open, `[x]` done (with its commit).
 
 - [x] C1 the runtime's one reader of app values, codecs on `codec()` with a per-call walk, text owners, `bind` error split, `enumOf` both ways, expanded ISO years
 - [x] C2 Bend source scanner (`bend-source.ts`), `read-module.ts` and `steps.ts` on it
-- [ ] C3 `Files` contract and adapters, the build's output plan, identity checks, ownership marker, TS side written last
-- [ ] C4 composition root in the CLI: `Bend` runner, config and env parsed once, passed down; the import guard
+- [x] C3 `Files` contract (`workspace.ts`) and `nodeFiles`, identity by device and inode, staged compiles, int.bend ownership, TS side and modules written last
+- [x] C4 composition root (`generator/project.ts`, used by the CLI): `nodeBend`, config parsed at the boundary, env read once; the lint guard (`no-restricted-imports`, `no-restricted-globals` in `packages/*/src`)
 - [x] C5 declarations step in the type reader
 - [x] C6 `ts-text.ts`; both emitters on it
 - [x] Smaller: R4 #6, #26, #4, #27, #28, P1 #2
-- [ ] Tests for every finding above (done: C1, C2, C5, C6; left: C3, C4), and the fuzz test extended over the reader (accessors, prototypes, Map overrides, depth, decode cycles) (accessors, prototypes, Map overrides, depth, decode cycles)
+- [x] Tests for every finding above (C1 to C6, with fakes for Files and Bend)
+- [ ] The fuzz test extended over the reader (accessors, prototypes, Map overrides, depth, decode cycles)
 - [ ] `docs/PROVE-TS.md` rewritten around P1: slice 1 is one real export (`step`) proven, compared and routed end to end, with P1 #1, #4, #5, #12, #14, #16, #17 and #23 built into that slice
 - [ ] Next review (R5), only when Bryan says so

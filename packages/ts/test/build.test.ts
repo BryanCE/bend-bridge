@@ -2,11 +2,11 @@
 // generates; tsc accepts the result; the generated functions run real Bend.
 // And every way the build must STOP does stop, without touching the TS side.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, linkSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
-import { build as buildApi } from "../dist/generator/build.js";
+import { buildProject } from "../dist/generator/index.js";
 import { build, cli, cliWithoutTypescript, edit, generated, importGenerated, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
@@ -290,6 +290,28 @@ describe("R3: paths and generated code", () => {
     }
   }, T);
 
+  test("R4: a hard link, a dangling symlink and a handwritten int.bend are never overwritten (#1, #2, #3)", () => {
+    const dir = workCopy("r4-protect");
+    const mine = "# my own Int library\n";
+    writeFileSync(join(dir, "bend/int.bend"), mine);
+    const own = build(dir);
+    expect(own.code).toBe(1);
+    expect(own.out).toContain("your types use Int, so bend-ts puts its int.bend at bend/int.bend, but a file of your own is there");
+    expect(readFileSync(join(dir, "bend/int.bend"), "utf8")).toBe(mine);
+    rmSync(join(dir, "bend/int.bend"));
+    if (process.platform !== "linux") return;
+    const types = readFileSync(join(dir, "src/types.ts"), "utf8");
+    mkdirSync(join(dir, "src/bend"), { recursive: true });
+    linkSync(join(dir, "src/types.ts"), join(dir, "src/bend/types.gen.ts"));
+    expect(build(dir).out).toContain("src/bend/types.gen.ts would be written as the codecs (codecs), but it is your TS types (types)");
+    expect(readFileSync(join(dir, "src/types.ts"), "utf8")).toBe(types);
+    rmSync(join(dir, "src/bend/types.gen.ts"));
+    rmSync(join(dir, "bend/payment.bend"));
+    symlinkSync("payment.bend", join(dir, "bend/types.bend"));
+    expect(build(dir).out).toContain("bend/types.bend would be written as the Bend types (bendTypes), but it is the Bend module bend/payment.bend");
+    expect(existsSync(join(dir, "bend/payment.bend"))).toBe(false);
+  }, T);
+
   test("first run: a module in a subfolder is told its own import path (#22)", () => {
     const dir = workCopy("subfolder");
     edit(join(dir, "bend-ts.json"), '"bend": "bend/payment.bend"', '"bend": "bend/payments/replay.bend"');
@@ -300,7 +322,7 @@ describe("R3: paths and generated code", () => {
 
   test("the build API lists int.bend among the written files (#25)", async () => {
     const dir = workCopy("api");
-    const r = await buildApi(join(dir, "bend-ts.json"));
+    const r = await buildProject(join(dir, "bend-ts.json"));
     expect(r.written).toContain(join(dir, "bend", "int.bend"));
   }, T);
 

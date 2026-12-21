@@ -4,7 +4,9 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
+import { nodeBend } from "@bend-bridge/core";
 
 export const PKG = resolve(import.meta.dir, "..");
 export const REPO = resolve(PKG, "..", "..");
@@ -14,6 +16,9 @@ const CLI = join(PKG, "dist", "cli.js");
 const TSC = join(REPO, "node_modules", "typescript", "bin", "tsc");
 
 if (!existsSync(CLI)) throw new Error("run `bun run build` first: the tests use the built dist/");
+
+/** The real bend, built once from the environment (these tests are a composition root). */
+export const BEND = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
 
 const walk = (dir: string): string[] =>
   readdirSync(dir).flatMap((n) => {

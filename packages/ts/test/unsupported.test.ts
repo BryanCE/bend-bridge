@@ -5,15 +5,16 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bendBaseNames } from "@bend-bridge/core";
 import { readTypes } from "../src/generator/read-types.ts";
-import { build, WORK } from "./helpers.ts";
+import { BEND, build, WORK } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
-const r = await readTypes(join(FIXTURE, "src", "types.ts"), bendBaseNames(FIXTURE));
+const r = await readTypes(join(FIXTURE, "src", "types.ts"), bendBaseNames(BEND, FIXTURE));
 
 describe("unsupported types", () => {
 
   test("every problem, in order, with its exact message", () => {
     expect(r.problems.map((p) => [p.where, p.problem])).toEqual([
+      ["Customer", "class Customer instances can't cross yet"],
       ["Box.value", "a generic type parameter can't cross into Bend"],
       ["Everything.price", "plain `number` doesn't say which Bend number it is"],
       ["Everything.meta", "`any` can't cross into Bend"],
@@ -50,7 +51,7 @@ describe("unsupported types", () => {
     rmSync(join(FIXTURE, "bend"), { recursive: true, force: true });
     const b = build(FIXTURE);
     expect(b.code).toBe(1);
-    expect(b.out).toContain("19 type(s) can't cross into Bend");
+    expect(b.out).toContain("20 type(s) can't cross into Bend");
     expect(b.out).toContain("(nothing was written)");
     expect(existsSync(join(FIXTURE, "bend"))).toBe(false);
     expect(existsSync(join(FIXTURE, "src", "bend"))).toBe(false);

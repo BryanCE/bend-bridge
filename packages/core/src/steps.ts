@@ -1,24 +1,32 @@
 /**
  * The language-neutral build steps every target runs: prove the laws, compile
- * a module, ship int.bend. Each returns a result; none exits the process.
+ * a module, ship int.bend. Each takes the {@link Files} and {@link Bend} it uses
+ * and returns a result; none exits the process.
  *
  * @module
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { basename, dirname, relative } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { runBend } from "./bend.ts";
 import { intBendFor } from "./ir.ts";
 import { unprovenLaws } from "./read-module.ts";
+import type { Bend, Files } from "./workspace.ts";
 
 /** Path of bend-bridge's Int library (bend/int.bend in this package). */
 export const INT_BEND_PATH: string = fileURLToPath(new URL("../bend/int.bend", import.meta.url));
 
-/** Copy int.bend next to the generated types file (see {@link intBendFor}). */
-export function shipIntBend(typesBendFile: string): string {
-  const dest = intBendFor(typesBendFile);
-  copyFileSync(INT_BEND_PATH, dest);
-  return dest;
+/** The first line of every int.bend bend-bridge ships: a file there that starts otherwise is the developer's own. */
+const INT_BEND_MARK = "# bend-bridge Int:";
+
+/**
+ * The int.bend that goes beside the types file `typesBendFile` (see {@link intBendFor}): its path
+ * and text, or its path and why it can't go there (a file of the developer's own is already there).
+ */
+export function intBendFile(files: Files, typesBendFile: string): { readonly path: string; readonly text: string } | { readonly path: string; readonly taken: string } {
+  const path = intBendFor(typesBendFile);
+  const text = files.read(INT_BEND_PATH);
+  if (text === undefined) throw new Error(`bend-bridge: its own int.bend is missing at ${INT_BEND_PATH} (reinstall @bend-bridge/core)`);
+  const there = files.read(path);
+  return there === undefined || there.startsWith(INT_BEND_MARK) ? { path, text } : { path, taken: "a file of your own is there (bend-bridge's int.bend starts with `# bend-bridge Int:`)" };
 }
 
 export type ProveResult =
@@ -30,17 +38,17 @@ export type ProveResult =
  * Check every law in a laws file (each law followed by its proof).
  * With `verdict`, also recheck with Bend's Lean-proven kernel.
  */
-export function proveLaws(lawsFile: string, opts: { readonly verdict?: boolean } = {}): ProveResult {
+export function proveLaws(files: Files, bend: Bend, lawsFile: string, opts: { readonly verdict?: boolean } = {}): ProveResult {
   // Bend reports a law without a proof only as "1 TODO found"; name them first.
-  const unproven = unprovenLaws(readFileSync(lawsFile, "utf8"));
+  const unproven = unprovenLaws(files.read(lawsFile) ?? "");
   if (unproven.length) return { ok: false, reason: "unproven", unproven, output: "" };
   const cwd = dirname(lawsFile);
-  const res = runBend([basename(lawsFile)], cwd);
+  const res = bend([basename(lawsFile)], cwd);
   if (!res.ok || !res.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "failed", output: res.out };
   let status = "ALL PROOFS CHECK";
   let output = res.out;
   if (opts.verdict) {
-    const v = runBend([basename(lawsFile), "--verdict"], cwd);
+    const v = bend([basename(lawsFile), "--verdict"], cwd);
     output += `\n${v.out}`;
     if (!v.ok || !v.out.includes("ALL PROOFS CHECK")) return { ok: false, reason: "verdict-failed", output };
     status += " (also --verdict, the Lean-proven kernel)";
@@ -48,9 +56,21 @@ export function proveLaws(lawsFile: string, opts: { readonly verdict?: boolean }
   return { ok: true, status, output };
 }
 
-/** Compile a Bend module to an ES module with Bend's own compiler (output unmodified). */
-export function compileModule(bendFile: string, mjsFile: string): { ok: boolean; output: string } {
-  mkdirSync(dirname(mjsFile), { recursive: true });
-  const res = runBend([basename(bendFile), "-o", relative(dirname(bendFile), mjsFile)], dirname(bendFile));
-  return { ok: res.ok && existsSync(mjsFile), output: res.out };
+export type CompileResult = { readonly ok: true; readonly js: string; readonly output: string } | { readonly ok: false; readonly output: string };
+
+/**
+ * Compile a Bend module to an ES module with Bend's own compiler (output unmodified), and return its text.
+ * Bend writes it to a hidden file beside the module, which is removed: the caller writes the text
+ * where it belongs, once every step has succeeded.
+ */
+export function compileModule(files: Files, bend: Bend, bendFile: string): CompileResult {
+  const staged = `.${basename(bendFile, ".bend")}.bend-bridge-staged.mjs`;
+  const at = join(dirname(bendFile), staged);
+  try {
+    const res = bend([basename(bendFile), "-o", staged], dirname(bendFile));
+    const js = res.ok ? files.read(at) : undefined;
+    return js === undefined ? { ok: false, output: res.out } : { ok: true, js, output: res.out };
+  } finally {
+    files.remove(at);
+  }
 }
