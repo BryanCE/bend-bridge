@@ -7,8 +7,8 @@
  * @module
  */
 import { readBendOutcome, type BendOutcome, type Refusal } from "./bend-failure.ts";
-import { printedLemma, readTerm, rewriteWith, type Lemma, type Side } from "./bend-read.ts";
-import { hypothesesOf, printExpr, printTail, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
+import { printedLemma, readTerm, rewriteWith, showTerm, type Lemma, type Side, type Term } from "./bend-read.ts";
+import { hypothesesOf, printExpr, printTail, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
 import { bendTypeOf } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
 import type { Decl, K } from "./ir.ts";
@@ -17,8 +17,10 @@ import { casesOf, ctorOf, freshName } from "./lower-host.ts";
 /**
  * A proof bend-bridge found: the law, and the proof body as Bend lines indented under the def. The
  * body is the one for the found proofs file, so it calls every law, its own included, as `L.<law>`.
+ * `helps` is there when the search stated the law itself, and is the law it was stated for: such a
+ * helper isn't one of the developer's laws, and the statements file needs it too.
  */
-export type FoundProof = { readonly law: BendLaw; readonly body: readonly string[] };
+export type FoundProof = { readonly law: BendLaw; readonly body: readonly string[]; readonly helps?: BendLaw };
 
 /** What a search returns: the proofs found, each after the laws it uses, and the laws still open, each with Bend's output for its last attempt. */
 export type Search = { readonly found: readonly FoundProof[]; readonly open: readonly { readonly law: BendLaw; readonly output: string }[] };
@@ -271,19 +273,29 @@ export type SearchInput = {
 /** Facts to rewrite a goal with, first the one to prefer, and the sides of the goal to rewrite, in order. */
 type Rewriting = { readonly facts: readonly Lemma[]; readonly sides: readonly Side[] };
 
+/** The type of a def or a law as Bend prints it, asked for in a file about `law`; undefined when Bend prints none. */
+type TypeOf = (name: string, law: BendLaw) => string | undefined;
+
+/** Has Bend print types: a name alone as a proof is refused with its type. Each is printed once. `found` holds the proofs found so far. */
+function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): TypeOf {
+  const printed = new Map<string, string | undefined>();
+  return (name, law) => {
+    if (!printed.has(name)) {
+      const outcome = readBendOutcome(accepts(law, [`  ${name}`], found) ?? "");
+      printed.set(name, outcome.kind === "wrong-proof" ? outcome.observed : undefined);
+    }
+    return printed.get(name);
+  };
+}
+
 /**
  * The step that rewrites a refused goal of `law` with the first fact that applies. Bend prints a goal with its defs unfolded, so
- * a fact is matched in the form Bend prints it: named alone as a proof, it is refused with its statement. Each fact is printed
- * once, when a goal first gets to it. `found` holds the proofs found so far.
+ * a fact is matched in the form Bend prints it, asked for when a goal first gets to it.
  */
-function rewriterOf({ accepts }: SearchInput, found: readonly FoundProof[]): (law: BendLaw, by: Rewriting) => Rewrite {
-  const printed = new Map<Lemma, Lemma | undefined>();
+function rewriterOf(typeOf: TypeOf): (law: BendLaw, by: Rewriting) => Rewrite {
   const inPrintedForm = (fact: Lemma, law: BendLaw): Lemma | undefined => {
-    if (!printed.has(fact)) {
-      const outcome = readBendOutcome(accepts(law, [`  ${fact.name}`], found) ?? "");
-      printed.set(fact, outcome.kind === "wrong-proof" ? printedLemma(fact.name, outcome.observed) : undefined);
-    }
-    return printed.get(fact);
+    const statement = typeOf(fact.name, law);
+    return statement === undefined ? undefined : printedLemma(fact.name, statement);
   };
   return (law, { facts, sides }) => ({ expected, observed }) => {
     const lhs = readTerm(expected);
@@ -308,8 +320,122 @@ function factOf(law: BendLaw): readonly Lemma[] {
   return lhs && rhs && law.given.length === 0 ? [{ name: provenName(law), params: law.params.map((p) => p.name), lhs, rhs, type: law.type }] : [];
 }
 
-/** A law not found yet: Bend's answers so far, in the order they came, and how many found laws its last turn could rewrite with (undefined before its first). */
-type Unproven = { readonly law: BendLaw; readonly answers: Map<string, Answer>; facts: number | undefined };
+// --- helper laws ---------------------------------------------------------------
+
+/** The most helper laws tried for one law. */
+const MAX_HELPERS = 3;
+
+/** The def a function calls to start a loop, as `lowerFunctions` names it. It takes the list first, then what the loop carries. */
+const LOOP = new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.for_\\w+$`);
+
+/** A def's parameters and result type. */
+type Signature = { readonly params: readonly Param[]; readonly ret: string };
+
+/** One parameter of a printed type: `@events:List<&2, T.Event>`. */
+const PRINTED_PARAM = /^@[+-]?(\w+):(.*)$/s;
+
+/** A def's signature from its type as Bend prints it, `@a:A -> @f:(@_:B -> C) -> D`; undefined for any other text. */
+function readSignature(type: string): Signature | undefined {
+  const parts = [""];
+  let depth = 0;
+  for (const piece of type.split(/( -> |[()])/)) {
+    depth += piece === "(" ? 1 : piece === ")" ? -1 : 0;
+    if (piece === " -> " && depth === 0) parts.push("");
+    else parts.push(parts.pop() + piece);
+  }
+  const ret = parts.pop() ?? "";
+  const params = parts.flatMap((part): Param[] => {
+    const [, name, of] = PRINTED_PARAM.exec(part) ?? [];
+    return name !== undefined && of !== undefined ? [{ name, type: of }] : [];
+  });
+  return params.length === parts.length ? { params, ret } : undefined;
+}
+
+/** `x` and every term in it, outermost first and left to right. */
+function* termsIn(x: Term): Generator<Term> {
+  yield x;
+  const inside = "args" in x ? x.args : x.t === "cons" ? [x.head, x.tail] : x.t === "succ" ? [x.rest] : [];
+  for (const term of inside) yield* termsIn(term);
+}
+
+type Call = Extract<Term, { t: "call" }>;
+
+/** A loop's def, and the value each of its parameters has where a goal is stuck on it, by parameter name. */
+type StuckLoop = { readonly fn: string; readonly signature: Signature; readonly values: ReadonlyMap<string, Term> };
+
+/**
+ * The loops a refused goal is stuck on. A loop whose body has defs of its own is passed to them as `f.for_x(rest)`, short of what
+ * it carries: those values are the arguments beside it, under the same parameter names.
+ */
+function* stuckLoops({ expected, observed }: Refusal, signatureOf: (fn: string) => Signature | undefined): Generator<StuckLoop> {
+  const named = ({ fn, args }: Call): (readonly [string, Term])[] =>
+    signatureOf(fn)?.params.flatMap((p, i) => {
+      const arg = args[i];
+      return arg ? [[p.name, arg] as const] : [];
+    }) ?? [];
+  const terms = [expected, observed].flatMap((side) => [...termsIn(readTerm(side) ?? { t: "lit", text: side })]);
+  for (const at of terms) {
+    if (at.t !== "call") continue;
+    for (const loop of [at, ...at.args]) {
+      const signature = loop.t === "call" && LOOP.test(loop.fn) ? signatureOf(loop.fn) : undefined;
+      if (loop.t !== "call" || !signature) continue;
+      const beside = loop !== at && loop.args.length < signature.params.length ? named(at) : [];
+      yield { fn: loop.fn, signature, values: new Map([...beside, ...named(loop)]) };
+    }
+  }
+}
+
+/** A helper law without its name: what it says, and its list parameter. */
+type Helper = { readonly law: Omit<BendLaw, "name">; readonly list: string };
+
+/**
+ * The helper laws for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the type the
+ * loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
+ */
+function* helpersFor(refused: Refusal, signatureOf: (fn: string) => Signature | undefined): Generator<Helper> {
+  const types = new Map(refused.context.map((c) => [c.name, c.type]));
+  for (const { fn, signature, values } of stuckLoops(refused, signatureOf)) {
+    for (const carried of signature.params.slice(1)) {
+      const c = values.get(carried.name);
+      if (!c || c.t === "var" || c.t === "call" || carried.type !== signature.ret) continue;
+      const names = new Set([...termsIn(c)].flatMap((x) => (x.t === "var" ? [x.name] : [])));
+      const free = [...names].flatMap((name): Param[] => {
+        const type = types.get(name);
+        return type === undefined ? [] : [{ name, type }];
+      });
+      if (free.length < names.size) continue;
+      const from: Expr = { t: "lit", text: showTerm(c) };
+      const others: Param[] = [];
+      const args = signature.params.map((p): Expr => {
+        if (p === carried) return from;
+        const name = freshName(p.name, names);
+        names.add(name);
+        others.push({ name, type: p.type });
+        return { t: "var", name };
+      });
+      const [list] = others;
+      if (list) yield { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: from, type: signature.ret }, list: list.name };
+    }
+  }
+}
+
+/** `proofs` without the helper laws that no proof after them uses. */
+const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
+  proofs.reduceRight<readonly FoundProof[]>((later, p) => {
+    const used = `${provenName(p.law)}(`;
+    return p.helps && !later.some((q) => q.body.some((line) => line.includes(used))) ? later : [p, ...later];
+  }, []);
+
+// --- the search ----------------------------------------------------------------
+
+/**
+ * A law not found yet: the shapes its proof may have, Bend's answers so far, in the order they came, how many found laws its last
+ * turn could rewrite with (undefined before its first), and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ */
+type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; helpers: number };
+
+/** Bend's last answer about a law; undefined before its first. */
+const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
 
 /**
  * Try to prove each law.
@@ -327,13 +453,18 @@ type Unproven = { readonly law: BendLaw; readonly answers: Map<string, Answer>; 
  * that is neither true nor false in an arm doesn't help there.
  *
  * Every law has a turn, in order. While a turn finds a law, those left open before it have another, which is step 6 alone.
+ *
+ * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
+ * `c`", at most three. Each has turns of its own, with induction on the loop's list. One that is found is a law like the others,
+ * and the open laws have their turns again; one that isn't is dropped.
  */
 export function findProofs(input: SearchInput): Search {
   const { laws, decls, lemmas, accepts, limit } = input;
   const ways = waysToSplit(decls);
   const found: FoundProof[] = [];
   const facts: Lemma[] = [];
-  const rewriter = rewriterOf(input, found);
+  const typeOf = printerOf(input, found);
+  const rewriter = rewriterOf(typeOf);
   /** Give `open` a turn; whether a proof was found. */
   const prove = (open: Unproven): boolean => {
     const { law, answers } = open;
@@ -346,12 +477,12 @@ export function findProofs(input: SearchInput): Search {
     const withFound = refuteOr({ facts: [...facts, ...lemmas], sides: ["lhs", "rhs"] });
     const steps = open.facts === undefined ? [refute, refuteOr({ facts: lemmas, sides: ["lhs"] }), withFound] : [withFound];
     open.facts = facts.length;
-    const search = attempts(law, shapesOf(law, ways), steps, answers);
+    const search = attempts(law, open.shapes, steps, answers);
     let next = search.next();
     for (let tried = 0; !next.done && tried < limit; tried++) {
       const refused = accepts(law, next.value(law.name).lines, found);
       if (refused === undefined) {
-        found.push({ law, body: next.value(provenName(law)).lines });
+        found.push({ law, body: next.value(provenName(law)).lines, ...(open.helps && { helps: open.helps }) });
         facts.push(...factOf(law));
         return true;
       }
@@ -359,10 +490,32 @@ export function findProofs(input: SearchInput): Search {
     }
     return false;
   };
-  let open = laws.map((law): Unproven => ({ law, answers: new Map(), facts: undefined }));
-  for (let before = -1; before < found.length; ) {
-    before = found.length;
-    open = open.filter((o) => !prove(o));
-  }
-  return { found, open: open.map(({ law, answers }) => ({ law, output: [...answers.values()].at(-1)?.output ?? "" })) };
+  /** The helper laws tried so far, for any law. */
+  const stated = new Set<string>();
+  /** Try the helper laws for the goal `open` is stuck on; whether one was found. */
+  const help = (open: Unproven): boolean => {
+    const { law } = open;
+    const outcome = lastAnswer(open)?.outcome;
+    if (outcome?.kind !== "mismatch") return false;
+    const signatureOf = (fn: string): Signature | undefined => readSignature(typeOf(fn, law) ?? "");
+    for (const helper of helpersFor(outcome, signatureOf)) {
+      if (open.helpers === MAX_HELPERS) return false;
+      const statement = printExpr(helper.law.lhs);
+      if (stated.has(statement)) continue;
+      stated.add(statement);
+      open.helpers++;
+      const named: BendLaw = { ...helper.law, name: `${law.name}.helper${found.filter((p) => p.helps === law).length + 1}` };
+      const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.list));
+      if (prove({ law: named, helps: law, shapes, answers: new Map(), facts: undefined, helpers: 0 })) return true;
+    }
+    return false;
+  };
+  let open = laws.map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, helpers: 0 }));
+  do {
+    for (let before = -1; before < found.length; ) {
+      before = found.length;
+      open = open.filter((o) => !prove(o));
+    }
+  } while (open.some(help));
+  return { found: withoutUnused(found), open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }

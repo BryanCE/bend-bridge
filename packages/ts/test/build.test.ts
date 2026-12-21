@@ -2,7 +2,7 @@
 // generates; tsc accepts the result; the generated functions run real Bend.
 // And every way the build must STOP does stop, without touching the TS side.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
@@ -358,6 +358,36 @@ describe("the CLI", () => {
       rmSync(parent, { recursive: true, force: true });
     }
   });
+
+  test("your functions run under bun from PATH, else under Node, and never under bend-ts's own executable", () => {
+    if (process.platform === "win32") return; // the stand-ins are shell scripts
+    const app = workCopy("runner");
+    onlyTypesConfig(app);
+    const ran = join(app, "ran.txt");
+    // Stand-ins that note the file they are given, then run it for real.
+    const install = (folder: string, name: string, real: string) => {
+      const file = join(app, folder, name);
+      mkdirSync(join(app, folder), { recursive: true });
+      writeFileSync(file, `#!/bin/sh\necho "${name} $1" >> "${ran}"\nexec "${real}" "$@"\n`);
+      chmodSync(file, 0o755);
+      return join(app, folder);
+    };
+    const node = Bun.which("node");
+    if (node === null) throw new Error("this test needs node on PATH");
+    const both = install("both", "bun", process.execPath);
+    install("both", "node", node);
+    const onlyNode = install("only-node", "node", node);
+    const runner = join(app, ".bend-ts-check.ts");
+
+    expect(cli(["build"], app, both).out).toContain("bend-ts: done. ALL PROOFS CHECK");
+    expect(readFileSync(ran, "utf8")).toContain(`bun ${runner}`);
+    expect(readFileSync(ran, "utf8")).not.toContain("node ");
+
+    rmSync(ran);
+    writeFileSync(join(app, "bend-ts.json"), '{ "types": "src/types.ts", "importExtension": ".ts" }\n');
+    expect(cli(["build"], app, onlyNode).out).toContain("bend-ts: done. ALL PROOFS CHECK");
+    expect(readFileSync(ran, "utf8")).toContain(`node ${runner}`);
+  }, T);
 
   test("unknown arguments exit 2 with the usage", () => {
     const r = cli(["biuld"], dir);

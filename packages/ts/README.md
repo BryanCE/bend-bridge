@@ -33,6 +33,8 @@ config's folder or a folder above it.
 
 You also need the `bend` binary ([install Bend 2](https://github.com/bendlang/bend)): on PATH,
 at `~/.bend/bin/bend`, or set `BEND_BIN`. Bend runs on Linux and macOS; on Windows, install it in WSL and bend-ts runs it through `wsl.exe` (there `BEND_BIN` is its Linux path).
+The build runs your functions with `bun` when it is on PATH, else with Node, which must be 22.18 or
+newer and needs `"importExtension": ".ts"` in `bend-ts.json`.
 Only the build needs Bend; your app at run time needs nothing but this package.
 
 ## Quick start

@@ -45,16 +45,14 @@ export async function buildProject(configPath?: string, log: (line: string) => v
 }
 
 /**
- * Runs the property runner the way the app runs TypeScript: under Bun when bend-ts runs under Bun
- * (a compiled bend-ts is Bun too, so BUN_BE_BUN makes it act as `bun`), else `bun` from PATH, else
- * Node (22.18 or newer runs .ts files; then generated imports need "importExtension": ".ts").
+ * Runs the property runner with `bun` from PATH, else Node (22.18 or newer runs .ts files; then
+ * generated imports need "importExtension": ".ts"). Never with bend-ts's own executable: compiled,
+ * it is only bend-ts, and runs no other file.
  */
 function tsRunner(): RunTs {
-  const viaBun = process.versions.bun !== undefined;
-  const hasBun = viaBun || !spawnSync("bun", ["--version"], { encoding: "utf8" }).error;
-  const exe = viaBun ? process.execPath : hasBun ? "bun" : "node";
+  const exe = spawnSync("bun", ["--version"], { encoding: "utf8" }).error ? "node" : "bun";
   return (file, cwd) => {
-    const r = spawnSync(exe, [file], { cwd, encoding: "utf8", env: { ...process.env, BUN_BE_BUN: "1" }, maxBuffer: 64 * 1024 * 1024 });
+    const r = spawnSync(exe, [file], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
   };
 }

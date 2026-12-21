@@ -214,6 +214,80 @@ def Nat.lemma.add_assoc(a, b, c):
       %Nat.lemma.add_assoc(p, b, c) : {1n+Nat.add(Nat.add(p, b), c) == 1n+_ : Nat}
       {==}
 
+# --- subtraction ---------------------------------------------------------------
+
+law Nat.lemma.sub_self:
+  for a: Nat
+  {Nat.sub(a, a) == 0n : Nat}
+
+def Nat.lemma.sub_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.sub_self(p)
+
+law Nat.lemma.sub_zero:
+  for a: Nat
+  {Nat.sub(a, 0n) == a : Nat}
+
+def Nat.lemma.sub_zero(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: {==}
+
+law Nat.lemma.zero_sub:
+  for a: Nat
+  {Nat.sub(0n, a) == 0n : Nat}
+
+def Nat.lemma.zero_sub(a):
+  {==}
+
+# Adding b and taking it away again gives a back.
+law Nat.lemma.add_sub:
+  for a: Nat
+  for b: Nat
+  {Nat.sub(Nat.add(b, a), b) == a : Nat}
+
+def Nat.lemma.add_sub(a, b):
+  match b:
+    case 0n: Nat.lemma.sub_zero(a)
+    case 1n+p: Nat.lemma.add_sub(a, p)
+
+# --- multiplication ------------------------------------------------------------
+
+law Nat.lemma.zero_mul:
+  for a: Nat
+  {Nat.mul(0n, a) == 0n : Nat}
+
+def Nat.lemma.zero_mul(a):
+  {==}
+
+law Nat.lemma.mul_zero:
+  for a: Nat
+  {Nat.mul(a, 0n) == 0n : Nat}
+
+def Nat.lemma.mul_zero(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.mul_zero(p)
+
+law Nat.lemma.one_mul:
+  for a: Nat
+  {Nat.mul(1n, a) == a : Nat}
+
+def Nat.lemma.one_mul(a):
+  Nat.lemma.add_zero(a)
+
+law Nat.lemma.mul_one:
+  for a: Nat
+  {Nat.mul(a, 1n) == a : Nat}
+
+def Nat.lemma.mul_one(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      %Nat.lemma.mul_one(p) : {1n+Nat.mul(p, 1n) == 1n+_ : Nat}
+      {==}
+
 # --- booleans ------------------------------------------------------------------
 
 law Nat.lemma.not_not:

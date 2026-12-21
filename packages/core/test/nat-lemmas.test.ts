@@ -29,6 +29,14 @@ const LAWS: Readonly<Record<string, string>> = {
   zero_add: "Nat.add(0n, a) == a : Nat",
   add_comm: "Nat.add(a, b) == Nat.add(b, a) : Nat",
   add_assoc: "Nat.add(Nat.add(a, b), c) == Nat.add(a, Nat.add(b, c)) : Nat",
+  sub_self: "Nat.sub(a, a) == 0n : Nat",
+  sub_zero: "Nat.sub(a, 0n) == a : Nat",
+  zero_sub: "Nat.sub(0n, a) == 0n : Nat",
+  add_sub: "Nat.sub(Nat.add(b, a), b) == a : Nat",
+  zero_mul: "Nat.mul(0n, a) == 0n : Nat",
+  mul_zero: "Nat.mul(a, 0n) == 0n : Nat",
+  one_mul: "Nat.mul(1n, a) == a : Nat",
+  mul_one: "Nat.mul(a, 1n) == a : Nat",
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
 };
 

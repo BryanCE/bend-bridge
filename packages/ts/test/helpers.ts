@@ -64,16 +64,16 @@ export function workCopy(name: string): string {
 }
 
 export type Run = { code: number; out: string };
-const run = (args: string[], cwd: string): Run => {
-  const r = spawnSync(process.execPath, args, { cwd, encoding: "utf8" });
+const run = (args: string[], cwd: string, env = process.env): Run => {
+  const r = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
   return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 };
 
 /** `bend-ts build` (the built CLI), in `dir`. */
 export const build = (dir: string): Run => run([CLI, "build"], dir);
 
-/** The built CLI with any arguments. */
-export const cli = (args: string[], dir: string): Run => run([CLI, ...args], dir);
+/** The built CLI with any arguments, and with only the programs in the folder `path` on PATH when it is given. */
+export const cli = (args: string[], dir: string, path?: string): Run => run([CLI, ...args], dir, path === undefined ? process.env : { ...process.env, PATH: path });
 
 /** The built CLI under Node, with the typescript package unresolvable. */
 export const cliWithoutTypescript = (args: string[], dir: string): Run => {

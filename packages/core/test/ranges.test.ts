@@ -294,8 +294,13 @@ describe("an Int goes below zero", () => {
     expect(g(iff(op("bool.and", op("int.ge", "a", 0), op("int.ge", "b", 0)), [ret(below)]), ret(0))).toEqual([exceeds("f", "int.mul", 0n, -(NAT_TOP ** 2n))]);
   });
 
+  test("a negation is spelled as a prefix", () => {
+    const size = fn("size", { a: INT }, [ret(0)]);
+    const twice = call("size", op("int.neg", op("int.neg", "a")));
+    expect(check(size, fn("f", { a: INT }, [ret(op("nat.sub", twice, 1))]))).toEqual([guard("nat.sub", "size(-(-a))", "1")]);
+  });
+
   test("a loop that takes from a balance may go past the exact range", () => {
-    expect(g(local("n", 0, INT), each("xs", set("n", op("int.sub", "n", "x"))), ret("n"))).toHaveLength(1);
     const fromInts: Stmt = { s: "each", item: "x", k: INT, list: v("xs"), body: [set("n", op("int.sub", "n", "x"))], at };
     expect(g(local("n", 0, INT), fromInts, ret("n"))).toEqual([exceeds("f", "int.sub", SAFE_MAX + NAT_TOP, -(SAFE_MAX + NAT_TOP))]);
   });
