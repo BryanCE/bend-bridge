@@ -1,0 +1,281 @@
+/**
+ * Operators to host operations: logic, comparisons, tag tests, arithmetic and joined strings, with the operation each type has and why any other is refused.
+ *
+ * @module
+ */
+import { SyntaxKind } from "typescript/ast";
+import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
+import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
+import type { K, OpName, Value } from "@bend-bridge/core";
+import { sidesOf, textOf } from "./constants.ts";
+import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, nameIn, type Refusal, type Scope } from "./context.ts";
+import { bare, negativeIn, objectIn } from "./syntax.ts";
+
+const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
+
+const looseEquality = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "use === or !==" });
+
+const conditionalAssignment = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "write an `if` with a plain assignment inside it" });
+
+const ASSIGNED_VALUE: Refusal = { what: "an assignment used as a value", fix: "put the assignment on a line of its own, and use the local after it" };
+
+/** The operation on booleans each operator between two conditions reads as, by its token. */
+const CONNECTIVES: ReadonlyMap<SyntaxKind, OpName> = new Map([
+  [SyntaxKind.AmpersandAmpersandToken, "bool.and"],
+  [SyntaxKind.BarBarToken, "bool.or"],
+]);
+
+type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
+
+/** The comparison each operator makes, by its token. Its operands' type picks the operation ({@link comparing}). */
+const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison> = new Map([
+  [SyntaxKind.LessThanToken, "lt"],
+  [SyntaxKind.LessThanEqualsToken, "le"],
+  [SyntaxKind.GreaterThanToken, "gt"],
+  [SyntaxKind.GreaterThanEqualsToken, "ge"],
+  [SyntaxKind.EqualsEqualsEqualsToken, "eq"],
+  [SyntaxKind.ExclamationEqualsEqualsToken, "ne"],
+]);
+
+/** The numbers with operations of their own, and how the names of those begin. */
+const FAMILIES = { Nat: "nat", U32: "u32", Int: "int" } as const;
+
+/** How two values of type `k` are compared: the operation, and whether its answer is negated. Undefined when bend-ts has none. */
+export const comparing = (k: K, by: Comparison): { readonly op: OpName; readonly negated: boolean } | undefined => {
+  if (k.k === "string") return by === "eq" || by === "ne" ? { op: "string.eq", negated: by === "ne" } : undefined;
+  return k.k === "num" && k.bend !== "F32" ? { op: `${FAMILIES[k.bend]}.${by}`, negated: false } : undefined;
+};
+
+/** The arithmetic each operator does, by its token; undefined when bend-ts has none. Its operands' type picks the operation ({@link calculating}). `/` has one only inside `Math.floor`. */
+export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic | undefined> = new Map<SyntaxKind, Arithmetic | undefined>([
+  [SyntaxKind.PlusToken, "add"],
+  [SyntaxKind.MinusToken, "sub"],
+  [SyntaxKind.AsteriskToken, "mul"],
+  [SyntaxKind.SlashToken, "div"],
+  [SyntaxKind.PercentToken, "mod"],
+  [SyntaxKind.AsteriskAsteriskToken, undefined],
+]);
+
+/** The operation that does `by` on two values of type `k`; undefined when bend-ts has none. */
+export const calculating = (k: K, by: Arithmetic | undefined): OpName | undefined => {
+  if (k.k === "string") return by === "add" ? "string.concat" : undefined;
+  if (k.k !== "num" || by === undefined) return undefined;
+  if (k.bend === "Nat") return `nat.${by}`;
+  return k.bend === "Int" && by !== "div" && by !== "mod" ? `int.${by}` : undefined;
+};
+
+/** The arithmetic operator in each compound assignment, by the assignment's token. */
+export const COMPOUND: ReadonlyMap<SyntaxKind, SyntaxKind> = new Map([
+  [SyntaxKind.PlusEqualsToken, SyntaxKind.PlusToken],
+  [SyntaxKind.MinusEqualsToken, SyntaxKind.MinusToken],
+  [SyntaxKind.AsteriskEqualsToken, SyntaxKind.AsteriskToken],
+  [SyntaxKind.SlashEqualsToken, SyntaxKind.SlashToken],
+  [SyntaxKind.PercentEqualsToken, SyntaxKind.PercentToken],
+  [SyntaxKind.AsteriskAsteriskEqualsToken, SyntaxKind.AsteriskAsteriskToken],
+]);
+
+/** The refusal of each other binary operator, by its token. */
+export const REFUSED_OPERATORS: ReadonlyMap<SyntaxKind, Refusal> = new Map([
+  [SyntaxKind.EqualsEqualsToken, looseEquality("==")],
+  [SyntaxKind.ExclamationEqualsToken, looseEquality("!=")],
+  [SyntaxKind.QuestionQuestionToken, { what: "this operator (`??`)", fix: "resolve the missing value in TypeScript, and pass the result in" }],
+  ...[SyntaxKind.EqualsToken, ...COMPOUND.keys()].map((token) => [token, ASSIGNED_VALUE] as const),
+  [SyntaxKind.LessThanLessThanEqualsToken, bitwise("<<=")],
+  [SyntaxKind.GreaterThanGreaterThanEqualsToken, bitwise(">>=")],
+  [SyntaxKind.GreaterThanGreaterThanGreaterThanEqualsToken, bitwise(">>>=")],
+  [SyntaxKind.AmpersandEqualsToken, bitwise("&=")],
+  [SyntaxKind.BarEqualsToken, bitwise("|=")],
+  [SyntaxKind.CaretEqualsToken, bitwise("^=")],
+  [SyntaxKind.AmpersandAmpersandEqualsToken, conditionalAssignment("&&=")],
+  [SyntaxKind.BarBarEqualsToken, conditionalAssignment("||=")],
+  [SyntaxKind.QuestionQuestionEqualsToken, conditionalAssignment("??=")],
+]);
+
+export const STRING: K = { k: "string" };
+
+const INT: K = { k: "num", bend: "Int" };
+
+const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
+
+/** Why arithmetic operator `token` on a value of type `k` is refused. */
+export const noArithmetic = (token: string, k: K): Advice => [
+  `${token} on ${kindName(k)} isn't translated yet (only +, -, *, % and Math.floor(a / b) on Nat are, +, - and * on Int, and + on string)`,
+  "write it with those, or compute it outside the proven function and pass the result in",
+];
+
+/** Why `token` on values of types `left` and `right` is refused: they are different, and one is an Int. Undefined when that isn't so. */
+export const mixing = (token: string, left: K, right: K): Advice | undefined =>
+  left.k === "num" && right.k === "num" && left.bend !== right.bend && (isInt(left) || isInt(right)) ? [`${token} mixes ${left.bend} and ${right.bend}`, "keep the two apart: bend-ts has no conversion yet"] : undefined;
+
+/** Why comparing a `left` with a `right` by `token` is refused; undefined when they are one type. */
+export const unlike = (token: string, left: K, right: K): Advice | undefined =>
+  kindName(left) === kindName(right) ? undefined : (mixing(token, left, right) ?? [`${token} compares a ${kindName(left)} with a ${kindName(right)}`, "compare two values of the same type"]);
+
+/** The numbers with operations of their own, joined by `word`, as a message lists them. */
+const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(", ").replace(/, (?=\w+$)/, ` ${word} `);
+
+/** Why comparing two values of type `k` by `token` is refused, when no operation does it. */
+export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
+
+/** Why comparing two values of union type `k` by `token` is refused, when neither is a literal. */
+export const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
+
+const CONVERT_OUTSIDE = "convert it outside the proven function";
+
+/** The operation `token`, which does `by`, is on a `left` and a `right`; or why it is refused. */
+const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: K): OpName | Advice => {
+  if (by === "add" && left.k !== right.k && (left.k === "string" || right.k === "string")) return [`${token} joins a ${kindName(left)} and a ${kindName(right)}, and only two strings can be joined`, CONVERT_OUTSIDE];
+  const op = calculating(left, by);
+  if (!op) return noArithmetic(token, left);
+  return calculating(right, by) ? (mixing(token, left, right) ?? op) : noArithmetic(token, right);
+};
+
+/** `&&`, `||` or `!` over conditions. */
+const connected = async (cx: Context, e: Expression, op: OpName, operands: readonly Expression[], scope: Scope): Promise<Value | undefined> => {
+  const args: Value[] = [];
+  for (const operand of operands) {
+    const v = await cx.read.condition(cx, operand, scope);
+    if (!v) return undefined;
+    args.push(v);
+  }
+  return { v: "op", op, args, at: cx.where(e) };
+};
+
+/** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */
+const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<{ readonly of: Value; readonly k: K; readonly tag: boolean } | undefined> => {
+  if (v.v === "field") {
+    const owner = await cx.read.kindOf(cx, v.of, objectIn(e), scope);
+    if (!owner) return undefined;
+    const d = declOf(cx, owner);
+    if (d?.kind === "union" && d.tagKey === v.field) return { of: v.of, k: owner, tag: true };
+  }
+  const k = await cx.read.kindOf(cx, v, e, scope);
+  return k && { of: v, k, tag: declOf(cx, k)?.kind === "enum" };
+};
+
+/** The tags the union read by `read` (its tag field) can have there, by TypeScript's narrowing. */
+const tagsAt = async (cx: Context, read: Expression): Promise<ReadonlySet<string>> => {
+  const members = await membersAt(cx, read);
+  return new Set(members.flatMap((m) => (m.isStringLiteralType() ? [m.value] : [])));
+};
+
+/** A comparison of two values of one type, or of a tag with a literal. */
+const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
+  const token = e.operatorToken.getText();
+  const at = cx.where(e);
+  const negatedIf = (negated: boolean, answer: Value): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
+  const sides = await sidesOf(cx, e.left, e.right);
+  const typed = await cx.read.value(cx, sides.typed, undefined, scope);
+  const subject = typed && (await comparedBy(cx, typed, sides.typed, scope));
+  if (!subject) return undefined;
+  const { of, k, tag } = subject;
+  if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
+    const literal = tag ? await textOf(cx, sides.other) : undefined;
+    if (literal === undefined) return cx.refuse(e, ...noLiteral(token, k));
+    // A law has no `if` to put the test in, so core says how to write it instead.
+    if (of.v === "var" && declOf(cx, k)?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsAt(cx, bare(sides.typed)));
+    return negatedIf(by === "ne", { v: "is", of, type: k, tags: [literal], at });
+  }
+  const how = comparing(k, by);
+  if (!how) return cx.refuse(e, ...noComparison(token, k));
+  const operands = await cx.read.withOther(cx, sides, { value: typed, k }, k, scope);
+  if (!operands) return undefined;
+  const [left, right] = operands;
+  const why = unlike(token, left.k, right.k);
+  if (why) return cx.refuse(e, ...why);
+  return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at });
+};
+
+/** Arithmetic on two numbers, or `+` on two strings: the value of `a + b`, or the one `a += b` assigns. `floored` is whether `Math.floor` is around it, which makes a division whole. */
+export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored = false): Promise<Value | undefined> => {
+  const operands = await cx.read.both(cx, e.left, e.right, want, scope);
+  if (!operands) return undefined;
+  const [left, right] = operands;
+  const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
+  if (typeof op !== "string") return cx.refuse(e, ...op);
+  if (op === "nat.div" && !floored) {
+    const divisor = e.right.getText();
+    const quotient = `${e.left.getText()} / ${isBinaryExpression(e.right) ? `(${divisor})` : divisor}`;
+    return cx.refuse(e, `${quotient} gives a fraction in JavaScript`, `write Math.floor(${quotient}) for whole-number division`);
+  }
+  return { v: "op", op, args: [left.value, right.value], at: cx.where(e) };
+};
+
+/** `-x`: a negative literal, or an Int negated. No other number is below zero. */
+const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  const written = negativeIn(e);
+  if (written !== undefined && isInt(want ?? INT)) return { v: "lit", k: INT, value: written, at };
+  const read = await cx.read.operand(cx, e.operand, want, scope);
+  if (!read) return undefined;
+  return isInt(read.k) ? { v: "op", op: "int.neg", args: [read.value], at } : cx.refuse(e, ...noArithmetic("-", read.k));
+};
+
+/** `Math.min(a, b)` or `Math.max(a, b)`, on two Nats. */
+export const extreme = async (cx: Context, e: CallExpression, name: "min" | "max", scope: Scope): Promise<Value | undefined> => {
+  const form = `Math.${name}`;
+  const USE_IT = `write ${form}(a, b) on two Nat values, one inside another for more`;
+  const [first, second, ...more] = e.arguments;
+  if (!first || !second || more.length) return cx.refuse(e, `${form} is translated only as ${form}(a, b), and it is given ${e.arguments.length} argument(s)`, USE_IT);
+  const operands = await cx.read.both(cx, first, second, undefined, scope);
+  if (!operands) return undefined;
+  const other = operands.find(({ k }) => k.k !== "num" || k.bend !== "Nat");
+  if (other) return cx.refuse(e, `${form} on ${kindName(other.k)} isn't translated yet (only ${form}(a, b) on two Nat values is)`, USE_IT);
+  return { v: "op", op: `nat.${name}`, args: operands.map((o) => o.value), at: cx.where(e) };
+};
+
+/** A template string: its texts and its parts, joined from left to right. */
+export const joinedText = async (cx: Context, e: TemplateExpression, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  const text = (value: string): readonly Value[] => (value ? [{ v: "lit", k: STRING, value, at }] : []);
+  const pieces = [...text(e.head.text)];
+  for (const { expression, literal } of e.templateSpans) {
+    const part = await cx.read.operand(cx, expression, STRING, scope);
+    if (!part) return undefined;
+    if (part.k.k !== "string") return cx.refuse(expression, `\`${expression.getText()}\` is a ${kindName(part.k)} in a template string, and only a string can be joined`, CONVERT_OUTSIDE);
+    pieces.push(part.value, ...text(literal.text));
+  }
+  return pieces.reduce((before, piece) => ({ v: "op", op: "string.concat", args: [before, piece], at }));
+};
+
+/** The value of the operator `e` writes; undefined, and no promise, when `e` isn't an operator that is translated. */
+export const operation = (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> | undefined => {
+  if (isBinaryExpression(e)) {
+    const token = e.operatorToken.kind;
+    const connective = CONNECTIVES.get(token);
+    if (connective) return connected(cx, e, connective, [e.left, e.right], scope);
+    const by = COMPARISONS.get(token);
+    if (by) return compared(cx, e, by, scope);
+    return ARITHMETIC.has(token) ? calculated(cx, e, ARITHMETIC.get(token), want, scope) : undefined;
+  }
+  if (!isPrefixUnaryExpression(e)) return undefined;
+  if (e.operator === SyntaxKind.ExclamationToken) return connected(cx, e, "bool.not", [e.operand], scope);
+  return e.operator === SyntaxKind.MinusToken ? negated(cx, e, want, scope) : undefined;
+};
+
+/** The variable whose tag `read` reads: `x.tag` of a union, or `x` itself when it is a set of string literals. */
+export const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<string | undefined> => {
+  const subject = isPropertyAccessExpression(read) && !read.questionDotToken ? read.expression : read;
+  const on = isIdentifier(subject) ? await nameIn(cx, subject, scope) : undefined;
+  const d = on === undefined ? undefined : declOf(cx, scope.locals.get(on)?.k);
+  const readsTag = isPropertyAccessExpression(read) ? d?.kind === "union" && d.tagKey === read.name.text : d?.kind === "enum";
+  return readsTag ? on : undefined;
+};
+
+/** `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable): the variable, its tags, and whether the test is true for them. */
+export const tagTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ on: string; tags: string[]; when: boolean } | undefined> => {
+  if (isParenthesizedExpression(e)) return tagTest(cx, e.expression, scope);
+  if (!isBinaryExpression(e)) return undefined;
+  const op = e.operatorToken.kind;
+  if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) {
+    const [l, r] = [await tagTest(cx, e.left, scope), await tagTest(cx, e.right, scope)];
+    const join = op === SyntaxKind.BarBarToken;
+    // a || b on one variable is true for both sets; a && b of two "not" tests is false for both.
+    return l && r && l.on === r.on && l.when === join && r.when === join ? { on: l.on, tags: [...l.tags, ...r.tags], when: join } : undefined;
+  }
+  if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
+  const { typed, other } = await sidesOf(cx, e.left, e.right);
+  const tag = await textOf(cx, other);
+  const on = tag === undefined ? undefined : await tagReadBy(cx, bare(typed), scope);
+  return on && tag !== undefined ? { on, tags: [tag], when: op === SyntaxKind.EqualsEqualsEqualsToken } : undefined;
+};

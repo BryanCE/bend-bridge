@@ -464,6 +464,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
   };
 
+  /** `v` as the host spells it beside a comparison, which binds tighter than `?:` and `??`. */
+  const compared = (v: Value): string => (v.v === "some" ? compared(v.value) : v.v === "pick" || v.v === "or" ? `(${spelled(v)})` : spelled(v));
+
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
   const guardFor = (path: Path, op: Arithmetic, a: Value, b: Value): string | undefined => {
     switch (op) {
@@ -477,10 +480,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "int.neg": return undefined;
       case "nat.sub": {
         const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
-        return shown ? undefined : `${spelled(a)} >= ${spelled(b)}`;
+        return shown ? undefined : `${compared(a)} >= ${compared(b)}`;
       }
       case "nat.div":
-      case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${spelled(b)} !== 0`;
+      case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(b)} !== 0`;
     }
   };
 

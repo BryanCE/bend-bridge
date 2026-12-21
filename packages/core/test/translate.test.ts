@@ -297,7 +297,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }],
+      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -331,6 +331,44 @@ describe("host IR -> Bend", () => {
       const run = (name: string, ...args: unknown[]): unknown => {
         const got = call(name, ...args);
         return typeof got === "object" && got !== null && "$" in got ? got.$ : got;
+      };
+      return { module, call, run };
+    };
+
+    const hostDecls = declsByName(ways);
+    /** The constructor and fields of the record type `name`. */
+    const fieldsOf = (name: string) => {
+      const decl = hostDecls.get(name);
+      return decl?.kind === "record" ? { ctor: decl.ctor, fields: decl.fields } : undefined;
+    };
+    /** A host value as compiled Bend takes it, and back: lists, records, optional values, and what is the same in both. */
+    const toBend = (k: K, x: unknown): unknown => {
+      if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
+      if (k.k === "maybe") return x === undefined || x === null ? { $: "None" } : { $: "Some", value: toBend(k.inner, x) };
+      const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
+      return record && typeof x === "object" && x !== null ? { $: record.ctor, ...Object.fromEntries(record.fields.map((f) => [f.bend, toBend(f.type, Reflect.get(x, f.ts))])) } : x;
+    };
+    const fromBend = (k: K, x: unknown): unknown => {
+      if (typeof x !== "object" || x === null) return x;
+      if (k.k === "maybe") return "value" in x ? fromBend(k.inner, x.value) : k.style === "null" ? null : undefined;
+      if (k.k === "array") {
+        const items: unknown[] = [];
+        for (let left: unknown = x; typeof left === "object" && left !== null && "head" in left && "tail" in left; left = left.tail) items.push(fromBend(k.item, left.head));
+        return items;
+      }
+      const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
+      return record ? Object.fromEntries(record.fields.map((f) => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))])) : x;
+    };
+
+    /** `fns` compiled, and `run` on host values: the compiled Bend's result, once `runHost` gives the same. */
+    const agreed = async (...fns: HostFn[]) => {
+      const { module, call } = await compiled(...fns);
+      const byId = new Map(fns.map((f) => [f.id, f]));
+      const run = (name: string, ...args: unknown[]): unknown => {
+        const f = byId.get(name)!;
+        const value = fromBend(f.ret, call(name, ...f.params.map((p, i) => toBend(p.k, args[i]))));
+        expect(runHost(byId, hostDecls, name, args)).toEqual({ kind: "value", value });
+        return value;
       };
       return { module, call, run };
     };
@@ -617,6 +655,101 @@ describe("host IR -> Bend", () => {
       });
     });
 
+    describe("optional values", () => {
+      const STRING: K = { k: "string" };
+      const COUPON: K = { k: "ref", name: "Coupon" };
+      const BASKET: K = { k: "ref", name: "Basket" };
+      const COUNT: K = { k: "ref", name: "Count" };
+      const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+      const orNull = (inner: K): K => ({ k: "maybe", inner, style: "null" });
+      const MAYBE_NAT = orUndefined(NAT);
+      const none = (k: K): Value => ({ v: "none", k, at });
+      const some = (k: K, value: Value): Value => ({ v: "some", value, k, at });
+      const or = (of: Value, otherwise: Value): Value => ({ v: "or", of, otherwise, at });
+      const is = (of: Value, type: K, ...tags: string[]): Value => ({ v: "is", of, type, tags, at });
+      const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
+      const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
+      const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+      const branch = (on: string, arms: Record<string, Stmt[]>): Stmt => ({ s: "branch", on, at, otherwise: [], arms: Object.entries(arms).map(([tag, body]) => ({ tags: [tag], body })) });
+      const percent: Value = { v: "field", of: v("coupon"), field: "percent", at };
+
+      test("absent on one path and a record on the other", async () => {
+        const { module, run } = await agreed(fn("couponFor", { total: NAT }, orUndefined(COUPON), iff(op("nat.gt", v("total"), nat(100)), [ret(some(orUndefined(COUPON), make(COUPON, undefined, { percent: nat(10) })))]), ret(none(orUndefined(COUPON)))));
+        expect(module).toContain("def couponFor(total: Nat) -> Maybe<&2, T.Coupon>:");
+        expect([run("couponFor", 101), run("couponFor", 100)]).toEqual([{ percent: 10 }, undefined]);
+      }, T);
+
+      test("a branch on a `string | null`, which is its inner value once the absent side has returned", async () => {
+        const { module, run } = await agreed(
+          fn("label", { note: orNull(STRING) }, STRING, branch("note", { none: [ret(text("none"))] }), ret(v("note"))),
+          fn("same", { note: orNull(STRING) }, orNull(STRING), branch("note", { none: [ret(none(orNull(STRING)))], some: [ret(some(orNull(STRING), v("note")))] })),
+        );
+        expect(module).toContain(["def label(note: Maybe<&2, String>) -> String:", "  match note:", '    case None{}: "none"', "    case Some{note}: note"].join("\n"));
+        expect([run("label", null), run("label", "hi"), run("same", null), run("same", "hi")]).toEqual(["none", "hi", null, "hi"]);
+      }, T);
+
+      test("a fallback that is a literal or a variable is Base's own; another is computed only where it is needed", async () => {
+        const { module, run } = await agreed(
+          fn("less", { total: NAT, discount: MAYBE_NAT }, NAT, ret(op("nat.sub", v("total"), or(v("discount"), nat(0))))),
+          fn("fee", { discount: MAYBE_NAT, total: NAT }, NAT, ret(or(v("discount"), op("nat.add", v("total"), nat(1))))),
+          fn("either", { a: MAYBE_NAT, b: MAYBE_NAT }, MAYBE_NAT, ret(or(v("a"), v("b")))),
+          fn("first", { a: MAYBE_NAT, b: MAYBE_NAT, c: NAT }, MAYBE_NAT, ret(or(v("a"), or(v("b"), some(MAYBE_NAT, v("c")))))),
+        );
+        expect(module).toContain("  Nat.sub(total, Maybe.default(&2, Nat, discount, 0n))");
+        expect(module).toContain([
+          "# fee, its fallback for discount.",
+          "def fee.or_discount(or_discount: Maybe<&2, Nat>, total: Nat) -> Nat:",
+          "  match or_discount:",
+          "    case None{}: Nat.add(total, 1n)",
+          "    case Some{or_discount}: or_discount",
+          "",
+          "def fee(discount: Maybe<&2, Nat>, total: Nat) -> Nat:",
+          "  fee.or_discount(discount, total)",
+        ].join("\n"));
+        expect([run("less", 9, undefined), run("less", 9, 4), run("fee", undefined, 9), run("fee", 4, 9)]).toEqual([9, 5, 10, 4]);
+        expect([run("either", undefined, undefined), run("either", 1, 2), run("either", undefined, 2)]).toEqual([undefined, 1, 2]);
+        expect([run("first", undefined, undefined, 3), run("first", undefined, 2, 3), run("first", 1, 2, 3)]).toEqual([3, 2, 1]);
+      }, T);
+
+      test("a test for absence as the condition of an `if`", async () => {
+        const { module, run } = await agreed(fn("missing", { note: orNull(STRING), up: BOOL }, BOOL, iff(op("bool.and", is(v("note"), orNull(STRING), "none"), v("up")), [ret(bool(true))]), ret(bool(false))));
+        expect(module).toContain(["def missing.is_note(is_note: Maybe<&2, String>) -> Bool:", "  match is_note:", "    case None{}: True{}", "    case Some{is_note}: False{}"].join("\n"));
+        expect([run("missing", null, true), run("missing", null, false), run("missing", "hi", true)]).toEqual([true, false, false]);
+      }, T);
+
+      test("an optional field, read into a local and branched on", async () => {
+        const coupon = local("coupon", orUndefined(COUPON), { v: "field", of: v("basket"), field: "coupon", at });
+        const { run } = await agreed(fn("off", { basket: BASKET }, NAT, coupon, branch("coupon", { none: [ret(nat(0))] }), iff(op("nat.gt", percent, nat(50)), [ret(nat(50))]), ret(percent)));
+        expect([run("off", { total: 5 }), run("off", { total: 5, coupon: { percent: 20 } }), run("off", { total: 5, coupon: { percent: 80 } })]).toEqual([0, 20, 50]);
+      }, T);
+
+      test("after a branch both sides go on from, and once it is set, the variable is optional again", async () => {
+        const larger = iff(op("nat.gt", v("x"), v("best")), [set("best", some(MAYBE_NAT, v("x")))]);
+        const { run } = await agreed(
+          fn("again", { a: MAYBE_NAT }, MAYBE_NAT, local("n", NAT, nat(0)), branch("a", { some: [set("n", v("a"))] }), iff(op("nat.gt", v("n"), nat(9)), [ret(none(MAYBE_NAT))]), branch("a", { none: [ret(some(MAYBE_NAT, nat(1)))] }), ret(some(MAYBE_NAT, op("nat.add", v("a"), v("n"))))),
+          fn("cleared", { a: MAYBE_NAT }, NAT, local("b", MAYBE_NAT, v("a")), branch("b", { none: [ret(nat(7))], some: [iff(op("nat.gt", v("b"), nat(5)), [set("b", none(MAYBE_NAT))]), ret(or(v("b"), nat(0)))] })),
+          fn("top", { xs: { k: "array", item: NAT } }, MAYBE_NAT, local("best", MAYBE_NAT, none(MAYBE_NAT)), { s: "each", item: "x", k: NAT, list: v("xs"), at, body: [branch("best", { none: [set("best", some(MAYBE_NAT, v("x")))], some: [larger] })] }, ret(v("best"))),
+        );
+        expect([run("again", undefined), run("again", 4), run("again", 12)]).toEqual([1, 8, undefined]);
+        expect([run("cleared", undefined), run("cleared", 3), run("cleared", 6)]).toEqual([7, 3, 0]);
+        expect([run("top", []), run("top", [2, 7, 3])]).toEqual([undefined, 7]);
+      }, T);
+
+      test("an optional whose inner type has a tag of the same name", async () => {
+        const f = fn("f", { count: orUndefined(COUNT) }, NAT, branch("count", { none: [ret(nat(0))] }), branch("count", { none: [ret(nat(1))] }), ret(nat(2)));
+        const { run } = await compiled(f);
+        const present = (ctor: string) => ({ $: "Some", value: { $: ctor } });
+        expect([run("f", { $: "None" }), run("f", present("CountNone")), run("f", present("CountOne"))]).toEqual([0, 1, 2]);
+        expect([undefined, "none", "one"].map((count) => runHost(new Map([[f.id, f]]), hostDecls, "f", [count]))).toEqual([0, 1, 2].map((value) => ({ kind: "value", value })));
+      }, T);
+
+      test("a tag an optional doesn't have is refused", () => {
+        const problem = { where: at, problem: 'an optional value has no case "gone"', fix: 'use one of "none", "some"' };
+        expect(lower(fn("f", { a: MAYBE_NAT }, NAT, branch("a", { gone: [ret(nat(1))] }), ret(nat(2)))).problems).toEqual([problem]);
+        expect(lower(fn("f", { a: MAYBE_NAT }, BOOL, ret(is(v("a"), MAYBE_NAT, "gone")))).problems).toEqual([problem]);
+      });
+    });
+
     describe("a law whose sides need defs of their own", () => {
       const ORDER: K = { k: "ref", name: "Order" };
       const SHIPMENT: K = { k: "ref", name: "Shipment" };
@@ -725,42 +858,6 @@ describe("host IR -> Bend", () => {
       const count = (list: Value, k: K): Value => ({ v: "over", how: "count", list, k, at });
       const qty = field(v("i"), "qty");
       const defsOf = (module: string) => [...module.matchAll(/^def ([\w.]+)/gm)].map((m) => m[1]);
-
-      const hostDecls = declsByName(ways);
-      /** The constructor and fields of the record type `name`. */
-      const fieldsOf = (name: string) => {
-        const decl = hostDecls.get(name);
-        return decl?.kind === "record" ? { ctor: decl.ctor, fields: decl.fields } : undefined;
-      };
-      /** A host value as compiled Bend takes it, and back: lists, records, and what is the same in both. */
-      const toBend = (k: K, x: unknown): unknown => {
-        if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
-        const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
-        return record && typeof x === "object" && x !== null ? { $: record.ctor, ...Object.fromEntries(record.fields.map((f) => [f.bend, toBend(f.type, Reflect.get(x, f.ts))])) } : x;
-      };
-      const fromBend = (k: K, x: unknown): unknown => {
-        if (typeof x !== "object" || x === null) return x;
-        if (k.k === "array") {
-          const items: unknown[] = [];
-          for (let left: unknown = x; typeof left === "object" && left !== null && "head" in left && "tail" in left; left = left.tail) items.push(fromBend(k.item, left.head));
-          return items;
-        }
-        const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
-        return record ? Object.fromEntries(record.fields.map((f) => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))])) : x;
-      };
-
-      /** `fns` compiled, and `run` on host values: the compiled Bend's result, once `runHost` gives the same. */
-      const agreed = async (...fns: HostFn[]) => {
-        const { module, call } = await compiled(...fns);
-        const byId = new Map(fns.map((f) => [f.id, f]));
-        const run = (name: string, ...args: unknown[]): unknown => {
-          const f = byId.get(name)!;
-          const value = fromBend(f.ret, call(name, ...f.params.map((p, i) => toBend(p.k, args[i]))));
-          expect(runHost(byId, hostDecls, name, args)).toEqual({ kind: "value", value });
-          return value;
-        };
-        return { module, call, run };
-      };
 
       const item = (sku: string, units: number, priceCents = 100) => ({ sku, qty: units, priceCents });
       const cart = [item("a", 2), item("b", 0), item("c", 5, 0)];

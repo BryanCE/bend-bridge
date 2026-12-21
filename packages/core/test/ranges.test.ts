@@ -158,7 +158,7 @@ describe("subtraction needs a >= b", () => {
     const wayOf = fn("wayOf", { n: NAT }, [ret({ v: "make", type: WAY, tag: "up", fields: new Map(), at })], WAY);
     const isUp = (of: Value): Value => ({ v: "is", of, type: WAY, tags: ["up"], at });
     expect(check(wayOf, fn("f", { a: NAT, b: NAT }, [ret(isUp(call("wayOf", minus)))], BOOL))).toEqual([guard("nat.sub", "a", "b")]);
-    expect(check(fn("f", { way: WAY, a: NAT, b: NAT }, [ret(op("nat.sub", pick(isUp(v("way")), "a", 1), "b"))]))).toEqual([guard("nat.sub", '(way === "up") ? a : 1', "b")]);
+    expect(check(fn("f", { way: WAY, a: NAT, b: NAT }, [ret(op("nat.sub", pick(isUp(v("way")), "a", 1), "b"))]))).toEqual([{ ...guard("nat.sub", '(way === "up") ? a : 1', "b"), guard: '((way === "up") ? a : 1) >= b' }]);
   });
 
   test("the second part of && and || runs where the first doesn't settle it", () => {
@@ -185,6 +185,51 @@ describe("minimum and maximum", () => {
     const maximum = op("nat.max", "a", "b");
     expect(f(iff(op("nat.ge", "a", minimum), [ret(op("nat.sub", "a", minimum))]), ret(0))).toEqual([]);
     expect(f(iff(op("nat.ge", maximum, "a"), [ret(op("nat.sub", maximum, "a"))]), ret(0))).toEqual([]);
+  });
+
+  test("a minimum is at most each operand and a maximum at least each, with no condition", () => {
+    const minimum = op("nat.min", "a", "b");
+    const maximum = op("nat.max", "a", "b");
+    for (const exact of [op("nat.sub", "a", minimum), op("nat.sub", "b", minimum), op("nat.sub", maximum, "a"), op("nat.sub", maximum, "b")]) expect(f(ret(exact))).toEqual([]);
+    expect(f(local("least", minimum), ret(op("nat.sub", "a", "least")))).toEqual([]);
+  });
+
+  test("the other way round, or for another value, still needs a guard", () => {
+    const minimum = op("nat.min", "a", "b");
+    expect(f(ret(op("nat.sub", minimum, "a")))).toEqual([guard("nat.sub", "Math.min(a, b)", "a")]);
+    expect(f(ret(op("nat.sub", "c", minimum)))).toEqual([guard("nat.sub", "c", "Math.min(a, b)")]);
+    expect(f(local("least", minimum), set("a", "c"), ret(op("nat.sub", "a", "least")))).toEqual([guard("nat.sub", "a", "least")]);
+  });
+});
+
+describe("optional numbers", () => {
+  const maybe = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+  const or = (of: Operand, otherwise: Operand): Value => ({ v: "or", of: v(of), otherwise: v(otherwise), at });
+  const g = (...body: Stmt[]) => check(fn("f", { total: NAT, discount: maybe(NAT), small: maybe(U32) }, body));
+  const present = (on: string, ...body: Stmt[]): Stmt => ({ s: "branch", on, at, arms: [{ tags: ["none"], body: [ret(0)] }, { tags: ["some"], body }], otherwise: [] });
+
+  test("total - (discount ?? 0) asks for its guard, which clears it", () => {
+    const less = op("nat.sub", "total", or("discount", 0));
+    expect(g(ret(less))).toEqual([{ kind: "needs-guard", fn: "f", at, op: "nat.sub", guard: "total >= (discount ?? 0)", left: "total", right: "discount ?? 0" }]);
+    expect(g(iff(op("nat.ge", "total", or("discount", 0)), [ret(less)]), ret(0))).toEqual([]);
+  });
+
+  test("where it is present, it is a number of its inner type, by its own name", () => {
+    const less = op("nat.sub", "total", "discount");
+    expect(g(present("small", ret(op("nat.mul", "small", 2 ** 21))))).toEqual([]);
+    expect(g(present("discount", ret(op("nat.mul", "discount", "discount"))))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    expect(g(present("discount", ret(less)))).toEqual([guard("nat.sub", "total", "discount")]);
+    expect(g({ s: "branch", on: "discount", at, arms: [{ tags: ["none"], body: [ret(0)] }], otherwise: [] }, iff(op("nat.ge", "total", "discount"), [ret(less)]), ret(0))).toEqual([]);
+  });
+
+  test("a value with a fallback holds what either side does", () => {
+    expect(g(ret(op("nat.mul", or("small", 7), 2 ** 21)))).toEqual([]);
+    expect(g(ret(op("nat.mul", or("small", 2 ** 40), 2 ** 21)))).toEqual([exceeds("f", "nat.mul", 2n ** 61n)]);
+  });
+
+  test("a test for absence is spelled as the host does", () => {
+    const missing: Value = { v: "is", of: v("discount"), type: maybe(NAT), tags: ["none"], at };
+    expect(g(ret(op("nat.sub", pick(missing, 0, "total"), 1)))).toEqual([{ ...guard("nat.sub", "(discount === undefined) ? 0 : total", "1"), guard: "((discount === undefined) ? 0 : total) >= 1" }]);
   });
 });
 

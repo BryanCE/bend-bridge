@@ -276,6 +276,33 @@ describe("host IR, run in TypeScript", () => {
     });
   });
 
+  describe("optional values", () => {
+    const optional = (style: "null" | "undefined" | "nullish"): K => ({ k: "maybe", inner: NAT, style });
+    const or = (of: Value, otherwise: Value): Value => ({ v: "or", of, otherwise, at });
+    const run = (f: HostFn, ...args: unknown[]): unknown => {
+      const got = runHost(fns(f), decls, f.id, args);
+      return got.kind === "value" ? got.value : got;
+    };
+
+    test("absent is what the type's style says, and either spelling is read as absent", () => {
+      for (const [style, absent] of [["null", null], ["undefined", undefined], ["nullish", undefined]] as const) {
+        const k = optional(style);
+        const f = fn("f", { a: k }, k,
+          { s: "branch", on: "a", at, otherwise: [], arms: [{ tags: ["none"], body: [ret({ v: "none", k, at })] }] },
+          ret({ v: "some", k, value: { v: "op", op: "nat.add", args: [v("a"), lit(NAT, 1)], at }, at }));
+        expect([run(f, undefined), run(f, null), run(f, 0)]).toEqual([absent, absent, 1]);
+        const missing = fn("missing", { a: k }, BOOL, ret({ v: "is", of: v("a"), type: k, tags: ["none"], at }));
+        expect([run(missing, undefined), run(missing, null), run(missing, 0)]).toEqual([true, true, false]);
+      }
+    });
+
+    test("a fallback is evaluated only where the value is absent", () => {
+      const f = fn("f", { a: optional("null") }, NAT, ret(or(v("a"), call("gone"))));
+      expect([run(f, 0), run(f, null)]).toEqual([0, { kind: "stuck", why: "no function `gone`" }]);
+      expect(run(fn("g", { a: optional("undefined") }, NAT, ret(or(v("a"), lit(NAT, 3)))), undefined)).toBe(3);
+    });
+  });
+
   test("an unknown function or variable is stuck", () => {
     expect(runHost(fns(), decls, "gone", [])).toEqual({ kind: "stuck", why: "no function `gone`" });
     expect(evalHost(fns(), decls, v("x"), new Map())).toEqual({ kind: "stuck", why: "`x` isn't bound (payments.ts)" });

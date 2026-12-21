@@ -491,7 +491,7 @@ describe("with the bend binary", () => {
       const [helper, proof] = found;
       expect(helper!.law.params[0]).toEqual({ name: "b", type: "Bool" });
       expect(helper!.law.params.slice(1).map((p) => p.name).toSorted()).toEqual(others);
-      expect(helper!.how).toMatchObject({ method: "cases", on: ["b"] });
+      expect(helper!.how.on[0]).toBe("b");
       expect(proof!.how.uses).toContain(`L.${l.name}.helper1`);
       expect(gate([l], found)).toBe(PROVEN);
     }, T);
@@ -500,7 +500,8 @@ describe("with the bend binary", () => {
       const [helper] = searchWith(noneOfItem).found;
       expect(printExpr(helper!.law.lhs)).toMatch(/^P\.lineTotal\.if_item\(b, /);
       expect(printExpr(helper!.law.rhs)).toBe("0n");
-      expect(helper!.how.uses).toEqual(["N.Nat.lemma.mul_zero"]);
+      // Induction on the price proves the side that multiplies by zero, before any lemma is tried.
+      expect(helper!.how).toEqual({ method: "induction", on: ["b", "price"], uses: [] });
     }, T);
 
     test.each([

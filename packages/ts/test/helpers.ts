@@ -1,4 +1,4 @@
-// Shared by the end-to-end tests: fresh copies of examples/payments, running
+// Shared by the end-to-end tests: fresh copies of an example, running
 // the built CLI and tsc, and fingerprints of generated files (to prove a failed
 // build wrote nothing). They run the built dist/, i.e. what ships.
 import { spawnSync } from "node:child_process";
@@ -10,7 +10,6 @@ import { nodeBend } from "@bend-bridge/core";
 
 export const PKG = resolve(import.meta.dir, "..");
 export const REPO = resolve(PKG, "..", "..");
-export const EXAMPLE = join(REPO, "examples", "payments");
 export const WORK = join(import.meta.dir, ".work");
 const CLI = join(PKG, "dist", "cli.js");
 const TSC = join(REPO, "node_modules", "typescript", "bin", "tsc");
@@ -33,17 +32,25 @@ const GENERATED_BEND_FILE = new RegExp(`[\\\\/]bend[\\\\/](${GENERATED_BEND.join
 /** The JSON files a build writes beside bend-ts.json. */
 const GENERATED_JSON = ["bend-ts.lock.json", "bend-ts.report.json"];
 
+/** The folder a build generates into when the config names no other. */
+const GENERATED_FOLDER = "bend-ts";
+
+/** The apps under examples/ the end-to-end tests build. */
+export type Example = "payments" | "access";
+
 /**
- * A fresh copy of the example in `dir`, WITHOUT any generated file, so every test starts from what
+ * A fresh copy of `example` in `dir`, WITHOUT any generated file, so every test starts from what
  * a developer writes by hand. Its packages are installed in `installedIn`.
  */
-export function copyExample(dir: string, installedIn = dir): void {
+export function copyExample(example: Example, dir: string, installedIn = dir): void {
+  const source = join(REPO, "examples", example);
   rmSync(dir, { recursive: true, force: true });
-  cpSync(EXAMPLE, dir, {
+  cpSync(source, dir, {
     recursive: true,
     filter: (src) =>
       !/[\\/]node_modules([\\/]|$)/.test(src) &&
       !/[\\/]src[\\/]bend([\\/]|$)/.test(src) &&
+      relative(source, src) !== GENERATED_FOLDER &&
       !GENERATED_BEND_FILE.test(src) &&
       !GENERATED_JSON.some((n) => src.endsWith(n)),
   });
@@ -53,13 +60,13 @@ export function copyExample(dir: string, installedIn = dir): void {
   writeFileSync(ts, readFileSync(ts, "utf8").replace('"../../tsconfig.base.json"', JSON.stringify(base)));
   // Installs are isolated per workspace: give the copy the example's dependencies.
   // A junction on Windows: unlike a directory symlink it needs no admin rights (other systems ignore the type).
-  symlinkSync(join(EXAMPLE, "node_modules"), join(installedIn, "node_modules"), "junction");
+  symlinkSync(join(source, "node_modules"), join(installedIn, "node_modules"), "junction");
 }
 
-/** A fresh copy of the example in test/.work/<name>. */
-export function workCopy(name: string): string {
+/** A fresh copy of `example` in test/.work/<name>. */
+export function workCopy(name: string, example: Example = "payments"): string {
   const dir = join(WORK, name);
-  copyExample(dir);
+  copyExample(example, dir);
   return dir;
 }
 
@@ -97,9 +104,6 @@ export function edit(file: string, from: string, to: string): void {
 
 /** Replace the copy's bend-ts.json with one that only says where the types are, so every other field has its default. */
 export const onlyTypesConfig = (dir: string): void => writeFileSync(join(dir, "bend-ts.json"), '{ "types": "src/types.ts" }\n');
-
-/** The folder a build generates into when the config names no other. */
-const GENERATED_FOLDER = "bend-ts";
 
 /** Path -> contents of every generated file, to compare before and after a build. */
 export function generated(dir: string): Record<string, string> {

@@ -304,8 +304,8 @@ function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
   ].filter((shape) => armsOf(shape) <= MAX_ARMS);
 }
 
-/** Why Bend refused a candidate: its output, what that says, and the arm it points at. */
-type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined };
+/** Why Bend refused a candidate: its output, what that says, the arm it points at, and where the candidate's shape is among the law's, simplest first. */
+type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined; readonly shape: number };
 
 /**
  * The proofs of `law` to try in one turn, in order: for each of `passes`, every shape by computation and induction, where that
@@ -318,22 +318,22 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Rewr
   const refusal = yield bare;
   const computed = readBendOutcome(refusal);
   const start = computed.kind === "mismatch" ? computed.line : 0;
-  /** Keep Bend's `output` for `proof`. */
-  const answered = (proof: Proof, output: string): Answer => {
+  /** Keep Bend's `output` for `proof`, which has the law's shape number `shape`. */
+  const answered = (proof: Proof, output: string, shape: number): Answer => {
     const { lines, arms } = proof.bodyAs(law.name);
     const outcome = readBendOutcome(output);
-    const answer: Answer = { output, outcome, arm: "line" in outcome ? arms[outcome.line - start] : undefined };
+    const answer: Answer = { output, outcome, arm: "line" in outcome ? arms[outcome.line - start] : undefined, shape };
     answers.set(lines.join("\n"), answer);
     return answer;
   };
-  answered(bare, refusal);
+  answered(bare, refusal, 0);
   /** Proofs of one shape: each arm Bend refuses changes its ending, until none is refused, one has nothing left, or one shows the law is false. */
-  const settle = function* (shape: Shape, rewrites: Rewrites): Attempts {
+  const settle = function* (shape: Shape, nth: number, rewrites: Rewrites): Attempts {
     const arms = armsIn(law, shape).map((arm) => ({ arm, left: endingsOf(arm, rewrites) }));
     const endings = arms.flatMap(({ left }) => left.next().value ?? []);
     for (;;) {
       const proof = proofWith(law, shape, endings);
-      const { outcome, arm: at } = answers.get(proof.bodyAs(law.name).lines.join("\n")) ?? answered(proof, yield proof);
+      const { outcome, arm: at } = answers.get(proof.bodyAs(law.name).lines.join("\n")) ?? answered(proof, yield proof, nth);
       const refused = at === undefined ? undefined : arms[at];
       if (at === undefined || !refused) return undefined;
       const disproof = disproofOf(law, refused.arm, outcome);
@@ -344,8 +344,8 @@ function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Rewr
     }
   };
   for (const rewrites of passes) {
-    for (const shape of shapes) {
-      const disproof = yield* settle(shape, rewrites);
+    for (const [nth, shape] of shapes.entries()) {
+      const disproof = yield* settle(shape, nth, rewrites);
       if (disproof) return disproof;
     }
   }
@@ -593,7 +593,7 @@ const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.va
  * Every law has a turn, in order. While a turn finds a law, those left open before it have another, which is step 6 alone.
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
- * `c`", each proven by induction on the loop's list. After those come helper laws for each goal Bend refused, in order, that is stuck
+ * `c`", each proven by induction on the loop's list. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
  * on a condition it can't compute: the goal for either value of the condition, proven by a split on it. A law gets at most three helper
  * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
@@ -647,7 +647,8 @@ export function findProofs(input: SearchInput): Search {
     const { law, answers } = open;
     const last = lastAnswer(open)?.outcome;
     if (last?.kind === "mismatch") yield* loopHelpers(last, (fn) => readSignature(typeOf(fn, law) ?? ""));
-    for (const { outcome } of answers.values()) if (outcome.kind === "mismatch") yield* choiceHelpers(outcome, law.type);
+    // A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone.
+    for (const { outcome } of [...answers.values()].toSorted((a, b) => a.shape - b.shape)) if (outcome.kind === "mismatch") yield* choiceHelpers(outcome, law.type);
   };
   /** Try the helper laws for `open`; whether one was found. */
   const help = (open: Unproven): boolean => {

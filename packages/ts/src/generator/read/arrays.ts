@@ -1,0 +1,107 @@
+/**
+ * An array's methods, and the arrays a loop goes over.
+ *
+ * @module
+ */
+import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
+import type { CallExpression, Expression, Identifier, PropertyAccessExpression } from "typescript/ast";
+import { isArrowFunction, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
+import type { K, Value } from "@bend-bridge/core";
+import { textOf } from "./constants.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, type Scope } from "./context.ts";
+import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
+import { bare, returnedBy } from "./syntax.ts";
+
+/** What is wrong with `?.`, and the fix. */
+export const OPTIONAL_READ: Advice = ["`?.` isn't translated yet", "branch on the value first"];
+
+/** The array methods that read as an `over` of the same name. */
+type CallbackMethod = "some" | "every" | "filter" | "map";
+
+const isCallbackMethod = (name: string): name is CallbackMethod => name === "some" || name === "every" || name === "filter" || name === "map";
+
+const WRITE_CALLBACK = "write the callback as (x) => <expression>";
+
+export const PASS_RESULT = "compute it outside the proven function and pass the result in";
+
+/** The array methods a loop does the work of. */
+const LOOPED: ReadonlySet<string> = new Set(["reduce", "find", "forEach"]);
+
+/** Why array method `name` is refused; undefined for one that is translated. */
+export const noMethod = (name: string): Advice | undefined => name === "includes" || isCallbackMethod(name) ? undefined : [`\`${name}\` on an array isn't translated yet`, LOOPED.has(name) ? "write a for...of loop" : PASS_RESULT];
+
+/** What an array method's callback names its item, and the expression it gives for it; or what the callback is called, when it is any other kind. */
+const callbackIn = (e: Expression): { readonly item: Identifier; readonly gives: Expression } | string => {
+  const written = bare(e);
+  if (isIdentifier(written) || isPropertyAccessExpression(written)) return `a function passed by name (\`${written.getText()}\`)`;
+  if (!isArrowFunction(written)) return "a callback that isn't an arrow function";
+  if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return "an async callback";
+  const [param, ...more] = written.parameters;
+  if (!param) return "a callback that doesn't take the item";
+  if (more.length) return "a callback with an index parameter";
+  if (!isIdentifier(param.name) || param.dotDotDotToken || param.questionToken || param.initializer) return "a callback parameter that isn't a plain name";
+  const gives = returnedBy(written);
+  return gives ? { item: param.name, gives } : "a callback with more than a `return` in its body";
+};
+
+/** Whether `method` is one of an array's. */
+export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await cx.checker.getTypeAtLocation(method.expression));
+
+/** An array, and the type of its items. */
+type Items = { readonly list: Value; readonly item: K };
+
+/** `e` read as an array to go over. */
+export const itemsOf = async (cx: Context, e: Expression, scope: Scope): Promise<Items | undefined> => {
+  const read = await cx.read.operand(cx, e, undefined, scope);
+  if (!read) return undefined;
+  const { k, value: list } = read;
+  return k.k === "array" ? { list, item: k.item } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array can be looped over`, "loop over an array, or build one in TypeScript and pass it in");
+};
+
+/** `xs.some((x) => cond)` and its like: `callback`'s expression, with its parameter as the item. */
+const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, callback: Expression, { list, item: k }: Items, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const read = callbackIn(callback);
+  if (typeof read === "string") return cx.refuse(callback, `${read} isn't translated yet`, WRITE_CALLBACK);
+  const symbol = await cx.checker.getSymbolAtLocation(read.item);
+  if (!symbol) return undefined;
+  const { name: item, scope: inside } = bind(scope, symbol, read.item.text, { k, by: "parameter" });
+  const at = cx.where(e);
+  if (how === "map") {
+    const made = await cx.read.operand(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
+    return made && { v: "over", how, list, item, k, to: made.k, body: made.value, at };
+  }
+  const body = await cx.read.condition(cx, read.gives, inside);
+  return body && { v: "over", how, list, item, k, body, at };
+};
+
+/** `xs.includes(sought)`: whether some item equals it. */
+const included = async (cx: Context, e: CallExpression, sought: Expression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  const someItem = (test: (item: Value) => Value): Value => {
+    const { name } = hold(scope, nameFor(k), { k, by: "const" });
+    return { v: "over", how: "some", list, item: name, k, body: test({ v: "var", name, at }), at };
+  };
+  if (declOf(cx, k)?.kind === "enum") {
+    const tag = await textOf(cx, sought);
+    return tag === undefined ? cx.refuse(e, ...noLiteral("`includes`", k)) : someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
+  }
+  const how = comparing(k, "eq");
+  if (!how) return cx.refuse(e, ...noComparison("`includes`", k));
+  const read = await cx.read.operand(cx, sought, k, scope);
+  if (!read) return undefined;
+  const why = unlike("`includes`", k, read.k);
+  return why ? cx.refuse(e, ...why) : someItem((item) => ({ v: "op", op: how.op, args: [item, read.value], at }));
+};
+
+/** A call of an array's `method`. */
+export const overArray = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const name = method.name.text;
+  if (method.questionDotToken || e.questionDotToken) return cx.refuse(e, ...OPTIONAL_READ);
+  const why = noMethod(name);
+  if (why) return cx.refuse(e, ...why);
+  const [only, ...more] = e.arguments;
+  if (!only || more.length) return cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, name === "includes" ? "write `xs.includes(x)`" : WRITE_CALLBACK);
+  const items = await itemsOf(cx, method.expression, scope);
+  if (!items) return undefined;
+  return isCallbackMethod(name) ? overEach(cx, e, name, only, items, want, scope) : included(cx, e, only, items, scope);
+};

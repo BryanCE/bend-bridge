@@ -1,0 +1,324 @@
+/**
+ * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, and array methods in arrays.ts.
+ *
+ * @module
+ */
+import { SymbolFlags } from "typescript/async";
+import { SyntaxKind } from "typescript/ast";
+import type { ArrayLiteralExpression, BinaryExpression, CallExpression, ConditionalExpression, Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
+import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
+import { bendTypeOf, OPS, overKind } from "@bend-bridge/core";
+import type { K, Value } from "@bend-bridge/core";
+import { isOnArray, OPTIONAL_READ, PASS_RESULT } from "./arrays.ts";
+import { constantIn, sidesOf, textOf } from "./constants.ts";
+import { type Context, declOf, fieldsOfCase, kindName, nameIn, type Operand, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
+import { REFUSED_OPERATORS, STRING } from "./operators.ts";
+import { calleeOf, signatureOf } from "./select.ts";
+import { bare, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
+
+/** `x++` or `x--` used as a value, by the operator it repeats. */
+const stepAsValue = (op: "+" | "-"): Refusal => ({ what: `\`${op}${op}\``, fix: `write \`x ${op}= 1\` on a line of its own` });
+
+/** The refusal of each expression that isn't translated and is no binary operator. A new form adds a row. */
+const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
+  [SyntaxKind.PrefixUnaryExpression, { what: "this operator", fix: "compute the value in TypeScript, outside the proven function (`!` and `-` are the only prefix operators translated)" }],
+  [SyntaxKind.ArrowFunction, { what: "a function value", fix: "write a named function and call it" }],
+  [SyntaxKind.FunctionExpression, { what: "a function value", fix: "write a named function and call it" }],
+  [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
+  [SyntaxKind.NonNullExpression, { what: "a non-null assertion (`!`)", fix: "branch on the value instead of asserting it" }],
+  [SyntaxKind.ElementAccessExpression, { what: "indexing (`x[i]`)", fix: "read a named field, or loop over the array with `for (const x of xs)`" }],
+  [SyntaxKind.AwaitExpression, { what: "`await`", fix: "await in TypeScript and pass the resolved value in" }],
+]);
+
+/** Why the operator or form `e` is, which has no translation, is refused. */
+export const refusalOf = (e: Expression): Refusal | undefined => {
+  if (isBinaryExpression(e)) return REFUSED_OPERATORS.get(e.operatorToken.kind);
+  const step = stepIn(e);
+  return step ? stepAsValue(step.by) : REFUSED.get(e.kind);
+};
+
+const BOOL: K = { k: "bool" };
+
+const NAT: K = { k: "num", bend: "Nat" };
+
+/** The `a / b` that is all a call is given; undefined for any other call. */
+const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {
+  const division = only && !rest.length ? bare(only) : undefined;
+  return division && isBinaryExpression(division) && division.operatorToken.kind === SyntaxKind.SlashToken ? division : undefined;
+};
+
+/** Refuse the name `id`, which is no variable in scope and no constant. */
+export const unknownName = (cx: Context, id: Identifier): undefined => cx.refuse(id, `\`${id.text}\` isn't a parameter or a local of this function`, "use only the function's parameters, the locals declared before this line, and top-level constants set to a literal");
+
+/** The name `id`, which is no variable in scope, read as the literal its constant is set to. */
+const constantValue = async (cx: Context, id: Identifier, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const constant = await constantIn(cx, id);
+  if (!constant) return unknownName(cx, id);
+  const { declared, literal } = constant;
+  if (!literal) return cx.refuse(id, `\`${id.text}\` is a top-level constant, and its value isn't a number, string or boolean literal`, "pass it in as a parameter");
+  const k = declared.type ? await cx.kindAt(declared.name, `const ${id.text}`) : want;
+  if (declared.type && !k) return undefined;
+  const v = await value(cx, literal, k, scope);
+  return v && { ...v, at: cx.where(id) };
+};
+
+/** The value `e` writes, where a `want` is expected. */
+export const value = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (isParenthesizedExpression(e)) return value(cx, e.expression, want, scope);
+  const at = cx.where(e);
+  if (isIdentifier(e)) {
+    const name = await nameIn(cx, e, scope);
+    return name ? { v: "var", name, at } : constantValue(cx, e, want, scope);
+  }
+  if (isPropertyAccessExpression(e)) return fieldOf(cx, e, scope);
+  if (isConditionalExpression(e)) return picked(cx, e, want, scope);
+  if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
+  if (isArrayLiteralExpression(e)) return listOf(cx, e, want, scope);
+  if (isCallExpression(e)) return called(cx, e, want, scope);
+  if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
+  if (isNumericLiteral(e)) return { v: "lit", k: want?.k === "num" ? want : NAT, value: Number(e.text), at };
+  const text = textIn(e);
+  if (text !== undefined) return want && declOf(cx, want)?.kind === "enum" ? { v: "make", type: want, tag: text, fields: new Map(), at } : { v: "lit", k: STRING, value: text, at };
+  if (e.kind === SyntaxKind.TrueKeyword || e.kind === SyntaxKind.FalseKeyword) return { v: "lit", k: BOOL, value: e.kind === SyntaxKind.TrueKeyword, at };
+  const operation = cx.read.operation(cx, e, want, scope);
+  if (operation) return operation;
+  const r = refusalOf(e) ?? { what: "this expression", fix: "use parameters, locals, their fields, object and array literals, literals and calls of translated functions" };
+  return cx.refuse(e, `${r.what} isn't translated yet`, r.fix);
+};
+
+/** The function of JavaScript's own `Math` that a call calls; undefined for any other call. */
+const mathIn = async (cx: Context, { expression }: CallExpression): Promise<string | undefined> => {
+  if (!isPropertyAccessExpression(expression) || !isIdentifier(expression.expression)) return undefined;
+  const named = await cx.checker.getSymbolAtLocation(expression.expression);
+  const global = await cx.checker.resolveName("Math", SymbolFlags.Value);
+  return named && named.id === global?.id ? expression.name.text : undefined;
+};
+
+/** A call: of an array's method, of `Math`'s, or of a function of the app's. */
+const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  const method = methodIn(e);
+  if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
+  const math = await mathIn(cx, e);
+  const division = math === "floor" ? divisionIn(e) : undefined;
+  if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
+  if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
+  const callee = await calleeOf(cx, e);
+  if (!callee) return cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+  if (callee.is === "package") return cx.refuse(e, `${e.expression.getText()} comes from ${callee.name}, which bend-ts doesn't read`, "call it outside the proven function and pass its result in");
+  const t = callee.target;
+  if (callee.is === "unselected" && scope.law !== undefined) {
+    const file = cx.show(t.file);
+    return cx.refuse(e, `law ${scope.law} calls ${t.name}, which isn't selected for proving`, `add @${cx.tag} above ${t.name} in ${file}, or list ${file} under "prove" in bend-ts.json`);
+  }
+  if (callee.is === "unselected" && !cx.helpers.has(t.id)) cx.helpers.set(t.id, callee);
+  const params = (await signatureOf(cx, callee))?.params.map((p) => p.k);
+  if (!params) return undefined;
+  const args: Value[] = [];
+  for (const [i, a] of e.arguments.entries()) {
+    const v = await value(cx, a, params[i], scope);
+    if (!v) return undefined;
+    args.push(v);
+  }
+  return { v: "call", fn: t.id, args, at };
+};
+
+/** Whether only a tag test used as a value says that variable `name` is a case with `field`. */
+const onlyTested = (cx: Context, name: string, field: string, scope: Scope): boolean => {
+  const cases = scope.tested.get(name);
+  const d = declOf(cx, scope.locals.get(name)?.k);
+  if (!cases || d?.kind !== "union" || field === d.tagKey) return false;
+  const having = d.cases.filter((c) => c.fields.some((f) => f.ts === field)).map((c) => c.tag);
+  return having.length > 0 && [...cases].some((tag) => !having.includes(tag));
+};
+
+/** Field `field` of `of`, read at `n`, which a message calls `text`. */
+const fieldRead = (cx: Context, n: Node, of: Value, field: string, text: string, scope: Scope): Value | undefined => {
+  if (of.v === "var" && onlyTested(cx, of.name, field, scope)) return cx.refuse(n, `\`${text}\` is read where ${of.name}'s case isn't known`, "test the tag in its own if first, and put the rest inside it");
+  return { v: "field", of, field, at: cx.where(n) };
+};
+
+/** `of.length`: how many items an array has, or a field of that name. */
+const lengthOf = async (cx: Context, e: PropertyAccessExpression, of: Value, scope: Scope): Promise<Value | undefined> => {
+  const k = await kindOf(cx, of, e.expression, scope);
+  if (!k) return undefined;
+  if (k.k === "array") return { v: "over", how: "count", list: of, k: k.item, at: cx.where(e) };
+  const text = e.getText();
+  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return cx.refuse(e, `\`${text}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`, PASS_RESULT);
+  return fieldRead(cx, e, of, "length", text, scope);
+};
+
+/** `of.field`, for any value `of`. */
+const fieldOf = async (cx: Context, e: PropertyAccessExpression, scope: Scope): Promise<Value | undefined> => {
+  if (e.questionDotToken) return cx.refuse(e, ...OPTIONAL_READ);
+  const of = await value(cx, e.expression, undefined, scope);
+  if (!of) return undefined;
+  return e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of, e.name.text, e.getText(), scope);
+};
+
+/** What an object literal is written from: the value it spreads, and each field it writes. */
+type Entries = { readonly spread: Expression | undefined; readonly written: ReadonlyMap<string, Expression> };
+
+const entriesOf = (cx: Context, e: ObjectLiteralExpression): Entries | undefined => {
+  let spread: Expression | undefined;
+  const written = new Map<string, Expression>();
+  for (const [i, p] of e.properties.entries()) {
+    if (isSpreadAssignment(p)) {
+      if (i > 0) return cx.refuse(p, `a spread ${spread ? "after another spread" : "after a field"} isn't translated yet`, "put the one spread first");
+      spread = p.expression;
+    } else if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) written.set(p.name.text, p.name);
+    else if (isPropertyAssignment(p) && (isIdentifier(p.name) || isStringLiteral(p.name))) written.set(p.name.text, p.initializer);
+    else return cx.refuse(p, "only `field: value` entries and one spread are translated (no methods or computed keys)", "write each field as `name: value`");
+  }
+  return { spread, written };
+};
+
+/** The case of union `type` an object literal makes: the tag it writes, or the one case the value it spreads can be there. */
+const caseMade = async (cx: Context, e: ObjectLiteralExpression, { spread, written }: Entries, type: string, tagKey: string): Promise<{ readonly tag: string | undefined } | undefined> => {
+  const own = written.get(tagKey);
+  if (own) {
+    const tag = await textOf(cx, own);
+    return tag === undefined ? cx.refuse(own, `the tag ${tagKey} must be a string literal`, `write the case, e.g. \`${tagKey}: "paid"\``) : { tag };
+  }
+  if (!spread) return { tag: undefined };
+  const [tag, ...others] = await tagsOf(cx, spread, tagKey);
+  return tag === undefined || others.length ? cx.refuse(e, `\`${spread.getText()}\` doesn't say which case of ${type} this object is`, `write the case, e.g. \`${tagKey}: "paid"\``) : { tag };
+};
+
+/** Whether two types are one type in Bend. */
+const sameKind = (cx: Context, a: K, b: K): boolean => bendTypeOf(a, cx.decls) === bendTypeOf(b, cx.decls);
+
+/** Field `name`, of type `k`, of an object that spreads `from` (written `spread`) and doesn't write the field itself. */
+const supplied = async (cx: Context, spread: Expression, from: Operand, name: string, k: K, scope: Scope): Promise<Value | undefined> => {
+  const WRITE_IT = "write the field in the literal";
+  const text = spread.getText();
+  const d = declOf(cx, from.k);
+  const cases = d?.kind === "union" ? await tagsOf(cx, spread, d.tagKey) : new Set([undefined]);
+  const kinds = [...cases].map((tag) => fieldsOfCase(cx, from.k, tag).get(name));
+  if (!kinds.length || kinds.includes(undefined)) return cx.refuse(spread, `\`${text}\` has no field ${name}, and this object needs it`, WRITE_IT);
+  const other = kinds.find((x) => x && !sameKind(cx, x, k));
+  if (other) return cx.refuse(spread, `\`${text}\` has a ${kindName(other)} as its ${name}, and this object needs a ${kindName(k)}`, WRITE_IT);
+  return fieldRead(cx, spread, from.value, name, `${text}.${name}`, scope);
+};
+
+/** An object literal: each field its type declares, as written there, or else read from the value it spreads. */
+const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (want?.k !== "ref") return cx.refuse(e, "this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)");
+  const entries = entriesOf(cx, e);
+  const d = cx.decls.get(want.name);
+  const tagKey = d?.kind === "union" ? d.tagKey : undefined;
+  const which = entries && (tagKey === undefined ? { tag: undefined } : await caseMade(cx, e, entries, want.name, tagKey));
+  if (!which) return undefined;
+  const { spread, written } = entries;
+  const declared = fieldsOfCase(cx, want, which.tag);
+  const fields = new Map<string, Value>();
+  if (spread) {
+    const from = await operand(cx, spread, undefined, scope);
+    if (!from) return undefined;
+    for (const [name, k] of declared) {
+      if (written.has(name)) continue;
+      const v = await supplied(cx, spread, from, name, k, scope);
+      if (!v) return undefined;
+      fields.set(name, v);
+    }
+  }
+  for (const [name, init] of written) {
+    if (name === tagKey) continue;
+    const v = await value(cx, init, declared.get(name), scope);
+    if (!v) return undefined;
+    fields.set(name, v);
+  }
+  return { v: "make", type: want, tag: which.tag, fields, at: cx.where(e) };
+};
+
+/** `cond ? yes : no`: two values of one type. */
+const picked = async (cx: Context, e: ConditionalExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const cond = await condition(cx, e.condition, scope);
+  if (!cond) return undefined;
+  const sides = await sidesOf(cx, e.whenTrue, e.whenFalse);
+  const first = await operand(cx, sides.typed, want, scope);
+  const both = first && (await withOther(cx, sides, first, want ?? first.k, scope));
+  if (!both) return undefined;
+  const [yes, no] = both;
+  if (kindName(yes.k) !== kindName(no.k)) return cx.refuse(e, `one side of this \`?:\` is a ${kindName(yes.k)}, and the other is a ${kindName(no.k)}`, "give both sides the same type");
+  return { v: "pick", cond, yes: yes.value, no: no.value, at: cx.where(e) };
+};
+
+/** An array literal, read as a list of the item type its place expects. */
+const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (want?.k !== "array") return cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
+  const items: Value[] = [];
+  for (const element of e.elements) {
+    if (isSpreadElement(element)) return cx.refuse(element, "a spread (`...`) in an array literal isn't translated yet", "write each item, or build the array in TypeScript and pass it in");
+    const item = await value(cx, element, want.item, scope);
+    if (!item) return undefined;
+    items.push(item);
+  }
+  return { v: "list", k: want.item, items, at: cx.where(e) };
+};
+
+/** A field's declared type. The checker is asked only when a union's cases disagree on it, because it narrows a compared field to a literal. */
+const kindOfField = async (cx: Context, v: Extract<Value, { v: "field" }>, e: Expression, scope: Scope): Promise<K | undefined> => {
+  const of = await kindOf(cx, v.of, objectIn(e), scope);
+  if (!of) return undefined;
+  const d = declOf(cx, of);
+  const text = e.getText();
+  if (d?.kind === "union" && d.tagKey === v.field) return cx.refuse(e, `\`${text}\` is a union's tag, and it is read here as a value`, `compare it against a literal, e.g. \`${text} === ${JSON.stringify(d.cases[0]?.tag)}\``);
+  const fields = d?.kind === "union" ? d.cases.flatMap((c) => c.fields) : d?.kind === "record" ? d.fields : [];
+  const kinds = new Map(fields.filter((f) => f.ts === v.field).map((f) => [JSON.stringify(f.type), f.type]));
+  if (kinds.size > 1) return cx.kindAt(e, text);
+  const [k] = kinds.values();
+  return k ?? cx.refuse(e, `\`${text}\` isn't a field of one of your declared types`, "read a field the type declares");
+};
+
+/** The type of `v`, which was read from `e`; undefined when it has none (already reported). */
+export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<K | undefined> => {
+  switch (v.v) {
+    case "var": return scope.locals.get(v.name)?.k;
+    case "field": return kindOfField(cx, v, e, scope);
+    case "pick": {
+      const read = bare(e);
+      return kindOf(cx, v.yes, isConditionalExpression(read) ? read.whenTrue : read, scope);
+    }
+    case "is": return BOOL;
+    case "make": return v.type;
+    case "over": return overKind(v);
+    case "list": return { k: "array", item: v.k };
+    case "call": return cx.signatures.get(v.fn)?.ret;
+    case "op": return OPS[v.op].ret;
+    case "or": {
+      const read = bare(e);
+      return kindOf(cx, v.otherwise, isBinaryExpression(read) ? read.right : read, scope);
+    }
+    case "none":
+    case "some":
+    case "lit": return v.k;
+  }
+};
+
+/** `e` read as a boolean. JavaScript also takes any other value as a condition; Bend doesn't. */
+export const condition = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {
+  const read = await operand(cx, e, undefined, scope);
+  if (!read) return undefined;
+  return read.k.k === "bool" ? read.value : cx.refuse(e, `\`${e.getText()}\` is used as a condition, and it is a ${kindName(read.k)}, not a boolean`, "write the comparison, e.g. `amount !== 0`");
+};
+
+/** `e` read as a value, with its type. */
+export const operand = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Operand | undefined> => {
+  const v = await value(cx, e, want, scope);
+  const k = v && (await kindOf(cx, v, e, scope));
+  return v && k && { value: v, k };
+};
+
+/** Both of `sides` in the order they are written, given the typed one, with the other read as a `want`. */
+export const withOther = async (cx: Context, sides: Sides, typed: Operand, want: K, scope: Scope): Promise<readonly [Operand, Operand] | undefined> => {
+  const other = await operand(cx, sides.other, want, scope);
+  return other && (sides.swapped ? [other, typed] : [typed, other]);
+};
+
+/** Two expressions of one type, in the order they are written. One with no type of its own takes the other's; when neither has one, they take `want`. */
+export const both = async (cx: Context, left: Expression, right: Expression, want: K | undefined, scope: Scope): Promise<readonly [Operand, Operand] | undefined> => {
+  const sides = await sidesOf(cx, left, right);
+  const typed = await operand(cx, sides.typed, want, scope);
+  return typed && withOther(cx, sides, typed, typed.k, scope);
+};

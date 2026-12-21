@@ -1,0 +1,208 @@
+/**
+ * What every part of the reader shares: the run's context, the names in scope, and what a type declares.
+ *
+ * @module
+ */
+import { SymbolFlags } from "typescript/async";
+import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
+import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
+import { isShorthandPropertyAssignment } from "typescript/ast/is";
+import type { Decl, K, Problem, Value, Where } from "@bend-bridge/core";
+import type { Target } from "../read-functions.ts";
+import type { KindOf } from "../read-types.ts";
+import type { SourceFile, TsProject } from "../ts-project.ts";
+
+// 2. Values and statements, in a scope.
+/**
+ * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
+ * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with those the app didn't write:
+ * the IR binds a name once, so a shadowing `x` is named `x2`.
+ * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
+ * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
+ */
+export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" };
+
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly law: string | undefined };
+
+type Named = { readonly name: string; readonly scope: Scope };
+
+/** A function as the app wrote it: its name, the function itself, and the statement that holds its tag and doc. */
+export type Written = { readonly name: Identifier; readonly fn: FunctionDeclaration | ArrowFunction; readonly st: Statement };
+
+/** A function bend-ts translates, as the app wrote it and as the build knows it. */
+export type Found = { readonly written: Written; readonly target: Target };
+
+/** A function's parameters, as it names or takes them apart, and its result's type. */
+export type Signature = { readonly params: readonly { readonly name: BindingName; readonly k: K }[]; readonly ret: K };
+
+/** A top-level `const` of the app's: its declaration, and the literal it is set to; undefined when it is set to anything else. */
+export type Constant = { readonly declared: VariableDeclaration; readonly literal: Expression | undefined };
+
+/** A value read from an expression, with its type. */
+export type Operand = { readonly value: Value; readonly k: K };
+
+/** Two expressions of one type: the one that says which type, and the other, which takes it. `swapped` when the one that says it is the second. */
+export type Sides = { readonly typed: Expression; readonly other: Expression; readonly swapped: boolean };
+
+/** The arithmetic an operator does. */
+export type Arithmetic = "add" | "sub" | "mul" | "div" | "mod";
+
+/** A problem and its fix. */
+export type Advice = readonly [problem: string, fix: string];
+
+/** What a TS form the translator doesn't keep is called in a refusal, and how to write it instead. */
+export type Refusal = { readonly what: string; readonly fix: string };
+
+/**
+ * The readers that call each other: a value holds an operator, and an operator holds values. Each gets the others here, so no
+ * file imports in a circle. Each gives undefined for what it refused (already reported). `want` is the type its place expects.
+ */
+type Readers = {
+  /** values.ts: any expression. */
+  readonly value: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Value | undefined>;
+  readonly operand: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Operand | undefined>;
+  readonly condition: (cx: Context, e: Expression, scope: Scope) => Promise<Value | undefined>;
+  readonly both: (cx: Context, left: Expression, right: Expression, want: K | undefined, scope: Scope) => Promise<readonly [Operand, Operand] | undefined>;
+  readonly withOther: (cx: Context, sides: Sides, typed: Operand, want: K, scope: Scope) => Promise<readonly [Operand, Operand] | undefined>;
+  readonly kindOf: (cx: Context, v: Value, e: Expression, scope: Scope) => Promise<K | undefined>;
+  /** operators.ts: an operator's expression; undefined, and no promise, when `e` isn't one that is translated. */
+  readonly operation: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Value | undefined> | undefined;
+  readonly calculated: (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored?: boolean) => Promise<Value | undefined>;
+  readonly extreme: (cx: Context, e: CallExpression, name: "min" | "max", scope: Scope) => Promise<Value | undefined>;
+  readonly joinedText: (cx: Context, e: TemplateExpression, scope: Scope) => Promise<Value | undefined>;
+  /** arrays.ts: a call of an array's method. */
+  readonly overArray: (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope) => Promise<Value | undefined>;
+};
+
+/** What a run is given. */
+type Given = {
+  readonly decls: ReadonlyMap<string, Decl>;
+  /** The JSDoc tag that selects one function. */
+  readonly tag: string;
+  /** The runtime package's name: `law` and `eq` count only when imported from it. */
+  readonly runtime: string;
+  /** A file's path as messages show it. */
+  readonly show: (file: string) => string;
+  readonly read: Readers;
+};
+
+/** What every part of the reader shares, built once per run. */
+export type Context = Given & {
+  readonly checker: Checker;
+  readonly appFiles: readonly SourceFile[];
+  /** Whether `n` is in one of the app's own files. */
+  readonly inApp: (n: Node) => boolean;
+  /** Whether `name` is one of the app's own files. */
+  readonly isAppFile: (name: string) => boolean;
+  /** Every problem found, in order. */
+  readonly problems: Problem[];
+  readonly where: (n: Node) => Where;
+  /** Report a problem at `n`. */
+  readonly refuse: (n: Node, problem: string, fix: string) => undefined;
+  /** What `type` is in the type IR. `label` says where it is, and `mentionedBy` what uses it. */
+  readonly kindOfType: (type: Type, label: string, mentionedBy: string) => Promise<K | undefined>;
+  /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself. */
+  readonly kindAt: (n: Node, label: string, mentionedBy?: string) => Promise<K | undefined>;
+  /** The functions the app selected, by their symbols' ids, in the order they are found. */
+  readonly selected: Map<number, Found>;
+  /** The app functions a selected one calls, at any depth, by id, in the order they are first called. */
+  readonly helpers: Map<string, Found>;
+  /** Each function's signature by its id, read once; undefined when it has a problem (already reported). */
+  readonly signatures: Map<string, Signature | undefined>;
+  /** Each name's constant by its symbol's id, looked up once. */
+  readonly constants: Map<number, Constant | undefined>;
+};
+
+/** A new run's context, with nothing read yet. */
+export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindOf, given: Given): Context => {
+  const { show } = given;
+  const problems: Problem[] = [];
+  const names = new Set<string>(appFiles.map((f) => f.fileName));
+  const where = (n: Node): Where => {
+    const sf = n.getSourceFile();
+    return `${show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+  };
+  const kindOfType: Context["kindOfType"] = async (type, label, mentionedBy) => {
+    const r = await kOf(type, label, mentionedBy);
+    if ("k" in r) return r.k;
+    problems.push(...r.problems);
+    return undefined;
+  };
+  return {
+    ...given,
+    checker,
+    appFiles,
+    inApp: (n) => names.has(n.getSourceFile().fileName),
+    isAppFile: (name) => names.has(name),
+    problems,
+    where,
+    refuse: (n, problem, fix) => {
+      problems.push({ where: where(n), problem, fix });
+      return undefined;
+    },
+    kindOfType,
+    kindAt: async (n, label, mentionedBy = label) => kindOfType(await checker.getTypeAtLocation(n), `${where(n)} ${label}`, mentionedBy),
+    selected: new Map(),
+    helpers: new Map(),
+    signatures: new Map(),
+    constants: new Map(),
+  };
+};
+
+/** A new variable, named `written` or, when the function already uses that, the first of `written2`, `written3`... that it doesn't. */
+export const hold = (scope: Scope, written: string, local: Local): Named => {
+  let name = written;
+  for (let i = 2; scope.used.has(name); i++) name = `${written}${i}`;
+  scope.used.add(name);
+  return { name, scope: { ...scope, locals: new Map(scope.locals).set(name, local) } };
+};
+
+export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Local): Named => {
+  const known = scope.given.get(symbol.id);
+  const { name, scope: after } = known === undefined ? hold(scope, written, local) : { name: known, scope: { ...scope, locals: new Map(scope.locals).set(known, local) } };
+  scope.given.set(symbol.id, name);
+  return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
+};
+
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), law });
+
+export const final = async (cx: Context, s: TsSymbol | undefined): Promise<TsSymbol | undefined> => (s && s.flags & SymbolFlags.Alias ? await cx.checker.getAliasedSymbol(s) : s);
+
+// In `{ amount }` the name is the property's own; what it reads is a symbol of its own.
+export const symbolRead = (cx: Context, id: Identifier): Promise<TsSymbol | undefined> => (isShorthandPropertyAssignment(id.parent) ? cx.checker.getShorthandAssignmentValueSymbol(id.parent) : cx.checker.getSymbolAtLocation(id));
+
+export const nameIn = async (cx: Context, id: Identifier, scope: Scope): Promise<string | undefined> => {
+  const s = await symbolRead(cx, id);
+  return s && scope.names.get(s.id);
+};
+
+export const declOf = (cx: Context, k: K | undefined): Decl | undefined => (k?.k === "ref" ? cx.decls.get(k.name) : undefined);
+
+export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): ReadonlyMap<string, K> => {
+  const d = declOf(cx, k);
+  const fields = d?.kind === "union" ? d.cases.find((c) => c.tag === tag)?.fields : d?.kind === "record" ? d.fields : undefined;
+  return new Map((fields ?? []).map((f) => [f.ts, f.type]));
+};
+
+/** The types `e` can have there: a union's members, or its one type. */
+export const membersAt = async (cx: Context, e: Expression): Promise<readonly Type[]> => {
+  const type = await cx.checker.getTypeAtLocation(e);
+  return type.isUnionType() ? await type.getTypes() : [type];
+};
+
+/** The tags (field `tagKey`) that the object `e` can have there, by TypeScript's narrowing. */
+export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promise<ReadonlySet<string>> => {
+  const tags = new Set<string>();
+  for (const member of await membersAt(cx, e)) {
+    const field = await cx.checker.getPropertyOfType(member, tagKey);
+    const type = field && (await cx.checker.getTypeOfSymbol(field));
+    if (type?.isStringLiteralType()) tags.add(type.value);
+  }
+  return tags;
+};
+
+/** A type as a message names it. */
+export const kindName = (k: K): string => (k.k === "array" ? `${kindName(k.item)}[]` : k.k === "num" ? k.bend : k.k === "ref" ? k.name : k.k === "bool" ? "boolean" : k.k === "date" ? "Date" : k.k);
+
+/** The name a value of type `k` goes by when the app takes it apart where it would name it: `lineItem` for a `LineItem`. */
+export const nameFor = (k: K): string => kindName(k).replace(/^./, (first) => first.toLowerCase());

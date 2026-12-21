@@ -349,7 +349,7 @@ describe("the CLI", () => {
     const parent = mkdtempSync(join(tmpdir(), "bend-ts-"));
     try {
       const app = join(parent, "app");
-      copyExample(app, parent);
+      copyExample("payments", app, parent);
       expect(existsSync(join(app, "node_modules"))).toBe(false);
       const b = build(app);
       expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK");

@@ -259,3 +259,38 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(refused([ask("some"), ask("every"), keep(same), keep(isPay), sizes].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 });
+
+describe("mutants of optional values", () => {
+  const MAYBE_NAT: K = { k: "maybe", inner: NAT, style: "undefined" };
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const some = (value: Value): Value => ({ v: "some", value, k: MAYBE_NAT, at });
+  const none: Value = { v: "none", k: MAYBE_NAT, at };
+  const or: Value = { v: "or", of: v("discount"), otherwise: nat(0), at };
+  const params = { discount: MAYBE_NAT, limit: NAT };
+  const less = fn("less", params, SIZE, { s: "if", cond: { v: "op", op: "nat.gt", args: [or, v("limit")], at }, yes: [ret(make(SIZE, "large"))], no: [], at }, ret(make(SIZE, "small")));
+  const capped = fn("capped", params, MAYBE_NAT, on("discount", { none: [ret(none)] }), ret(some(v("discount"))));
+  const inner = fn("inner", params, NAT, on("discount", { none: [ret(nat(0))], some: [ret(nat(1))] }));
+  const kept = fn("kept", params, MAYBE_NAT, { s: "let", name: "d", k: MAYBE_NAT, value: v("discount"), at }, on("d", { some: [{ s: "set", name: "d", value: some(v("limit")), at }] }), ret(v("d")));
+
+  test("an `or` gets one that always gives its fallback", () => {
+    expect(changes(less).filter((c) => c === "always uses the fallback")).toHaveLength(1);
+    const fee = (value: Value): HostFn => fn("fee", { discount: MAYBE_NAT }, NAT, ret(value));
+    expect(mutantsOf(fee(or), decls)).toEqual([{ fn: fee(nat(0)), at, change: "always uses the fallback" }]);
+  });
+
+  test("each arm of a branch returns another value of its type, and what the arm already gives is no change", () => {
+    expect(changes(capped)).toEqual(["returns limit where it returned undefined", "returns undefined where it returned discount"]);
+    expect(changes(inner)).toEqual(["returns limit where it returned 0", "returns discount where it returned 1", "returns limit where it returned 1"]);
+  });
+
+  test("a `set` of an optional can be left out", () => {
+    expect(changes(kept)).toContain("leaves d unchanged where it was set");
+  });
+
+  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+    const all = [less, capped, inner, kept];
+    expect(refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    const answers = (f: HostFn) => [undefined, 0, 1, 5].flatMap((discount) => [0, 3].map((limit) => runHost(new Map([[f.id, f]]), decls, f.id, [discount, limit])));
+    for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
+  }, T);
+});

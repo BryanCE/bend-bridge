@@ -1,0 +1,100 @@
+/**
+ * Laws files to host laws: each `law(...)`, the `eq` it returns and the `implies` around it.
+ *
+ * @module
+ */
+import { basename } from "node:path";
+import { SymbolFlags } from "typescript/async";
+import type { Symbol as TsSymbol } from "typescript/async";
+import type { ArrowFunction, Expression, VariableDeclaration, VariableStatement } from "typescript/ast";
+import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isVariableStatement } from "typescript/ast/is";
+import type { HostLaw, K, Value } from "@bend-bridge/core";
+import type { DeclaredLaw } from "../read-functions.ts";
+import { isLawsFile } from "../select.ts";
+import { bind, type Context, emptyScope, type Scope } from "./context.ts";
+import { mixing } from "./operators.ts";
+import { docOf, isExported, moduleNamedAt, returnedBy } from "./syntax.ts";
+
+/** The name a source file and its laws file share: `payments` for payments.ts and payments.laws.ts. */
+const stemOf = (file: string): string => basename(file).replace(/(\.laws)?\.[cm]?tsx?$/, "");
+
+// 4. Laws: `export const name = law((params) => eq(lhs, rhs))`, or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file.
+const fromRuntime = async (cx: Context, callee: Expression, name: string): Promise<boolean> => {
+  if (!isIdentifier(callee)) return false;
+  const s = await cx.checker.getSymbolAtLocation(callee);
+  const spec = s && s.flags & SymbolFlags.Alias ? await (s.declarations?.[0])?.resolve() : undefined;
+  if (!spec || !isImportSpecifier(spec)) return false;
+  return (spec.propertyName ?? spec.name).text === name && moduleNamedAt(spec) === runtime;
+};
+
+/** The claim `e` makes: the two sides of its `eq`, and the condition of each `implies` around it, from the outside in. */
+type ClaimNodes = { readonly given: readonly Expression[]; readonly lhs: Expression; readonly rhs: Expression };
+
+const claimIn = async (cx: Context, e: Expression | undefined): Promise<ClaimNodes | undefined> => {
+  if (!e || !isCallExpression(e) || e.arguments.length !== 2) return undefined;
+  const [first, second] = [e.arguments[0]!, e.arguments[1]!];
+  if (await fromRuntime(cx, e.expression, "eq")) return { given: [], lhs: first, rhs: second };
+  if (!isArrowFunction(second) || !(await fromRuntime(cx, e.expression, "implies"))) return undefined;
+  const inner = await claimIn(cx, returnedBy(second));
+  return inner && { ...inner, given: [first, ...inner.given] };
+};
+
+/** A law's parameters by name, and the scope its claim is read in; undefined when one is refused. */
+const openingOf = async (cx: Context, arrow: ArrowFunction, law: string): Promise<{ readonly params: HostLaw["params"]; readonly scope: Scope } | undefined> => {
+  const params: { name: string; k: K; symbol: TsSymbol }[] = [];
+  for (const p of arrow.parameters) {
+    const k = isIdentifier(p.name) ? await cx.kindAt(p.name, `law ${law} parameter ${p.name.text}`) : cx.refuse(p, "a law parameter must be a plain name", "name it, e.g. `(a: Nat)`");
+    const symbol = isIdentifier(p.name) ? await cx.checker.getSymbolAtLocation(p.name) : undefined;
+    if (k && symbol && isIdentifier(p.name)) params.push({ name: p.name.text, k, symbol });
+  }
+  if (params.length !== arrow.parameters.length) return undefined;
+  const scope = params.reduce((within, p) => bind(within, p.symbol, p.name, { k: p.k, by: "parameter" }).scope, emptyScope(law));
+  return { params: params.map(({ name, k }) => ({ name, k })), scope };
+};
+
+/** What a law says of its parameters: its conditions, and two sides of one type. */
+const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pick<HostLaw, "given" | "lhs" | "rhs" | "k"> | undefined> => {
+  const given: Value[] = [];
+  for (const when of claim.given) {
+    const v = await cx.read.condition(cx, when, scope);
+    if (v) given.push(v);
+  }
+  // A side like `[]` has no type of its own, so the other gives the law's type.
+  const sides = await cx.read.both(cx, claim.lhs, claim.rhs, undefined, scope);
+  if (!sides || given.length !== claim.given.length) return undefined;
+  const [{ value: lhs, k }, { value: rhs, k: other }] = sides;
+  const why = mixing("eq", k, other);
+  return why ? cx.refuse(claim.lhs, ...why) : { given, lhs, rhs, k };
+};
+
+/** The law that `d`, declared by `st` in `file`, is; undefined when it is none, or is refused. */
+const lawIn = async (cx: Context, d: VariableDeclaration, st: VariableStatement, file: string): Promise<DeclaredLaw | undefined> => {
+  const init = d.initializer;
+  if (!init || !isCallExpression(init) || !(await fromRuntime(cx, init.expression, "law"))) return undefined;
+  if (!isIdentifier(d.name) || !isExported(st)) return cx.refuse(d, "a law must be exported under its own name", "write `export const law_name = law(...)`");
+  const name = d.name.text;
+  const besideItsSource = isLawsFile(file) && cx.isAppFile(file.replace(/\.laws\.ts$/, ".ts"));
+  const stem = stemOf(file);
+  if (!besideItsSource) cx.refuse(d, `law ${name} is declared in ${cx.show(file)}; laws live in ${stem}.laws.ts beside ${stem}.ts`, "move it to a .laws.ts file beside the function it is about");
+  const arrow = init.arguments[0];
+  if (!arrow || !isArrowFunction(arrow)) return cx.refuse(init, `law ${name} doesn't take an arrow function`, "write `law((a: Nat) => eq(lhs, rhs))`");
+  const nodes = await claimIn(cx, returnedBy(arrow));
+  if (!nodes) return cx.refuse(arrow, `law ${name} doesn't return eq(lhs, rhs)`, "end the law with `eq(lhs, rhs)`, on its own or inside `implies(when, () => ...)`");
+  const opening = await openingOf(cx, arrow, name);
+  const claim = opening && (await claimOf(cx, nodes, opening.scope));
+  return claim && { name, doc: docOf(st), params: opening.params, ...claim, at: cx.where(st), file };
+};
+
+/** Every law of the app's: `export const name = law((params) => eq(lhs, rhs))`, or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file. */
+export const readLaws = async (cx: Context): Promise<readonly DeclaredLaw[]> => {
+  const laws: DeclaredLaw[] = [];
+  for (const file of cx.appFiles)
+    for (const st of file.statements) {
+      if (!isVariableStatement(st)) continue;
+      for (const d of st.declarationList.declarations) {
+        const law = await lawIn(cx, d, st, file.fileName);
+        if (law) laws.push(law);
+      }
+    }
+  return laws;
+};

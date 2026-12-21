@@ -1,0 +1,147 @@
+/**
+ * Which functions are translated: the ones the app selects, the ones those call, and the signature of each.
+ *
+ * @module
+ */
+import { SignatureKind, SymbolFlags } from "typescript/async";
+import type { Symbol as TsSymbol } from "typescript/async";
+import { ModifierFlags, getCombinedModifierFlags, getJSDocTags } from "typescript/ast";
+import type { CallExpression, Expression, Identifier, Node, Statement } from "typescript/ast";
+import { isArrowFunction, isExportDeclaration, isFunctionDeclaration, isIdentifier, isNamedExports, isPropertyAccessExpression, isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
+import { listed, type ProveEntry } from "../select.ts";
+import type { SourceFile } from "../ts-project.ts";
+import { type Context, final, type Found, type Signature, type Written } from "./context.ts";
+import { isConst, isExported, moduleNamedAt } from "./syntax.ts";
+
+const hasTag = (n: Node, tag: string): boolean => getJSDocTags(n).some((t) => t.tagName.text === tag);
+
+/** The named functions a statement declares: `function name(...)`, or each `name = (...) => ...` of a `const`. */
+const writtenIn = (st: Statement): readonly Written[] => {
+  if (isFunctionDeclaration(st)) return st.name ? [{ name: st.name, fn: st, st }] : [];
+  if (!isVariableStatement(st) || !isConst(st.declarationList)) return [];
+  return st.declarationList.declarations.flatMap((d) => (isIdentifier(d.name) && d.initializer && isArrowFunction(d.initializer) ? [{ name: d.name, fn: d.initializer, st }] : []));
+};
+
+/** The named function `declared` declares at the top level of its file, else undefined. */
+const writtenAt = (declared: Node): Written | undefined => {
+  const list = isVariableDeclaration(declared) && isVariableDeclarationList(declared.parent) ? declared.parent : undefined;
+  const st = list ? list.parent : declared;
+  if (!(isFunctionDeclaration(st) || isVariableStatement(st)) || !isSourceFile(st.parent)) return undefined;
+  const start = declared.getStart();
+  return writtenIn(st).find((w) => (list ? w.name.getStart() === start : true));
+};
+
+/** The package a module name belongs to (`@scope/name` for `@scope/name/part`); undefined for a relative path. */
+const packageNamed = (module: string): string | undefined => (/^\.{0,2}(\/|$)/.test(module) ? undefined : module.split("/").slice(0, module.startsWith("@") ? 2 : 1).join("/"));
+
+/** The leftmost name of `a.b.c`, or `a` itself. */
+const rootOf = (e: Expression): Identifier | undefined => (isPropertyAccessExpression(e) ? rootOf(e.expression) : isIdentifier(e) ? e : undefined);
+
+/** What a file's `export { a, b as c }` lists export: each name of the file's own, and the names it is exported under. */
+const exportLists = (file: SourceFile): ReadonlyMap<string, readonly string[]> => {
+  const names = new Map<string, string[]>();
+  for (const st of file.statements) {
+    if (!isExportDeclaration(st) || st.isTypeOnly || st.moduleSpecifier || !st.exportClause || !isNamedExports(st.exportClause)) continue;
+    for (const e of st.exportClause.elements) {
+      const own = (e.propertyName ?? e.name).text;
+      if (!e.isTypeOnly) names.set(own, [...(names.get(own) ?? []), e.name.text]);
+    }
+  }
+  return names;
+};
+
+/** `written`, whose name resolves to `symbol`, as a function to translate. */
+const found = (cx: Context, written: Written, symbol: TsSymbol): Found => {
+  const { name, st } = written;
+  const file = name.getSourceFile().fileName;
+  return { written, target: { id: `${cx.show(file)}#${name.text}`, file, name: name.text, symbol, start: st.getStart(), nameStart: name.getStart() } };
+};
+
+/** The functions of `st` that the app selects, by a tag or by listing the file, as `st` declares and exports them. */
+const selectedIn = (cx: Context, st: Statement, file: SourceFile, inListedFile: boolean, exportedAs: ReadonlyMap<string, readonly string[]>): readonly Written[] => {
+  const tagged = hasTag(st, cx.tag);
+  if (!tagged && !inListedFile) return [];
+  const functions = writtenIn(st);
+  if (!functions.length) {
+    if (tagged) cx.refuse(st, `@${cx.tag} marks something that isn't a named function`, `put @${cx.tag} on \`export function name(...)\` or \`export const name = (...) => ...\``);
+    else if (isFunctionDeclaration(st) && isExported(st)) cx.refuse(st, `${cx.show(file.fileName)} is listed under "prove" in bend-ts.json, and this exported function has no name`, "name it: `export function name(...)`");
+  }
+  return functions.filter((written) => {
+    const name = written.name.text;
+    if (tagged && inListedFile)
+      cx.refuse(st, `${name} is tagged @${cx.tag}, and ${cx.show(file.fileName)} is already listed under "prove" in bend-ts.json`, "remove the tag: every exported function in a listed file is proven");
+    const others = exportedAs.get(name) ?? [];
+    const exported = isExported(st) || others.includes(name);
+    if (!exported && others.length) cx.refuse(st, `${name} is exported only as ${others.join(", ")}, and its laws need its own name`, `export it as \`${name}\``);
+    else if (!exported && !inListedFile) cx.refuse(st, `${name} is marked @${cx.tag} but isn't exported`, "export it: its laws import it");
+    return exported;
+  });
+};
+
+/** Find every selected function: exported, and tagged or in a file `prove` lists. */
+export const selectTargets = async (cx: Context, prove: readonly ProveEntry[]): Promise<void> => {
+  for (const entry of prove)
+    if (!cx.appFiles.some((f) => listed([entry], f.fileName)))
+      cx.problems.push({ where: "bend-ts.json", problem: `"prove" lists ${cx.show(entry.path)}${entry.kind === "folder" ? "/**" : ""}, and no source file is there`, fix: "fix the path, or remove the entry" });
+  for (const file of cx.appFiles) {
+    const inListedFile = listed(prove, file.fileName);
+    const exportedAs = exportLists(file);
+    for (const st of file.statements)
+      for (const written of selectedIn(cx, st, file, inListedFile, exportedAs)) {
+        const symbol = await cx.checker.getSymbolAtLocation(written.name);
+        // An overloaded function is one symbol with several declarations: one target.
+        if (symbol && !cx.selected.has(symbol.id)) cx.selected.set(symbol.id, found(cx, written, symbol));
+      }
+  }
+};
+
+/** The package `name` is imported from, through any re-exports of the app's; undefined when it isn't from one. */
+const packageOf = async (cx: Context, name: Identifier): Promise<string | undefined> => {
+  let module: string | undefined;
+  let s: TsSymbol | undefined = await cx.checker.getSymbolAtLocation(name);
+  while (s) {
+    const declared: Node | undefined = await s.declarations[0]?.resolve();
+    if (!declared || !cx.inApp(declared)) break;
+    if (!(s.flags & SymbolFlags.Alias)) return undefined;
+    module = moduleNamedAt(declared) ?? module;
+    s = await cx.checker.getImmediateAliasedSymbol(s);
+  }
+  return module === undefined ? undefined : packageNamed(module);
+};
+
+/** What a call's callee resolves to, through imports: a selected function, another function of the app, a package's function, or none of them (undefined). */
+type Callee = ({ readonly is: "selected" | "unselected" } & Found) | { readonly is: "package"; readonly name: string };
+
+export const calleeOf = async (cx: Context, { expression }: CallExpression): Promise<Callee | undefined> => {
+  const root = rootOf(expression);
+  if (!root) return undefined;
+  const s = await final(cx, await cx.checker.getSymbolAtLocation(isPropertyAccessExpression(expression) ? expression.name : expression));
+  const target = s && cx.selected.get(s.id);
+  if (target) return { is: "selected", ...target };
+  const declared = await s?.declarations[0]?.resolve();
+  const written = declared && cx.inApp(declared) ? writtenAt(declared) : undefined;
+  if (s && written) return { is: "unselected", ...found(written, s) };
+  const name = await packageOf(cx, root);
+  return name === undefined ? undefined : { is: "package", name };
+};
+
+const readSignature = async (cx: Context, { written: { fn, st }, target: { name, symbol } }: Found): Promise<Signature | undefined> => {
+  if (fn.typeParameters?.length) return cx.refuse(st, `${name} is generic`, "translate a concrete version (generic functions aren't translated yet)");
+  if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
+  if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
+  const params: Signature["params"][number][] = [];
+  for (const p of fn.parameters) {
+    if (p.dotDotDotToken || p.questionToken || p.initializer) { cx.refuse(p, "only required parameters are translated (no rest, optional or default)", "take the value as a plain parameter"); continue; }
+    const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`);
+    if (k) params.push({ name: p.name, k });
+  }
+  const [signature] = await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call);
+  const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`));
+  return ret && params.length === fn.parameters.length ? { params, ret } : undefined;
+};
+
+export const signatureOf = async (cx: Context, f: Found): Promise<Signature | undefined> => {
+  const { id } = f.target;
+  if (!cx.signatures.has(id)) cx.signatures.set(id, await readSignature(cx, f));
+  return cx.signatures.get(id);
+};
