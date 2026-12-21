@@ -140,12 +140,24 @@ describe("subtraction needs a >= b", () => {
   });
 
   test("the guard it asks for clears it, on a field and on a sum", () => {
-    const pairs: readonly (readonly [Value, Value, string])[] = [[v("s.n"), v("a"), "s.n >= a"], [op("nat.add", "a", "b"), v("s.n"), "a + b >= s.n"]];
-    for (const [big, small, condition] of pairs) {
+    const pairs: readonly (readonly [Value, Value, string, string])[] = [[v("s.n"), v("a"), "s.n", "a"], [op("nat.add", "a", "b"), v("s.n"), "a + b", "s.n"]];
+    for (const [big, small, left, right] of pairs) {
       const g = (...body: Stmt[]) => check(fn("f", { s: COUNTER, a: NAT, b: NAT }, body));
-      expect(g(ret(op("nat.sub", big, small)))).toEqual([guard("nat.sub", condition)]);
+      expect(g(ret(op("nat.sub", big, small)))).toEqual([guard("nat.sub", left, right)]);
       expect(g(iff(op("nat.ge", big, small), [ret(op("nat.sub", big, small))]), ret(0))).toEqual([]);
     }
+  });
+
+  test("a finding carries its condition and its two operands as the host writes them", () => {
+    expect(f(ret(op("nat.sub", times, 1)))).toContainEqual({ kind: "needs-guard", fn: "f", at, op: "nat.sub", guard: "a * b >= 1", left: "a * b", right: "1" });
+    expect(f(ret(op("nat.div", 10, "b")))).toEqual([{ kind: "needs-guard", fn: "f", at, op: "nat.div", guard: "b !== 0", left: "10", right: "b" }]);
+  });
+
+  test("a tag test has no number of its own, and the value it tests is checked", () => {
+    const wayOf = fn("wayOf", { n: NAT }, [ret({ v: "make", type: WAY, tag: "up", fields: new Map(), at })], WAY);
+    const isUp = (of: Value): Value => ({ v: "is", of, type: WAY, tags: ["up"], at });
+    expect(check(wayOf, fn("f", { a: NAT, b: NAT }, [ret(isUp(call("wayOf", minus)))], BOOL))).toEqual([guard("nat.sub", "a", "b")]);
+    expect(check(fn("f", { way: WAY, a: NAT, b: NAT }, [ret(op("nat.sub", pick(isUp(v("way")), "a", 1), "b"))]))).toEqual([guard("nat.sub", '(way === "up") ? a : 1', "b")]);
   });
 
   test("the second part of && and || runs where the first doesn't settle it", () => {
