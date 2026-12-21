@@ -3,7 +3,8 @@
  * subtraction and gives a whole number on a division; JavaScript is exact only up to
  * {@link SAFE_MAX}, goes negative, and gives `NaN` or `Infinity` on a zero divisor. A law proved in
  * Bend holds of the host function only where the two agree, so {@link checkRanges} finds every
- * operation in a function where they might not, and {@link checkLawRanges} every one in a law.
+ * operation in a function where they might not, and {@link checkLawRanges} every one in a law. An
+ * `Int` goes below 0 in both, so it only has to stay inside plus or minus {@link SAFE_MAX}.
  *
  * Each function is walked with its parameters over their types' whole ranges, following what the
  * conditions on each path say. What is known is about values, not names: two expressions that
@@ -15,7 +16,7 @@
  * @module
  */
 import { kindOf, partsOf, setIn, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
-import type { Decl, K } from "./ir.ts";
+import type { Decl, K, NumKind } from "./ir.ts";
 import { casesOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
 
@@ -39,11 +40,13 @@ export type RangeFinding =
 type OpValue = Extract<Value, { v: "op" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
-type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod";
+type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "int.add" | "int.sub" | "int.mul" | "int.neg";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
-/** Any whole number both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
+/** Any whole number from 0 both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
 const EXACT: Range = { lo: 0n, hi: SAFE_MAX };
+/** {@link EXACT} for a number that can be negative. */
+const SIGNED: Range = { lo: -SAFE_MAX, hi: SAFE_MAX };
 
 const least = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 const most = (a: bigint, b: bigint): bigint => (a > b ? a : b);
@@ -54,32 +57,47 @@ const meet = (a: Range, b: Range): Range | undefined => {
   return both.lo > both.hi ? undefined : both;
 };
 
-/** The results each operation can give on operands in `a` and `b`, where it is guarded. */
+/** Whether `inner` stays inside `outer`. */
+const isInside = (inner: Range, outer: Range): boolean => inner.lo >= outer.lo && inner.hi <= outer.hi;
+/** All that a number reaching `r` could be: {@link SIGNED} when `r` goes below 0, else {@link EXACT}. */
+const widest = (r: Range): Range => (r.lo < 0n ? SIGNED : EXACT);
+
+/** The results each operation can give on operands in `a` and `b` (for a negation, `a` alone), where it is guarded. */
 const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = {
   "nat.add": (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi }),
   "nat.sub": (a, b) => ({ lo: most(0n, a.lo - b.hi), hi: most(0n, a.hi - b.lo) }),
   "nat.mul": (a, b) => ({ lo: a.lo * b.lo, hi: a.hi * b.hi }),
   "nat.div": (a, b) => ({ lo: a.lo / most(1n, b.hi), hi: a.hi / most(1n, b.lo) }),
   "nat.mod": (_, b) => ({ lo: 0n, hi: most(1n, b.hi) - 1n }),
+  "int.add": (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi }),
+  "int.sub": (a, b) => ({ lo: a.lo - b.hi, hi: a.hi - b.lo }),
+  "int.mul": (a, b) => {
+    const [first, ...ends] = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi] as const;
+    return { lo: ends.reduce(least, first), hi: ends.reduce(most, first) };
+  },
+  "int.neg": (a) => ({ lo: -a.hi, hi: -a.lo }),
 };
 const isArithmetic = (op: OpName): op is Arithmetic => op in ARITHMETIC;
 
 const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
   "nat.eq": "eq", "nat.ne": "ne", "nat.lt": "lt", "nat.le": "le", "nat.gt": "gt", "nat.ge": "ge",
   "u32.eq": "eq", "u32.ne": "ne", "u32.lt": "lt", "u32.le": "le", "u32.gt": "gt", "u32.ge": "ge",
+  "int.eq": "eq", "int.ne": "ne", "int.lt": "lt", "int.le": "le", "int.gt": "gt", "int.ge": "ge",
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div">, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg">, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
   "u32.eq": "===", "u32.ne": "!==", "u32.lt": "<", "u32.le": "<=", "u32.gt": ">", "u32.ge": ">=",
+  "int.add": "+", "int.sub": "-", "int.mul": "*",
+  "int.eq": "===", "int.ne": "!==", "int.lt": "<", "int.le": "<=", "int.gt": ">", "int.ge": ">=",
 };
 
-/** Fields and list items that can hold more than their type does, as `Type.field` and `Nat[]`, with the top each can reach. */
-type Over = ReadonlyMap<string, bigint>;
+/** Fields and list items that can hold more than their type does, as `Type.field` and `Nat[]`, with all each can reach (its type's own range included). */
+type Over = ReadonlyMap<string, Range>;
 
 /** How far a value reaches: its range when it is a number, and the fields and items anywhere inside it that go past their type. */
 type Reach = { readonly range: Range | undefined; readonly over: Over };
@@ -87,33 +105,47 @@ type Reach = { readonly range: Range | undefined; readonly over: Over };
 const NOTHING_OVER: Over = new Map();
 const UNKNOWN: Reach = { range: undefined, over: NOTHING_OVER };
 
-const highest = (a: Over, b: Over): Over => {
+const bothOver = (a: Over, b: Over): Over => {
   const all = new Map(a);
-  for (const [field, top] of b) all.set(field, most(top, all.get(field) ?? 0n));
+  for (const [field, range] of b) all.set(field, hull(range, all.get(field) ?? range));
   return all;
 };
-const either = (a: Reach, b: Reach): Reach => ({ range: a.range && b.range ? hull(a.range, b.range) : (a.range ?? b.range), over: highest(a.over, b.over) });
+const either = (a: Reach, b: Reach): Reach => ({ range: a.range && b.range ? hull(a.range, b.range) : (a.range ?? b.range), over: bothOver(a.over, b.over) });
 
-/** The most a number of type `k` holds; undefined for a type that isn't a whole number from 0. */
-const topOf = (k: K): bigint | undefined => (k.k !== "num" ? undefined : k.bend === "Nat" ? 2n ** 48n - 1n : k.bend === "U32" ? 2n ** 32n - 1n : undefined);
+/** The largest `Nat`; an `Int` goes as far from 0 on either side. */
+const NAT_MAX = 2n ** 48n - 1n;
 
-/** Any value of type `k`. */
-const ofType = (k: K): Reach => {
-  const top = topOf(k);
-  return top === undefined ? UNKNOWN : { range: { lo: 0n, hi: top }, over: NOTHING_OVER };
+/** What a number of each type holds, for the types that are whole numbers. */
+const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
+  Nat: { lo: 0n, hi: NAT_MAX },
+  U32: { lo: 0n, hi: 2n ** 32n - 1n },
+  Int: { lo: -NAT_MAX, hi: NAT_MAX },
 };
 
+/** What a value of type `k` holds; undefined for a type that isn't a whole number. */
+const rangeOf = (k: K): Range | undefined => (k.k === "num" ? HELD[k.bend] : undefined);
+
+/** Any value of type `k`. */
+const ofType = (k: K): Reach => ({ range: rangeOf(k), over: NOTHING_OVER });
+
 /** The place in {@link Over} of a list's items of type `k`; undefined when they aren't whole numbers. */
-const itemsOf = (k: K): string | undefined => (k.k === "num" && topOf(k) !== undefined ? `${k.bend}[]` : undefined);
+const itemsOf = (k: K): string | undefined => (k.k === "num" && rangeOf(k) ? `${k.bend}[]` : undefined);
 
-const exactly = (n: bigint): bigint => most(0n, least(n, SAFE_MAX));
+/** The part of `r` that is exact; an end past it was reported where it was computed. */
+const exactly = ({ lo, hi }: Range): Range => ({ lo: most(-SAFE_MAX, least(lo, SAFE_MAX)), hi: most(-SAFE_MAX, least(hi, SAFE_MAX)) });
 
-/** `was`, raised to all of {@link EXACT} wherever `now` goes past it; `was` itself when `now` stays inside. So raising ends. */
+/** Where `held` can go past a type holding `own`: all it reaches with the type's own range, at `place`; else nothing. */
+const pastType = (place: string, own: Range | undefined, held: Range | undefined): Over => (own && held && !isInside(held, own) ? new Map([[place, hull(own, exactly(held))]]) : NOTHING_OVER);
+
+/** `was`, raised to the {@link widest} it could be wherever `now` goes past it; `was` itself when `now` stays inside. So raising ends. */
 const raised = (was: Reach, now: Reach): Reach => {
-  const past = [...now.over].filter(([field, top]) => top > (was.over.get(field) ?? 0n));
-  const outside = was.range !== undefined && now.range !== undefined && (exactly(now.range.hi) > was.range.hi || exactly(now.range.lo) < was.range.lo);
+  const past = [...now.over].filter(([field, range]) => {
+    const before = was.over.get(field);
+    return !before || !isInside(range, before);
+  });
+  const outside = was.range && now.range && !isInside(exactly(now.range), was.range) ? hull(was.range, now.range) : undefined;
   if (!past.length && !outside) return was;
-  return { range: outside ? EXACT : was.range, over: highest(was.over, new Map(past.map(([field]) => [field, SAFE_MAX]))) };
+  return { range: outside ? widest(outside) : was.range, over: bothOver(was.over, new Map(past.map(([field, range]) => [field, widest(range)]))) };
 };
 
 type Names = ReadonlyMap<string, Named>;
@@ -129,7 +161,7 @@ type Path = {
   readonly atLeast: ReadonlySet<string>;
 };
 
-/** How many times a loop's locals may grow by what the loop adds before they are raised to all of {@link EXACT}. */
+/** How many times a loop's locals may grow by what the loop adds before they are raised to the {@link widest} they could be. */
 const LOOP_ROUNDS = 3;
 
 const fact = (big: string, small: string): string => `${big} >= ${small}`;
@@ -187,22 +219,22 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** The types field `field` of `decl` has, one for each case that has it. */
   const fieldTypes = (decl: Decl, field: string): readonly K[] => casesOf(decl).flatMap((c) => c.fields).filter((f) => f.ts === field).map((f) => f.type);
 
-  /** The most field `field` of `decl` holds by its type, in any case that has it; undefined when it isn't a whole number. */
-  const fieldTop = (decl: Decl, field: string): bigint | undefined => {
-    const tops = fieldTypes(decl, field).map(topOf).filter((top) => top !== undefined);
-    return tops.length ? tops.reduce(most) : undefined;
+  /** What field `field` of `decl` holds by its type, in any case that has it; undefined when it isn't a whole number. */
+  const fieldRange = (decl: Decl, field: string): Range | undefined => {
+    const [first, ...others] = fieldTypes(decl, field).map(rangeOf).filter((range) => range !== undefined);
+    return first && others.reduce(hull, first);
   };
 
-  /** The declared type of `v` on `path`; undefined when it has none. */
-  const declaredAs = (path: Path, v: Value): Decl | undefined =>
-    declOf(kindOf(v, {
+  /** The type of `v` on `path`; undefined when it reads something `path` doesn't have. */
+  const typeOf = (path: Path, v: Value): K | undefined =>
+    kindOf(v, {
       variable: (name) => path.names.get(name)?.k,
       result: resultOf,
       field: (of, field) => {
-        const decl = declaredAs(path, of);
+        const decl = declOf(typeOf(path, of));
         return decl && fieldTypes(decl, field)[0];
       },
-    }));
+    });
 
   /** The key of the value `v` has: equal for two expressions that compute the same thing from the same values. */
   const keyOf = (path: Path, v: Value): string => {
@@ -227,15 +259,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "var": return { range: undefined, over: path.names.get(v.name)?.over ?? NOTHING_OVER };
       case "lit": return typeof v.value === "number" && Number.isInteger(v.value) ? { range: { lo: BigInt(v.value), hi: BigInt(v.value) }, over: NOTHING_OVER } : UNKNOWN;
       case "op": {
-        const [a, b] = v.args;
+        const [a, b = a] = v.args;
         return a && b && isArithmetic(v.op) ? { range: ARITHMETIC[v.op](numberOf(path, a), numberOf(path, b)), over: NOTHING_OVER } : UNKNOWN;
       }
       case "call": return call(v.fn, v.args.map((x) => reachOf(path, x)));
       case "field": {
-        const decl = declaredAs(path, v.of);
-        const top = decl && fieldTop(decl, v.field);
+        const decl = declOf(typeOf(path, v.of));
+        const own = decl && fieldRange(decl, v.field);
         const { over } = reachOf(path, v.of);
-        return { range: decl && top !== undefined ? { lo: 0n, hi: over.get(`${decl.name}.${v.field}`) ?? top } : undefined, over };
+        return { range: own && (over.get(`${decl.name}.${v.field}`) ?? own), over };
       }
       case "pick": {
         const [first = UNKNOWN, ...others] = sidesOf(path, v).map((side) => reachOf(side.path, side.value));
@@ -246,17 +278,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         let over = NOTHING_OVER;
         for (const [name, x] of v.fields) {
           const held = reachOf(path, x);
-          const top = decl && fieldTop(decl, name);
-          over = highest(over, held.over);
-          if (decl && top !== undefined && held.range && held.range.hi > top) over = highest(over, new Map([[`${decl.name}.${name}`, exactly(held.range.hi)]]));
+          over = bothOver(over, held.over);
+          if (decl) over = bothOver(over, pastType(`${decl.name}.${name}`, fieldRange(decl, name), held.range));
         }
         return { range: undefined, over };
       }
       case "list": {
         const items = v.items.map((x) => reachOf(path, x)).reduce(either, UNKNOWN);
         const place = itemsOf(v.k);
-        const past = place !== undefined && items.range && items.range.hi > (topOf(v.k) ?? 0n);
-        return { range: undefined, over: past ? highest(items.over, new Map([[place, exactly(items.range.hi)]])) : items.over };
+        return { range: undefined, over: place === undefined ? items.over : bothOver(items.over, pastType(place, rangeOf(v.k), items.range)) };
       }
     }
   };
@@ -268,7 +298,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   /** The range of `v`, which is a number. */
-  const numberOf = (path: Path, v: Value): Range => reachOf(path, v).range ?? EXACT;
+  const numberOf = (path: Path, v: Value): Range => {
+    const { range } = reachOf(path, v);
+    if (range) return range;
+    const k = typeOf(path, v);
+    return widest((k && rangeOf(k)) ?? EXACT);
+  };
 
   /** `path` where `v` is also in `to`; undefined when it can't be, so no path gets there. */
   const narrowed = (path: Path, v: Value, to: Range): Path | undefined => {
@@ -344,7 +379,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `v` as the host spells it. */
   const spelled = (v: Value): string => {
-    const operand = (x: Value): string => (x.v === "pick" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not") ? `(${spelled(x)})` : spelled(x));
+    const operand = (x: Value): string => (x.v === "pick" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x));
     switch (v.v) {
       case "var": return v.name;
       case "field": return `${operand(v.of)}.${v.field}`;
@@ -356,6 +391,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "list": return `[${v.items.map(spelled).join(", ")}]`;
       case "op":
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
+        if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
@@ -365,7 +401,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   const guardFor = (path: Path, op: Arithmetic, a: Value, b: Value): string | undefined => {
     switch (op) {
       case "nat.add":
-      case "nat.mul": return undefined;
+      case "nat.mul":
+      case "int.add":
+      case "int.sub":
+      case "int.mul":
+      case "int.neg": return undefined;
       case "nat.sub": {
         const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
         return shown ? undefined : `${spelled(a)} >= ${spelled(b)}`;
@@ -382,7 +422,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       for (const side of sidesOf(path, v)) check(side.path, side.value);
       return;
     }
-    const [a, b] = partsOf(v);
+    const [a, b = a] = partsOf(v);
     if (v.v === "op" && a && b && (v.op === "bool.and" || v.op === "bool.or")) {
       // The second part matters only when the first doesn't settle it.
       check(path, a);
@@ -398,7 +438,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const guard = guardFor(path, v.op, a, b);
     const range = numberOf(path, v);
     if (guard !== undefined) report(v, { kind: "needs-guard", ...about, guard, left: spelled(a), right: spelled(b) });
-    else if (range.hi > SAFE_MAX) report(v, { kind: "may-exceed", ...about, range });
+    else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range });
   };
 
   /** `path` with variable `name` holding a value of its own that reaches `reach`. */
@@ -447,8 +487,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** What is known after a loop, however many items it ran for: what each round starts from, once no round adds to it. */
   const looped = (path: Path, s: Extract<Stmt, { s: "each" }>): Path => {
     const list = reachOf(path, s.list);
-    const top = topOf(s.k);
-    const item: Reach = { range: top === undefined ? undefined : { lo: 0n, hi: list.over.get(itemsOf(s.k) ?? "") ?? top }, over: list.over };
+    const own = rangeOf(s.k);
+    const item: Reach = { range: own && (list.over.get(itemsOf(s.k) ?? "") ?? own), over: list.over };
     let locals = [...new Set(setIn(s.body))].flatMap((name) => {
       const named = path.names.get(name);
       return named ? [{ name, k: named.k, reach: heldBy(path, name) }] : [];
@@ -542,7 +582,7 @@ type Running = { readonly params: readonly Reach[]; readonly result: Reach; aske
 
 /** One text per function and how far its arguments reach. */
 const callKey = (fn: HostFn, params: readonly Reach[]): string =>
-  [fn.id, ...params.map(({ range, over }) => [range?.hi, ...[...over].map(([field, top]) => `${field}:${top}`).sort()].join(" "))].join("\n");
+  [fn.id, ...params.map(({ range, over }) => [range && `${range.lo}..${range.hi}`, ...[...over].map(([field, { lo, hi }]) => `${field}:${lo}..${hi}`).toSorted()].join(" "))].join("\n");
 
 /** One check over `fns`: what its walks have found so far, by operation, and how to walk more. */
 type Check = {
@@ -607,7 +647,7 @@ function startCheck(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): C
     return walk(fn, fn.params.map((p, i) => {
       const { range } = ofType(p.k);
       const given = args[i] ?? UNKNOWN;
-      return { range: range && given.range ? { lo: 0n, hi: most(range.hi, exactly(given.range.hi)) } : range, over: given.over };
+      return { range: range && given.range ? hull(range, exactly(given.range)) : range, over: given.over };
     }));
   };
 

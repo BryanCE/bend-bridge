@@ -7,6 +7,7 @@ import { checkLawRanges, checkRanges, SAFE_MAX, type RangeFinding } from "../src
 
 const NAT: K = { k: "num", bend: "Nat" };
 const U32: K = { k: "num", bend: "U32" };
+const INT: K = { k: "num", bend: "Int" };
 const BOOL: K = { k: "bool" };
 const NATS: K = { k: "array", item: NAT };
 const COUNTER: K = { k: "ref", name: "Counter" };
@@ -268,6 +269,41 @@ describe("loops", () => {
     const items: Value = { v: "list", k: NAT, items: [op("nat.mul", "a", 32)], at };
     expect(g(each(items, ret(op("nat.mul", "x", 2))), ret(0))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
     expect(g(each("xs", ret(op("nat.mul", "x", 2))), ret(0))).toEqual([]);
+  });
+});
+
+describe("an Int goes below zero", () => {
+  const BALANCE: K = { k: "ref", name: "Balance" };
+  const withBalance = new Map(decls).set("Balance", { kind: "record", name: "Balance", bendName: "Balance", tsExpr: "App.Balance", ctor: "Balance", fields: [{ ts: "cents", bend: "cents", type: INT }] });
+  const g = (...body: Stmt[]) => checkRanges([fn("f", { a: INT, b: INT, xs: { k: "array", item: INT }, s: BALANCE }, body, INT)], withBalance);
+  const product = op("int.mul", "a", "b");
+  const within = (name: string) => op("bool.and", op("int.le", name, 1000), op("int.ge", name, -1000));
+
+  test("a + b, a - b and -a are exact, with no guard; a * b may not be", () => {
+    for (const exact of [op("int.add", "a", "b"), op("int.sub", "a", "b"), op("int.neg", "a")]) expect(g(ret(exact))).toEqual([]);
+    expect(g(ret(product))).toEqual([exceeds("f", "int.mul", NAT_TOP ** 2n, -(NAT_TOP ** 2n))]);
+  });
+
+  test("a * b is exact when both are kept near zero, on both sides of it", () => {
+    expect(g(iff(op("bool.and", within("a"), within("b")), [ret(product)]), ret(0))).toEqual([]);
+    expect(g(iff(op("bool.and", op("int.le", "a", 1000), op("int.le", "b", 1000)), [ret(product)]), ret(0))).toEqual([exceeds("f", "int.mul", NAT_TOP ** 2n, -1000n * NAT_TOP)]);
+  });
+
+  test("a result past the exact range only below zero is found", () => {
+    const below = op("int.mul", op("int.neg", "a"), "b");
+    expect(g(iff(op("bool.and", op("int.ge", "a", 0), op("int.ge", "b", 0)), [ret(below)]), ret(0))).toEqual([exceeds("f", "int.mul", 0n, -(NAT_TOP ** 2n))]);
+  });
+
+  test("a loop that takes from a balance may go past the exact range", () => {
+    expect(g(local("n", 0, INT), each("xs", set("n", op("int.sub", "n", "x"))), ret("n"))).toHaveLength(1);
+    const fromInts: Stmt = { s: "each", item: "x", k: INT, list: v("xs"), body: [set("n", op("int.sub", "n", "x"))], at };
+    expect(g(local("n", 0, INT), fromInts, ret("n"))).toEqual([exceeds("f", "int.sub", SAFE_MAX + NAT_TOP, -(SAFE_MAX + NAT_TOP))]);
+  });
+
+  test("a field holding less than its type does keeps how low it goes", () => {
+    const made: Value = { v: "make", type: BALANCE, tag: undefined, fields: new Map([["cents", op("int.sub", "a", "b")]]), at };
+    expect(g(local("made", made, BALANCE), ret(op("int.mul", "made.cents", 16)))).toEqual([]);
+    expect(g(local("made", made, BALANCE), ret(op("int.mul", "made.cents", 32)))).toEqual([exceeds("f", "int.mul", 64n * NAT_TOP, -64n * NAT_TOP)]);
   });
 });
 
