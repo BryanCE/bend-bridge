@@ -216,17 +216,16 @@ Fixed by the generator:
 Still open:
 1. **An exported generic declaration** (`Box<T>`) blocks the build, even though a concrete
    `Box<Nat>` field already works. Skip generic declarations nobody uses.
-2. **A named `Nat | null` type** is rejected. It could be inlined at each use instead.
-3. **Version churn.** Pin the Bend version and refuse to load a module built by another one.
-4. **Bindings come from reading `def` header lines.** A `def` whose header spans several lines,
-   or that takes erased or template parameters, is skipped with a note. Bend has no
-   machine-readable signature output yet.
-5. **Bend files are written before the proofs run** (Bend needs them to check). Only the TS
+2. **Version churn.** Pin the Bend version and refuse to load a module built by another one.
+3. **Bindings come from reading `def` headers** (on one line or several). A `def` that takes
+   erased or template parameters is skipped with a note. Bend has no machine-readable signature
+   output yet.
+4. **Bend files are written before the proofs run** (Bend needs them to check). Only the TS
    side waits for the proofs.
-6. **Error text for big unions is long** in the Bend-first mapping path.
-7. **A Map parameter on a function needs a builder for its value type.** The builder exists only
+5. **Error text for big unions is long** in the Bend-first mapping path.
+6. **A Map parameter on a function needs a builder for its value type.** The builder exists only
    if your TS types use a map of that value type somewhere; otherwise the def is skipped with a note.
-8. **Write Bend helpers that run on big numbers with Base's Nat ops** (`Nat.add/sub/mul/is_lt`),
+7. **Write Bend helpers that run on big numbers with Base's Nat ops** (`Nat.add/sub/mul/is_lt`),
    which compile to one JS operation. Hand-written recursion on a Nat runs once per unit: the
    first `Int.nat_sub` took 2^48 steps for `MAX − MAX` and hung. Its proofs then go through small
    lemmas (`Nat.is_lt(a, a) == False`, `Nat.sub(a, a) == 0`) instead of plain induction.

@@ -33,7 +33,6 @@ describe("unsupported types", async () => {
       ["Everything.id", "symbols can't cross into Bend"],
       ["Shape", "union Shape has no tag field, so its members can't be told apart reliably"],
       ["Mixed", "union Mixed mixes objects and primitives (or several primitive types)"],
-      ["MaybeNum", "type MaybeNum includes null/undefined, so it can't be one Bend type"],
     ]);
   });
 
@@ -51,7 +50,7 @@ describe("unsupported types", async () => {
     rmSync(join(FIXTURE, "bend"), { recursive: true, force: true });
     const b = build(FIXTURE);
     expect(b.code).toBe(1);
-    expect(b.out).toContain("20 type(s) can't cross into Bend");
+    expect(b.out).toContain("19 type(s) can't cross into Bend");
     expect(b.out).toContain("(nothing was written)");
     expect(existsSync(join(FIXTURE, "bend"))).toBe(false);
     expect(existsSync(join(FIXTURE, "src", "bend"))).toBe(false);

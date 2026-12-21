@@ -2,11 +2,11 @@
 // generates; tsc accepts the result; the generated functions run real Bend.
 // And every way the build must STOP does stop, without touching the TS side.
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
-import { build, cli, edit, generated, tsc, workCopy } from "./helpers.ts";
+import { build, cli, cliWithoutTypescript, edit, generated, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
 const MAX = 2 ** 48 - 1;
@@ -79,6 +79,45 @@ describe("the example builds and runs", () => {
   }, T);
 });
 
+describe("exported aliases and self-referencing types", () => {
+  const dir = workCopy("aliases");
+  appendFileSync(
+    join(dir, "src/types.ts"),
+    `
+export type Balances = Record<string, Nat>;
+export type Tags = string[];
+export type MaybeCents = Nat | null;
+export interface Wallet {
+  balances: Balances;
+  tags: Tags;
+  cents: MaybeCents;
+}
+export interface TreeNode {
+  label: string;
+  children: TreeNode[];
+}
+`,
+  );
+  const b = build(dir);
+
+  test("aliases of maps, arrays and nullable numbers are used inline, not as Bend types", () => {
+    expect(b.code).toBe(0);
+    const types = readFileSync(join(dir, "bend/types.bend"), "utf8");
+    expect(types).toContain("type Wallet is Data:\n  Wallet{balances: Map<&2, Nat>, tags: List<&2, String>, cents: Maybe<&2, Nat>}");
+    expect(types).toContain("type TreeNode is Data:\n  TreeNode{label: String, children: List<&2, TreeNode>}");
+    for (const alias of ["Balances", "Tags", "MaybeCents"]) expect(types).not.toContain(`type ${alias} is Data:`);
+    const r = tsc(dir);
+    expect(r.out).toBe("");
+    expect(r.code).toBe(0);
+  }, T);
+
+  test("a self-referencing type's codec imports and round-trips", async () => {
+    const T = await import(join(dir, "src/bend/types.gen.ts"));
+    const tree = { label: "a", children: [{ label: "b", children: [] }] };
+    expect(T.TreeNode.fromBend(T.TreeNode.toBend(tree))).toEqual(tree);
+  }, T);
+});
+
 describe("the build stops", () => {
   const addDisputed = (dir: string) => edit(join(dir, "src/types.ts"), '  | { status: "failed" };', '  | { status: "failed" }\n  | { status: "disputed" };');
 
@@ -90,6 +129,18 @@ describe("the build stops", () => {
     expect(r.code).not.toBe(0);
     expect(r.out).toContain("src/bend/types.gen.ts");
     expect(r.out).toContain("Property 'disputed' is missing");
+  }, T);
+
+  test("TS values, cases or fields removed but not rebuilt: tsc names the stale ones", () => {
+    const dir = workCopy("drift-removed");
+    expect(build(dir).code).toBe(0);
+    edit(join(dir, "src/types.ts"), 'currency: "usd" | "eur" | "gbp";', 'currency: "usd" | "eur";');
+    edit(join(dir, "src/types.ts"), '  | { type: "refund" }\n  | { type: "decline" };', '  | { type: "refund" };');
+    edit(join(dir, "src/types.ts"), "  expedited: boolean;\n", "");
+    const r = tsc(dir);
+    expect(r.code).not.toBe(0);
+    expect(r.out).toContain("src/bend/types.gen.ts");
+    for (const what of ["values", "tags", "fields"]) expect(r.out).toContain(`ERROR: these ${what} are not in the TS type (rebuild)`);
   }, T);
 
   test("TS types changed and rebuilt: Bend refuses until the Bend code handles the new case", () => {
@@ -148,6 +199,14 @@ describe("the CLI", () => {
     const h = cli(["--help"], dir);
     expect(h.code).toBe(0);
     expect(h.out).toContain("bend-ts build [config]");
+  });
+
+  test("without TypeScript installed, --help and --version work and build says what to install", () => {
+    expect(cliWithoutTypescript(["--version"], dir)).toEqual({ code: 0, out: `${pkg.version}\n` });
+    expect(cliWithoutTypescript(["--help"], dir).code).toBe(0);
+    const r = cliWithoutTypescript(["build"], dir);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("bend-ts: `bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1");
   });
 
   test("unknown arguments exit 2 with the usage", () => {

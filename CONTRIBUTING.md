@@ -2,7 +2,7 @@
 
 ## Setup
 
-You need [Bun](https://bun.sh) 1.4+ and [Bend 2](https://github.com/bendlang/bend) (`bend` on
+You need [Bun](https://bun.sh) 1.5+ and [Bend 2](https://github.com/bendlang/bend) (`bend` on
 PATH, at `~/.bend/bin/bend`, or set `BEND_BIN`). On Windows, run everything inside WSL: Bend
 doesn't run natively on Windows.
 
@@ -10,6 +10,8 @@ doesn't run natively on Windows.
 bun install
 bun run build      # tsc -b (TypeScript 7) -> packages/*/dist
 bun run test       # build, then every package's tests (about 25 s)
+bun run typecheck  # bun check -b: Bun's type checker (tsc's errors, less memory, no emit)
+bun run lint       # bun lint, Bun's built-in linter
 ```
 
 ## Layout

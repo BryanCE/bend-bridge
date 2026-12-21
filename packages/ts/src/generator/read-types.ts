@@ -45,6 +45,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     return helper;
   };
   const named = new Map<number, string>(); // TS type id -> decl name
+  const exportNames = new Map<number, string>(); // TS type id -> its exported alias or interface name
   const usedTypeNames = new Set<string>();
   const usedCtors = new Set<string>();
   const usedDeclNames = new Set<string>();
@@ -98,7 +99,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     return undefined;
   };
 
-  // Register exported named types first, so fields can refer to them in any order.
+  // Register exported names first, so a field that reaches an exported type early still uses its name.
   const moduleSym = await checker.getSymbolOfSourceFile(typesFile);
   if (!moduleSym) throw new Error(`bend-ts: ${typesFile} is not a module (add an export)`);
   const pending: { name: string; type: Type }[] = [];
@@ -106,9 +107,19 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (!(s.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) || s.flags & SymbolFlags.Alias) continue;
     const t = await checker.getDeclaredTypeOfSymbol(s);
     if ((await numberKind(t)) || has(t, TypeFlags.Number)) continue; // number aliases are used inline
-    named.set(t.id, uniqueDeclName(s.name));
+    exportNames.set(t.id, s.name);
+    usedDeclNames.add(s.name);
     pending.push({ name: s.name, type: t });
   }
+
+  // Give `t` its own Bend type. An exported type keeps its own name and App.<name>, whichever field reaches it first.
+  const declare = async (t: Type, expr: string, where: string, hint: string): Promise<K> => {
+    const exported = exportNames.get(t.id);
+    const name = exported ?? uniqueDeclName(hint);
+    named.set(t.id, name);
+    await define(name, t, exported ? `App.${exported}` : expr, where);
+    return { k: "ref", name };
+  };
 
   // Convert a field's type. `expr` is a TS type expression equal to `t` in the app's terms.
   const convert = async (t: Type, expr: string, where: string, hint: string): Promise<K> => {
@@ -144,10 +155,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     if (already) return { k: "ref", name: already };
 
     if (has(t, TypeFlags.Union | TypeFlags.StringLiteral)) {
-      const name = uniqueDeclName(hint);
-      named.set(t.id, name);
-      await define(name, t, expr, where);
-      return { k: "ref", name };
+      return declare(t, expr, where, hint);
     }
 
     if (has(t, TypeFlags.Object)) {
@@ -156,10 +164,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
         return { k: "array", item: await convert(elem!, `${expr}[number]`, `${where}[]`, `${hint}Item`) };
       }
       if (await checker.isTupleType(t)) {
-        const name = uniqueDeclName(hint);
-        named.set(t.id, name);
-        await define(name, t, expr, where);
-        return { k: "ref", name };
+        return declare(t, expr, where, hint);
       }
       const sym = await t.getSymbol();
       const symName = sym?.name;
@@ -186,10 +191,7 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
       if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${symName} instances can't cross yet`, "use a plain object type with the same fields");
       if ((t as Type & { objectFlags: number }).objectFlags & ObjectFlags.Reference && (await checker.getTypeArguments(t as never)).length)
         return problem(where, `generic type ${await checker.typeToString(t)} isn't supported yet`, "export a concrete type with the fields spelled out");
-      const name = uniqueDeclName(hint);
-      named.set(t.id, name);
-      await define(name, t, expr, where);
-      return { k: "ref", name };
+      return declare(t, expr, where, hint);
     }
     return problem(where, `type ${await checker.typeToString(t)} isn't supported`, "use objects, unions, string literals, arrays, string, boolean, Date or Nat/U32/F32");
   };
@@ -271,6 +273,6 @@ async function walk(checker: Checker, typesFile: string, baseNames: Set<string>)
     problem(where, `union ${name} mixes objects and primitives (or several primitive types)`, 'use a tagged union of objects, e.g. { type: "amount"; value: Nat } | { type: "label"; value: string }');
   };
 
-  for (const { name, type } of pending) await define(name, type, `App.${name}`, name);
+  for (const { name, type } of pending) await convert(type, `App.${name}`, name, name);
   return { decls, problems, renames, maps };
 }

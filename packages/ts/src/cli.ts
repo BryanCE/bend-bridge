@@ -10,7 +10,6 @@
  */
 import { readFileSync } from "node:fs";
 import { BendNotFoundError } from "@bend-bridge/core";
-import { build, BuildError } from "./generator/build.ts";
 
 const HELP = `bend-ts: call formally proven Bend code from TypeScript, with your own types.
 
@@ -25,11 +24,26 @@ docs: https://github.com/BryanCE/bend-bridge/tree/main/packages/ts#readme`;
 const version = (): string =>
   (JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string }).version;
 
+const NEEDS_TS = "bend-ts: `bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1";
+
+/** The build pipeline reads your types with TypeScript (an optional peer), so it loads only for `build`. */
+async function loadBuild(): Promise<typeof import("./generator/build.ts") | undefined> {
+  try {
+    return await import("./generator/build.ts");
+  } catch (e) {
+    if (e instanceof Error && "code" in e && e.code === "ERR_MODULE_NOT_FOUND" && e.message.includes("typescript")) return undefined;
+    throw e;
+  }
+}
+
 async function main(argv: string[]): Promise<number> {
   const [cmd, config = "bend-ts.json", ...rest] = argv;
   if (cmd === "--version" || cmd === "-v") return console.log(version()), 0;
   if (!cmd || cmd === "--help" || cmd === "-h") return console.log(HELP), cmd ? 0 : 1;
   if (cmd !== "build" || rest.length) return console.error(`bend-ts: unknown arguments: ${argv.join(" ")}\n\n${HELP}`), 2;
+  const pipeline = await loadBuild();
+  if (!pipeline) return console.error(NEEDS_TS), 1;
+  const { build, BuildError } = pipeline;
   try {
     const r = await build(config, (l) => console.log(l));
     console.log(`\nbend-ts: done. ${r.proofStatus}.`);

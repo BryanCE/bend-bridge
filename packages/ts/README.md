@@ -165,6 +165,10 @@ ledger with signed numbers, maps and tuples, 8 proven laws) is in
 | `Date` | `Nat` (ms since 1970) | Dates before 1970 are rejected. |
 | `any`, `unknown`, plain `number`, `bigint`, `Set`, number-keyed maps, optional/rest tuple elements, functions, `Promise`, classes, template literal types, symbols, open generics, untagged unions | | Build error, with a fix for each. |
 
+An exported alias of a map, array, nullable or number type (`type Balances = Record<string, Int>`)
+is used inline wherever it appears; only objects, unions, string literal unions and tuples become
+Bend types. A type may refer to itself (`children: TreeNode[]`).
+
 ## API
 
 ```ts
@@ -176,12 +180,16 @@ Generated files import the runtime by package name and each other with `.js` ext
 (standard for `"module": "nodenext"`). Set `"importExtension": ".ts"` in `bend-ts.json` if you
 run TypeScript directly with `allowImportingTsExtensions`.
 
+The compiled Bend module (`src/bend/payment.mjs`) is JavaScript, so `tsc` with an `outDir` does
+not copy it. Copy each generated `.mjs` next to its compiled binding after `tsc`, for example
+`cp src/bend/*.mjs dist/bend/`, or run your app from `src` with Bun or `tsx`.
+
 ## Limits
 
 - Bend proves **Bend** code. The function you want proven is written in Bend; the generated
   binding is what runs, so the proven code is the code in production.
-- A def is exposed to TS only if its header fits on one line and every parameter has a TS type.
-  The build lists every def it skipped, and why.
+- A def is exposed to TS only if every parameter and its return type have a TS type, and no
+  parameter is erased (`-x`) or a template (`~x`). The build lists every def it skipped, and why.
 - Bend's compiled JS runs well for business logic. Very large strings and lists are slower than
   plain JS.
 

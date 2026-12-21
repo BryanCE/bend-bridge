@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 export const PKG = resolve(import.meta.dir, "..");
 export const REPO = resolve(PKG, "..", "..");
@@ -52,6 +53,12 @@ export const build = (dir: string): Run => run([CLI, "build"], dir);
 
 /** The built CLI with any arguments. */
 export const cli = (args: string[], dir: string): Run => run([CLI, ...args], dir);
+
+/** The built CLI under Node, with the typescript package unresolvable. */
+export const cliWithoutTypescript = (args: string[], dir: string): Run => {
+  const r = spawnSync("node", ["--import", pathToFileURL(join(import.meta.dir, "fixtures", "no-typescript.mjs")).href, CLI, ...args], { cwd: dir, encoding: "utf8" });
+  return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+};
 
 /** tsc (TypeScript 7) on the project in `dir`. */
 export const tsc = (dir: string): Run => run([TSC, "-p", dir], REPO);

@@ -66,6 +66,8 @@ describe("strings, booleans, dates", () => {
     expect(rt.date().fromBend(d.getTime())).toEqual(d);
     expect(err(rt.date(), new Date("1960-01-01"))).toBe("$: dates before 1970 cannot be a Bend Nat, got 1960-01-01T00:00:00.000Z");
     expect(err(rt.date(), "not a date")).toBe('$: expected a Date or ISO date string, got string "not a date"');
+    expect(rt.date().toBend(new Date(MAX))).toBe(MAX);
+    expect(err(rt.date(), new Date(MAX + 1))).toBe(`$: dates after ${new Date(MAX).toISOString()} cannot be a Bend Nat, got ${new Date(MAX + 1).toISOString()}`);
   });
 });
 
@@ -82,6 +84,17 @@ describe("arrays and optional values", () => {
     expect(rt.nullable(rt.nat()).fromBend({ $: "None" })).toBeNull();
     expect(rt.optional(rt.nat()).fromBend({ $: "None" })).toBeUndefined();
     expect(rt.nullable(rt.nat()).toBend(7)).toEqual({ $: "Some", value: 7 });
+  });
+
+  test("a codec can refer to itself (the array is built before the codec exists)", () => {
+    type Tree = { label: string; children: Tree[] };
+    type BTree = { $: "Tree"; label: string; children: rt.BendList<BTree> };
+    const Tree: rt.Codec<Tree, BTree> = rt.record<Tree, BTree>()({
+      ctor: "Tree",
+      fields: { label: ["label", rt.string()], children: ["children", rt.array(rt.lazy(() => Tree))] },
+    });
+    const t = { label: "a", children: [{ label: "b", children: [] }] };
+    expect(Tree.fromBend(Tree.toBend(t))).toEqual(t);
   });
 });
 
@@ -199,5 +212,12 @@ describe("bind", () => {
       expect(e).toBeInstanceOf(rt.BendRuntimeError);
       expect((e as Error).message).toBe("big: Bend stopped: a Nat past the largest immediate 2^48-1");
     }
+  });
+
+  test("an Int result past -(2^48-1) is a BendRuntimeError, never a wrong number", () => {
+    // Int.add(-(2^48-1), -1) in Bend returns IntNeg{2^48-1}: a valid Nat, but -2^48 is outside Int.
+    const add = rt.bind("add", (_a: rt.BendInt, _b: rt.BendInt): rt.BendInt => ({ $: "IntNeg", n: MAX }), [rt.int(), rt.int()], rt.int());
+    expect(() => add(-MAX, -1)).toThrow(rt.BendRuntimeError);
+    expect(() => add(-MAX, -1)).toThrow("add: Bend stopped: an Int result -281474976710656 is past -281474976710655");
   });
 });

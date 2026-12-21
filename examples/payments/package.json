@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "build": "bend-ts build",
-    "typecheck": "tsc -p .",
+    "typecheck": "bun check",
     "start": "bun src/server.ts"
   },
   "dependencies": {

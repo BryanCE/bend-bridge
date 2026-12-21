@@ -14,6 +14,7 @@ import {
   readBindings,
   unprovenLaws,
   usesInt,
+  type BendFile,
   type TypeSet,
 } from "../src/index.ts";
 
@@ -112,7 +113,9 @@ def internal_helper(n: Nat) -> Nat:
   "pair_of": run_lib((a0) => 0, 1),
   "generic": run_lib((a0,a1) => 0, 2),
 };`;
-  const laws = `# Nothing in, nothing out.
+  const laws = `import ./payment.bend as P
+
+# Nothing in, nothing out.
 law total_empty:
   {P.total([]) == 0n : Nat}
 
@@ -122,11 +125,15 @@ def total_empty():
 law unrelated:
   {0n == 0n : Nat}
 `;
+  const file = (path: string, source: string): BendFile => ({ path, source });
+  const mod = file("/app/bend/payment.bend", src);
+  const lawsFile = file("/app/bend/LAWS.bend", laws);
 
   test("typed params/returns, laws attached by mention, skips explained", () => {
-    const { bindings, skipped } = readBindings(src, laws, mjs, types);
+    const { bindings, skipped } = readBindings(mod, lawsFile, mjs, types);
     expect(bindings.map((b) => b.def)).toEqual(["total", "lookup"]);
     expect(bindings[0]!.params).toEqual([{ name: "events", k: { k: "array", item: { k: "ref", name: "Event" } } }]);
+    expect(bindings[0]!.header).toBe("def total(events: List<&2, T.EventData>) -> Nat:");
     expect(bindings[0]!.ret).toEqual({ k: "num", bend: "Nat" });
     expect(bindings[0]!.laws).toEqual(["# Nothing in, nothing out.\nlaw total_empty:\n  {P.total([]) == 0n : Nat}"]);
     expect(bindings[1]!.ret).toEqual({ k: "maybe", inner: { k: "string" }, style: "null" });
@@ -138,8 +145,41 @@ law unrelated:
   });
 
   test("CRLF sources read the same as LF", () => {
-    const crlf = readBindings(src.replace(/\n/g, "\r\n"), laws.replace(/\n/g, "\r\n"), mjs, types);
+    const crlf = readBindings(file(mod.path, src.replace(/\n/g, "\r\n")), file(lawsFile.path, laws.replace(/\n/g, "\r\n")), mjs, types);
     expect(crlf.bindings.map((b) => [b.def, b.laws.length])).toEqual([["total", 1], ["lookup", 0]]);
+  });
+
+  test("a header over several lines is read; one with no return type is skipped with why", () => {
+    const multi = file("/app/bend/payment.bend", `import ./types.bend as T
+
+def total(
+  events: List<&2, T.EventData>,  # newest first
+  n: Nat,
+) -> Nat:
+  0n
+
+def untyped(n):
+  n
+`);
+    const out = `export default {\n  "total": run_lib((a0,a1) => 0, 2),\n  "untyped": run_lib((a0) => 0, 1),\n};`;
+    const { bindings, skipped } = readBindings(multi, lawsFile, out, types);
+    expect(bindings.map((b) => [b.def, b.header, b.laws.length])).toEqual([["total", "def total(events: List<&2, T.EventData>, n: Nat) -> Nat:", 1]]);
+    expect(bindings[0]!.params.map((p) => p.name)).toEqual(["events", "n"]);
+    expect(skipped).toEqual([{ def: "untyped", why: "can't read its header (expected `def name(params) -> Type:`)" }]);
+  });
+
+  test("a law attaches only through the laws file's import of this module", () => {
+    const two = file("/app/bend/LAWS.bend", `import ./payment.bend as P
+import ./other.bend as Q
+
+law other_total:
+  {Q.total([]) == 0n : Nat}
+`);
+    expect(readBindings(mod, two, mjs, types).bindings[0]!.laws).toEqual([]);
+    expect(readBindings(file("/app/bend/other.bend", src), two, mjs, types).bindings[0]!.laws).toEqual(["law other_total:\n  {Q.total([]) == 0n : Nat}"]);
+    const bare = file("/app/LAWS.bend", "import ./bend/payment.bend\n\nlaw plain:\n  {total([]) == 0n : Nat}\n");
+    expect(readBindings(mod, bare, mjs, types).bindings[0]!.laws).toEqual(["law plain:\n  {total([]) == 0n : Nat}"]);
+    expect(readBindings(mod, undefined, mjs, types).bindings[0]!.laws).toEqual([]);
   });
 
   test("exports, laws and unproven laws", () => {

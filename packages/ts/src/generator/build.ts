@@ -132,7 +132,7 @@ export async function build(configPath: string, log: (line: string) => void = ()
     log(`    -> ${show(mjs)}`);
 
     log(`[4] generating typed bindings`);
-    const { bindings, skipped } = readBindings(readFileSync(src, "utf8"), cfg.laws ? readFileSync(p(cfg.laws), "utf8") : undefined, readFileSync(mjs, "utf8"), types);
+    const { bindings, skipped } = readBindings({ path: src, source: readFileSync(src, "utf8") }, cfg.laws ? { path: p(cfg.laws), source: readFileSync(p(cfg.laws), "utf8") } : undefined, readFileSync(mjs, "utf8"), types);
     const name = basename(m.out);
     write(gen, emitBindings(name, bindings, types, { out: gen, mjs, codecs: p(cfg.codecs), types: p(cfg.types) }, `${proofStatus}; Bend ${version}`, opts), written);
     log(`    -> ${show(gen)}: ${bindings.map((b) => `${b.def}${b.laws.length ? ` (${b.laws.length} law${b.laws.length > 1 ? "s" : ""})` : ""}`).join(", ")}`);

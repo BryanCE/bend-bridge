@@ -11,6 +11,6 @@
  */
 export * from "./ir.ts";
 export { bendTypeOf, declsByName, emitBend, INT_ALIAS } from "./emit-bend.ts";
-export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type Binding, type Skipped } from "./read-module.ts";
+export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Skipped } from "./read-module.ts";
 export { BendNotFoundError, bendBaseNames, bendVersion, findBend, runBend } from "./bend.ts";
 export { compileModule, INT_BEND_PATH, proveLaws, shipIntBend, type ProveResult } from "./steps.ts";

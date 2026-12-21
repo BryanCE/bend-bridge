@@ -31,4 +31,3 @@ export interface Everything {
 
 export type Shape = { w: Nat } | { r: Nat };  // no tag field
 export type Mixed = string | { n: Nat };        // object + primitive
-export type MaybeNum = Nat | null;              // a named type that is nullable

@@ -10,7 +10,8 @@
     "clean": "bun scripts/clean.ts",
     "check:lf": "bun scripts/check-lf.ts",
     "test": "bun run build && bun test packages",
-    "typecheck": "tsc -b && bun --filter '*' typecheck",
+    "typecheck": "bun check -b && bun --filter '*' typecheck",
+    "lint": "bun lint packages scripts examples/payments/src",
     "pack": "bun run build && bun scripts/pack.ts",
     "changeset": "changeset",
     "version": "changeset version"
@@ -21,6 +22,6 @@
     "typescript": "7.1.2"
   },
   "engines": {
-    "bun": ">=1.4"
+    "bun": ">=1.5"
   }
 }
