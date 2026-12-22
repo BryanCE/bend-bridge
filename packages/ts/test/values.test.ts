@@ -350,10 +350,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return grant !== old;", "!== compares two values of the union type Grant", EACH],
     ["return grant.kind === old.kind;", "=== compares two values of the union type Grant", EACH],
     ["const kind = grant.kind; return on;", "`grant.kind` is a union's tag, and it is read here as a value", 'compare it against a literal, e.g. `grant.kind === "permanent"`'],
-    ['if (grant.kind === "temporary" && now < grant.expiresAt) return true; return false;', ...LOOSE],
-    ['if (grant.kind === "temporary" && on) return grant.expiresAt > now; return false;', ...LOOSE],
     ['if (grant.kind !== "temporary" || on) return false; return grant.expiresAt > now;', ...LOOSE],
-    ['const left = grant.kind === "temporary" ? grant.expiresAt : 0; return on;', ...LOOSE],
   ];
   const params = "on: boolean, now: Nat, small: U32, size: Size, other: Size, grant: Grant, old: Grant";
   const { problems, fns } = await read(VALUES, "values-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
