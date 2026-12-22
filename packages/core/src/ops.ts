@@ -7,11 +7,12 @@
  * @module
  */
 import { INT_ALIAS } from "./emit-bend.ts";
+import { TRANSLATION_ALIASES } from "./emit-translation.ts";
 import type { K } from "./ir.ts";
 
 export type OpName =
   | "bool.not" | "bool.and" | "bool.or"
-  | "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod"
+  | "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.div_ceil" | "nat.mod"
   | "nat.min" | "nat.max"
   | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
@@ -19,7 +20,8 @@ export type OpName =
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "nat.show" | "u32.show" | "int.show"
   | "string.eq" | "string.concat" | "string.join"
-  | "string.starts_with" | "string.ends_with" | "string.includes";
+  | "string.starts_with" | "string.ends_with" | "string.includes"
+  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
 
 /** An op that writes a number as text. */
 export type ShowOp = Extract<OpName, `${string}.show`>;
@@ -28,7 +30,7 @@ export const isShow = (op: OpName): op is ShowOp => op.endsWith(".show");
 export type Op = {
   readonly args: readonly K[];
   readonly ret: K;
-  /** The def that computes it, as generated Bend names it: one of Base's, or one of int.bend's under {@link INT_ALIAS}. */
+  /** The def that computes it, as generated Bend names it: one of Base's, one of int.bend's under {@link INT_ALIAS}, or one of another library's under its alias in {@link TRANSLATION_ALIASES}. */
   readonly bend: string;
   /** The same operation on host values: booleans, strings, whole numbers for `Nat`, `U32` and `Int`, and arrays. */
   readonly js: (...args: readonly unknown[]) => unknown;
@@ -65,6 +67,9 @@ const show = (on: K, bend: string): Op => ({ args: [on], ret: STRING, bend, js: 
  */
 const stringTest = (bend: string, js: (s: string, sought: string) => boolean): Op => ({ args: [STRING, STRING], ret: BOOL, bend, js: (s, sought) => js(String(s), String(sought)) });
 
+/** A string without the white space at one end or both. string.bend's defs drop all that JavaScript calls white space, and Base's only the ASCII part of it. */
+const trimming = (def: string, js: (s: string) => string): Op => ({ args: [STRING], ret: STRING, bend: `${TRANSLATION_ALIASES.strings}.${def}`, js: (s) => js(String(s)) });
+
 export const OPS: Readonly<Record<OpName, Op>> = {
   "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
   "bool.and": connective("Bool.and", (a, b) => a && b),
@@ -73,6 +78,7 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "nat.sub": arithmetic(NAT, "Nat.sub", (a, b) => a - b),
   "nat.mul": arithmetic(NAT, "Nat.mul", (a, b) => a * b),
   "nat.div": arithmetic(NAT, "Nat.div", (a, b) => Math.floor(a / b)),
+  "nat.div_ceil": arithmetic(NAT, `${TRANSLATION_ALIASES.lemmas}.Nat.div_ceil`, (a, b) => Math.ceil(a / b)),
   "nat.mod": arithmetic(NAT, "Nat.mod", (a, b) => a % b),
   "nat.min": arithmetic(NAT, "Nat.min", Math.min),
   "nat.max": arithmetic(NAT, "Nat.max", Math.max),
@@ -109,4 +115,9 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "string.starts_with": stringTest("String.starts_with", (s, sought) => s.startsWith(sought)),
   "string.ends_with": stringTest("String.ends_with", (s, sought) => s.endsWith(sought)),
   "string.includes": stringTest("String.contains", (s, sought) => s.includes(sought)),
+  "string.trim": trimming("String.strip", (s) => s.trim()),
+  "string.trim_start": trimming("String.strip_start", (s) => s.trimStart()),
+  "string.trim_end": trimming("String.strip_end", (s) => s.trimEnd()),
+  // An empty separator is the frontend's to refuse: JavaScript splits at every UTF-16 unit, and the def nowhere.
+  "string.split": { args: [STRING, STRING], ret: { k: "array", item: STRING }, bend: `${TRANSLATION_ALIASES.strings}.String.split_by`, js: (s, by) => String(s).split(String(by)) },
 };

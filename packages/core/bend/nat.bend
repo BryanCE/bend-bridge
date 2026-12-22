@@ -5,6 +5,18 @@
 # The Nat.fact.* laws are steps for the proofs here, not rewrites for a goal.
 import Base
 
+# --- division rounded up -------------------------------------------------------
+
+# What a remainder adds to a division that is rounded up: nothing for 0, else one.
+def Nat.div_ceil.extra(rest: Nat) -> Nat:
+  match rest:
+    case 0n: 0n
+    case 1n+p: 1n
+
+# a / b, rounded up. 0 for b = 0 and a = 0, and 1 for b = 0 and any other a.
+def Nat.div_ceil(+a: Nat, +b: Nat) -> Nat:
+  Nat.add(Nat.div(a, b), Nat.div_ceil.extra(Nat.mod(a, b)))
+
 # --- a value against itself ----------------------------------------------------
 
 law Nat.lemma.eq_self:

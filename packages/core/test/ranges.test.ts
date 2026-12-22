@@ -312,6 +312,24 @@ describe("division and remainder need b !== 0", () => {
     expect(f(iff(op("nat.eq", "b", 0), [ret(0)]), ret(over))).toEqual([]);
     expect(f(ret(op("nat.div", "a", 100)))).toEqual([]);
   });
+
+  test("a division rounded up needs the same guard, and is spelled as the host writes it", () => {
+    const up = op("nat.div_ceil", "a", "b");
+    expect(f(ret(up))).toEqual([guard("nat.div_ceil", "a", "b")]);
+    expect(f(iff(op("nat.ne", "b", 0), [ret(up)]), ret(0))).toEqual([]);
+    expect(f(ret(op("nat.sub", op("nat.div_ceil", "a", 2), "c")))).toEqual([guard("nat.sub", "Math.ceil(a / 2)", "c")]);
+  });
+
+  test("a division rounded up is between its ends rounded up", () => {
+    const near = (cond: Value, ...body: Stmt[]) => f(iff(cond, body), ret(0));
+    const up = op("nat.div_ceil", "a", "b");
+    // From 7 / 3 up to 9 / 2: at least 3, and at most 5.
+    const ends = [op("nat.ge", "a", 7), op("nat.le", "a", 9), op("nat.ge", "b", 2), op("nat.le", "b", 3)].reduce((all, one) => op("bool.and", all, one));
+    expect(near(ends, ret(op("nat.sub", up, 3)))).toEqual([]);
+    expect(near(ends, ret(op("nat.sub", up, 4)))).toEqual([guard("nat.sub", "Math.ceil(a / b)", "4")]);
+    expect(near(ends, ret(op("nat.sub", 5, up)))).toEqual([]);
+    expect(near(ends, ret(op("nat.sub", 4, up)))).toEqual([guard("nat.sub", "4", "Math.ceil(a / b)")]);
+  });
 });
 
 describe("calls", () => {
@@ -589,20 +607,15 @@ describe("a list read by position", () => {
   const orZero = (of: Value): Value => ({ v: "when", of, name: "there", some: v("there"), none: v(0), at });
   const g = (...body: Stmt[]) => check(fn("f", { xs: NATS, small: { k: "array", item: U32 }, a: NAT, b: NAT }, body, NATS));
 
-  test("`xs.slice(a, b)` asks that b - a stays at zero or above, and the guard clears it", () => {
-    expect(g(ret(part("xs", "a", "b")))).toEqual([guard("nat.sub", "b", "a")]);
+  test("a slice needs no guard, whatever its ends", () => {
+    for (const value of [part("xs", "a", "b"), part("xs", 2, 1), part("xs", "a"), part("xs", 0, "a"), part("xs", 1, 2)]) expect(g(ret(value))).toEqual([]);
     expect(g(iff(op("nat.le", "a", "b"), [ret(part("xs", "a", "b"))]), ret("xs"))).toEqual([]);
-    expect(g(ret(part("xs", 2, 1)))).toEqual([guard("nat.sub", "1", "2")]);
-  });
-
-  test("a slice with no end, from 0, or between two known positions needs no guard", () => {
-    for (const value of [part("xs", "a"), part("xs", 0, "a"), part("xs", 1, 2)]) expect(g(ret(value))).toEqual([]);
   });
 
   test("the list and each position are checked", () => {
     const less = op("nat.sub", "a", "b");
     const found = [guard("nat.sub", "a", "b")];
-    for (const value of [item("xs", less), item(part("xs", less), 0), part("xs", less), part("xs", 0, less)]) expect(g(ret(value))).toEqual(found);
+    for (const value of [item("xs", less), item(part("xs", less), 0), part("xs", less), part("xs", 0, less), part("xs", less, 0)]) expect(g(ret(value))).toEqual(found);
   });
 
   test("an item has the range of the list's items, through a slice too, and any position needs no guard", () => {

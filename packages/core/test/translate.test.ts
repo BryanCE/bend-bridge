@@ -1359,6 +1359,7 @@ describe("host IR -> Bend", () => {
         expect(module).toContain("  List.take(&2, Nat, List.drop(&2, Nat, xs, 0n), b)");
         expect([0, 2, 3, 4].map((a) => run("from", three, a))).toEqual([[4, 5, 6], [6], [], []]);
         expect([[0, 0], [0, 2], [1, 2], [2, 3], [3, 3], [1, 9]].map(([a, b]) => run("between", three, a, b))).toEqual([[], [4, 5], [5], [6], [], [5, 6]]);
+        expect([[3, 1], [1, 0], [9, 2]].flatMap(([a, b]) => [[], three].map((xs) => run("between", xs, a, b)))).toEqual([[], [], [], [], [], []]);
         expect([0, 2, 3].map((b) => run("first", three, b))).toEqual([[], [4, 5], [4, 5, 6]]);
         expect([0, 2, 3].map((a) => run("nested", three, a))).toEqual([4, 6, undefined]);
       }, T);

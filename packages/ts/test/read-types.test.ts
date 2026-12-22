@@ -8,6 +8,7 @@ import { emitCodecs, tsTypeOf } from "../src/generator/emit.ts";
 import { readFunctions } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { withProject } from "../src/generator/ts-project.ts";
+import { NONE_STANDING } from "../src/generator/type-parameters.ts";
 import { tsc, WORK } from "./helpers.ts";
 import { typesOf } from "./read.ts";
 
@@ -308,13 +309,14 @@ describe("a generic type used at concrete types", () => {
   test("is read from a types file too, where an export that names one keeps its name", async () => {
     const { dir } = await reached("instances-types-file", {
       "src/box.ts": "export interface Box<T> { held: T }\n",
-      "src/types.ts": `${NAT}import type { Box } from "./box.ts";\nexport type Count = Box<Nat>;\nexport interface Shelf { a: Box<Nat>; b: Box<string>; c: Box<string> | null; d: Box<{ city: string }> }\nexport type Label = Box<string>;\n`,
+      "src/types.ts": `${NAT}import type { Box } from "./box.ts";\nexport type Count = Box<Nat>;\nexport interface Shelf { a: Box<Nat>; b: Box<string>; c: Box<string> | null; d: Box<{ city: string }> }\nexport type Label = Box<string>;\nexport type Tag = Box<string>;\n`,
     });
     const types = await typesOf(join(dir, "src", "types.ts"), new Set());
     expect(types.problems).toEqual([]);
-    expect(types.aliases).toEqual([{ name: "Label", of: "BoxString" }]);
+    // The first export of one use names it, though a field reaches it before that; a second export is an alias.
+    expect(types.aliases).toEqual([{ name: "Tag", of: "Label" }]);
     const shelf = types.decls.find((d) => d.name === "Shelf");
-    expect(shelf?.kind === "record" ? shelf.fields.map((f) => f.type) : []).toEqual([ref("Count"), ref("BoxString"), { k: "maybe", inner: ref("BoxString"), style: "null" }, ref("BoxShelfDValue")]);
+    expect(shelf?.kind === "record" ? shelf.fields.map((f) => f.type) : []).toEqual([ref("Count"), ref("Label"), { k: "maybe", inner: ref("Label"), style: "null" }, ref("BoxShelfDValue")]);
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, join(dir, "src", "types.ts"), undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
@@ -348,14 +350,34 @@ describe("a generic type used at concrete types", () => {
     expect(endless?.problem).toBe("Nest uses itself with a type made from its own type arguments, so there is no end to the types it needs");
   }, 30_000);
 
-  test("with a type parameter that stands for nothing is refused as before", async () => {
-    const { dir } = await reached("instances-open", { "src/types.ts": `${RESULT}export type Open<T> = { result: Result<T> };\nexport interface Held<T> { held: T }\n` });
-    const types = await typesOf(join(dir, "src", "types.ts"), new Set());
-    expect(types.problems.map((p) => [p.where, p.problem])).toEqual([
-      ["Result(true).value", "a generic type parameter can't cross into Bend"],
-      ["Open.result(true).value", "a generic type parameter can't cross into Bend"],
-      ["Held", "generic type Held<T> isn't supported yet"],
-    ]);
+  test("that the types file exports is read at each use, and is no problem where nothing uses it", async () => {
+    const { dir } = await reached("instances-exported", {
+      "src/page.ts": "export interface Page<T> { items: T[] }\n",
+      "src/types.ts": `${NAT}export type { Page } from "./page.ts";\nimport type { Page } from "./page.ts";\n${RESULT}export type Unused<T> = { result: Result<T> };\nexport type Tagged<T> = string;\nexport interface Held<T> { held: T }\nexport interface Order { total: Result<Nat>; note: Result<string>; was: Held<Result<Nat>> | null; pages: Page<string> }\nexport type Count = Result<Nat>;\n`,
+    });
+    const file = join(dir, "src", "types.ts");
+    const types = await typesOf(file, new Set());
+    expect(types.problems).toEqual([]);
+    expect(names(types)).toEqual(["Count", "HeldCount", "Order", "PageString", "ResultString"]);
+    expect(types.inline).toEqual([]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, file, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+
+  test("with a type parameter that is still open is refused", async () => {
+    const { dir } = await reached("instances-open", { "src/types.ts": "export type Open<T> = { held: T[] };\n" });
+    const file = join(dir, "src", "types.ts");
+    const problems = await withProject(file, undefined, async (project) => {
+      const { kOf } = await readTypes(project, file, new Set());
+      const module = await project.checker.getSymbolOfSourceFile(file);
+      const open = module && (await project.checker.getMemberInModuleExports(module, "Open"));
+      const held = open && (await project.checker.getPropertyOfType(await project.checker.getDeclaredTypeOfSymbol(open), "held"));
+      if (!held) throw new Error("Open has no field held");
+      const reading = await kOf.read(await project.checker.getTypeOfSymbol(held), "Open.held", "Open", undefined, NONE_STANDING);
+      return "problems" in reading ? reading.problems.map((p) => [p.where, p.problem]) : reading;
+    });
+    expect(problems).toEqual([["Open.held[]", "a generic type parameter can't cross into Bend"]]);
   }, 30_000);
 });
 

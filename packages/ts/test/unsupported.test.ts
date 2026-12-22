@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bendBaseNames } from "@bend-bridge/core";
+import { bendBaseNames, type TypeSet } from "@bend-bridge/core";
 import { read, readProject, typesOf } from "./read.ts";
 import { BEND, build, edit, WORK, workCopy } from "./helpers.ts";
 
@@ -15,7 +15,6 @@ describe("unsupported types", () => {
   test("every problem, in order, with its exact message", () => {
     expect(r.problems.map((p) => [p.where, p.problem])).toEqual([
       ["Customer", "class Customer instances can't cross yet"],
-      ["Box.value", "a generic type parameter can't cross into Bend"],
       ["Everything.price", "plain `number` doesn't say which Bend number it is"],
       ["Everything.meta", "`any` can't cross into Bend"],
       ["Everything.payload", "`unknown` can't cross into Bend"],
@@ -51,23 +50,42 @@ describe("unsupported types", () => {
     rmSync(join(FIXTURE, "bend"), { recursive: true, force: true });
     const b = build(FIXTURE);
     expect(b.code).toBe(1);
-    expect(b.out).toContain("20 type(s) can't cross into Bend");
+    expect(b.out).toContain("19 type(s) can't cross into Bend");
     expect(b.out).toContain("(nothing was written)");
     expect(existsSync(join(FIXTURE, "bend"))).toBe(false);
     expect(existsSync(join(FIXTURE, "src", "bend"))).toBe(false);
   });
 });
 
-test("a type TS itself can't resolve is reported, not guessed", async () => {
-  const dir = join(WORK, "unresolved");
+/** The type set of a project that is only this types file. */
+const typesIn = (name: string, text: string): Promise<TypeSet> => {
+  const dir = join(WORK, name);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(join(dir, "src"), { recursive: true });
   writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ["src"] }));
-  writeFileSync(join(dir, "src", "types.ts"), 'import type { Nat } from "./missing.ts";\nexport interface A { n: Nat }\n');
-  const r = await typesOf(join(dir, "src", "types.ts"), new Set());
-  expect(r.problems.map((p) => [p.where, p.problem])).toEqual([
+  writeFileSync(join(dir, "src", "types.ts"), text);
+  return typesOf(join(dir, "src", "types.ts"), new Set());
+};
+
+test("a type TS itself can't resolve is reported, not guessed", async () => {
+  const { problems } = await typesIn("unresolved", 'import type { Nat } from "./missing.ts";\nexport interface A { n: Nat }\n');
+  expect(problems.map((p) => [p.where, p.problem])).toEqual([
     ["A.n", "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)"],
   ]);
+});
+
+test("a generic type is no problem on its own, and is read where a type uses it", async () => {
+  const BOX = "export type Box<T> = { value: T };\n";
+  const alone = await typesIn("generic-alone", BOX);
+  expect([alone.problems, alone.decls]).toEqual([[], []]);
+  const used = await typesIn("generic-used", `${BOX}export interface Shelf { boxed: Box<string> }\n`);
+  expect(used.problems).toEqual([]);
+  const fields = (name: string): unknown => {
+    const d = used.decls.find((x) => x.name === name);
+    return d?.kind === "record" ? d.fields.map((f) => [f.ts, f.type]) : undefined;
+  };
+  expect(used.decls.map((d) => d.name).sort()).toEqual(["BoxString", "Shelf"]);
+  expect([fields("Shelf"), fields("BoxString")]).toEqual([[["boxed", { k: "ref", name: "BoxString" }]], [["value", { k: "string" }]]]);
 });
 
 test("an item by position, and a value by key, is refused where TypeScript hides that it can be absent", async () => {

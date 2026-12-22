@@ -9,7 +9,7 @@
 import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import type { Expression, Identifier, Node, TypeReferenceNode } from "typescript/ast";
-import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral, isTypeReferenceNode } from "typescript/ast/is";
+import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isInterfaceDeclaration, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral, isTypeAliasDeclaration, isTypeReferenceNode } from "typescript/ast/is";
 import { APP, argumentExpr, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
 import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
@@ -93,6 +93,7 @@ const moduleUsedBy = (declared: Node): ModuleUse | undefined => {
 /**
  * Read the app's types in the open `project`: every exported type alias and interface of `typesFile`,
  * when there is one, and from then on whatever `kOf` is asked about, wherever the app declares it.
+ * A generic type is read only at its uses, one declaration for each list of type arguments.
  */
 export async function readTypes(project: TsProject, typesFile: string | undefined, baseNames: Set<string>): Promise<TypeReading> {
   const o = project.program.getCompilerOptions();
@@ -112,6 +113,9 @@ type HostExpr = Pick<Decl, "tsExpr" | "declaredIn">;
 
 /** A generic alias or interface of the app, with the types one use of it gives its type parameters. */
 type Instance = { readonly generic: Symbol; readonly own: Exported; readonly args: readonly Type[] };
+
+/** A type the types file exports that is one use of a generic type, as in `export type Count = Result<Nat>`. */
+type ExportedUse = { readonly name: string; readonly type: Type; readonly use: Instance };
 
 /** What a generic type is called by when it is used with `k`: `Nat` in `ResultNat`. */
 const argumentName = (k: K): string => {
@@ -168,6 +172,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const refused = new Set<string>();
   let mentionsRefused = false;
   const exportNames = new Map<number, string>(); // TS type id -> the name the types file exports it by
+  /** The types file's exports that are each one use of a generic type, by type id, in the order it exports them. */
+  const exportedUses = new Map<number, ExportedUse>();
   /** The named types that are read, or will be, by id; and the names they keep, which no type written in place takes. */
   const expected = new Map<number, Type>();
   const expectedNames = new Set<string>();
@@ -250,6 +256,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const target = s.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(s) : s;
     return { target, type: target.flags & NAMES_A_TYPE ? await checker.getDeclaredTypeOfSymbol(target) : undefined };
   };
+  /** Whether `symbol` declares type parameters, so it is a type only where a use gives them arguments. */
+  const isGeneric = async (symbol: Symbol): Promise<boolean> => {
+    const declared = await Promise.all(symbol.declarations.map((d) => d.resolve()));
+    return declared.some((d) => d !== undefined && (isTypeAliasDeclaration(d) || isInterfaceDeclaration(d)) && d.typeParameters !== undefined);
+  };
   const reserved = (name: string): K => problem(name, "names starting with $ are reserved for the code bend-ts generates", "rename the type");
   const unnamedDefault = (where: string): K => problem(where, "a default export has no name for its Bend type", "export it by name, e.g. `export interface Receipt`");
 
@@ -266,6 +277,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       if (target.flags & SymbolFlags.Class) { problem(s.name, `class ${s.name} instances can't cross yet`, "use a plain object type with the same fields"); continue; }
       if (!t) continue;
       typeExports.push(s);
+      if (await isGeneric(target)) continue;
       const kind = await numberKind(t);
       if (kind) { inline.push({ k: "num", bend: kind }); continue; }
       if (s.name.startsWith("$")) { reserved(s.name); continue; }
@@ -273,7 +285,10 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       if (existing) { aliases.push({ name: s.name, of: existing }); continue; }
       exportNames.set(t.id, s.name);
       usedDeclNames.add(s.name);
-      expected.set(t.id, t);
+      const use = (await useOf(t)) ?? (await writtenUse(target));
+      if (use) exportedUses.set(t.id, { name: s.name, type: t, use });
+      // A second export of one use is that use's type again, not another type of its structure.
+      if (!use || (await exportedUseOf(t))?.type.id === t.id) expected.set(t.id, t);
       pending.push({ name: s.name, type: t });
     }
   };
@@ -330,6 +345,22 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const generic = args.length ? await (given.length ? t.getAliasSymbol() : t.getSymbol()) : undefined;
     const own = generic && generic.flags & NAMES_A_TYPE ? await inApp(generic) : undefined;
     return generic && own && { generic, own, args };
+  };
+  /** The use of one of the app's generic types that the alias `symbol` is written as. TypeScript gives the type of `type Count = Result<Nat>` the name `Count` alone, so the type doesn't say. */
+  const writtenUse = async (symbol: Symbol): Promise<Instance | undefined> => {
+    for (const declaration of symbol.declarations) {
+      const node = await declaration.resolve();
+      if (!node || !isTypeAliasDeclaration(node) || !isTypeReferenceNode(node.type)) continue;
+      const { typeName, typeArguments } = node.type;
+      const mentioned = await checker.getSymbolAtLocation(typeName);
+      const generic = mentioned && mentioned.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(mentioned) : mentioned;
+      const own = generic && (await isGeneric(generic)) ? await inApp(generic) : undefined;
+      if (!generic || !own) continue;
+      const args: Type[] = [];
+      for (const argument of typeArguments ?? []) args.push(await checker.getTypeFromTypeNode(argument));
+      return { generic, own, args };
+    }
+    return undefined;
   };
   /** Whether `t` names a type parameter. What an alias names is all in its arguments. */
   const isOpen = async (t: Type): Promise<boolean> => {
@@ -420,7 +451,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     await follow(exports, []);
     for (const symbol of typesReached) {
       const t = await checker.getDeclaredTypeOfSymbol(symbol);
-      const own = await declarationOf(t);
+      const own = exportedUses.has(t.id) ? undefined : await declarationOf(t);
       if (!own || own.name === "default" || own.name.startsWith("$") || !(await importNamesOf(own.file)).has(t.id)) continue;
       expected.set(t.id, t);
       expectedNames.add(own.name);
@@ -428,7 +459,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     for (const node of appliedReached) {
       const t = await checker.getTypeFromTypeNode(node);
       const instance = await instanceOf(t);
-      if (instance && (await importNamesOf(instance.own.file)).has((await checker.getDeclaredTypeOfSymbol(instance.generic)).id)) expected.set(t.id, t);
+      // One the types file exports is expected already, as that export.
+      if (instance && !(await exportedUseOf(t)) && (await importNamesOf(instance.own.file)).has((await checker.getDeclaredTypeOfSymbol(instance.generic)).id)) expected.set(t.id, t);
     }
   };
 
@@ -505,16 +537,31 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const fields = await Promise.all(parts.map(async (part, i) => [props[i]!.name, (props[i]!.flags & SymbolFlags.Optional) !== 0, (part.isBooleanLiteralType() || literalsOf(await membersOf(part))) && (await shapeOf(part)).head]));
     return { head: `object ${JSON.stringify(fields)}`, parts };
   };
-  /** Whether two types have one structure. `assumed` holds the pairs being compared, so a type that contains itself ends. */
-  const sameStructure = async (one: Type, other: Type, assumed = new Set<string>()): Promise<boolean> => {
+  /** The shape of a type by its name: the generic type it is a use of, with its arguments, or its own declaration. Undefined for one with no name. */
+  const namedShape = async (t: Type): Promise<Shape | undefined> => {
+    const use = exportedUses.get(t.id)?.use ?? (await useOf(t));
+    if (use) return { head: `use #${use.generic.id}`, parts: use.args };
+    return (await declarationOf(t)) && { head: `#${t.id}`, parts: [] };
+  };
+  /**
+   * Whether two types have one structure; with `by` "name", two that both have a name must have the same one.
+   * `assumed` holds the pairs being compared, so a type that contains itself ends.
+   */
+  const sameStructure = async (one: Type, other: Type, by: "structure" | "name" = "structure", assumed = new Set<string>()): Promise<boolean> => {
     const [a, b] = [await stood(one), await stood(other)];
     const pair = `${a.id} ${b.id}`;
     if (a.id === b.id || assumed.has(pair)) return true;
     assumed.add(pair);
-    const [x, y] = [await shapeOf(a), await shapeOf(b)];
+    const names = by === "name" ? [await namedShape(a), await namedShape(b)] : [];
+    const [x, y] = names[0] && names[1] ? [names[0], names[1]] : [await shapeOf(a), await shapeOf(b)];
     if (x.head !== y.head || x.parts.length !== y.parts.length) return false;
-    for (const [i, part] of x.parts.entries()) if (!(await sameStructure(part, y.parts[i]!, assumed))) return false;
+    for (const [i, part] of x.parts.entries()) if (!(await sameStructure(part, y.parts[i]!, by, assumed))) return false;
     return true;
+  };
+  /** The types file's first export that is the same use of a generic type as `t`, itself a use of one. */
+  const exportedUseOf = async (t: Type): Promise<ExportedUse | undefined> => {
+    for (const exported of exportedUses.values()) if (await sameStructure(t, exported.type, "name")) return exported;
+    return undefined;
   };
   /** The type whose declaration `t`, which has no name of its own, uses: the only named type of its structure, or the first unnamed one. */
   const twinOf = async (t: Type): Promise<Type | undefined> => {
@@ -629,8 +676,17 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   // Give `t` its own Bend type. One the types file exports keeps its own name and App.<name>, whichever field reaches it first.
   const declare = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
     const instance = await instanceOf(t);
-    if (instance) return declareInstance(t, instance, expr, where, hint);
     const exported = exportNames.get(t.id);
+    // TypeScript gives `Count` and the `Result<Nat>` it is written as two types; they are one here, by the exported name.
+    const shared = instance || exportedUses.has(t.id) ? await exportedUseOf(t) : undefined;
+    if (shared && shared.type.id !== t.id) {
+      const k = await convert(shared.type, namingExported(shared.name).expr, where, shared.name);
+      if (k.k !== "ref") return k;
+      if (exported) aliases.push({ name: exported, of: k.name });
+      if (await isSettled(t)) named.set(t.id, k.name);
+      return k;
+    }
+    if (instance) return declareInstance(t, instance, expr, where, hint);
     const own = exported || mentionedBy === undefined ? undefined : await declarationOf(t);
     const twin = exported || own ? undefined : await twinOf(t);
     if (twin) return convert(twin, undefined, where, hint);

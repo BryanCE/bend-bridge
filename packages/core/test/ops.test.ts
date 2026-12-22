@@ -8,9 +8,10 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeBend } from "../src/bend.ts";
 import { INT_ALIAS } from "../src/emit-bend.ts";
+import { TRANSLATION_ALIASES } from "../src/emit-translation.ts";
 import type { K } from "../src/ir.ts";
 import { OPS, type OpName } from "../src/ops.ts";
-import { INT_BEND_PATH } from "../src/steps.ts";
+import { INT_BEND_PATH, NAT_BEND_PATH, STRING_BEND_PATH } from "../src/steps.ts";
 
 const T = { timeout: 120_000 };
 const MAX = 2 ** 48 - 1;
@@ -61,6 +62,7 @@ const AGREES: ReadonlyMap<string, Agrees> = new Map<OpName, Agrees>([
   ["nat.sub", (a, b) => a >= b],
   ["nat.mul", () => true],
   ["nat.div", (_, b) => b !== 0],
+  ["nat.div_ceil", (_, b) => b !== 0],
   ["nat.mod", (_, b) => b !== 0],
   ["int.add", () => true],
   ["int.sub", () => true],
@@ -78,13 +80,16 @@ const inputsOf = (name: string, args: readonly K[]): readonly (readonly Sample[]
   const agrees = AGREES.get(name);
   const small = args.some(isInt) ? SMALL_INTS : SMALL_NATS;
   if (agrees) return small.flatMap((a) => small.filter((b) => agrees(Number(a.host), Number(b.host))).map((b) => [a, b]));
-  return args.reduce<readonly (readonly Sample[])[]>((rows, k) => rows.flatMap((row) => samples(k).map((x) => [...row, x])), [[]]);
+  return args.reduce<readonly (readonly Sample[])[]>((rows, k) => rows.flatMap((row) => samples(k).map((x) => [...row, x])), [[]])
+    // A frontend refuses to split by "".
+    .filter((row) => name !== "string.split" || row[1]?.host !== "");
 };
 
 /** A result type as a compiled program's list: its Bend element type, and how one element prints. */
 const listOf = (ret: K): { readonly type: string; readonly print: (x: unknown) => string } =>
   ret.k === "bool" ? { type: "Bool", print: boolInBend }
   : ret.k === "string" ? { type: "String", print: (x) => JSON.stringify(x) }
+  : ret.k === "array" ? { type: `List<&2, ${listOf(ret.item).type}>`, print: (x) => `[${(Array.isArray(x) ? x : []).map(listOf(ret.item).print).join(", ")}]` }
   : isInt(ret) ? { type: `${INT_ALIAS}.Int`, print: intPrinted }
   : { type: "Nat", print: (x) => `${String(x)}n` };
 
@@ -115,7 +120,9 @@ describe("the ops table agrees with Bend", () => {
   const printed = (type: string, calls: readonly string[]): string => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-op-"));
     copyFileSync(INT_BEND_PATH, join(dir, "int.bend"));
-    writeFileSync(join(dir, "op.bend"), ["import Base", `import ./int.bend as ${INT_ALIAS}`, "", `def main() -> List<${type}>:`, `  [${calls.join(", ")}]`, ""].join("\n"));
+    copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+    copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
+    writeFileSync(join(dir, "op.bend"), ["import Base", `import ./int.bend as ${INT_ALIAS}`, `import ./nat.bend as ${TRANSLATION_ALIASES.lemmas}`, `import ./string.bend as ${TRANSLATION_ALIASES.strings}`, "", `def main() -> List<${type}>:`, `  [${calls.join(", ")}]`, ""].join("\n"));
     const built = bend(["op.bend", "-o", "op.js"], dir);
     expect(built.ok ? "" : built.out).toBe("");
     return spawnSync(process.execPath, ["op.js"], { cwd: dir, encoding: "utf8" }).stdout.trim();
@@ -129,6 +136,37 @@ describe("the ops table agrees with Bend", () => {
       expect(printed(list.type, calls)).toBe(`[${inputs.map((row) => list.print(op.js(...row.map((x) => x.host)))).join(", ")}]`);
     }, T);
   }
+
+  test("a division rounded up, at each side of a whole result and at the largest Nat", () => {
+    const { bend: def, js } = OPS["nat.div_ceil"];
+    const written = (n: number): string => (n === MAX ? MAX_IN_BEND : `${n}n`);
+    const pairs = [[0, 1], [1, 1], [7, 2], [8, 2], [9, 2], [MAX, 2], [MAX, MAX]] as const;
+    expect(pairs.map(([a, b]) => js(a, b))).toEqual([0, 1, 4, 4, 5, 2 ** 47, 1]);
+    expect(printed("Nat", pairs.map(([a, b]) => `${def}(${written(a)}, ${written(b)})`))).toBe(`[${pairs.map(([a, b]) => `${String(js(a, b))}n`).join(", ")}]`);
+  }, T);
+
+  test("a string trimmed, of each white space and of none", () => {
+    for (const name of ["string.trim", "string.trim_start", "string.trim_end"] as const) {
+      const { bend: def, js } = OPS[name];
+      const texts = ["  a b \t\n", "\u00A0x\u3000", "", "   "];
+      expect(printed("String", texts.map((s) => `${def}(${JSON.stringify(s)})`))).toBe(`[${texts.map((s) => JSON.stringify(js(s))).join(", ")}]`);
+      // Each white space, the characters beside it, and two that other lists of white space have (U+0085, U+180E), around an `x`: how much is left.
+      const white = [0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x20, 0xa0, 0x1680, ...Array.from({ length: 11 }, (_, i) => 0x2000 + i), 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff];
+      const tried = [...new Set([...white.flatMap((c) => [c - 1, c, c + 1]), 0x85, 0x180e])];
+      const around = (c: number): string => String.fromCodePoint(c, 0x78, c);
+      const left = printed("Nat", tried.map((c) => `String.length(${def}(SCon{Chr{${c}}, SCon{Chr{120}, SCon{Chr{${c}}, SNil{}}}}))`));
+      expect(left).toBe(`[${tried.map((c) => `${String(js(around(c))).length}n`).join(", ")}]`);
+      expect(tried.filter((c) => String(js(around(c))).length < 3)).toEqual(tried.filter((c) => white.includes(c)));
+    }
+  }, T);
+
+  test("a string split at every separator, left to right, with no two overlapping", () => {
+    const { bend: def, js } = OPS["string.split"];
+    const parts = [["a,b", ",", ["a", "b"]], ["", ",", [""]], ["a,", ",", ["a", ""]], ["aXXXb", "XX", ["a", "Xb"]], [",,", ",", ["", "", ""]], ["XXXX", "XX", ["", "", ""]], ["ab", "abc", ["ab"]], ["a😀b", "😀", ["a", "b"]]] as const;
+    expect(parts.map(([s, by]) => js(s, by))).toEqual(parts.map(([, , split]) => [...split]));
+    expect(printed("List<&2, String>", parts.map(([s, by]) => `${def}(${JSON.stringify(s)}, ${JSON.stringify(by)})`)))
+      .toBe(`[${parts.map(([, , split]) => `[${split.map((x) => JSON.stringify(x)).join(", ")}]`).join(", ")}]`);
+  }, T);
 
   test("off those pairs, JavaScript and Bend give different answers", () => {
     expect(printed("Nat", ["Nat.sub(1n, 2n)", "Nat.div(7n, 0n)", "Nat.mod(7n, 0n)"])).toBe("[0n, 0n, 7n]");

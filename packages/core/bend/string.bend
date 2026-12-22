@@ -1,9 +1,86 @@
-# bend-bridge String: lemmas about Base's String, each proven.
+# bend-bridge String: JavaScript's trim and split, and lemmas about Base's String, each proven.
 #
 # Bend only evaluates: it doesn't know that a string it can't see equals itself.
 # Each String.lemma.* law is one such fact, stated left to right as a rewrite.
 # The String.fact.* laws are steps for the proofs here, not rewrites for a goal.
 import Base
+
+# --- white space at the ends ---------------------------------------------------
+
+# JavaScript's white space and line ends. Base's Char.is_space has only the
+# ASCII ones, so Base's String.trim keeps the others, and these have their own name.
+def Char.is_white(c: Char) -> Bool:
+  match c:
+    case Chr{+x}:
+      Bool.or(Bool.and(U32.is_ge(x, 9), U32.is_le(x, 13)),
+        Bool.or(U32.is_eq(x, 32),
+        Bool.or(U32.is_eq(x, 160),
+        Bool.or(U32.is_eq(x, 5760),
+        Bool.or(Bool.and(U32.is_ge(x, 8192), U32.is_le(x, 8202)),
+        Bool.or(U32.is_eq(x, 8232),
+        Bool.or(U32.is_eq(x, 8233),
+        Bool.or(U32.is_eq(x, 8239),
+        Bool.or(U32.is_eq(x, 8287),
+        Bool.or(U32.is_eq(x, 12288),
+        U32.is_eq(x, 65279)))))))))))
+
+# `h` and then `t`, without the white space at the start; `white` is whether `h` is some.
+def String.strip_start.go(t: String, h: Char, white: Bool) -> String:
+  match t white:
+    case _ False{}:
+      SCon{h, t}
+    case SNil{} True{}:
+      SNil{}
+    case SCon{+next, rest} True{}:
+      String.strip_start.go(rest, next, Char.is_white(next))
+
+def String.strip_start(s: String) -> String:
+  match s:
+    case SNil{}:
+      SNil{}
+    case SCon{+h, t}:
+      String.strip_start.go(t, h, Char.is_white(h))
+
+def String.strip_end(s: String) -> String:
+  String.reverse(String.strip_start(String.reverse(s)))
+
+def String.strip(s: String) -> String:
+  String.strip_end(String.strip_start(s))
+
+# --- the parts between a separator ---------------------------------------------
+
+# Base's String.split takes one Char, and this a String. `left` is how many
+# characters of a separator already found are still to come, so that no two
+# separators overlap. An empty separator is never found.
+def String.split_by.found(+by: String, here: Bool) -> Nat:
+  match here:
+    case False{}: 0n
+    case True{}: String.length(by)
+
+# `left`, counting the separator that starts at `s` when none is being passed over.
+def String.split_by.left(s: String, +by: String, left: Nat) -> Nat:
+  match left:
+    case 0n: String.split_by.found(by, String.starts_with(s, by))
+    case 1n+p: 1n+p
+
+# The parts from `h` on, given those after it: a part ends at a separator's last character.
+def String.split_by.fin(h: Char, parts: List<&2, String>, left: Nat) -> List<&2, String>:
+  match left:
+    case 0n: String.split.push(h, parts)
+    case 1n+p:
+      match p:
+        case 0n: SNil{} <> parts
+        case 1n+q: parts
+
+def String.split_by.go(s: String, +by: String, left: Nat) -> List<&2, String>:
+  match s:
+    case SNil{}: [SNil{}]
+    case SCon{+h, +t}:
+      +now = String.split_by.left(SCon{h, t}, by, left)
+      String.split_by.fin(h, String.split_by.go(t, by, Nat.sub(now, 1n)), now)
+
+def String.split_by(s: String, by: String) -> List<&2, String>:
+  String.split_by.go(s, by, 0n)
 
 # --- a value against itself ----------------------------------------------------
 

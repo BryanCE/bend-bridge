@@ -5,7 +5,7 @@
  * Bend holds of the host function only where the two agree, so {@link checkRanges} finds every
  * operation in a function where they might not, and {@link checkLawRanges} every one in a law. An
  * `Int` goes below 0 in both, so it only has to stay inside plus or minus {@link SAFE_MAX}. A `slice`
- * with an end takes `to - from` items, so it is checked as that subtraction.
+ * needs no check of its own: with its end below its start it is empty in both.
  *
  * Each function is walked with its parameters over their types' whole ranges, following what the
  * conditions on each path say. What is known is about values, not names: two expressions that
@@ -34,19 +34,16 @@ export type RangeFinding =
   /**
    * A subtraction not shown to stay at zero or above, or a division or remainder whose divisor is not shown non-zero.
    * `guard` is the condition to write, in the host's variable names, e.g. `a >= b` or `b !== 0`; `left` and `right`
-   * are the operation's operands spelled the same way, e.g. `a` and `b` for `a - b`. `xs.slice(a, b)` is found as its
-   * subtraction, `nat.sub` of `b` and `a`.
+   * are the operation's operands spelled the same way, e.g. `a` and `b` for `a - b`.
    */
   | { readonly kind: "needs-guard"; readonly fn: string; readonly at: Where; readonly op: string; readonly guard: string; readonly left: string; readonly right: string };
 
 type OpValue = Extract<Value, { v: "op" }>;
-type Slice = Extract<Value, { v: "slice" }>;
-/** A value the check can have a finding about. */
-type Checked = OpValue | Slice;
 type Pick = Extract<Value, { v: "pick" }>;
 type When = Extract<Value, { v: "when" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
-type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs";
+type Division = "nat.div" | "nat.div_ceil";
+type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | Division | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
 /** Any whole number from 0 both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
@@ -56,6 +53,8 @@ const SIGNED: Range = { lo: -SAFE_MAX, hi: SAFE_MAX };
 
 const least = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 const most = (a: bigint, b: bigint): bigint => (a > b ? a : b);
+/** `a / b`, rounded up. */
+const dividedUp = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
 const hull = (a: Range, b: Range): Range => ({ lo: least(a.lo, b.lo), hi: most(a.hi, b.hi) });
 /** The numbers in both ranges; undefined when there are none. */
 const meet = (a: Range, b: Range): Range | undefined => {
@@ -74,6 +73,7 @@ const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = 
   "nat.sub": (a, b) => ({ lo: most(0n, a.lo - b.hi), hi: most(0n, a.hi - b.lo) }),
   "nat.mul": (a, b) => ({ lo: a.lo * b.lo, hi: a.hi * b.hi }),
   "nat.div": (a, b) => ({ lo: a.lo / most(1n, b.hi), hi: a.hi / most(1n, b.lo) }),
+  "nat.div_ceil": (a, b) => ({ lo: dividedUp(a.lo, most(1n, b.hi)), hi: dividedUp(a.hi, most(1n, b.lo)) }),
   "nat.mod": (_, b) => ({ lo: 0n, hi: most(1n, b.hi) - 1n }),
   "nat.min": (a, b) => ({ lo: least(a.lo, b.lo), hi: least(a.hi, b.hi) }),
   "nat.max": (a, b) => ({ lo: most(a.lo, b.lo), hi: most(a.hi, b.hi) }),
@@ -95,13 +95,17 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
-type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join";
-/** The method a guard spells each of these by, called on its first operand with its second. */
-const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join" };
+type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join" | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
+/** The method a guard spells each of these by, called on its first operand with any other. */
+const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split" };
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
+/** The method a guard rounds each division with. */
+const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor", "nat.div_ceil": "Math.ceil" };
+const isDivision = (op: OpName): op is Division => op in ROUNDINGS;
+
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.abs" | "int.from_nat" | ShowOp | MethodOp>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | ShowOp | MethodOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -214,11 +218,11 @@ const sameNumber = (v: Value): Value | undefined => (v.v === "some" ? v.value : 
 /** Whether `v` is spelled with a `?:` or a `??`, which bind looser than any operator around them. */
 const isChoice = (v: Value): boolean => v.v === "pick" || v.v === "when" || v.v === "cases";
 
-/** The operations and slices in `v`, in the order they run. */
-const opsIn = (v: Value): readonly Checked[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" || v.v === "slice" ? [v] : [])];
+/** The operations in `v`, in the order they run. */
+const opsIn = (v: Value): readonly OpValue[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" ? [v] : [])];
 
-/** The operations and slices in `stmts`, in source order. */
-const opsOf = (stmts: readonly Stmt[]): readonly Checked[] =>
+/** The operations in `stmts`, in source order. */
+const opsOf = (stmts: readonly Stmt[]): readonly OpValue[] =>
   stmts.flatMap((s) => {
     switch (s.s) {
       case "return":
@@ -241,7 +245,7 @@ type Around = {
   /** The type a function returns, by its id. */
   readonly resultOf: (id: string) => K | undefined;
   readonly call: (id: string, args: readonly Reach[]) => Reach;
-  readonly report: (op: Checked, finding: RangeFinding) => void;
+  readonly report: (op: OpValue, finding: RangeFinding) => void;
 };
 
 /** Walk `fn` with parameters reaching `params`, reporting each operation that might differ; gives how far what it returns reaches. */
@@ -568,7 +572,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? named.get(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -613,7 +617,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "int.abs") return `Math.abs(${v.args.map(each).join("")})`;
         if (isShow(v.op)) return `String(${v.args.map(each).join("")})`;
-        if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
+        if (isDivision(v.op)) return `${ROUNDINGS[v.op]}(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
         if (isMethodOp(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${METHODS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
@@ -649,6 +653,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "int.abs": return undefined;
       case "nat.sub": return guardAtLeast(path, a, b);
       case "nat.div":
+      case "nat.div_ceil":
       case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(path, b)} !== 0`;
     }
   };
@@ -683,11 +688,6 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     for (const x of partsOf(v)) check(path, x);
     // The callee's own operations are checked with these arguments.
     if (v.v === "call") reachOf(path, v);
-    if (v.v === "slice" && v.to) {
-      const guard = guardAtLeast(path, v.to, v.from);
-      if (guard !== undefined) report(v, { kind: "needs-guard", fn: fn.id, at: v.at, op: "nat.sub", guard, left: spelled(path, v.to), right: spelled(path, v.from) });
-      return;
-    }
     if (v.v !== "op" || !a || !b || !isArithmetic(v.op)) return;
     const about = { fn: fn.id, at: v.at, op: v.op };
     const guard = guardFor(path, v.op, a, b);
@@ -874,7 +874,7 @@ const callKey = (fn: HostFn, params: readonly Reach[]): string =>
 
 /** One check over `fns`: what its walks have found so far, by operation, and how to walk more. */
 type Check = {
-  readonly found: ReadonlyMap<Checked, RangeFinding>;
+  readonly found: ReadonlyMap<OpValue, RangeFinding>;
   /** Walk a function of `fns` for every input that fits its types. */
   readonly walkFn: (fn: HostFn) => void;
   /** Walk a law for every input that fits its types and meets its conditions, and what it calls with the arguments it gives. */
@@ -887,12 +887,12 @@ const lawBody = ({ given, lhs, rhs, k, at }: HostLaw): readonly Stmt[] =>
 
 function startCheck(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): Check {
   const byId = new Map(fns.map((f) => [f.id, f]));
-  const found = new Map<Checked, RangeFinding>();
+  const found = new Map<OpValue, RangeFinding>();
   const walked = new Map<string, Reach>();
   const running = new Map<string, Running>();
 
   /** An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
-  const report = (op: Checked, finding: RangeFinding): void => {
+  const report = (op: OpValue, finding: RangeFinding): void => {
     const was = found.get(op);
     if (was?.kind === "needs-guard") return;
     found.set(op, was && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);
