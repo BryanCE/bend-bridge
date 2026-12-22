@@ -214,7 +214,7 @@ describe("a field set on a local's own object", () => {
       ["const next = { ...user }; next.name = name; return next;", "let next = { ...user }; next = { ...next, name }; return next;"],
       ["let next = { ...user }; next.age = 1; (next).age = age; return next;", "let next = { ...user }; next = { ...next, age: 1 }; next = { ...next, age: age }; return next;"],
       ["const next: User = { name, age, address: { city: name, zip: age } }; next.age += 2; return next;", "let next: User = { name, age, address: { city: name, zip: age } }; next = { ...next, age: next.age + 2 }; return next;"],
-      ["const next = { ...user }; next.age++; --next.age; return next;", "let next = { ...user }; next = { ...next, age: next.age + 1 }; next = { ...next, age: next.age - 1 }; return next;"],
+      ["const next = { ...user }; next.age++; if (next.age >= 1) --next.age; return next;", "let next = { ...user }; next = { ...next, age: next.age + 1 }; if (next.age >= 1) next = { ...next, age: next.age - 1 }; return next;"],
       ["const next = { ...user }; next.nick = name; next.nick = undefined; return next;", "let next = { ...user }; next = { ...next, nick: name }; next = { ...next, nick: undefined }; return next;"],
       ["const next = { ...user }; const before = next.age; next.age = before; return next;", "let next = { ...user }; const before = next.age; next = { ...next, age: before }; return next;"],
       ["const next = { ...user }; const held = next.address; next.age = held.zip; return next;", "let next = { ...user }; const held = next.address; next = { ...next, age: held.zip }; return next;"],
