@@ -15,11 +15,18 @@ const LEMMAS: Readonly<Record<string, string>> = {
   ne_self: "Int.is_ne(x, x) == False{} : Bool",
   add_zero_right: "Int.add(x, IntPos{0n}) == x : Int",
   add_zero_left: "Int.add(IntPos{0n}, x) == x : Int",
+  add_comm: "Int.add(x, y) == Int.add(y, x) : Int",
+  add_assoc: "Int.add(Int.add(x, y), z) == Int.add(x, Int.add(y, z)) : Int",
   sub_self: "Int.sub(x, x) == IntPos{0n} : Int",
   sub_zero: "Int.sub(x, IntPos{0n}) == x : Int",
   mul_zero_right: "Int.mul(x, IntPos{0n}) == IntPos{0n} : Int",
   mul_one_right: "Int.mul(x, IntPos{1n}) == x : Int",
   neg_neg: "Int.neg(Int.neg(x)) == x : Int",
+};
+
+/** Each fact the search sorts the terms of a sum or a product with, by its name after `Int.fact.`, with what it states. */
+const FACTS: Readonly<Record<string, string>> = {
+  add_left_comm: "Int.add(x, Int.add(y, z)) == Int.add(y, Int.add(x, z)) : Int",
 };
 
 describe("int.bend", () => {
@@ -29,6 +36,10 @@ describe("int.bend", () => {
 
   test.each(Object.entries(LEMMAS))("states Int.lemma.%s", (name, statement) => {
     expect(stated(`Int.lemma.${name}`)).toBe(`{${statement}}`);
+  });
+
+  test.each(Object.entries(FACTS))("states Int.fact.%s", (name, statement) => {
+    expect(stated(`Int.fact.${name}`)).toBe(`{${statement}}`);
   });
 
   test("0 and -1 are different numbers", () => {

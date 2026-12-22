@@ -159,7 +159,7 @@ You trust these parts, and nothing proves them:
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
-| strings: `===`, `!==`, `+`, templates | `` `${first} ${last}` `` |
+| strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes` | `` `${first} ${last}` ``, `sku.startsWith("gift-")` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | string enums | `user.level === Level.Pro` |

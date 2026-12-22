@@ -36,7 +36,8 @@ const intPrinted = intUnder("int");
 const samples = (k: K): readonly Sample[] => {
   switch (k.k === "num" ? k.bend : k.k) {
     case "bool": return [false, true].map((host) => ({ host, bend: boolInBend(host) }));
-    case "string": return ["", "a", "b", "ab", "é"].map((host) => ({ host, bend: JSON.stringify(host) }));
+    // Empty, longer than another, in the middle of another, past ASCII, and past 16 bits (one character, two UTF-16 units).
+    case "string": return ["", "a", "b", "ab", "aabb", "é", "aéb", "😀", "😁", "a😀b"].map((host) => ({ host, bend: JSON.stringify(host) }));
     case "U32": return [0, 1, 2, 2 ** 32 - 1].map((host) => ({ host, bend: String(host) }));
     case "Nat": return [...[0, 1, 2].map((host) => ({ host, bend: `${host}n` })), { host: MAX, bend: MAX_IN_BEND }];
     case "Int": return [

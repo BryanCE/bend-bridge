@@ -161,6 +161,12 @@ describe("subtraction needs a >= b", () => {
     expect(check(fn("f", { way: WAY, a: NAT, b: NAT }, [ret(op("nat.sub", pick(isUp(v("way")), "a", 1), "b"))]))).toEqual([{ ...guard("nat.sub", '(way === "up") ? a : 1', "b"), guard: '((way === "up") ? a : 1) >= b' }]);
   });
 
+  test("a test of what a string holds is spelled as the method the host calls", () => {
+    const less = (test: Value) => check(fn("f", { s: { k: "string" }, p: { k: "string" }, a: NAT }, [ret(op("nat.sub", pick(test, "a", 1), 1))]));
+    const tests = [op("string.starts_with", "s", "p"), op("string.ends_with", "s", "p"), op("string.includes", op("string.concat", "s", "p"), "p")];
+    expect(tests.flatMap(less).map((x) => (x.kind === "needs-guard" ? x.left : x.kind))).toEqual(["(s.startsWith(p)) ? a : 1", "(s.endsWith(p)) ? a : 1", "((s + p).includes(p)) ? a : 1"]);
+  });
+
   test("the second part of && and || runs where the first doesn't settle it", () => {
     expect(f(iff(op("bool.and", op("nat.ge", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);
     expect(f(iff(op("bool.or", op("nat.lt", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);

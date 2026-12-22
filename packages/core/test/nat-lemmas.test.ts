@@ -40,6 +40,7 @@ const LAWS: Readonly<Record<string, string>> = {
   mul_one: "Nat.mul(a, 1n) == a : Nat",
   mul_succ: "Nat.mul(a, 1n+b) == Nat.add(a, Nat.mul(a, b)) : Nat",
   mul_comm: "Nat.mul(a, b) == Nat.mul(b, a) : Nat",
+  mul_assoc: "Nat.mul(Nat.mul(a, b), c) == Nat.mul(a, Nat.mul(b, c)) : Nat",
   min_self: "Nat.min(a, a) == a : Nat",
   max_self: "Nat.max(a, a) == a : Nat",
   min_zero: "Nat.min(a, 0n) == 0n : Nat",
@@ -60,6 +61,12 @@ const LAWS: Readonly<Record<string, string>> = {
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
 };
 
+/** Each fact the search sorts the terms of a sum or a product with, by its name after `Nat.fact.`, with what it states. */
+const FACTS: Readonly<Record<string, string>> = {
+  add_left_comm: "Nat.add(a, Nat.add(b, c)) == Nat.add(b, Nat.add(a, c)) : Nat",
+  mul_left_comm: "Nat.mul(a, Nat.mul(b, c)) == Nat.mul(b, Nat.mul(a, c)) : Nat",
+};
+
 describe("nat.bend", () => {
   const source = readFileSync(NAT_BEND_PATH, "utf8");
 
@@ -67,9 +74,15 @@ describe("nat.bend", () => {
     expect(source.split("\n", 1)[0]).toBe("# bend-bridge Nat: lemmas about Base's Nat, each proven.");
   });
 
+  const stated = (law: string): string | undefined =>
+    source.split("\n\n").find((block) => block.startsWith(`law ${law}:\n`))?.split("\n").at(-1)?.trim();
+
   test.each(Object.entries(LAWS))("states Nat.lemma.%s", (name, statement) => {
-    const law = source.split("\n\n").find((block) => block.startsWith(`law Nat.lemma.${name}:\n`));
-    expect(law?.split("\n").at(-1)?.trim()).toBe(`{${statement}}`);
+    expect(stated(`Nat.lemma.${name}`)).toBe(`{${statement}}`);
+  });
+
+  test.each(Object.entries(FACTS))("states Nat.fact.%s", (name, statement) => {
+    expect(stated(`Nat.fact.${name}`)).toBe(`{${statement}}`);
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });

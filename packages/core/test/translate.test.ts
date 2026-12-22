@@ -16,6 +16,7 @@ import {
   INT_BEND_PATH,
   lowerFunctions,
   lowerLaws,
+  MAP_BEND_PATH,
   NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
@@ -318,8 +319,10 @@ describe("host IR -> Bend", () => {
       expect(problems).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-shape-"));
       const int = JSON.stringify(defs).includes(INT_ALIAS) ? "./int.bend" : undefined;
-      const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int, lemmas: undefined });
+      const maps = JSON.stringify(defs).includes(`"${TRANSLATION_ALIASES.maps}.`) ? "./map.bend" : undefined;
+      const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int, maps, lemmas: undefined });
       if (int) copyFileSync(INT_BEND_PATH, join(dir, int));
+      if (maps) copyFileSync(MAP_BEND_PATH, join(dir, maps));
       writeFileSync(join(dir, "types.bend"), emitBend(ways, "types.ts"));
       writeFileSync(join(dir, "m.bend"), module);
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
@@ -366,6 +369,14 @@ describe("host IR -> Bend", () => {
         const items: unknown[] = [];
         for (let left: unknown = x; typeof left === "object" && left !== null && "head" in left && "tail" in left; left = left.tail) items.push(fromBend(k.item, left.head));
         return items;
+      }
+      if (k.k === "map") {
+        const entriesIn = (map: unknown): [unknown, unknown][] => {
+          if (typeof map !== "object" || map === null) return [];
+          if ("lo" in map && "hi" in map) return [...entriesIn(map.lo), ...entriesIn(map.hi)];
+          return "key" in map && "val" in map ? [[map.key, fromBend(k.value, map.val)]] : [];
+        };
+        return k.style === "map" ? new Map(entriesIn(x)) : Object.fromEntries(entriesIn(x));
       }
       const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
       return record ? Object.fromEntries(record.fields.map((f) => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))])) : x;
@@ -1181,6 +1192,95 @@ describe("host IR -> Bend", () => {
         expect(problems(NAT)).toEqual(["the value read by position here isn't a list"]);
         expect(problems(NATS, v("ys"))).toEqual(["`ys` isn't a parameter or local of this function"]);
         expect(problems({ k: "array", item: orUndefined(NAT) })).toEqual(["an item that may be absent is read by position, so an absent item and a position past the end look the same"]);
+      });
+    });
+
+    describe("a map read and built by key", () => {
+      const STRING: K = { k: "string" };
+      const ITEM: K = { k: "ref", name: "Item" };
+      const mapOf = (value: K, style: "record" | "map" = "record"): Extract<K, { k: "map" }> => ({ k: "map", value, style, helper: "map_of" });
+      const STOCK = mapOf(NAT);
+      const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+      const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
+      const read = (map: Value, key: Value): Value => ({ v: "lookup", map, key, at });
+      const built = (k: K, entries: [Value, Value][], base?: Value): Value => ({ v: "entries", k, entries: entries.map(([key, value]) => ({ key, value })), ...(base && { base }), at });
+      const two = built(STOCK, [[text("a"), v("n")], [text("b"), nat(2)]]);
+
+      test("a lookup is map.bend's def, and a built map is Base's Map.set for each entry", () => {
+        const module = proven([
+          fn("get", { stock: STOCK, sku: STRING }, orUndefined(NAT), ret(read(v("stock"), v("sku")))),
+          fn("item", { items: mapOf(ITEM, "map"), sku: STRING }, orUndefined(ITEM), ret(read(v("items"), v("sku")))),
+          fn("two", { n: NAT }, STOCK, ret(two)),
+          fn("put", { stock: STOCK, sku: STRING, n: NAT }, STOCK, ret(built(STOCK, [[v("sku"), v("n")]], v("stock")))),
+        ], []);
+        expect(module).toContain("\nimport ./map.bend as M\n");
+        expect(module).toContain("def get(stock: Map<&2, Nat>, sku: String) -> Maybe<&2, Nat>:\n  M.Map.lookup(Nat, stock, sku)");
+        expect(module).toContain("  M.Map.lookup(T.Item, items, sku)");
+        expect(module).toContain('  Map.set(&2, Nat, Map.set(&2, Nat, Map.new(&2, Nat), "a", n), "b", 2n)');
+        expect(module).toContain("  Map.set(&2, Nat, stock, sku, n)");
+      }, T);
+
+      test("a key that is there, one that isn't, one set twice, and the empty map", async () => {
+        const { run } = await agreed(
+          fn("none", { sku: STRING }, orUndefined(NAT), ret(read(built(STOCK, []), v("sku")))),
+          fn("two", { sku: STRING, n: NAT }, orUndefined(NAT), ret(read(two, v("sku")))),
+          fn("onto", { sku: STRING, n: NAT }, orUndefined(NAT), ret(read(built(STOCK, [[v("sku"), nat(9)]], two), text("a")))),
+          fn("twice", { n: NAT }, orUndefined(NAT), ret(read(built(STOCK, [[text("a"), nat(1)], [text("a"), v("n")]]), text("a")))),
+          fn("orZero", { sku: STRING, n: NAT }, NAT, ret({ v: "when", of: read(two, v("sku")), name: "there", some: v("there"), none: nat(0), at })),
+          fn("empty", {}, STOCK, ret(built(STOCK, []))),
+          fn("record", { sku: STRING, n: NAT }, STOCK, ret(built(STOCK, [[v("sku"), nat(9)]], two))),
+          fn("map", { sku: STRING, n: NAT }, mapOf(NAT, "map"), ret(built(mapOf(NAT, "map"), [[v("sku"), v("n")], [text("b"), nat(2)]]))),
+        );
+        expect(["", "a", "toString"].map((sku) => run("none", sku))).toEqual([undefined, undefined, undefined]);
+        expect(["a", "b", "", "ab", "toString"].map((sku) => run("two", sku, 7))).toEqual([7, 2, undefined, undefined, undefined]);
+        expect(["a", "b", "ab"].map((sku) => run("onto", sku, 7))).toEqual([9, 7, 7]);
+        expect(run("twice", 7)).toBe(7);
+        expect([run("orZero", "b", 7), run("orZero", "c", 7)]).toEqual([2, 0]);
+        expect(run("empty")).toEqual({});
+        expect([run("record", "a", 7), run("record", "c", 7)]).toEqual([{ a: 9, b: 2 }, { a: 7, b: 2, c: 9 }]);
+        expect([run("map", "a", 7), run("map", "b", 7)]).toEqual([new Map([["a", 7], ["b", 2]]), new Map([["b", 2]])]);
+      }, T);
+
+      test("a key and a value read from a record's fields, and a map set in a loop", async () => {
+        const field = (name: string): Value => ({ v: "field", of: v("i"), field: name, at });
+        const items: K = { k: "array", item: ITEM };
+        const { run } = await agreed(fn("counted", { items, sku: STRING }, orUndefined(NAT),
+          local("stock", STOCK, built(STOCK, [])),
+          { s: "each", item: "i", k: ITEM, list: v("items"), body: [{ s: "set", name: "stock", value: built(STOCK, [[field("sku"), field("qty")]], v("stock")), at }], at },
+          ret(read(v("stock"), v("sku")))));
+        const item = (sku: string, qty: number) => ({ sku, qty, priceCents: 1 });
+        const cart = [item("a", 1), item("bb", 2), item("b", 3), item("a", 4)];
+        expect(["a", "b", "bb", "c"].map((sku) => run("counted", cart, sku))).toEqual([4, 3, 2, undefined]);
+      }, T);
+
+      test("a law about a key just set, and one about the empty map, are proven by map.bend's lemmas", () => {
+        const law = (name: string, map: Value, rhs: Value): HostLaw => ({ name, doc: [], at, k: orUndefined(NAT), params: [{ name: "stock", k: STOCK }, { name: "sku", k: STRING }, { name: "n", k: NAT }], given: [], lhs: read(map, v("sku")), rhs });
+        const { laws, defs, problems } = lowerLaws([
+          law("set", built(STOCK, [[v("sku"), v("n")]], v("stock")), { v: "some", value: v("n"), k: orUndefined(NAT), at }),
+          law("empty", built(STOCK, []), { v: "none", k: orUndefined(NAT), at }),
+        ], new Map(), hostDecls, () => undefined);
+        expect([problems, defs]).toEqual([[], []]);
+        const lawDir = mkdtempSync(join(tmpdir(), "bend-bridge-map-"));
+        const o = { types: "./types.bend", int: undefined, maps: "./map.bend", lemmas: undefined };
+        writeFileSync(join(lawDir, "types.bend"), emitBend(ways, "types.ts"));
+        copyFileSync(MAP_BEND_PATH, join(lawDir, "map.bend"));
+        writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule([], "x.ts", o));
+        const prove = (law: (typeof laws)[number], proof: string) => {
+          writeFileSync(join(lawDir, "attempt.bend"), emitAttempt(law, [`  ${proof}`], "./m.bend", o));
+          const r = proveLaws(files, bend, join(lawDir, "attempt.bend"), { verdict: true });
+          return r.ok ? r.status : r.output;
+        };
+        const proved = "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)";
+        expect(prove(laws[0]!, "M.Map.lemma.lookup_set(Nat, stock, sku, n)")).toBe(proved);
+        expect(prove(laws[1]!, "M.Map.lemma.lookup_new(Nat, sku)")).toBe(proved);
+      }, T);
+
+      test("a value that isn't a map, an unknown one, a map whose values may be absent, and a map of another type are refused", () => {
+        const problems = (k: K, map = v("m")) => lower(fn("f", { m: k, sku: STRING }, orUndefined(NAT), ret(read(map, v("sku"))))).problems.map((p) => p.problem);
+        expect(problems(NAT)).toEqual(["the value read by key here isn't a map"]);
+        expect(problems(STOCK, v("gone"))).toEqual(["`gone` isn't a parameter or local of this function"]);
+        expect(problems(mapOf(orUndefined(NAT)))).toEqual(["a value that may be absent is read by key, so an absent value and a key the map lacks look the same"]);
+        expect(lower(fn("f", {}, NAT, ret(built(NAT, [])))).problems.map((p) => p.problem)).toEqual(["the map built here is given a type that isn't a map"]);
       });
     });
 

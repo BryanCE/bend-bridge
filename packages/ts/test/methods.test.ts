@@ -76,6 +76,10 @@ export function full(first: string, last: string): string { return \`\${first} \
 export function greeting(name: string): string { return \`Hi \${name}!\`; }
 export function wrapped(name: string): string { return \`\${name}\`; }
 export function joined(first: string, last: string): string { let all = first + " " + last; all += "!"; return all; }
+export function starts(name: string, part: string): boolean { return name.startsWith(part); }
+export function ends(first: string, last: string): boolean { return (first + last).endsWith("!"); }
+export function holds(name: string, names: string[]): boolean { return name.includes("a") && names.includes("a"); }
+export function nick_starts(nick: string | undefined, part: string): boolean | undefined { return nick?.startsWith(part); }
 export function change(a: Int, b: Int): Int { return a - b; }
 export function sums(a: Int, b: Int): Int { return -(a + b); }
 export function product(a: Int, b: Int): Int { if (a < 100 && a > -100 && b < 100 && b > -100) return a * b; return -1; }
@@ -90,6 +94,7 @@ export const counts = law((ns: Nat[]) => eq(ns.length, above(ns, 0).length));
 export const bounded = law((ns: Nat[], most: Nat) => implies(ns.every((n) => n > most), () => eq(ns.map((n) => n + 1), ns.map((n) => n + 1))));
 export const lowest = law((a: Nat, b: Nat) => eq(Math.min(a, b), lower(a, b)));
 export const joins = law((a: string, b: string) => eq(a + " " + b, full(a, b)));
+export const starts_with_first = law((a: string, b: string) => eq((a + b).startsWith(a), true));
 export const signed = law((a: Int) => eq(-a, change(0, a)));
 export const same_item = law((ns: Nat[], i: Nat) => eq(ns[i], ns.at(i)));
 export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)));
@@ -252,6 +257,15 @@ test("strings are joined from left to right, by a template or by +", () => {
   expect(plain(fns.find((f) => f.name === "joined")?.body)).toEqual([{ s: "let", name: "all", k: STRING, value: both }, { s: "set", name: "all", value: concat(v("all"), text("!")) }, { s: "return", value: v("all") }]);
 });
 
+test("startsWith, endsWith and includes on a string, and includes on an array as before", () => {
+  const BOOL = { k: "bool" };
+  expect(returned("starts")).toEqual(op("string.starts_with", v("name"), v("part")));
+  expect(returned("ends")).toEqual(op("string.ends_with", op("string.concat", v("first"), v("last")), text("!")));
+  expect(returned("holds")).toEqual(op("bool.and", op("string.includes", v("name"), text("a")), over("some", v("names"), "string", STRING, op("string.eq", v("string"), text("a")))));
+  expect(returned("nick_starts")).toEqual({ v: "when", of: v("nick"), name: "string", some: { v: "some", value: op("string.starts_with", v("string"), v("part")), k: orUndefined(BOOL) }, none: { v: "none", k: orUndefined(BOOL) } });
+  expect(lawOf("starts_with_first")).toMatchObject({ lhs: op("string.starts_with", op("string.concat", v("a"), v("b")), v("a")), k: BOOL });
+});
+
 test("Int arithmetic, comparisons and negative literals", () => {
   expect(returned("change")).toEqual(op("int.sub", v("a"), v("b")));
   expect(returned("sums")).toEqual(op("int.neg", op("int.add", v("a"), v("b"))));
@@ -284,6 +298,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const CONVERT = "convert it outside the proven function";
   const LOOP = "write a for...of loop";
   const SAME = "compare two values of the same type";
+  const WHOLE = "compare the whole string, without a position";
+  const EACH_LITERAL = "compare it against each literal, with ===";
   const POSITIONS = "pass whole-number positions that are not negative";
   const INDEX_ARRAY = "index an array, or compute it outside the proven function and pass the result in";
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
@@ -341,6 +357,11 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const label = `${name}: ${a}`; return on;", "`a` is a Nat in a template string, and only a string can be joined", CONVERT],
     ["const label = name + 1; return on;", "+ joins a string and a Nat, and only two strings can be joined", CONVERT],
     ["const label = a + name; return on;", "+ joins a Nat and a string, and only two strings can be joined", CONVERT],
+    ['return name.startsWith("a", 1);', "`startsWith` with a position isn't translated yet", WHOLE],
+    ['return name.endsWith("a", 1);', "`endsWith` with a position isn't translated yet", WHOLE],
+    ['return name.includes("a", 1);', "`includes` with a position isn't translated yet", WHOLE],
+    ['return role.startsWith("o");', "`role` is a Role, and `startsWith` takes only strings", EACH_LITERAL],
+    ["return name.includes(role);", "`role` is a Role, and `includes` takes only strings", EACH_LITERAL],
     ["return name.length > 1;", units("name.length"), OUTSIDE],
     ["return role.length > 1;", units("role.length"), OUTSIDE],
     ["return i < small;", "< mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],

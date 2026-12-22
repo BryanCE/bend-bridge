@@ -94,8 +94,13 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
+type StringTest = "string.starts_with" | "string.ends_with" | "string.includes";
+/** The method a guard spells each of these by, called on its first operand with its second. */
+const STRING_TESTS: Readonly<Record<StringTest, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes" };
+const isStringTest = (op: OpName): op is StringTest => op in STRING_TESTS;
+
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat">, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat" | StringTest>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -546,6 +551,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
+        if (isStringTest(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${STRING_TESTS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
   };

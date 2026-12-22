@@ -40,13 +40,13 @@ const NAME_THE_VALUE = "name the value and read its fields";
 /** What is wrong with a `break` that isn't its case's last statement, and the fix. */
 const EARLY_BREAK = ["a `break` before the end of a case isn't translated", "end the case with its `break` or `return`"] as const;
 
-/** The name one element of an object pattern binds, and the field it takes; or what the element is called, when it does more than that. */
-const takenBy = ({ name, propertyName, dotDotDotToken, initializer }: BindingElement): { readonly name: Identifier; readonly field: string } | string => {
+/** The field one element of an object pattern takes, and the name or the object pattern it takes it `to`; or what the element is called, when it does more than that. */
+const takenBy = ({ name, propertyName, dotDotDotToken, initializer }: BindingElement): { readonly to: Identifier | ObjectBindingPattern; readonly field: string } | string => {
   if (dotDotDotToken) return "a rest pattern (`...others`)";
   if (initializer) return "a default in a pattern (`qty = 0`)";
-  if (!name || !isIdentifier(name)) return "a nested pattern";
+  if (!name || isArrayBindingPattern(name)) return "an array pattern inside an object pattern";
   const key = propertyName ?? name;
-  return (isIdentifier(key) || isStringLiteral(key)) ? { name, field: key.text } : "a computed name in a pattern";
+  return (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
 };
 
 /** Whether a `break` at `n` ends a switch's case, and not a loop. */
@@ -61,7 +61,7 @@ type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 /** A name a pattern binds, and what it binds it to. */
 type Taken = Operand & { readonly name: Identifier };
 
-/** What each name of an object pattern takes: a field of record `of`. */
+/** What each name of an object pattern takes: a field of record `of`, or a field of one of its fields where the pattern holds another. */
 const fieldsTaken = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: whole }: Operand): readonly Taken[] | undefined => {
   if (declOf(cx, whole)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(whole)} here, and only a record can be`, NAME_THE_VALUE);
   const fields = fieldsOfCase(cx, whole, undefined);
@@ -69,10 +69,13 @@ const fieldsTaken = (cx: Context, pattern: ObjectBindingPattern, { value: of, k:
   for (const element of pattern.elements) {
     const taken = takenBy(element);
     if (typeof taken === "string") return cx.refuse(element, `${taken} isn't translated yet`, NAME_THE_VALUE);
-    const { name, field } = taken;
+    const { to, field } = taken;
     const k = fields.get(field);
     if (!k) return cx.refuse(element, `${kindName(whole)} has no field ${field}`, "take a field the type declares");
-    out.push({ name, k, value: { v: "field", of, field, at: cx.where(element) } });
+    const value: Value = { v: "field", of, field, at: cx.where(element) };
+    const inner = isIdentifier(to) ? [{ name: to, k, value }] : fieldsTaken(cx, to, { value, k });
+    if (!inner) return undefined;
+    out.push(...inner);
   }
   return out;
 };
@@ -158,10 +161,13 @@ const lets = async (cx: Context, st: VariableStatement, scope: Scope): Promise<R
   return { stmts: out, scope: here };
 };
 
-/** Why `target` can't be assigned to: only a `let` local can. */
-const unassignable = async (cx: Context, target: Expression, scope: Scope): Promise<undefined> => {
+/** Why `target` can't be assigned to: only a `let` local can. `from` is the expression its value comes from. */
+const unassignable = async (cx: Context, target: Expression, from: Expression, scope: Scope): Promise<undefined> => {
   const text = target.getText();
-  if (isPropertyAccessExpression(target)) return cx.refuse(target, `\`${text}\` is a field, and it is assigned here`, "build a new object with the changed field");
+  if (isPropertyAccessExpression(target)) {
+    const field = target.name.text;
+    return cx.refuse(target, `\`${text}\` is a field, and it is assigned here`, `build a new object: { ...${target.expression.getText()}, ${from.getText() === field ? field : `${field}: ...`} }`);
+  }
   if (isElementAccessExpression(target)) return cx.refuse(target, `\`${text}\` is an item of an array or object, and it is assigned here`, "build a new array with the changed item");
   if (!isIdentifier(target)) return cx.refuse(target, "destructuring isn't translated yet", "assign one local at a time");
   const name = await nameIn(cx, target, scope);
@@ -236,10 +242,10 @@ const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promis
     return why && (await isOnArray(cx, method)) ? cx.refuse(st, ...why) : refuseForm(cx, st, refusalOf(e) ?? refusalFor(st));
   }
   const target = bare(assignment.to);
-  if (!isIdentifier(target)) return unassignable(cx, target, scope);
+  if (!isIdentifier(target)) return unassignable(cx, target, assignment.from, scope);
   const name = await nameIn(cx, target, scope);
   const local = name === undefined ? undefined : scope.locals.get(name);
-  if (name === undefined || local?.by !== "let") return unassignable(cx, target, scope);
+  if (name === undefined || local?.by !== "let") return unassignable(cx, target, assignment.from, scope);
   const v = await assignment.valueFor(name, local.k);
   const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
   if (!k) return undefined;

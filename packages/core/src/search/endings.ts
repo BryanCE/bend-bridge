@@ -9,6 +9,7 @@ import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
 import { onSmaller, toldTo, type Arm, type Ending, type Step } from "./candidate.ts";
 import type { Context, Fact } from "./context.ts";
 import { choiceHelpers, claimOf, tableHelpers, type GoalHelper } from "./helper-laws.ts";
+import { nextSorting } from "./sums.ts";
 
 /**
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
@@ -16,7 +17,7 @@ import { choiceHelpers, claimOf, tableHelpers, type GoalHelper } from "./helper-
  */
 export type Rewrites = (refused: Refusal, spent: ReadonlySet<string>) => Iterable<readonly Step[]>;
 
-/** The most rewrites in one arm. Steps made at once to reach a hypothesis count as one. */
+/** The most rewrites in one arm. Steps made at once, to reach a hypothesis or to sort a sum, count as one. */
 const MAX_REWRITES = 3;
 
 /** The most lemmas that bring a goal into a hypothesis's form. Two take any comparison of numbers to any other that says the same: `a <= b` to `!(a > b)` to `!(b < a)`. */
@@ -155,6 +156,19 @@ function settleWith(name: string, { law, args, from, to, around }: GoalHelper, g
   return { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${name}(${args.join(", ")})) : {${showTerm(around)} == ${showTerm(goal.rhs)} : ${goal.type}}`, fact: name };
 }
 
+/** The steps that sort the terms of every sum the two sides of `goal` differ in, with the lemmas in `facts`; none where they differ in any other way. */
+function sortingSteps(goal: Goal, facts: readonly Fact[]): readonly Step[] {
+  const steps: Step[] = [];
+  let sorted = goal;
+  for (let next = nextSorting(sorted, facts); next; next = nextSorting(sorted, facts)) {
+    const made = assume(next.known, sorted);
+    if (!made) break;
+    steps.push({ line: made.line, fact: next.fact });
+    sorted = made.goal;
+  }
+  return steps;
+}
+
 /** A goal after one rewrite, and the step that made it. */
 type Rewritten = { readonly step: Step; readonly goal: Goal };
 
@@ -187,7 +201,7 @@ function* bridges(goal: Goal, hypotheses: readonly Lemma[], onward: (goal: Goal)
 
 /**
  * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, then one for each fact
- * that applies and each side it applies to. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
+ * that applies and each side it applies to, then the steps that sort the terms of its sums, all at once. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
  * asked for when a goal first gets to it.
  */
 function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
@@ -219,6 +233,8 @@ function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewri
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
       else for (const helper of [...choiceHelpers(refused, law.type), ...tableHelpers(refused)]) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];
     }
+    const sorting = sortingSteps(goal, facts);
+    if (sorting.length > 0) yield sorting;
   };
 }
 

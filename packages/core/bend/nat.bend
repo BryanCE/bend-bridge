@@ -348,6 +348,43 @@ def Nat.lemma.mul_comm(a, b):
       %Nat.lemma.mul_comm(p, b) : {Nat.add(b, Nat.mul(p, b)) == Nat.add(b, _) : Nat}
       {==}
 
+law Nat.fact.add_mul:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.mul(Nat.add(a, b), c) == Nat.add(Nat.mul(a, c), Nat.mul(b, c)) : Nat}
+
+def Nat.fact.add_mul(a, b, c):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      %Equal.sym(Nat, Nat.mul(Nat.add(p, b), c), Nat.add(Nat.mul(p, c), Nat.mul(b, c)), Nat.fact.add_mul(p, b, c)) : {Nat.add(c, _) == Nat.add(Nat.add(c, Nat.mul(p, c)), Nat.mul(b, c)) : Nat}
+      Equal.sym(Nat, Nat.add(Nat.add(c, Nat.mul(p, c)), Nat.mul(b, c)), Nat.add(c, Nat.add(Nat.mul(p, c), Nat.mul(b, c))), Nat.lemma.add_assoc(c, Nat.mul(p, c), Nat.mul(b, c)))
+
+law Nat.lemma.mul_assoc:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.mul(Nat.mul(a, b), c) == Nat.mul(a, Nat.mul(b, c)) : Nat}
+
+def Nat.lemma.mul_assoc(a, b, c):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      %Nat.lemma.mul_assoc(p, b, c) : {Nat.mul(Nat.add(b, Nat.mul(p, b)), c) == Nat.add(Nat.mul(b, c), _) : Nat}
+      Nat.fact.add_mul(b, Nat.mul(p, b), c)
+
+law Nat.fact.mul_left_comm:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.mul(a, Nat.mul(b, c)) == Nat.mul(b, Nat.mul(a, c)) : Nat}
+
+def Nat.fact.mul_left_comm(a, b, c):
+  %Nat.lemma.mul_assoc(b, a, c) : {Nat.mul(a, Nat.mul(b, c)) == _ : Nat}
+  %Nat.lemma.mul_comm(a, b) : {Nat.mul(a, Nat.mul(b, c)) == Nat.mul(_, c) : Nat}
+  Equal.sym(Nat, Nat.mul(Nat.mul(a, b), c), Nat.mul(a, Nat.mul(b, c)), Nat.lemma.mul_assoc(a, b, c))
+
 # --- minimum and maximum -------------------------------------------------------
 
 law Nat.lemma.min_self:

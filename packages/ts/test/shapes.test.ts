@@ -7,12 +7,13 @@ const T = { timeout: 60_000 };
 
 const SHAPES: Fixture = {
   file: "shapes",
-  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Bill, Line, Paid, Shipment, Size } from "./types.ts";\n',
+  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Bill, Line, Paid, Parcel, Shipment, Size } from "./types.ts";\n',
   types: `
 export type Size = "large" | "small";
 export interface Bill { id: string; totalCents: Nat }
 export interface Paid { id: string; totalCents: Nat; size: Size }
 export interface Line { sku: string; priceCents: Nat; qty: Nat; bill: Bill }
+export interface Parcel { line: Line; tags: string[] }
 export type Shipment = { status: "placed"; days: Nat } | { status: "shipped"; days: Nat } | { status: "cancelled" };
 `,
 };
@@ -59,6 +60,12 @@ export function local(item: Line): boolean { const { priceCents, qty } = item; r
 export function renamed(item: Line): Nat { const { priceCents: price } = item; return price; }
 export function parameter({ priceCents, qty }: Line, line: Nat): boolean { return priceCents > qty && qty > line; }
 export const arrow = ({ sku }: Line): string => sku;
+export function nested(line: Line): Nat { const { bill: { totalCents: total } } = line; return total; }
+export function nested_written(line: Line): Nat { const total = line.bill.totalCents; return total; }
+export function deep({ line: { bill: { id }, sku } }: Parcel): boolean { return id === sku; }
+export function deep_written(parcel: Parcel): boolean { const id = parcel.line.bill.id; const sku = parcel.line.sku; return id === sku; }
+export function nested_loop(lines: Line[]): boolean { for (const { bill: { id } } of lines) if (id === "a") return true; return false; }
+export function nested_loop_written(lines: Line[]): boolean { for (const line of lines) { const id = line.bill.id; if (id === "a") return true; } return false; }
 export function loop(items: Line[], sku: string): boolean {
   for (const { sku, qty } of items) if (sku === "a" && qty > 2) return true;
   return sku === "b";
@@ -118,6 +125,14 @@ describe("what is read", () => {
     expect(body("renamed")).toEqual([taken("price", NAT, "item", "priceCents"), ret(v("price"))]);
   });
 
+  test("a nested pattern reads as the field path to each name, in a const, a parameter and a loop's head", () => {
+    expect(body("nested")).toEqual([{ s: "let", name: "total", k: NAT, value: { v: "field", of: field("line", "bill"), field: "totalCents" } }, ret(v("total"))]);
+    for (const name of ["nested", "deep", "nested_loop"]) {
+      expect(plain(fn(name)?.params)).toEqual(plain(fn(`${name}_written`)?.params));
+      expect(body(name)).toEqual(body(`${name}_written`));
+    }
+  });
+
   test("a parameter's pattern gives the parameter a name no other one has", () => {
     expect(plain(fn("parameter")?.params)).toEqual([{ name: "line2", k: ref("Line") }, { name: "line", k: NAT }]);
     expect(body("parameter")).toEqual([taken("priceCents", NAT, "line2"), taken("qty", NAT, "line2"), ret(op("bool.and", op("nat.gt", v("priceCents"), v("qty")), op("nat.gt", v("qty"), v("line"))))]);
@@ -170,22 +185,27 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const x: Shipment = { ...state }; return on;", "`state` doesn't say which case of Shipment this object is", 'write the case, e.g. `status: "paid"`'],
     ['const x: Shipment = { ...state, status: "shipped" }; return on;', "`state` has no field days, and this object needs it", WRITE_IT],
     ['if (state.status === "placed" && on) { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
-    ["const { bill: { id } } = line; return on;", "a nested pattern isn't translated yet", NAME_IT],
     ["const { qty = 0 } = line; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
     ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
+    ['const { bill: { id = "x" } } = line; return on;', "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
+    ["const { bill: { id, ...others } } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
+    ["const { tags: [first] } = parcel; return on;", "an array pattern inside an object pattern isn't translated yet", NAME_IT],
+    ["const { tags: { length } } = parcel; return on;", "a pattern takes apart a string[] here, and only a record can be", NAME_IT],
     ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array can be", NAME_IT],
     ["const { status } = state; return on;", "a pattern takes apart a Shipment here, and only a record can be", NAME_IT],
     ["for (const { qty = 0 } of lines) return on; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
+    ["const { sku } = line; line.sku = sku; return on;", "`line.sku` is a field, and it is assigned here", "build a new object: { ...line, sku }"],
+    ["line.qty = 2; return on;", "`line.qty` is a field, and it is assigned here", "build a new object: { ...line, qty: ... }"],
     ["return now > CALLED;", notLiteral("CALLED"), PARAMETER],
     ["return now > COPIED;", notLiteral("COPIED"), PARAMETER],
     ["return now > OBJECT.most;", notLiteral("OBJECT"), PARAMETER],
   ];
-  const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[]";
+  const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[], parcel: Parcel";
   const constants = "const CALLED = Math.max(1, 2);\nconst FIRST = 1;\nconst COPIED = FIRST;\nconst OBJECT = { most: 3 };\nexport interface Wrong { id: string; totalCents: U32 }\n";
   const functions = cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`);
-  const nested = "export function nested({ bill: { id } }: Line): string { return id; }\n";
-  const refused = await read({ ...SHAPES, imports: SHAPES.imports + constants }, "shapes-refused", functions.join("") + nested);
-  const found = [...cases.map(([, problem, fix]) => [problem, fix]), ["a nested pattern isn't translated yet", NAME_IT]];
+  const parameter = "export function parameter({ bill: { id = \"x\" } }: Line): string { return id; }\n";
+  const refused = await read({ ...SHAPES, imports: SHAPES.imports + constants }, "shapes-refused", functions.join("") + parameter);
+  const found = [...cases.map(([, problem, fix]) => [problem, fix]), ["a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT]];
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(found);
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);

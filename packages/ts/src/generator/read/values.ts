@@ -1,5 +1,5 @@
 /**
- * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, and array methods and positions in arrays.ts.
+ * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, array methods and positions in arrays.ts, and string methods in strings.ts.
  *
  * @module
  */
@@ -15,6 +15,7 @@ import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, ty
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
 import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, plainOnly, refuseOptional, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
+import { textTest, textTestOf } from "./strings.ts";
 import { bare, chainIn, type Link, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
 /** `x++` or `x--` used as a value, by the operator it repeats. */
@@ -142,12 +143,14 @@ const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature
   return args;
 };
 
-/** A call: of an array's method, of `Math`'s, or of a function of the app's. */
+/** A call: of an array's or a string's method, of `Math`'s, or of a function of the app's. */
 const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
   const method = methodIn(e);
   if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
+  const test = method && (await textTestOf(cx, method));
+  if (test) return textTest(cx, e, method, test, await operand(cx, method.expression, undefined, scope), scope);
   const math = await mathIn(cx, e);
   const division = math === "floor" ? divisionIn(e) : undefined;
   if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
@@ -204,7 +207,9 @@ const fieldOf = async (cx: Context, e: PropertyAccessExpression, scope: Scope): 
 /** What `link` gives of `of`, the value before it. */
 const linked = async (cx: Context, { access, call }: Link, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (!call) return fieldOn(cx, access, of, scope);
-  return of.k.k === "array" ? overRead(cx, call, access, of, want, scope) : refuseCall(cx, call);
+  if (of.k.k === "array") return overRead(cx, call, access, of, want, scope);
+  const test = await textTestOf(cx, access);
+  return test ? textTest(cx, call, access, test, of, scope) : refuseCall(cx, call);
 };
 
 /** What chain `e` gives from `of`, the value before `links`. What follows a `?.` is read only where the value before that is present, and the chain is `undefined` where it is absent. */

@@ -17,6 +17,8 @@ import {
   emitProofsEntry,
   emitTranslatedModule,
   findProofs,
+  INT_ALIAS,
+  INT_BEND_PATH,
   lowerFunctions,
   lowerLaws,
   nodeBend,
@@ -36,12 +38,14 @@ export const T = { timeout: 120_000 };
 export const LIMIT = 20;
 const NAT_BEND_PATH = fileURLToPath(new URL("../../bend/nat.bend", import.meta.url));
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
+export const intLemmas = lemmasOf(readFileSync(INT_BEND_PATH, "utf8"), INT_ALIAS);
 /** No proofs from an earlier search. */
 export const NO_EARLIER: ReadonlyMap<string, FoundProof> = new Map();
 
 // --- types ---------------------------------------------------------------------
 
 export const NAT: K = { k: "num", bend: "Nat" };
+export const INT: K = { k: "num", bend: "Int" };
 export const BOOL: K = { k: "bool" };
 export const STRING: K = { k: "string" };
 export const ref = (name: string): K => ({ k: "ref", name });
@@ -236,7 +240,12 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
 export const files = nodeFiles(process.platform);
-export const o = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
+export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
+
+/** The translated module in a build whose laws use Int. */
+export const INT_MODULE = emitTranslatedModule(lowered.defs, "payments.ts", { ...o, int: "./int.bend" });
+/** What the files about `module` import: int.bend too when it does. */
+const importsOf = (module: string | undefined): TranslationImports => (module?.includes(` as ${INT_ALIAS}\n`) ? { ...o, int: "./int.bend" } : o);
 
 /** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
 export const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
@@ -255,29 +264,32 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
   write("types.bend", emitBend(types, "types.ts"));
   write("payments-ts.bend", module);
   copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+  copyFileSync(INT_BEND_PATH, join(dir, "int.bend"));
   return write;
 };
 
-/** Search for proofs of `laws` with the real Bend, counting the attempts, and naming the facts and defs Bend is asked to print. */
+/** Search for proofs of `laws` with the real Bend, with the body of each attempt and how many there were, and naming the facts and defs Bend is asked to print. */
 export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER) => {
   const write = workspace(module);
-  let attempts = 0;
+  const imports = importsOf(module);
+  const bodies: string[] = [];
   const printed: string[] = [];
   const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
     const asked = body.join("\n").trim();
     if (/^[NLP]\.[\w.]+$/.test(asked)) printed.push(asked);
-    else attempts++;
-    const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", o, proven)));
+    else bodies.push(asked);
+    const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
     return r.ok ? undefined : r.output;
   };
-  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts, printed };
+  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts: bodies.length, bodies, printed };
 };
 
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
 export const gate = (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): string => {
   const write = workspace(module);
-  write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", o));
-  write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", o));
+  const imports = importsOf(module);
+  write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", imports));
+  write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", imports));
   const r = proveLaws(files, bend, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });
   return r.ok ? r.status : r.output;
 };

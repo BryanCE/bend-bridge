@@ -8,7 +8,7 @@ import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, 
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
 import { COMPUTE, isEquation } from "./candidate.ts";
-import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
+import { BOOL_DEFS, differencesBetween, helperDef, termsIn, type Call } from "./terms.ts";
 
 /** A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them. */
 export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every" };
@@ -237,28 +237,8 @@ function tableOf(from: Term, to: Term): Omit<GoalHelper, "around"> | undefined {
   return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to };
 }
 
-/** What `x` is but for the terms right inside it. */
-function headOf(x: Term): string {
-  switch (x.t) {
-    case "call": return `${x.fn}()`;
-    case "ctor": return `${x.ctor}{}`;
-    case "succ": return `${x.n}n+`;
-    case "cons": return "<>";
-    case "var":
-    case "lit": return showTerm(x);
-  }
-}
-
-/** A truth table for each place `a` and `b` differ, outermost first; undefined when they differ at a place that has none. */
-function tablesBetween(a: Term, b: Term): readonly Omit<GoalHelper, "around">[] | undefined {
-  if (showTerm(a) === showTerm(b)) return [];
-  const table = isBoolean(a) || isBoolean(b) ? tableOf(a, b) : undefined;
-  if (table) return [table];
-  const [inA, inB] = [childrenOf(a), childrenOf(b)];
-  if (headOf(a) !== headOf(b) || inA.length !== inB.length) return undefined;
-  const inside = inA.map((x, i) => tablesBetween(x, inB[i] ?? x));
-  return inside.every((tables) => tables !== undefined) ? inside.flat() : undefined;
-}
+/** The truth table for a place where the two sides differ and one is put together with `&&`, `||` and `!`; undefined when there is none. */
+const tableAt = (a: Term, b: Term): Omit<GoalHelper, "around"> | undefined => (isBoolean(a) || isBoolean(b) ? tableOf(a, b) : undefined);
 
 /**
  * The helper laws about `&&`, `||` and `!` for a refused goal whose sides differ only in how they put the same terms together with
@@ -267,5 +247,5 @@ function tablesBetween(a: Term, b: Term): readonly Omit<GoalHelper, "around">[] 
 export function tableHelpers({ expected, observed }: Refusal): readonly GoalHelper[] {
   const [lhs, rhs] = [readTerm(expected), readTerm(observed)];
   if (!lhs || !rhs) return [];
-  return (tablesBetween(lhs, rhs) ?? []).map((table) => ({ ...table, around: replaceTerm(lhs, table.from, HOLE) }));
+  return (differencesBetween(lhs, rhs, tableAt) ?? []).map((table) => ({ ...table, around: replaceTerm(lhs, table.from, HOLE) }));
 }

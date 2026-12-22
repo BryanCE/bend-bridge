@@ -17,7 +17,8 @@ export type OpName =
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
   | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
-  | "string.eq" | "string.concat";
+  | "string.eq" | "string.concat"
+  | "string.starts_with" | "string.ends_with" | "string.includes";
 
 export type Op = {
   readonly args: readonly K[];
@@ -47,6 +48,12 @@ const ge: Ordering = (a, b) => a >= b;
 const comparison = (on: K, bend: string, js: Ordering): Op => ({ args: [on, on], ret: BOOL, bend, js: (a, b) => js(Number(a), Number(b)) });
 
 const arithmetic = (on: K, bend: string, js: (a: number, b: number) => number): Op => ({ args: [on, on], ret: on, bend, js: (a, b) => js(Number(a), Number(b)) });
+
+/**
+ * Whether a string starts with, ends with or holds another. JavaScript compares UTF-16 units and Bend compares characters. The
+ * answers are the same for well-formed strings, since none starts or ends in half a character.
+ */
+const stringTest = (bend: string, js: (s: string, sought: string) => boolean): Op => ({ args: [STRING, STRING], ret: BOOL, bend, js: (s, sought) => js(String(s), String(sought)) });
 
 export const OPS: Readonly<Record<OpName, Op>> = {
   "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
@@ -84,4 +91,7 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.ge": comparison(INT, `${INT_ALIAS}.Int.is_ge`, ge),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
   "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
+  "string.starts_with": stringTest("String.starts_with", (s, sought) => s.startsWith(sought)),
+  "string.ends_with": stringTest("String.ends_with", (s, sought) => s.endsWith(sought)),
+  "string.includes": stringTest("String.contains", (s, sought) => s.includes(sought)),
 };

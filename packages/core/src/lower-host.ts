@@ -33,6 +33,8 @@
  *   A `fold` is the exception: it is the loop that sets one local ({@link foldLoop}), and lowers as that loop does, to `f.for_x`.
  * - An `at` is Base's `List.get`, and a `slice` is `List.drop`, inside a `List.take` when it has an end. How many items that takes is
  *   counted as the rounds of a counted loop are.
+ * - A `lookup` is map.bend's `Map.lookup`, however it is written, so both sides of a law read a key by one def. An `entries` is Base's
+ *   `Map.set` for each entry, in order, over its base or an empty map.
  * - A field of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
  * - A `set` gives the local a new binding on its path. A local copied from a variable takes the
@@ -141,6 +143,8 @@ type When = Extract<Value, { v: "when" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
 /** A value read from a list by position. */
 type ByPosition = Extract<Value, { v: "at" | "slice" }>;
+type Lookup = Extract<Value, { v: "lookup" }>;
+type Entries = Extract<Value, { v: "entries" }>;
 
 /** Lowers the values that need a helper def to a call of it: a `pick` or a `when` of type `want`, an `is`, and an `over`. */
 type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr };
@@ -303,6 +307,8 @@ const WHOLE: Readonly<Partial<Record<NumKind, { readonly min: number; readonly m
   Int: { min: -NAT_MAX, max: NAT_MAX, holds: "an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)", write: (n) => ({ t: "ctor", ctor: `${INT_ALIAS}.${n < 0 ? "IntNeg" : "IntPos"}`, args: [natural(n < 0 ? -n - 1 : n)] }) },
 };
 
+const STRING: K = { k: "string" };
+
 /** The lowering of values, shared by functions and laws: names, scopes and problems. `lifted` is undefined for what is written in a law itself, which {@link needsDef} keeps free of them. */
 function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: ReadonlyMap<string, Signature>, taken: ReadonlySet<string>, lifted: LiftedValues | undefined) {
   const problems: Problem[] = [];
@@ -364,6 +370,22 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return baseCall("List.take", k.item, baseCall("List.drop", k.item, list, from), count);
   };
 
+  const lookup = (v: Lookup, want: K, scope: Scope): Expr => {
+    const k = typed(v.map, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return value(v.map, want, scope);
+    if (k.k !== "map") return problem(v.at, "the value read by key here isn't a map", "read a key of a map from strings");
+    if (k.value.k === "maybe") return problem(v.at, "a value that may be absent is read by key, so an absent value and a key the map lacks look the same", "put the optional value in a record, and make a map of those");
+    return calling(`${TRANSLATION_ALIASES.maps}.Map.lookup`, text(bendTypeOf(k.value, decls, names.types)), value(v.map, k, scope), value(v.key, STRING, scope));
+  };
+
+  const entries = (v: Entries, scope: Scope): Expr => {
+    const { k } = v;
+    if (k.k !== "map") return problem(v.at, "the map built here is given a type that isn't a map", "give it the type of a map from strings");
+    const start = v.base ? value(v.base, k, scope) : baseCall("Map.new", k.value);
+    return v.entries.reduce((map, entry) => baseCall("Map.set", k.value, map, value(entry.key, STRING, scope), value(entry.value, k.value, scope)), start);
+  };
+
   const value = (v: Value, want: K, scope: Scope): Expr => {
     switch (v.v) {
       case "var": {
@@ -392,6 +414,10 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "at":
       case "slice":
         return byPosition(v, want, scope);
+      case "lookup":
+        return lookup(v, want, scope);
+      case "entries":
+        return entries(v, scope);
       case "make": {
         const decl = declOf(v.type);
         if (!decl) return problem(v.at, "this value's type isn't one of your declared types", "give the value a declared record or union type");
