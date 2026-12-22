@@ -1,6 +1,7 @@
 // Laws stuck on a field of a record: the field is split, below the split of the record.
 import { expect, test } from "bun:test";
-import { ACCOUNT, ACTION, BOOL, canInvite, field, FLAGS, gate, lawWithDefs, LIMIT, lit, make, NAT, of, op, PROVEN, reduce, search, seatLimit, T, v } from "./fixtures.ts";
+import type { Value } from "../../src/index.ts";
+import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, lawWithDefs, LIMIT, lit, make, NAT, of, op, PROVEN, reduce, search, seatLimit, T, v } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const no = lit(BOOL, false);
@@ -47,9 +48,10 @@ test.each([
 }, T);
 
 test("an arm is split at most three times below its parameters", () => {
-  // `x || (y || ... || !z)` is true, and waits on each of its flags in turn.
+  // `x ? 1 : y ? 1 : ... 1` is 1, and waits on each of its flags in turn. No helper law says so: it isn't `||` of the flags, and each condition is a field.
+  const one = lit(NAT, 1);
   const someFlag = (name: string, flags: readonly string[]) =>
-    lawWithDefs(name, { flags: FLAGS }, flags.map((f) => field("flags", f)).reduceRight((rest, flag) => op("bool.or", flag, rest), op("bool.not", field("flags", flags.at(-1)!))), yes, [], BOOL);
+    lawWithDefs(name, { flags: FLAGS }, flags.reduceRight<Value>((rest, flag) => ({ v: "pick", cond: field("flags", flag), yes: one, no: rest, at }), one), one, [], NAT);
   const three = someFlag("three_flags", ["a", "b", "c"]);
   expect(search([three.l], LIMIT, three.module).found.map((f) => f.how.on)).toEqual([["flags", "flags.a", "flags.b", "flags.c"]]);
   const four = someFlag("four_flags", ["a", "b", "c", "d"]);

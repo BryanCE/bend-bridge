@@ -198,9 +198,9 @@ export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): Readon
   return new Map((fields ?? []).map((f) => [f.ts, f.type]));
 };
 
-/** The types `e` can have there: a union's members, or its one type. */
-export const membersAt = async (cx: Context, e: Expression): Promise<readonly Type[]> => {
-  const type = await cx.checker.getTypeAtLocation(e);
+/** The types `n` can have there: a union's members, or its one type. */
+export const membersAt = async (cx: Context, n: Node): Promise<readonly Type[]> => {
+  const type = await cx.checker.getTypeAtLocation(n);
   return type.isUnionType() ? await type.getTypes() : [type];
 };
 
