@@ -242,6 +242,18 @@ describe("the bridge stops", () => {
     expect(r.code).toBe(1);
   }, T);
 
+  test("a target that laws name only in their conditions fails the build, and says so", () => {
+    const { dir } = built("condition-only");
+    appendFileSync(join(dir, "src/payments.ts"), '\n/** @bend-ts */\nexport function isPaid(state: PaymentState): boolean {\n  return state.status === "paid";\n}\n');
+    const laws = join(dir, "src/payments.laws.ts");
+    edit(laws, 'import { eq, law, type Nat } from "@bend-bridge/ts";', 'import { eq, implies, law, type Nat } from "@bend-bridge/ts";');
+    edit(laws, 'import { step } from "./payments.ts";', 'import { isPaid, step } from "./payments.ts";\nimport type { PaymentState } from "./types.ts";');
+    appendFileSync(laws, '\nexport const paid_stays_paid = law((state: PaymentState, a: Nat) => implies(isPaid(state), () => eq(step(state, { type: "pay", amountCents: a }), state)));\n');
+    const r = build(dir);
+    expect(r.out).toContain("isPaid is only in the conditions of laws, and no law claims anything of it");
+    expect(r.code).toBe(1);
+  }, T);
+
   test("a law the search can't prove prints its statement and stub, and a hand proof of it builds", () => {
     const { dir, before } = built("hand-proof");
     addOpenLaw(dir);

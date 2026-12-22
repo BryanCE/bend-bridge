@@ -9,8 +9,8 @@ import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
-import { flipped, NO_USES, stuckOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
-import { derivationsOf, settlingsOf } from "./order.ts";
+import { flipped, NO_USES, stuckOf, type Known, type Stuck } from "./in-hand.ts";
+import { saysHolds, settlingsOf, type Rewrite } from "./order.ts";
 import { simplifying } from "./simplify.ts";
 import { hasSum, nextSorting } from "./sums.ts";
 
@@ -217,17 +217,15 @@ function* normalSteps(goal: Goal, lemmas: readonly Lemma[], { facts, sides }: Re
   }
 }
 
-/** The steps that rewrite `goal` with each of `rewrites`, one after another, which `lemma` gives with what `uses` takes. */
-function derivedSteps(goal: Goal, rewrites: readonly Lemma[], lemma: string, uses: Uses): readonly Step[] {
-  const steps: Step[] = [];
+/** The steps that rewrite `goal` with each of `rewrites` that it still has a place for, one after another. */
+function settlingSteps(goal: Goal, rewrites: readonly Rewrite[]): readonly Step[] {
   let left = goal;
-  for (const known of rewrites) {
+  return rewrites.flatMap(({ fact, ...known }): Step[] => {
     const made = assume(known, left);
-    if (!made) break;
-    steps.push({ line: made.line, fact: lemma, ...(known === rewrites.at(-1) ? uses : NO_USES) });
+    if (!made) return [];
     left = made.goal;
-  }
-  return steps;
+    return [{ line: made.line, ...(fact !== undefined && { fact }), hypotheses: known.hypotheses, smaller: known.smaller }];
+  });
 }
 
 /** A goal after one rewrite, and the step that made it. */
@@ -263,14 +261,14 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
 }
 
 /**
- * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, however either is spelled, then one for each fact
- * that applies and each side it applies to, then the steps to its normal form, which sort the terms of its sums too, all at once, then those that prove a comparison from the facts in hand. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
+ * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, then with what every comparison of two Nats in it that a fact in hand or a lemma settles computes to, all at once, then one for each fact
+ * that applies and each side it applies to, then the steps to its normal form, which sort the terms of its sums too, all at once. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
  * asked for when a goal first gets to it.
  */
 function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
   const printedType = (name: string): string | undefined => context.typeOf(name, law);
   const splitResult = splitResultFor(context, law);
-  const implications = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : []));
+  const lemmas = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : fact.kind === "lemma" && saysHolds(fact.lemma) ? [fact.lemma.name] : []));
   const printed = ({ name }: Lemma): Lemma | undefined => {
     const statement = printedType(name);
     return statement === undefined ? undefined : printedLemma(name, statement);
@@ -290,13 +288,12 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
     const goal = goalIn(stuck, law.type);
     if (!goal) return;
     const unreached = yield* bridges(goal, stuck.inHand.filter((known) => known.smaller.length === 0), onward);
-    for (const { lemma, rewrites, ...uses } of settlingsOf(goal, unreached)) yield derivedSteps(goal, rewrites, lemma, uses);
+    for (const settling of settlingsOf(goal, { inHand: stuck.inHand, unreached, lemmas }, printedType)) yield settlingSteps(goal, settling);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
       else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
     }
     yield* normalSteps(goal, facts.flatMap((fact) => (fact.kind === "lemma" ? printed(fact.lemma) ?? [] : [])), { facts, sides });
-    for (const { lemma, rewrites, ...uses } of derivationsOf(goal, stuck.inHand, implications, printedType)) yield derivedSteps(goal, rewrites, lemma, uses);
   };
 }
 

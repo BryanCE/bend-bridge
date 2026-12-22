@@ -32,9 +32,9 @@ export function fitTogether(uses: readonly Uses[]): boolean {
   return new Set(hypotheses).size === hypotheses.length;
 }
 
-/** The facts of `known` that one proof may use together, the first ones first. */
-export const together = (known: readonly Known[]): readonly Known[] =>
-  known.reduce<readonly Known[]>((kept, next) => (fitTogether([...kept, next]) ? [...kept, next] : kept), []);
+/** Those of `known` that one proof may use together, the first ones first. */
+export const together = <Used extends Uses>(known: readonly Used[]): readonly Used[] =>
+  known.reduce<readonly Used[]>((kept, next) => (fitTogether([...kept, next]) ? [...kept, next] : kept), []);
 
 /** The refused goal of an arm of `law` that ends as `ending` says, with the facts it hasn't used up: what the law says of smaller values, and each hypothesis that says what a condition computes to. */
 export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller }: Computed): Stuck {

@@ -103,8 +103,13 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
     byName.set(t.name, t);
   }
   const covered = new Set(frontend.laws.flatMap((l) => [...lawTargets(l)]));
-  for (const t of frontend.targets)
-    if (!covered.has(t.id)) problems.push({ where: t.id, problem: `${t.name} has no law, so nothing about it would be proven`, fix: `write one in a laws file: \`export const ${t.name}_law = law((...) => eq(${t.name}(...), ...))\`` });
+  // A law's condition only says when its claim holds: a function called there alone has nothing claimed of it.
+  const conditions = new Set(frontend.laws.flatMap((l) => callsIn(...l.given)));
+  for (const t of frontend.targets) {
+    if (covered.has(t.id)) continue;
+    const problem = conditions.has(t.id) ? `${t.name} is only in the conditions of laws, and no law claims anything of it` : `${t.name} has no law, so nothing about it would be proven`;
+    problems.push({ where: t.id, problem, fix: `write one in a laws file: \`export const ${t.name}_law = law((...) => eq(${t.name}(...), ...))\`` });
+  }
   const ids = defNames(translated);
   const defName = (id: string) => ids.get(id);
   const lowered = lowerFunctions(frontend.fns, decls, defName);

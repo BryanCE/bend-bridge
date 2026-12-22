@@ -475,6 +475,82 @@ law Nat.lemma.zero_max:
 def Nat.lemma.zero_max(a):
   {==}
 
+law Nat.lemma.min_comm:
+  for a: Nat
+  for b: Nat
+  {Nat.min(a, b) == Nat.min(b, a) : Nat}
+
+def Nat.lemma.min_comm(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.min(p, q), Nat.min(q, p), Nat.lemma.min_comm(p, q))
+
+law Nat.lemma.min_assoc:
+  for a: Nat
+  for b: Nat
+  for c: Nat
+  {Nat.min(Nat.min(a, b), c) == Nat.min(a, Nat.min(b, c)) : Nat}
+
+def Nat.lemma.min_assoc(a, b, c):
+  match a b c:
+    case 0n _ _: {==}
+    case 1n+p 0n _: {==}
+    case 1n+p 1n+q 0n: {==}
+    case 1n+p 1n+q 1n+r:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.min(Nat.min(p, q), r), Nat.min(p, Nat.min(q, r)), Nat.lemma.min_assoc(p, q, r))
+
+law Nat.fact.min_left_comm:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.min(a, Nat.min(b, c)) == Nat.min(b, Nat.min(a, c)) : Nat}
+
+def Nat.fact.min_left_comm(a, b, c):
+  %Nat.lemma.min_assoc(b, a, c) : {Nat.min(a, Nat.min(b, c)) == _ : Nat}
+  %Nat.lemma.min_comm(a, b) : {Nat.min(a, Nat.min(b, c)) == Nat.min(_, c) : Nat}
+  Equal.sym(Nat, Nat.min(Nat.min(a, b), c), Nat.min(a, Nat.min(b, c)), Nat.lemma.min_assoc(a, b, c))
+
+law Nat.lemma.max_comm:
+  for a: Nat
+  for b: Nat
+  {Nat.max(a, b) == Nat.max(b, a) : Nat}
+
+def Nat.lemma.max_comm(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.max(p, q), Nat.max(q, p), Nat.lemma.max_comm(p, q))
+
+law Nat.lemma.max_assoc:
+  for a: Nat
+  for b: Nat
+  for c: Nat
+  {Nat.max(Nat.max(a, b), c) == Nat.max(a, Nat.max(b, c)) : Nat}
+
+def Nat.lemma.max_assoc(a, b, c):
+  match a b c:
+    case 0n _ _: {==}
+    case 1n+p 0n _: {==}
+    case 1n+p 1n+q 0n: {==}
+    case 1n+p 1n+q 1n+r:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.max(Nat.max(p, q), r), Nat.max(p, Nat.max(q, r)), Nat.lemma.max_assoc(p, q, r))
+
+law Nat.fact.max_left_comm:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  {Nat.max(a, Nat.max(b, c)) == Nat.max(b, Nat.max(a, c)) : Nat}
+
+def Nat.fact.max_left_comm(a, b, c):
+  %Nat.lemma.max_assoc(b, a, c) : {Nat.max(a, Nat.max(b, c)) == _ : Nat}
+  %Nat.lemma.max_comm(a, b) : {Nat.max(a, Nat.max(b, c)) == Nat.max(_, c) : Nat}
+  Equal.sym(Nat, Nat.max(Nat.max(a, b), c), Nat.max(a, Nat.max(b, c)), Nat.lemma.max_assoc(a, b, c))
+
 # --- order and arithmetic together ---------------------------------------------
 
 law Nat.lemma.le_add_right:

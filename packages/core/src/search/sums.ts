@@ -1,5 +1,5 @@
 /**
- * Sums whose terms are in another order: the steps that sort them, found by a procedure instead of a search.
+ * Sums, products, minimums and maximums whose terms are in another order: the steps that sort them, found by a procedure instead of a search.
  *
  * @module
  */
@@ -25,16 +25,22 @@ type Operator = {
 
 const INT = `${INT_ALIAS}.Int`;
 
+/** The operator `def` over `type`, whose laws are named under `laws`, each after what it calls the operator, `short`. */
+const operatorOf = (def: string, type: string, laws: string, short: string, counts = false): Operator =>
+  ({ def, type, assoc: `${laws}.lemma.${short}_assoc`, comm: `${laws}.lemma.${short}_comm`, leftComm: `${laws}.fact.${short}_left_comm`, counts });
+
 const OPERATORS: readonly Operator[] = [
-  { def: OPS["nat.add"].bend, type: "Nat", assoc: `${NAT_LAWS}.lemma.add_assoc`, comm: `${NAT_LAWS}.lemma.add_comm`, leftComm: `${NAT_LAWS}.fact.add_left_comm`, counts: true },
-  { def: OPS["nat.mul"].bend, type: "Nat", assoc: `${NAT_LAWS}.lemma.mul_assoc`, comm: `${NAT_LAWS}.lemma.mul_comm`, leftComm: `${NAT_LAWS}.fact.mul_left_comm`, counts: false },
-  { def: OPS["int.add"].bend, type: INT, assoc: `${INT}.lemma.add_assoc`, comm: `${INT}.lemma.add_comm`, leftComm: `${INT}.fact.add_left_comm`, counts: false },
+  operatorOf(OPS["nat.add"].bend, "Nat", NAT_LAWS, "add", true),
+  operatorOf(OPS["nat.mul"].bend, "Nat", NAT_LAWS, "mul"),
+  operatorOf(OPS["nat.min"].bend, "Nat", NAT_LAWS, "min"),
+  operatorOf(OPS["nat.max"].bend, "Nat", NAT_LAWS, "max"),
+  operatorOf(OPS["int.add"].bend, INT, INT, "add"),
 ];
 
 /** Whether `def` is an operator whose terms are sorted here. */
 export const isSummed = (def: string): boolean => OPERATORS.some((operator) => operator.def === def);
 
-/** Whether a side of `goal` has a sum or a product in it. */
+/** Whether a side of `goal` has one of those operators in it. */
 export const hasSum = ({ lhs, rhs }: Goal): boolean => [lhs, rhs].some((side) => [...termsIn(side)].some((at) => at.t === "call" && isSummed(at.fn)));
 
 /** What the operator is on in `x`; undefined where `x` is one term of it. */

@@ -43,6 +43,10 @@ const LAWS: Readonly<Record<string, string>> = {
   mul_assoc: "Nat.mul(Nat.mul(a, b), c) == Nat.mul(a, Nat.mul(b, c)) : Nat",
   min_self: "Nat.min(a, a) == a : Nat",
   max_self: "Nat.max(a, a) == a : Nat",
+  min_comm: "Nat.min(a, b) == Nat.min(b, a) : Nat",
+  max_comm: "Nat.max(a, b) == Nat.max(b, a) : Nat",
+  min_assoc: "Nat.min(Nat.min(a, b), c) == Nat.min(a, Nat.min(b, c)) : Nat",
+  max_assoc: "Nat.max(Nat.max(a, b), c) == Nat.max(a, Nat.max(b, c)) : Nat",
   min_zero: "Nat.min(a, 0n) == 0n : Nat",
   zero_min: "Nat.min(0n, a) == 0n : Nat",
   max_zero: "Nat.max(a, 0n) == a : Nat",
@@ -72,7 +76,7 @@ const FROM_FACTS: Readonly<Record<string, readonly string[]>> = {
   lt_of_le_of_lt: ["Nat.is_le(a, b)", "Nat.is_lt(b, c)", "Nat.is_lt(a, c)"],
 };
 
-/** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum or a product, and those that say a comparison another way. */
+/** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum, a product, a minimum or a maximum, and those that say a comparison another way. */
 const FACTS: Readonly<Record<string, string>> = {
   gt_not_le: "Nat.is_gt(a, b) == Bool.not(Nat.is_le(a, b)) : Bool",
   lt_not_le: "Nat.is_lt(a, b) == Bool.not(Nat.is_le(b, a)) : Bool",
@@ -81,6 +85,8 @@ const FACTS: Readonly<Record<string, string>> = {
   true_of_not: "b == True{} : Bool",
   add_left_comm: "Nat.add(a, Nat.add(b, c)) == Nat.add(b, Nat.add(a, c)) : Nat",
   mul_left_comm: "Nat.mul(a, Nat.mul(b, c)) == Nat.mul(b, Nat.mul(a, c)) : Nat",
+  min_left_comm: "Nat.min(a, Nat.min(b, c)) == Nat.min(b, Nat.min(a, c)) : Nat",
+  max_left_comm: "Nat.max(a, Nat.max(b, c)) == Nat.max(b, Nat.max(a, c)) : Nat",
 };
 
 describe("nat.bend", () => {

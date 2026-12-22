@@ -7,11 +7,11 @@ import { rewriteWith, type Goal, type Lemma, type Side, type Term } from "../ben
 import { isSummed } from "./sums.ts";
 import { termsIn, type Call } from "./terms.ts";
 
-/** How much there is to compute in a term: `calls` it makes but for sums and products, `inside` how many of those are in each of them, itself included, and `all` its calls, sums and products too. */
+/** How much there is to compute in a term: `calls` it makes but for those of an operator whose terms are sorted (`search/sums.ts`), such as a sum, `inside` how many of those are in each of them, itself included, and `all` its calls, those operators' too. */
 type Work = { readonly calls: number; readonly inside: number; readonly all: number };
 
 const callsIn = (x: Term): readonly Call[] => [...termsIn(x)].flatMap((at) => (at.t === "call" ? [at] : []));
-/** The calls in `x` but for the sums and products, whose terms a later step sorts however they are grouped. */
+/** The calls in `x` but for those of an operator such as a sum, whose terms a later step sorts however they are grouped. */
 const countedIn = (x: Term): readonly Call[] => callsIn(x).filter(({ fn }) => !isSummed(fn));
 
 const workOf = (x: Term): Work => {
