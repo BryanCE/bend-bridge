@@ -10,7 +10,7 @@ import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, i
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Stmt, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, type Local, membersAt, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, type Local, membersAt, nameFor, nameIn, NAT, type Operand, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { reversalSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
@@ -99,7 +99,7 @@ export const withIndex = async (cx: Context, item: ReturnType<typeof bind>, k: K
 };
 
 /** Whether `method` is one of an array's, which may be absent. */
-export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(method.expression)));
+export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await presentTypeAt(cx, method.expression));
 
 /** An array, and the type of its items. */
 export type Items = { readonly list: Value; readonly item: K };

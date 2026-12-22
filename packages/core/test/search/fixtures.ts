@@ -67,6 +67,8 @@ export const INVITE = ref("Invite");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
 export const TREE = ref("Tree");
+export const RULE = ref("Rule");
+export const CART = ref("Cart");
 export const PANEL = ref("Panel");
 export const USER = ref("User");
 const LEVEL = ref("Level");
@@ -89,6 +91,8 @@ const types: TypeSet = {
     { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
     { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
     { kind: "union", name: "Tree", bendName: "Tree", tsExpr: "App.Tree", tagKey: "kind", cases: [{ tag: "leaf", ctor: "Leaf", fields: [] }, { tag: "node", ctor: "Node", fields: [{ ts: "left", bend: "left", type: TREE }, { ts: "right", bend: "right", type: TREE }, { ts: "label", bend: "label", type: STRING }] }] },
+    { kind: "record", name: "Cart", bendName: "Cart", tsExpr: "App.Cart", ctor: "Cart", fields: [{ ts: "qty", bend: "qty", type: NAT }] },
+    { kind: "union", name: "Rule", bendName: "Rule", tsExpr: "App.Rule", tagKey: "kind", cases: [{ tag: "always", ctor: "Always", fields: [] }, { tag: "minQty", ctor: "MinQty", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { tag: "all", ctor: "All", fields: [{ ts: "rules", bend: "rules", type: { k: "array", item: RULE } }] }, { tag: "not", ctor: "Not", fields: [{ ts: "rule", bend: "rule", type: RULE }] }] },
     { kind: "record", name: "Panel", bendName: "Panel", tsExpr: "App.Panel", ctor: "Panel", fields: [{ ts: "title", bend: "title", type: STRING }, { ts: "flags", bend: "flags", type: FLAGS }] },
     { kind: "enum", name: "Level", bendName: "Level", tsExpr: "App.Level", values: [{ value: "basic", ctor: "Basic" }, { value: "gold", ctor: "Gold" }] },
     { kind: "record", name: "Address", bendName: "Address", tsExpr: "App.Address", ctor: "Address", fields: [{ ts: "city", bend: "city", type: STRING }, { ts: "zip", bend: "zip", type: STRING }] },
@@ -223,6 +227,13 @@ export const hasLabel = fnOf("hasLabel", { tree: TREE, label: STRING }, BOOL, on
   leaf: [ret(lit(BOOL, false))],
   node: [ret(op("bool.or", op("bool.or", op("string.eq", field("tree", "label"), v("label")), again("hasLabel", field("tree", "left"), v("label"))), again("hasLabel", field("tree", "right"), v("label"))))],
 }));
+// `switch (rule.kind) { case "always": return true; case "minQty": return cart.qty >= rule.qty; case "all": return rule.rules.every((inner) => holds(inner, cart)); case "not": return !holds(rule.rule, cart); }`
+export const holds = fnOf("holds", { rule: RULE, cart: CART }, BOOL, on("rule", {
+  always: [ret(lit(BOOL, true))],
+  minQty: [ret(op("nat.ge", field("cart", "qty"), field("rule", "qty")))],
+  all: [ret({ v: "over", how: "every", list: field("rule", "rules"), item: "inner", k: RULE, body: again("holds", v("inner"), v("cart")), at })],
+  not: [ret(op("bool.not", again("holds", field("rule", "rule"), v("cart"))))],
+}));
 const record = (type: K, fields: Record<string, Value>): Value => ({ v: "make", type, tag: undefined, fields: new Map(Object.entries(fields)), at });
 /** `<of>.address.<name>`. */
 const inAddress = (of: string, name: string): Value => ({ v: "field", of: field(of, "address"), field: name, at });
@@ -232,7 +243,7 @@ export const moveTo = fnOf("moveTo", { user: USER, city: STRING }, USER, ret(rec
 })));
 // `return a.address.city === b.address.city;`
 export const sameCity = fnOf("sameCity", { a: USER, b: USER }, BOOL, ret(op("string.eq", inAddress("a", "city"), inAddress("b", "city"))));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, moveTo, sameCity];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

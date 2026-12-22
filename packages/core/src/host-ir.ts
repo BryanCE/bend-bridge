@@ -434,6 +434,12 @@ export const callsIn = (...values: readonly Value[]): readonly string[] => value
 /** The ids of the functions `stmts` call, on any path. */
 export const callsOf = (stmts: readonly Stmt[]): readonly string[] => callsIn(...valuesOf(stmts));
 
+/** The ids of the functions `stmts` call for an item or a round: in the body of a loop, or of a value computed from every item of a list. */
+export const callsInLoops = (stmts: readonly Stmt[]): readonly string[] => [
+  ...statementsIn(stmts).flatMap((s) => (s.s === "each" || s.s === "count" ? callsOf(s.body) : [])),
+  ...valuesOf(stmts).flatMap(within).flatMap((v) => (v.v === "over" && v.how !== "count" ? callsIn(v.body) : [])),
+];
+
 /** The locals `stmts` give a new value, on any path. */
 export const setIn = (stmts: readonly Stmt[]): readonly string[] => statementsIn(stmts).flatMap((s) => (s.s === "set" ? [s.name] : []));
 

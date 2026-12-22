@@ -14,6 +14,7 @@ import type { DeclaredLaw } from "../read-functions.ts";
 import type { Exported } from "../read-types.ts";
 import { isLawsFile } from "../select.ts";
 import { type Advice, bind, type Context, emptyScope, kindName, type Scope } from "./context.ts";
+import { refuseGenericLaw } from "./instances.ts";
 import { mixing } from "./operators.ts";
 import { alike } from "./optional.ts";
 import { docOf, isExported, moduleNamedAt, returnedBy } from "./syntax.ts";
@@ -82,6 +83,7 @@ const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement,
   if (!arrow || !isArrowFunction(arrow)) return cx.refuse(init, `law ${name} doesn't take an arrow function`, "write `law((a: Nat) => eq(lhs, rhs))`");
   const nodes = await claimIn(cx, returnedBy(arrow));
   if (!nodes) return cx.refuse(arrow, `law ${name} doesn't return eq(lhs, rhs)`, "end the law with `eq(lhs, rhs)`, on its own or inside `implies(when, () => ...)`");
+  if (arrow.typeParameters?.length) return refuseGenericLaw(cx, name, nodes.lhs, arrow.typeParameters.length);
   const opening = await openingOf(cx, arrow, name);
   const claim = opening && (await claimOf(cx, nodes, opening.scope));
   return claim && { name, doc: docOf(st), params: opening.params, ...claim, at: cx.where(st), file };

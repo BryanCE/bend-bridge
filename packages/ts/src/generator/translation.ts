@@ -54,6 +54,8 @@ export type Translation = {
   readonly laws: readonly BendLaw[];
   /** The selected functions' bindings in the translated module, typed from the originals' signatures. */
   readonly bindings: readonly Binding[];
+  /** The selected functions, each with its def's name in the translated module. */
+  readonly selected: readonly (Selected & { readonly def: string })[];
   /** The files that hold a target or a helper, in first-seen order. */
   readonly sources: readonly string[];
 };
@@ -61,12 +63,32 @@ export type Translation = {
 /** The ids of the functions a law is about: those it calls. */
 export const lawTargets = (l: HostLaw): Set<string> => new Set(callsIn(l.lhs, l.rhs));
 
+/** A function the app selected, and where it is. */
+export type Selected = { readonly fn: HostFn; readonly target: Target };
+
 /** The functions the app selected, each with where it is. A helper is translated with them, and has no law, binding or comparison of its own: the app may not export it. */
-export const selectedFns = ({ targets, fns }: Pick<Frontend, "targets" | "fns">): readonly { readonly fn: HostFn; readonly target: Target }[] =>
+export const selectedFns = ({ targets, fns }: Pick<Frontend, "targets" | "fns">): readonly Selected[] =>
   fns.flatMap((fn) => {
     const target = targets.find((t) => t.id === fn.id);
     return target ? [{ fn, target }] : [];
   });
+
+/**
+ * Each function's def name in the translated module, by its id: its own name, or for an instance of a generic function its name made a
+ * plain one no other def has, `first_string` for `first<string>`.
+ */
+const defNames = (translated: readonly Target[]): ReadonlyMap<string, string> => {
+  const isInstance = (t: Target): boolean => t.name !== t.declared;
+  const taken = new Set(translated.flatMap((t) => (isInstance(t) ? [] : [t.name])));
+  return new Map(translated.map((t) => {
+    if (!isInstance(t)) return [t.id, t.name];
+    const plain = t.name.replaceAll("[]", "_array").replace(/\W+/g, "_").replace(/_$/, "");
+    let name = plain;
+    for (let i = 2; taken.has(name); i++) name = `${plain}${i}`;
+    taken.add(name);
+    return [t.id, name];
+  }));
+};
 
 /** Lower the frontend's functions and laws over `types`; a target with no law is a problem, and so are two translated functions with one name. */
 export function translate(frontend: Frontend, types: TypeSet): { readonly ok: true; readonly translation: Translation } | { readonly ok: false; readonly problems: readonly Problem[] } {
@@ -83,7 +105,7 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
   const covered = new Set(frontend.laws.flatMap((l) => [...lawTargets(l)]));
   for (const t of frontend.targets)
     if (!covered.has(t.id)) problems.push({ where: t.id, problem: `${t.name} has no law, so nothing about it would be proven`, fix: `write one in a laws file: \`export const ${t.name}_law = law((...) => eq(${t.name}(...), ...))\`` });
-  const ids = new Map(translated.map((t) => [t.id, t.name]));
+  const ids = defNames(translated);
   const defName = (id: string) => ids.get(id);
   const lowered = lowerFunctions(frontend.fns, decls, defName);
   const sigs = new Map(frontend.fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
@@ -94,10 +116,11 @@ export function translate(frontend: Frontend, types: TypeSet): { readonly ok: tr
   const lawText = new Map(lawsOut.laws.map((l) => [l.name, printLaw(l).join("\n")]));
   const lawsAbout = (id: string): string[] => frontend.laws.filter((l) => lawTargets(l).has(id)).flatMap((l) => lawText.get(l.name) ?? []);
   const defs = new Map(lowered.defs.map((d) => [d.name, d]));
-  const bindings: Binding[] = selectedFns(frontend).flatMap(({ fn: f }) => {
-    const d = defs.get(f.name);
-    return d ? [{ def: d.name, params: f.params, ret: f.ret, laws: lawsAbout(f.id), header: printDef(d).find((l) => l.startsWith("def ")) ?? "" }] : [];
+  const selected = selectedFns(frontend).flatMap((s) => {
+    const def = defs.get(defName(s.fn.id) ?? "");
+    return def ? [{ ...s, def }] : [];
   });
+  const bindings = selected.map(({ fn: f, def: d }): Binding => ({ def: d.name, params: f.params, ret: f.ret, laws: lawsAbout(f.id), header: printDef(d).find((l) => l.startsWith("def ")) ?? "" }));
   const sources = [...new Set(translated.map((t) => t.file))];
-  return { ok: true, translation: { defs: [...lowered.defs, ...lawsOut.defs], laws: lawsOut.laws, bindings, sources } };
+  return { ok: true, translation: { defs: [...lowered.defs, ...lawsOut.defs], laws: lawsOut.laws, bindings, selected: selected.map((s) => ({ ...s, def: s.def.name })), sources } };
 }

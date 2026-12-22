@@ -592,13 +592,13 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     log(`    codecs -> ${show(p(cfg.codecs))}`);
     if (!translation) return undefined;
     log(`[6] comparing the translation with your TS on ${RUNS} generated inputs each`);
-    const selected = selectedFns(frontend);
-    const report = run(selected.map(({ fn, target }) => ({
+    const { selected } = translation;
+    const report = run(selected.map(({ fn, target, def }) => ({
       name: fn.name,
       fn: fn.id,
       params: drawnParams(fn.params, bounds.fns.get(fn.id)),
-      original: { file: target.file, name: fn.name },
-      candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: fn.name },
+      original: { file: target.file, name: target.declared },
+      candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: def },
     })));
     const failed = failedLines(selected.map(({ fn }) => fn), report.compared, (f) => f.name);
     if (failed.length) throw new BuildError(`bend-ts's reading or translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
@@ -663,6 +663,6 @@ async function readApp(files: Files, root: string, typesFile: string | undefined
     const reading = await readTypes(project, typesFile, baseNames);
     const frontend = await readFunctions(project, reading.kOf, reading.decls, runtime, show, prove);
     const types = reading.finish();
-    return { types, frontend, sources: await reading.filesBehind([...frontend.targets, ...frontend.lawExports]) };
+    return { types, frontend, sources: await reading.filesBehind([...frontend.targets.map(({ file, declared }) => ({ file, name: declared })), ...frontend.lawExports]) };
   });
 }

@@ -4,13 +4,14 @@
  * @module
  */
 import { SignatureKind, SymbolFlags } from "typescript/async";
-import type { Symbol as TsSymbol } from "typescript/async";
+import type { Signature as TsSignature, Symbol as TsSymbol } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags, getJSDocTags } from "typescript/ast";
 import type { CallExpression, Expression, Identifier, Node, ParameterDeclaration, Statement } from "typescript/ast";
 import { isArrowFunction, isExportDeclaration, isFunctionDeclaration, isIdentifier, isNamedExports, isPropertyAccessExpression, isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
 import type { K } from "@bend-bridge/core";
 import { listed, type ProveEntry } from "../select.ts";
 import type { SourceFile } from "../ts-project.ts";
+import { NONE_STANDING } from "../type-parameters.ts";
 import { constantIn, fixedIn } from "./constants.ts";
 import { type Context, emptyScope, final, type Found, type Param, type Signature, type Written } from "./context.ts";
 import { absentIn, neverUndefined, noneOf } from "./optional.ts";
@@ -53,11 +54,11 @@ const exportLists = (file: SourceFile): ReadonlyMap<string, readonly string[]> =
   return names;
 };
 
-/** `written`, whose name resolves to `symbol`, as a function to translate. */
+/** `written`, whose name resolves to `symbol`, as a function to translate. A generic one is translated as its instances. */
 const found = (cx: Context, written: Written, symbol: TsSymbol): Found => {
   const { name, st } = written;
   const file = name.getSourceFile().fileName;
-  return { written, target: { id: `${cx.show(file)}#${name.text}`, file, name: name.text, symbol, start: st.getStart(), nameStart: name.getStart() } };
+  return { written, target: { id: `${cx.show(file)}#${name.text}`, file, name: name.text, declared: name.text, symbol, start: st.getStart(), nameStart: name.getStart() }, standing: NONE_STANDING };
 };
 
 /** The functions of `st` that the app selects, by a tag or by listing the file, as `st` declares and exports them. */
@@ -143,24 +144,28 @@ const paramOf = async (cx: Context, { name, questionToken, initializer }: Parame
   return { name, k, leftOut: none && { by: "question", value: none } };
 };
 
-const readSignature = async (cx: Context, { written: { fn, st }, target: { name, symbol } }: Found): Promise<Signature | undefined> => {
-  if (fn.typeParameters?.length) return cx.refuse(st, `${name} is generic`, "translate a concrete version (generic functions aren't translated yet)");
+/** The signature of a function with no type parameters, as it declares it. */
+const declaredSignature = async (cx: Context, { target: { symbol } }: Found): Promise<TsSignature | undefined> => (await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call))[0];
+
+/** The parameters and result of a function, with the types `signature` gives them. */
+const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name, symbol } }: Found, signature: TsSignature | undefined): Promise<Signature | undefined> => {
   if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
   if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
   const params: Param[] = [];
-  for (const p of fn.parameters) {
+  for (const [i, p] of fn.parameters.entries()) {
     if (p.dotDotDotToken) { cx.refuse(p, "a rest parameter isn't translated yet", "take an array as a plain parameter"); continue; }
-    const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() });
+    const type = signature && (await cx.checker.getParameterType(signature, i));
+    const k = type && (await cx.kindOfType(type, `${cx.where(p.name)} parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() }));
     const param = k && (await paramOf(cx, p, k));
     if (param) params.push(param);
   }
-  const [signature] = await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call);
   const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
   return ret && params.length === fn.parameters.length ? { params, ret } : undefined;
 };
 
-export const signatureOf = async (cx: Context, f: Found): Promise<Signature | undefined> => {
+/** The signature of `f`, read once. An instance of a generic function has the one TypeScript resolved at the call that asked for it, in `resolved`. */
+export const signatureOf = async (cx: Context, f: Found, resolved?: TsSignature): Promise<Signature | undefined> => {
   const { id } = f.target;
-  if (!cx.signatures.has(id)) cx.signatures.set(id, await readSignature(cx, f));
+  if (!cx.signatures.has(id)) cx.signatures.set(id, await readSignature(cx, f, resolved ?? (await declaredSignature(cx, f))));
   return cx.signatures.get(id);
 };

@@ -241,6 +241,27 @@ describe("a rebuild", () => {
   }, T);
 });
 
+describe("a generic function with laws at two types", () => {
+  test("is proven, compared and reported once for each", () => {
+    const dir = workCopy("generic-build", "access");
+    edit(join(dir, "bend-ts.json"), '"prove": [', '"prove": ["src/util.ts", ');
+    writeFileSync(join(dir, "src", "util.ts"), "/** The item at the front. */\n\nexport function first<T>(items: T[]): T | undefined {\n  return items[0];\n}\n");
+    writeFileSync(join(dir, "src", "util.laws.ts"), 'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { first } from "./util.ts";\nexport const first_name = law((a: string, more: string[]) => eq(first([a, ...more]), a));\nexport const first_count = law((n: Nat, more: Nat[]) => eq(first([n, ...more]), n));\n');
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    for (const line of ["first<string> (src/util.ts:3)", "first<Nat> (src/util.ts:3)"]) expect(b.out).toContain(line);
+    const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
+    const own = functions.filter((f) => f.name.startsWith("first<"));
+    expect(own.map((f) => [f.name, f.laws])).toEqual([["first<string>", ["first_name"]], ["first<Nat>", ["first_count"]]]);
+    for (const { compared } of own) expect([compared.reading, compared.agreed]).toEqual([compared.cases, compared.cases]);
+    const gen = readFileSync(join(dir, "bend-ts", "proven.gen.ts"), "utf8");
+    for (const def of ["first_string", "first_Nat"]) expect(gen).toContain(`["${def}"]: $rt.bind(`);
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+  }, 240_000);
+});
+
 describe("exported aliases and self-referencing types", () => {
   const dir = workCopy("aliases");
   appendFileSync(

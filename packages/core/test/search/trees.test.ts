@@ -1,6 +1,6 @@
 // Laws about a type that refers to itself: the proof matches on the tree, and uses the law on both sides of a node.
 import { expect, test } from "bun:test";
-import { BOOL, gate, hasLabel, law, mirror, of, PROVEN, search, STRING, T, TREE, v } from "./fixtures.ts";
+import { BOOL, CART, gate, hasLabel, holds, law, lit, make, mirror, of, PROVEN, RULE, search, STRING, T, TREE, v } from "./fixtures.ts";
 
 /** As many attempts as the build gives a law. */
 const LIMIT = 40;
@@ -27,5 +27,17 @@ test("a law that also needs `||` reordered is found: the law on both sides leave
   expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["mirror_keeps_labels.helper1", "mirror_keeps_labels"], ["mirror_keeps_labels", undefined]]);
   expect(found[0]!.law.params.every((p) => p.type === "Bool")).toBe(true);
   expect(found[1]!.how).toEqual({ method: "induction", on: ["tree"], uses: ["L.mirror_keeps_labels.helper1"] });
+  expect(gate([l], found)).toBe(PROVEN);
+}, T);
+
+const [rule, cart] = [v("rule"), v("cart")];
+const not = (inner: typeof rule) => make(RULE, "not", { rule: inner });
+
+test.each([
+  { name: "a rule with no rules in it holds", l: law("no_rules_hold", { cart: CART }, of(holds, make(RULE, "all", { rules: { v: "list", k: RULE, items: [], at: "rules.ts" } }), cart), lit(BOOL, true), [], BOOL) },
+  { name: "a rule negated twice holds where the rule does", l: law("negated_twice", { rule: RULE, cart: CART }, of(holds, not(not(rule)), cart), of(holds, rule, cart), [], BOOL) },
+])("a function that calls itself on a list of children: $name", ({ l }) => {
+  const { found, open } = search([l], LIMIT);
+  expect(open.map((o) => o.output)).toEqual([]);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);

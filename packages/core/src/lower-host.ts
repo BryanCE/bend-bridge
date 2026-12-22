@@ -54,6 +54,12 @@
  * - Bend has no mutual recursion, so a loop body that needs a helper def can't call `f.for_x` from
  *   it. That body moves to a def `f.body_x` and takes the rest of the loop as a function, `next`: a
  *   path that goes on calls it, and a path that returns doesn't. Bend compiles both forms to a flat loop.
+ * - A function that calls itself inside a loop, on the items of a list its parameter holds, is one recursive def `f.walk_x`, since the
+ *   loop's def can't call the function. It takes the parameter, then a step: at 0 it returns what the function does, and at n the
+ *   answers for each item of the nth list of that case, so its type is a def of the step, `f.out_x`. A list has to be opened before the
+ *   step, as Bend matches in binder order, and what is left of it goes back in the parameter's own constructor (`All{rest}`), which
+ *   Bend counts as smaller. The function's own statements are in a def `f.of_<case>`, which takes the answers and calls itself
+ *   nowhere ({@link childCalls}). A loop there is over the answers, or takes them first and goes through both lists at once.
  * - A `continue` goes on with the next round from where it stands, as the end of the body does. A
  *   `break` goes on with the code after the loop: copied there when it is just a `return`, else in a
  *   helper def `f.end_x`, which the loop calls too where no round is left.
@@ -73,10 +79,11 @@
  *
  * @module
  */
+import { answersHint, childCalls, isAnswerFor, type Answer, type ChildCalls } from "./child-calls.ts";
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, beforeItems, callsOf, direct, fallsBack, foldLoop, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { NAT, OPS } from "./ops.ts";
 
@@ -156,8 +163,8 @@ type Entries = Extract<Value, { v: "entries" }>;
 /** Lowers the values that need a helper def to a call of it: a `pick`, a `when` or a `cases` of type `want`, an `is`, and an `over`. */
 type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.forIndex_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.each_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "forIndex" | "times" | "body" | "end" | OwnForm["how"] | "each";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.forIndex_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.each_x`, `f.of_x`, `f.pass_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "forIndex" | "times" | "body" | "end" | OwnForm["how"] | "each" | "of" | "pass";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
 const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
@@ -181,6 +188,8 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   findIndex: { doc: (on) => `the position of the first ${on} that passes its test`, needs: "loop" },
   map: { doc: (on) => `the list it makes from each ${on}`, needs: "loop" },
   each: { doc: (on) => `what it computes from each ${on}`, needs: "loop" },
+  of: { doc: (on) => `what it returns for ${on}, from its answers for the parts of that`, needs: "loop" },
+  pass: { doc: (on) => `the ${on} it calls itself with`, needs: "argument" },
 };
 
 const calling = (fn: string, ...args: readonly Expr[]): Expr => ({ t: "call", fn, args });
@@ -299,7 +308,7 @@ export const isBendName = (name: string): boolean => /^[a-z_][A-Za-z0-9_]*$/.tes
 
 /** A host name as a Bend variable name. */
 const bendName = (host: string): string => {
-  const name = sourceName(host);
+  const name = answersHint(sourceName(host));
   return isBendName(name) ? name : `v_${name.replace(/[^A-Za-z0-9_]/g, "_")}`;
 };
 
@@ -636,7 +645,7 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick`, `when`, `cases`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
+/** Lowers what a def returns: a statement list, or one `pick`, `when`, `cases`, `is` or `over` as a call of its helper; `once`, one value in a def of its own, and the call of that; and `walk`, a function read as {@link ChildCalls}. */
 type Paths = {
   readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
   readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
@@ -645,6 +654,7 @@ type Paths = {
   readonly cases: (v: Cases, scope: Scope) => Expr;
   readonly is: (v: Is, scope: Scope) => Expr;
   readonly over: (v: OverItems, scope: Scope) => Expr;
+  readonly walk: (calls: Extract<ChildCalls<Case>, { ok: true }>, scope: Scope) => Tail;
 };
 
 /** The lowering of paths of `fn` that return a `returns`; the defs they need are added to `helpers`. */
@@ -775,6 +785,37 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     });
   };
 
+  /** The lists of answers in `scope` for the items of the loop that names one `item`, of those its body `reads`. */
+  const answersIn = (scope: Scope, item: string, reads: (name: string) => boolean): readonly string[] => [...scope.vars.keys()].filter((name) => isAnswerFor(item, name) && reads(name));
+
+  /** `scope` without the lists of answers a loop goes through itself. */
+  const withoutAnswers = (scope: Scope, answers: readonly string[]): Scope => ({ ...scope, vars: new Map([...scope.vars].filter(([host]) => !answers.includes(host))) });
+
+  /** How a loop's def goes through the lists `answers` beside its own: the parameters it takes first, one per list, and what stands for each list and its first answer. No name is one of `also`. */
+  const besideItems = (answers: readonly string[], scope: Scope, also: readonly string[]) => {
+    const names: string[] = [];
+    const free = (hint: string): string => {
+      const name = l.fresh(hint, scope, [...also, ...names]);
+      names.push(name);
+      return name;
+    };
+    const lists = answers.map((host) => ({ host, list: free(host), answer: free("answer"), rest: free("rest") }));
+    return {
+      names,
+      params: lists.map((x) => ({ name: x.list, type: typeOf({ k: "array", item: fn.ret }) })),
+      /** Each list at the loop's first call. */
+      lists: (at: Scope): readonly Expr[] => lists.map((x) => l.value({ v: "var", name: x.host, at: fn.at }, { k: "array", item: fn.ret }, at)),
+      rest: lists.map((x): Expr => ({ t: "var", name: x.rest })),
+      /** The answers for the current item, as a def the body moves to takes them. */
+      own: lists.map((x): Carried => ({ from: "host", host: x.host, name: x.answer, k: fn.ret, type: typeOf(fn.ret) })),
+      /** `scope` in the loop's body, where each name is the answer for the current item. */
+      bound: (at: Scope): Scope => lists.reduce((inner, x) => withLocal(inner, x.host, x.answer, fn.ret), at),
+      /** `body` with the first answer of each list open. The lists are as long as the loop's own, so `none`, what the loop returns where no item is left, is never reached by one of them alone. */
+      opened: (none: Tail, body: Tail): Tail =>
+        lists.reduceRight((inner, x): Tail => ({ t: "match", on: x.list, arms: [{ ctor: LIST.empty, binds: [], body: none }, { ctor: LIST.item, binds: [x.answer, x.rest], body: inner }] }), body),
+    };
+  };
+
   /** The {@link Rounds} of loop `s`. */
   const roundsOf = (s: LoopStmt): Rounds => {
     if (s.s === "each") {
@@ -808,9 +849,10 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     const stmts = [...s.body, ...rest];
     refuseSelfCall("for", stmts);
     const start = joined(at, setIn(s.body));
+    const answers = s.s === "each" ? answersIn(start, s.item, (name) => uses(name, s.body)) : [];
     // The body's own `continue` and `break` stay in this loop; those in `rest` are of the loop around it.
     const routes = [{ stmts: s.body, onward: then }, ...routesFrom({ stmts: rest, onward: then }, at.loop)];
-    const taken = carriable(start).filter((p) => routes.some((route) => needed(p, route)));
+    const taken = carriable(withoutAnswers(start, answers)).filter((p) => routes.some((route) => needed(p, route)));
     const carried = unique(taken);
     const kept = new Set([...setIn(stmts), ...taken.flatMap((p) => (p.from === "host" ? [p.host] : []))]);
     const inner: Scope = { ...start, vars: new Map([...start.vars].filter(([host, b]) => b.kind === "case" || kept.has(host))), matchable: carried.map((p) => p.name) };
@@ -818,35 +860,36 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     const [first, ...position] = roundVariables(s);
     const item = l.fresh(first.name, inner, [left]);
     const own = [{ ...first, bend: item }, ...position.map((x) => ({ ...x, bend: l.fresh(x.name, inner, [left, item]) }))].map(({ name: host, k, bend }) => ({ from: "host", host, name: bend, k, type: typeOf(k) }) as const);
-    const names = own.map((p) => p.name);
+    const beside = besideItems(answers, inner, [left, ...own.map((p) => p.name)]);
+    const names = [...own.map((p) => p.name), ...beside.names];
     // The loop's index is a parameter of its def; `more` binds the item of a list.
-    const [index, items] = [own.filter((p) => p.host === s.index), names.filter((_, i) => own[i]?.host !== s.index)];
+    const [index, items] = [own.filter((p) => p.host === s.index), own.filter((p) => p.host !== s.index).map((p) => p.name)];
     // The code after the loop is lowered first, so a loop added above another takes the later name.
     const after = block(rest, inner, then);
-    const leaves: Helper | undefined = jumpsIn(s.body).has("break") && !onlyEnds(rest) ? helper("end", item, carried, after) : undefined;
+    const leaves: Helper | undefined = (jumpsIn(s.body).has("break") || answers.length > 0) && !onlyEnds(rest) ? helper("end", item, carried, after) : undefined;
     const end = leaves ? call(leaves, inner) : after;
 
     const params: readonly Carried[] = carried.length ? carried : [{ from: "unit", name: l.fresh("unit", inner, [left, ...names]), type: "Unit" }];
     const next: Carried = { from: "next", name: l.fresh("next", inner, [left, ...names]), type: functionType(params, ret) };
     const goOn: Helper = { name: next.name, params };
     const here: Loop = { next: goOn, after: leaves ? { stmts: [], onward: { go: "helper", helper: leaves } } : { stmts: rest, onward: then }, outer: at.loop };
-    const inBody: Scope = { ...own.reduce((scope, p) => withLocal(scope, p.host, p.name, p.k), inner), matchable: [...names, ...inner.matchable], nexts: [...inner.nexts, next], loop: here };
+    const inBody: Scope = { ...own.reduce((scope, p) => withLocal(scope, p.host, p.name, p.k), beside.bound(inner)), matchable: [...own.map((p) => p.name), ...inner.matchable], nexts: [...inner.nexts, next], loop: here };
     const body = block(s.body, inBody, { go: "helper", helper: goOn });
 
-    const others = l.fresh("rest", inBody, [left]);
+    const others = l.fresh("rest", inBody, [left, ...beside.names]);
     // The loop's def, which takes `carry` last, returns `ends` where no round is left and `forRound` for a round; and its first call.
     const written = (carry: readonly Carried[], ends: Tail, forRound: (own: string) => Tail): Expr => {
-      const def = define(rounds.role, item, [{ name: left, type: rounds.type }, ...index, ...carry], (self) => ({
+      const def = define(rounds.role, item, [...beside.params, { name: left, type: rounds.type }, ...index, ...carry], (self) => beside.opened(ends, {
         t: "match", on: left, arms: [{ ctor: rounds.none, binds: [], body: ends }, { ctor: rounds.more, binds: [...items, others], body: forRound(self) }],
       }));
-      return calling(def, ...rounds.start(at), ...call({ name: def, params: carry }, at, local && { host: local.host, value: local.value() }).args);
+      return calling(def, ...beside.lists(at), ...rounds.start(at), ...call({ name: def, params: carry }, at, local && { host: local.host, value: local.value() }).args);
     };
-    const onward: readonly Expr[] = [{ t: "var", name: others }, ...index.map((p) => nextIndex(p.name))];
+    const onward: readonly Expr[] = [...beside.rest, { t: "var", name: others }, ...index.map((p) => nextIndex(p.name))];
     // No helper takes `next`, so the body stays in the loop's def and calls it by name.
     if (usesOf(body, next.name) === 0) return written(carried, end, (self) => replaceCalls(body, next.name, (args) => calling(self, ...onward, ...(carried.length ? args : []))));
     // The loop's def is passed as a value, and its type is `next`'s only if it uses each parameter at most once.
     const ends = carried.some((p) => usesOf(end, p.name) > 1) ? call(helper("end", item, carried, end), inner) : end;
-    const each = helper("body", item, [...own, ...carried, next], body);
+    const each = helper("body", item, [...own, ...beside.own, ...carried, next], body);
     return written(params, ends, (self) => ({ t: "call", fn: each.name, args: each.params.map((p): Expr => (p.name === next.name ? calling(self, ...onward) : { t: "var", name: p.name })) }));
   };
 
@@ -942,29 +985,31 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     const item = l.fresh(v.item, inner, [list]);
     const left = l.fresh("rest", inner, [list, item]);
     const index = v.index === undefined ? [] : [{ host: v.index, name: l.fresh(v.index, inner, [list, item, left]), type: typeOf(NAT) }];
+    const answers = answersIn(inner, v.item, (name) => reads.has(name));
+    const beside = besideItems(answers, withoutAnswers(inner, answers), [list, item, left, ...index.map((p) => p.name)]);
     const type = typeOf(v.k);
     const { none, settles } = FORMS[v.how];
     // A step is lowered before its def has a name, so `rest` stands there for what the def gives for the rest of the list.
     const rest: Expr = { t: "var", name: left };
 
-    const params = unique(carriable(inner));
+    const params = unique(carriable(withoutAnswers(inner, answers)));
     refuseSelfCall(v.how, [{ s: "return", value: v.body, at: v.at }]);
     const bodyKind: K = v.how === "map" ? v.to : { k: "bool" };
     const step = (body: Expr, at: Scope): Expr => stepOf(v.how, type, l.value({ v: "var", name: v.item, at: v.at }, v.k, at), body, rest);
     const inDef = (at: Scope): Tail => step(pathsTo(bodyKind, fn, name, l, typeOf, helpers).once("each", item, v.body, at), at);
-    const inBody: Scope = { ...index.reduce((at, p) => withLocal(at, p.host, p.name, NAT), withLocal(inner, v.item, item, v.k)), matchable: [item, ...index.map((p) => p.name), ...params.map((p) => p.name)] };
+    const inBody: Scope = { ...index.reduce((at, p) => withLocal(at, p.host, p.name, NAT), withLocal(beside.bound(inner), v.item, item, v.k)), matchable: [item, ...index.map((p) => p.name), ...params.map((p) => p.name)] };
     // The body is lowered before the def is named, so an `over` inside it takes the earlier name.
     const steps = unnamed(v.body) ? inDef(inBody) : opening(v.body, inBody, (_, at) => inDef(at), (at) => step(l.value(v.body, bodyKind, at), at));
     const carried = params.filter((p) => takes(steps, p.name));
     const passed = carried.map((p): Expr => ({ t: "var", name: p.name }));
     const listType = typeOf({ k: "array", item: v.k });
-    const own = define(v.how, item, [{ name: list, type: listType }, ...index, ...carried, ...(settles ? [{ name: l.fresh("unit", inner, [list, item, left, ...index.map((p) => p.name)]), type: "Unit" }] : [])], (self) => ({
+    const own = define(v.how, item, [...beside.params, { name: list, type: listType }, ...index, ...carried, ...(settles ? [{ name: l.fresh("unit", inner, [list, item, left, ...index.map((p) => p.name), ...beside.names]), type: "Unit" }] : [])], (self) => beside.opened(none, {
       t: "match", on: list, arms: [
         { ctor: LIST.empty, binds: [], body: none },
-        { ctor: LIST.item, binds: [item, left], body: mapResults(steps, (step) => putFor(step, left, calling(self, rest, ...index.map((p) => nextIndex(p.name)), ...passed))) },
+        { ctor: LIST.item, binds: [item, left], body: mapResults(steps, (step) => putFor(step, left, calling(self, ...beside.rest, rest, ...index.map((p) => nextIndex(p.name)), ...passed))) },
       ],
     }));
-    return calling(own, l.value(v.list, { k: "array", item: v.k }, scope), ...index.map(() => natural(0)), ...call({ name: own, params: carried }, scope).args, ...(settles ? [UNIT] : []));
+    return calling(own, ...beside.lists(scope), l.value(v.list, { k: "array", item: v.k }, scope), ...index.map(() => natural(0)), ...call({ name: own, params: carried }, scope).args, ...(settles ? [UNIT] : []));
   };
 
   /** `scope` where variable `on` is case `c`, whose first field is Bend variable `bend`: the inner value of an optional has a name of its own there. */
@@ -1061,7 +1106,83 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }
   };
 
-  return { block, once, pick, when, cases, is, over };
+  /** The one recursive def of a function read as `calls`, and the call of it for the function itself. */
+  const walk = ({ place, cases: known }: Extract<ChildCalls<Case>, { ok: true }>, scope: Scope): Tail => {
+    const param = fn.params[place];
+    const b = param && scope.vars.get(param.name);
+    if (!param || b?.kind !== "plain") return l.problem(fn.at, `${fn.name} has no parameter ${place + 1}`, "call it on a part of one of its parameters");
+    const others = fn.params.flatMap((p, i) => {
+      const bound = scope.vars.get(p.name);
+      return i !== place && bound?.kind === "plain" ? [{ i, k: p.k, name: bound.bend, type: typeOf(p.k) }] : [];
+    });
+    const same = others.map((p): Expr => ({ t: "var", name: p.name }));
+    const answersType = typeOf({ k: "array", item: returns });
+    const step = l.fresh("step", scope);
+    const [own, out] = [`${name}.walk_${b.bend}`, `${name}.out_${b.bend}`];
+
+    const caseArm = ({ c, stmts, answers }: (typeof known)[number]): Arm => {
+      const inCase = l.open(scope, b, c);
+      const at: Scope = { ...inCase.scope, matchable: others.map((p) => p.name) };
+      const bindOf = (field: string): string => inCase.binds[c.fields.findIndex((f) => f.ts === field)]!;
+      const left = l.fresh("left", at, [step]);
+      const onStep = (zero: Tail, more: Tail): Tail => ({ t: "match", on: step, arms: [{ ctor: COUNTING.zero, binds: [], body: zero }, { ctor: COUNTING.next, binds: [left], body: more }] });
+      if (!answers.length) return { ctor: l.ctor(c), binds: inCase.binds, body: onStep(block(stmts, at, { go: "nowhere", at: fn.at }), NO_ITEMS) };
+
+      // Two answers that ask the same are one list, at one step.
+      const asked = [...new Map(answers.filter((a) => a.each).map((a) => [a.key, a])).values()];
+      const passed = new Map(answers.map((a) => [a.key, others.map((p) => {
+        const v = a.args[p.i]!;
+        return unnamed(v) || unopened(v, at, l.declOf) !== undefined ? pathsTo(p.k, fn, name, l, typeOf, helpers).once("pass", p.name, v, at) : l.value(v, p.k, at);
+      })]));
+      const inOwn = answers.reduce((s, a) => withLocal(s, a.name, l.fresh(a.each ? a.name : `${a.field}_answer`, s), a.each ? { k: "array", item: returns } : returns), at);
+      const does = call(lift("of", c.ctor, stmts, inOwn, { go: "nowhere", at: fn.at }), inOwn);
+
+      /** The arms for each step, where the lists in `open` are matched: the names of a list's first item and the rest, or none for an empty list. */
+      const steps = (open: ReadonlyMap<string, readonly [string, string] | undefined>): Tail => {
+        const listAt = (field: string): Expr => {
+          const first = open.get(field);
+          return first ? itemBefore({ t: "var", name: first[0] }, { t: "var", name: first[1] }) : NO_ITEMS;
+        };
+        const partAt = (field: string): Expr => (open.has(field) ? listAt(field) : { t: "var", name: bindOf(field) });
+        const answerOf = (a: Answer): Expr => {
+          const args = passed.get(a.key)!;
+          if (!a.each) return calling(own, partAt(a.field), natural(0), ...args);
+          const first = open.get(a.field);
+          if (!first) return NO_ITEMS;
+          const rest: Expr = { t: "ctor", ctor: l.ctor(c), args: c.fields.map((f): Expr => (f.ts === a.field ? { t: "var", name: first[1] } : partAt(f.ts))) };
+          return itemBefore(calling(own, { t: "var", name: first[0] }, natural(0), ...args), calling(own, rest, natural(asked.findIndex((x) => x.key === a.key) + 1), ...same));
+        };
+        const inPlace = [...open.keys()].map((field) => [bindOf(field), listAt(field)] as const);
+        const inAnswers = answers.map((a) => {
+          const held = inOwn.vars.get(a.name);
+          return [held?.kind === "plain" ? held.bend : a.name, answerOf(a)] as const;
+        });
+        const lists = asked.map(answerOf);
+        const last = lists.at(-1) ?? NO_ITEMS;
+        const forLists = lists.slice(0, -1).reduceRight<Tail>((more, list) => ({ t: "match", on: left, arms: [{ ctor: COUNTING.zero, binds: [], body: list }, { ctor: COUNTING.next, binds: [left], body: more }] }), last);
+        return onStep({ ...does, args: does.args.map((arg) => [...inPlace, ...inAnswers].reduce<Expr>((x, [bend, to]) => (arg.t === "var" && arg.name === bend ? to : x), arg)) }, forLists);
+      };
+      // The first item of each list, and the rest of it.
+      const items = new Map<string, readonly [string, string]>();
+      for (const { field } of asked) {
+        const used = [step, left, ...[...items.values()].flat()];
+        if (!items.has(field)) items.set(field, [l.fresh("item", at, used), l.fresh("rest", at, used)]);
+      }
+      const opened = [...items].reduceRight<(open: ReadonlyMap<string, readonly [string, string] | undefined>) => Tail>((inner, [field, names]) => (open) => {
+        return { t: "match", on: bindOf(field), arms: [{ ctor: LIST.empty, binds: [], body: inner(new Map(open).set(field, undefined)) }, { ctor: LIST.item, binds: names, body: inner(new Map(open).set(field, names)) }] };
+      }, steps);
+      return { ctor: l.ctor(c), binds: inCase.binds, body: opened(new Map()) };
+    };
+
+    const arms = known.map(caseArm);
+    helpers.push(
+      { doc: [`${fn.name}, the type of what ${own} returns at each step.`], name: out, params: [{ name: step, type: typeOf(NAT) }], ret: "Type", body: { t: "match", on: step, arms: [{ ctor: COUNTING.zero, binds: [], body: text(ret) }, { ctor: COUNTING.next, binds: ["left"], body: text(answersType) }] } },
+      { doc: [`${fn.name}, at step 0 what it returns, and at each step after that its answers for the items of one list in ${b.bend}.`], name: own, params: [{ name: b.bend, type: typeOf(b.k) }, { name: step, type: typeOf(NAT) }, ...others.map((p) => ({ name: p.name, type: p.type }))], ret: `${out}(${step})`, body: { t: "match", on: b.bend, arms } },
+    );
+    return calling(own, { t: "var", name: b.bend }, natural(0), ...same);
+  };
+
+  return { block, once, pick, when, cases, is, over, walk };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
@@ -1078,7 +1199,11 @@ function lowerFunction(fn: HostFn, name: string, decls: ReadonlyMap<string, Decl
 
   const { scope, params } = l.bindParams(fn.params);
   for (const s of reboundIn(fn.params.map((p) => p.name), fn.body)) l.problem(s.at, `\`${s.name}\` is bound again where it already has a value`, "give each local a name of its own");
-  const body = pathsOf(fn.ret).block(direct(opened(fn, (k) => tagsOf(k, decls)).body), scope, { go: "nowhere", at: fn.at });
+  const stmts = direct(opened(fn, (k) => tagsOf(k, decls)).body);
+  const calls = callsInLoops(stmts).includes(fn.id) ? childCalls({ ...fn, body: stmts }, (k) => casesOfType(k, decls)) : undefined;
+  if (calls && !calls.ok) return { defs: [], problems: [...l.problems, ...calls.problems] };
+  const paths = pathsOf(fn.ret);
+  const body = calls ? paths.walk(calls, scope) : paths.block(stmts, scope, { go: "nowhere", at: fn.at });
   return { defs: [...helpers, { doc: fn.doc, name, params: params.map((p) => ({ name: p.name, type: typeOf(p.k) })), ret: typeOf(fn.ret), body }], problems: l.problems };
 }
 

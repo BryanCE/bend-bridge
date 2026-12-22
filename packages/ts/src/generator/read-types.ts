@@ -12,6 +12,7 @@ import type { Expression, Identifier, Node } from "typescript/ast";
 import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral } from "typescript/ast/is";
 import { APP, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
+import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
@@ -37,9 +38,10 @@ export type KindReader = {
   readonly expect: (exports: readonly Exported[]) => Promise<void>;
   /**
    * Read a type and every type it reaches into the IR; or why it can't cross. `mentionedBy` names what mentions it, as a message
-   * says it (`tier's signature`). Without a `site`, a type written in place needs a declared type of its structure. No problems and no `k`: the reason was already given.
+   * says it (`tier's signature`). Without a `site`, a type written in place needs a declared type of its structure. `standing` says what the type
+   * parameters in `t` stand for. No problems and no `k`: the reason was already given.
    */
-  readonly read: (t: Type, where: string, mentionedBy: string, site: Site | undefined) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
+  readonly read: (t: Type, where: string, mentionedBy: string, site: Site | undefined, standing: Standing) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
 };
 
 /** The app's types as they are read: the types file's first, then each one `kOf` is asked about. */
@@ -115,6 +117,10 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   let mentionedBy: string | undefined;
   /** Where the type being read is written, when that can name one written in place. */
   let site: Site | undefined;
+  /** What the type parameters in the type being read stand for. */
+  let standing: Standing = NONE_STANDING;
+  /** `t` as it is for this read, which every type inside the one being read goes through too. */
+  const stood = (t: Type): Promise<Type> => stoodFor(checker, t, standing);
   const renames: string[] = [];
   const decls = new Map<string, Decl>();
   const add = (d: Decl) => decls.set(d.name, d);
@@ -389,8 +395,12 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return undefined;
   };
 
-  const shapes = new Map<number, Shape>();
-  const shapeOf = async (t: Type): Promise<Shape> => {
+  /** The shape of each type by its id, apart for each use of a generic function: a type that names a type parameter differs between them. */
+  const shapesFor = new WeakMap<Standing, Map<number, Shape>>();
+  const shapeOf = async (written: Type): Promise<Shape> => {
+    const shapes = shapesFor.get(standing) ?? new Map<number, Shape>();
+    shapesFor.set(standing, shapes);
+    const t = await stood(written);
     const known = shapes.get(t.id);
     if (known) return known;
     const shape = await readShape(t);
@@ -430,13 +440,14 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const props = [...(await checker.getPropertiesOfType(t))].sort((a, b) => (a.name < b.name ? -1 : 1));
     const [index, ...others] = await checker.getIndexInfosOfType(t);
     if (index) return others.length || props.length || !has(index.keyType, TypeFlags.String) ? opaque : { head: "record", parts: [index.valueType] };
-    const parts = await Promise.all(props.map((p) => checker.getTypeOfSymbol(p)));
+    const parts = await Promise.all(props.map(async (p) => stood(await checker.getTypeOfSymbol(p))));
     // A literal field's value is in the head, so a union's cases sort by their tags.
     const fields = await Promise.all(parts.map(async (part, i) => [props[i]!.name, (props[i]!.flags & SymbolFlags.Optional) !== 0, (part.isBooleanLiteralType() || literalsOf(await membersOf(part))) && (await shapeOf(part)).head]));
     return { head: `object ${JSON.stringify(fields)}`, parts };
   };
   /** Whether two types have one structure. `assumed` holds the pairs being compared, so a type that contains itself ends. */
-  const sameStructure = async (a: Type, b: Type, assumed = new Set<string>()): Promise<boolean> => {
+  const sameStructure = async (one: Type, other: Type, assumed = new Set<string>()): Promise<boolean> => {
+    const [a, b] = [await stood(one), await stood(other)];
     const pair = `${a.id} ${b.id}`;
     if (a.id === b.id || assumed.has(pair)) return true;
     assumed.add(pair);
@@ -482,7 +493,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   };
   /** A type with no name to import, by `hint`. Generated code reaches it through the type it is written in (`expr`), or writes it out. */
   const namingAt = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<Naming | { readonly refused: K }> => {
-    if (!expr && !(site && (await readableInPlace(t)))) return { refused: problem(where, `type ${await checker.typeToString(t)} has no name in your source, so the generated code can't refer to it`, "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here") };
+    if (!expr && !(site && (await readableInPlace(t)) && !(await namesParameter(checker, t)))) return { refused: problem(where, `type ${await checker.typeToString(t)} has no name in your source, so the generated code can't refer to it`, "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here") };
     const name = uniqueDeclName(hint, expectedNames);
     unnamed.push(t);
     return { name, bendFrom: name, expr: expr ?? { tsExpr: inPlaceExpr(await checker.typeToString(t)) } };
@@ -505,7 +516,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
 
   // Convert a type. `expr` is a TS type expression equal to `t` in the app's terms; undefined for the whole type of a parameter or result, and inside a type written in place.
   const inlineActive = new Set<number>();
-  const convert = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
+  const convert = async (written: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
+    const t = await stood(written);
     if (isErrorType(t)) return problem(where, "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)", "run tsc on your project and fix that error first");
     if (has(t, TypeFlags.Any)) return problem(where, "`any` can't cross into Bend", "give it a concrete type");
     if (has(t, TypeFlags.Unknown)) return problem(where, "`unknown` can't cross into Bend", "describe its shape with a type; bend-ts checks untrusted input for you at run time");
@@ -664,12 +676,13 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   if (typesFile !== undefined) await registerExports(typesFile);
   for (const { name, type } of pending) { const k = await convert(type, { tsExpr: `${APP}.${name}` }, name, name); if (k.k !== "ref") inline.push(k); }
   const typesFileProblems = problems;
-  const read: KindReader["read"] = async (t, where, by, at) => {
+  const read: KindReader["read"] = async (t, where, by, at, given) => {
     const own: Problem[] = [];
     const namedBefore = named.size;
     problems = own;
     mentionedBy = by;
     site = at;
+    standing = given;
     mentionsRefused = false;
     const k = await convert(t, undefined, where, at ? pascal(at.owner) + pascal(at.part) : "");
     if (own.length) for (const id of [...named.keys()].slice(namedBefore)) refused.add(id);

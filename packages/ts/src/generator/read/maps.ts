@@ -8,7 +8,7 @@ import type { CallExpression, Expression, NewExpression, PropertyAccessExpressio
 import { isIdentifier } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Context, isGlobal, kindName, type Operand, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Context, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
@@ -38,8 +38,7 @@ export const LISTINGS: ReadonlyMap<string, Refusal> = new Map([
 
 /** Whether `method` is one of a `Map`'s, which may be absent. */
 export const isOnMap = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => {
-  const type = await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(method.expression));
-  const declared = await type.getSymbol();
+  const declared = await (await presentTypeAt(cx, method.expression)).getSymbol();
   return declared !== undefined && declared.id === (await cx.checker.resolveName("Map", SymbolFlags.Type))?.id;
 };
 

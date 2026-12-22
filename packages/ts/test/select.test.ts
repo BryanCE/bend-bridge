@@ -4,9 +4,11 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frontend } from "../src/generator/read-functions.ts";
+import type { K } from "@bend-bridge/core";
 import { listed, proveEntries } from "../src/generator/select.ts";
+import { translate } from "../src/generator/translation.ts";
 import { edit, workCopy } from "./helpers.ts";
-import { readProject } from "./read.ts";
+import { readProject, typesOf } from "./read.ts";
 
 const T = { timeout: 60_000 };
 const SETTLE = '\nexport function settle(state: PaymentState): PaymentState {\n  return state;\n}\n';
@@ -224,6 +226,103 @@ export const three = (on: boolean): boolean => rest(on);
     const lit = (value: boolean) => ({ v: "lit", k: { k: "bool" }, value });
     const either = (...args: unknown[]) => ({ v: "call", fn: "src/fees.ts#either", args });
     expect(f.fns.find((x) => x.name === "fee")?.body).toMatchObject([{ s: "return", value: { v: "op", op: "bool.or", args: [either(lit(true), lit(false)), either({ v: "var", name: "on" }, lit(false))] } }]);
+  }, T);
+});
+
+describe("a generic function", () => {
+  const FIRST = "\n/** @bend-ts */\nexport function first<T>(items: T[]): T | undefined {\n  return items[0];\n}\n";
+  const LAWS = 'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport type { PaymentState } from "./types.ts";\n';
+  /** A copy of the example with util.ts, its functions given, and its laws file. */
+  const withUtil = (name: string, functions: string, laws: string): { dir: string; util: string; lawsFile: string } => {
+    const dir = workCopy(name);
+    const [util, lawsFile] = [join(dir, "src", "util.ts"), join(dir, "src", "util.laws.ts")];
+    writeFileSync(util, `import type { Nat } from "@bend-bridge/ts";\nimport type { PaymentState } from "./types.ts";\n${functions}`);
+    writeFileSync(lawsFile, LAWS + laws);
+    return { dir, util, lawsFile };
+  };
+  const idsOf = (list: Frontend["targets"]): string[] => list.map((t) => t.id).filter((id) => id.startsWith("src/util.ts"));
+  const STRING: K = { k: "string" };
+  const NAT: K = { k: "num", bend: "Nat" };
+  const maybe = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+  const signatureOf = (f: Frontend, name: string) => { const fn = f.fns.find((x) => x.name === name); return fn && [fn.params.map((p) => p.k), fn.ret]; };
+
+  test("is read once for each type a law uses it at, inferred or written, under a name of its own", async () => {
+    const { dir } = withUtil(
+      "generic-laws",
+      FIRST,
+      'import { first } from "./util.ts";\nexport const none = law(() => eq(first<string>([]), undefined));\nexport const names = law((a: string, more: string[]) => eq(first([a, ...more]), a));\nexport const counts = law((n: Nat) => eq(first([n]), n));\n',
+    );
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    expect(names(f)).toEqual(["step", "first<string>", "first<Nat>"]);
+    expect(idsOf(f.targets)).toEqual(["src/util.ts#first<string>", "src/util.ts#first<Nat>"]);
+    expect(f.helpers).toEqual([]);
+    expect(signatureOf(f, "first<string>")).toEqual([[{ k: "array", item: STRING }], maybe(STRING)]);
+    expect(signatureOf(f, "first<Nat>")).toEqual([[{ k: "array", item: NAT }], maybe(NAT)]);
+    expect(f.laws.filter((l) => l.at.startsWith("src/util")).map((l) => [l.name, l.lhs])).toMatchObject([
+      ["none", { v: "call", fn: "src/util.ts#first<string>" }],
+      ["names", { v: "call", fn: "src/util.ts#first<string>" }],
+      ["counts", { v: "call", fn: "src/util.ts#first<Nat>" }],
+    ]);
+  }, T);
+
+  test("a generic helper is read for the type a translated function calls it with, and one generic function calls another", async () => {
+    const { dir } = withUtil(
+      "generic-helper",
+      `${FIRST}const keep = <T,>(item: T): T => item;\nconst last = <T,>(items: T[]): T | undefined => first(items.map((item) => keep(item)));\n/** @bend-ts */\nexport const opening = (states: PaymentState[], names: string[]): PaymentState | undefined => (first(names) === undefined ? undefined : last(states));\n`,
+      'import { opening } from "./util.ts";\nexport const nothing = law((states: PaymentState[]) => eq(opening(states, []), undefined));\n',
+    );
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    expect(idsOf(f.targets)).toEqual(["src/util.ts#opening"]);
+    // An instance of a selected function that no law is about is a helper too.
+    expect(idsOf(f.helpers).toSorted()).toEqual(["src/util.ts#first<PaymentState>", "src/util.ts#first<string>", "src/util.ts#keep<PaymentState>", "src/util.ts#last<PaymentState>"]);
+    const state: K = { k: "ref", name: "PaymentState" };
+    expect(signatureOf(f, "last<PaymentState>")).toEqual([[{ k: "array", item: state }], maybe(state)]);
+  }, T);
+
+  test("one that no law and no translated function uses is itself, with no law", async () => {
+    const { dir } = withUtil("generic-unused", FIRST, "");
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    expect(idsOf(f.targets)).toEqual(["src/util.ts#first"]);
+    expect(f.fns.map((x) => x.name)).toEqual(["step"]);
+    const set = await typesOf(join(dir, "src", "types.ts"), new Set());
+    const translated = translate(f, set);
+    expect(translated.ok ? [] : translated.problems).toEqual([
+      { where: "src/util.ts#first", problem: "first has no law, so nothing about it would be proven", fix: "write one in a laws file: `export const first_law = law((...) => eq(first(...), ...))`" },
+    ]);
+  }, T);
+
+  test("each instance has a def name no other function has", async () => {
+    const { dir } = withUtil(
+      "generic-names",
+      `${FIRST}/** @bend-ts */\nexport const first_string = (a: string): string => a;\n`,
+      'import { first, first_string } from "./util.ts";\nexport const plain = law((a: string) => eq(first_string(a), a));\nexport const one = law((a: string) => eq(first([a]), a));\nexport const lists = law((a: string[]) => eq(first([a]), a));\n',
+    );
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    const translated = translate({ ...f, targets: f.targets.filter((t) => t.name !== "step"), fns: f.fns.filter((x) => x.name !== "step"), laws: f.laws.filter((l) => l.at.startsWith("src/util")) }, await typesOf(join(dir, "src", "types.ts"), new Set()));
+    if (!translated.ok) throw new Error(JSON.stringify(translated.problems));
+    expect(translated.translation.selected.map(({ fn, def }) => [fn.name, def])).toEqual([["first_string", "first_string"], ["first<string>", "first_string2"], ["first<string[]>", "first_string_array"]]);
+  }, T);
+
+  test("a use at a type the reader doesn't take, or at none, is refused where it is", async () => {
+    const { dir, util, lawsFile } = withUtil(
+      "generic-refused",
+      `${FIRST}/** @bend-ts */\nexport const sum = (on: boolean): boolean => first([1, 2]) === undefined || on;\n/** @bend-ts */\nexport const empty = (on: boolean): boolean => first([]) === undefined || on;\n/** @bend-ts */\nexport const deeper = <T,>(item: T, n: Nat): Nat => (n > 9 ? n : deeper([item], n));\n`,
+      'import { deeper, first } from "./util.ts";\nexport const unknown_item = law(() => eq(first<unknown>([]), undefined));\nexport const generic = law(<T,>(items: T[]) => eq(first(items), first(items)));\nexport const endless = law((n: Nat) => eq(deeper("a", n), n));\n',
+    );
+    const at = (file: string, text: string): string => `src/${file === util ? "util" : "util.laws"}.ts:${lineOf(file, text)}`;
+    const f = await readProject(dir);
+    const [unread, ...others] = f.problems;
+    expect([unread?.where, unread?.problem]).toEqual([`${at(util, "const sum")} T in \`first([1, 2])\``, "plain `number` doesn't say which Bend number it is"]);
+    expect(others.map((p) => [p.where, p.problem, p.fix])).toEqual([
+      [at(util, "const empty"), "nothing says what T of first is in `first([])`", "write the type, e.g. first<string>(...)"],
+      [at(lawsFile, "const unknown_item"), "nothing says what T of first is in `first<unknown>([])`", "state the law for a concrete type, e.g. first<string>(...)"],
+      [at(lawsFile, "const generic"), "law generic is generic, and a proof is about concrete types", "state the law for a concrete type, e.g. first<string>(...)"],
+      [at(util, "const deeper"), "`deeper([item], n)` calls deeper again with a type made from its own T, so there is no end to the types it is used with", "call it with the type it has, or write the inner call as a function of its own"],
+    ]);
   }, T);
 });
 

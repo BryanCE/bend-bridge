@@ -8,7 +8,8 @@ import type { BinaryExpression, CallExpression, Expression } from "typescript/as
 import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
-import { type Context, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Context, type Found, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { instanceAt } from "./instances.ts";
 import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
 import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
 import { textRead } from "./operators.ts";
@@ -81,6 +82,14 @@ const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature
   return args;
 };
 
+/** The function that `e`, a call of `callee`, runs: `callee`, or the instance of it for the types used here. One the app didn't select is a helper from here on. */
+const functionCalled = async (cx: Context, e: CallExpression, callee: Found & { readonly is: "selected" | "unselected" }, scope: Scope): Promise<Found | undefined> => {
+  const isSelected = callee.is === "selected";
+  if (callee.written.fn.typeParameters?.length) return instanceAt(cx, e, callee, isSelected ? cx.instances : cx.helpers, scope);
+  if (!isSelected && !cx.helpers.has(callee.target.id)) cx.helpers.set(callee.target.id, callee);
+  return callee;
+};
+
 /** A call: of an array's, a string's, a number's or a `Map`'s method, of `Math`'s, of `String`, or of a function of the app's. */
 export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
@@ -105,8 +114,8 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
     const file = cx.show(t.file);
     return cx.refuse(e, `law ${scope.law} calls ${t.name}, which isn't selected for proving`, `add @${cx.tag} above ${t.name} in ${file}, or list ${file} under "prove" in bend-ts.json`);
   }
-  if (callee.is === "unselected" && !cx.helpers.has(t.id)) cx.helpers.set(t.id, callee);
-  const signature = await signatureOf(cx, callee);
+  const f = await functionCalled(cx, e, callee, scope);
+  const signature = f && (await signatureOf(cx, f));
   const args = signature && (await argumentsOf(cx, e, signature, scope));
-  return args && { v: "call", fn: t.id, args, at };
+  return args && { v: "call", fn: f.target.id, args, at };
 };

@@ -11,7 +11,7 @@ import { isOnArray, noMethod } from "./arrays.ts";
 import { assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
 import { caseNamed, sidesOf } from "./constants.ts";
-import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
+import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
@@ -287,7 +287,7 @@ const openingOf = async (cx: Context, { params }: Signature): Promise<Opening | 
 };
 
 /** The function `f`, its signature and then its body. Reading a body finds the helpers it calls. */
-export const readFunction = async (cx: Context, f: Found): Promise<HostFn | undefined> => {
+export const readFunction = (outside: Context, f: Found): Promise<HostFn | undefined> => readWithin(outside, f, async (cx) => {
   const { written: { fn, st }, target: { id, name } } = f;
   const signature = await signatureOf(cx, f);
   const opening = signature && (await openingOf(cx, signature));
@@ -296,4 +296,4 @@ export const readFunction = async (cx: Context, f: Found): Promise<HostFn | unde
   const { params, scope } = opening;
   const body = !fn.body ? cx.refuse(st, `${name} has no body`, "give it a body") : isBlock(fn.body) ? await stmts(cx, fn.body.statements, ret, scope) : await returned(cx, fn.body, fn.body, ret, scope);
   return body && { id, name, doc: docOf(st), params, ret, body: [...opening.stmts, ...body.stmts], at: cx.where(st) };
-};
+});

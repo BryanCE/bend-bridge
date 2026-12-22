@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Stmt } from "@bend-bridge/core";
+import type { K, Stmt } from "@bend-bridge/core";
 import { build, edit, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
@@ -466,4 +466,52 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
     expect(existsSync(join(dir, "bend-ts", "map.bend"))).toBe(true);
     expect(readFileSync(join(dir, "bend-ts", "proofs-ts.bend"), "utf8")).toContain("M.Map.lemma.lookup_set");
   }, 240_000);
+});
+
+describe("the body of a generic function", () => {
+  test("is read with each type parameter as the type it stands for", async () => {
+    const { fns, problems } = await read(
+      {
+        file: "values",
+        imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Named, Pair, Size } from "./types.ts";\n',
+        types: '\nexport type Size = "large" | "small";\nexport interface Named { id: string; size: Size }\nexport type Pair = [string, Nat];\nexport interface Held { item: string; count: Nat }\n',
+      },
+      "values-generic",
+      `
+const copied = <T,>(items: T[]): T[] => { const out: T[] = []; for (const item of items) out.push(item); return out; };
+const either = <T,>(a: T | undefined, b: T): T => { const held: T | undefined = a; if (held !== undefined) return held; return b; };
+const paired = <A, B>(a: A, b: B): [A, B] => { const made: [A, B] = [a, b]; return made; };
+const counted = <T,>(item: T, count: Nat): Nat => { const held: { item: T; count: Nat } = { item, count }; return held.count; };
+const kept = <T,>(key: string, item: T): Record<string, T> => { const all: Record<string, T> = { [key]: item }; return all; };
+const idOf = <T extends { id: string }>(x: T): string => { const id: T["id"] = x.id; return id; };
+const isIn = <T extends string>(text: T, part: string): boolean => text.includes(part);
+const sizeOf = <T extends readonly string[]>(items: T): Nat => items.filter((s) => s !== "").length;
+export function copies(names: string[], sizes: Size[]): boolean { return copied(names).length > copied(sizes).length; }
+export function some(name: string | undefined): string { return either(name, "x"); }
+export function pair(name: string, n: Nat): Pair { return paired(name, n); }
+export function count(name: string, n: Nat): Nat { return counted(name, n); }
+export function keep(name: string, n: Nat): Record<string, Nat> { return kept(name, n); }
+export function id(x: Named): string { return idOf(x); }
+export function within(text: string): boolean { return isIn(text, "a"); }
+export function size(names: string[]): Nat { return sizeOf(names); }
+`,
+    );
+    expect(problems).toEqual([]);
+    const STRING: K = { k: "string" };
+    const letsOf = (name: string): unknown => fns.find((f) => f.name === name)?.body.flatMap((s) => (s.s === "let" ? [s.k] : []));
+    expect(letsOf("copied<string>")).toEqual([{ k: "array", item: STRING }]);
+    expect(letsOf("copied<Size>")).toEqual([{ k: "array", item: ref("Size") }]);
+    expect(letsOf("either<string>")).toEqual([{ k: "maybe", inner: STRING, style: "undefined" }]);
+    expect(letsOf("paired<string, Nat>")).toEqual([ref("Pair")]);
+    expect(letsOf("counted<string>")).toEqual([ref("Held")]);
+    expect(letsOf("kept<Nat>")).toMatchObject([{ k: "map", value: NAT, style: "record" }]);
+    expect(letsOf("idOf<Named>")).toEqual([STRING]);
+    expect(plain(fns.find((f) => f.name === "isIn<string>")?.body)).toEqual([ret(op("string.includes", v("text"), v("part")))]);
+    expect(fns.find((f) => f.name === "sizeOf<string[]>")?.params.map((p) => p.k)).toEqual([{ k: "array", item: STRING }]);
+  }, T);
+
+  test("a problem in it is reported once, however many types it is used with", async () => {
+    const { problems } = await read(VALUES, "values-generic-problem", 'const shown = <T,>(item: T): T => { throw item; };\nexport function both(a: string, n: Nat): boolean { return shown(a) === "x" || shown(n) > 1; }\n');
+    expect(problems.map((p) => p.problem)).toEqual(["`throw` isn't translated yet"]);
+  }, T);
 });

@@ -307,7 +307,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "record", name: "Box", bendName: "Box", tsExpr: "App.Box", ctor: "Box", fields: [{ ts: "shipment", bend: "shipment", type: { k: "ref", name: "Shipment" } }] }, { kind: "record", name: "Parcel", bendName: "Parcel", tsExpr: "App.Parcel", ctor: "Parcel", fields: [{ ts: "box", bend: "box", type: { k: "ref", name: "Box" } }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }, { kind: "tuple", name: "Split", bendName: "Split", tsExpr: "App.Split", ctor: "Split", items: [{ k: "array", item: { k: "ref", name: "Item" } }, { k: "array", item: { k: "ref", name: "Item" } }] }, { kind: "tuple", name: "Ranked", bendName: "Ranked", tsExpr: "App.Ranked", ctor: "Ranked", items: [NAT, { k: "ref", name: "Item" }] }],
+      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "record", name: "Box", bendName: "Box", tsExpr: "App.Box", ctor: "Box", fields: [{ ts: "shipment", bend: "shipment", type: { k: "ref", name: "Shipment" } }] }, { kind: "record", name: "Parcel", bendName: "Parcel", tsExpr: "App.Parcel", ctor: "Parcel", fields: [{ ts: "box", bend: "box", type: { k: "ref", name: "Box" } }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }, { kind: "tuple", name: "Split", bendName: "Split", tsExpr: "App.Split", ctor: "Split", items: [{ k: "array", item: { k: "ref", name: "Item" } }, { k: "array", item: { k: "ref", name: "Item" } }] }, { kind: "tuple", name: "Ranked", bendName: "Ranked", tsExpr: "App.Ranked", ctor: "Ranked", items: [NAT, { k: "ref", name: "Item" }] }, { kind: "record", name: "Cart", bendName: "Cart", tsExpr: "App.Cart", ctor: "Cart", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { kind: "union", name: "Rule", bendName: "Rule", tsExpr: "App.Rule", tagKey: "kind", cases: [{ tag: "always", ctor: "Always", fields: [] }, { tag: "minQty", ctor: "MinQty", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { tag: "all", ctor: "All", fields: [{ ts: "rules", bend: "rules", type: { k: "array", item: { k: "ref", name: "Rule" } } }] }, { tag: "not", ctor: "Not", fields: [{ ts: "rule", bend: "rule", type: { k: "ref", name: "Rule" } }] }] }, { kind: "record", name: "Part", bendName: "Part", tsExpr: "App.Part", ctor: "Part", fields: [{ ts: "qty", bend: "qty", type: NAT }, { ts: "needs", bend: "needs", type: { k: "array", item: { k: "ref", name: "Part" } } }, { ts: "spares", bend: "spares", type: { k: "array", item: { k: "ref", name: "Part" } } }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -1912,6 +1912,114 @@ describe("host IR -> Bend", () => {
         });
       });
 
+      describe("a function that calls itself on a list of children", () => {
+        const CART: K = { k: "ref", name: "Cart" };
+        const RULE: K = { k: "ref", name: "Rule" };
+        const PART: K = { k: "ref", name: "Part" };
+        const PARTS: K = { k: "array", item: PART };
+        const field = (of: string, name: string): Value => ({ v: "field", of: v(of), field: name, at });
+        const plus = (a: Value, b: Value) => op("nat.add", a, b);
+        const over = (how: "some" | "every" | "filter" | "find", list: Value, k: K, body: Value): Value => ({ v: "over", how, list, item: "c", k, body, at });
+        const sum = (list: Value, k: K, body: Value): Value => ({ v: "over", how: "fold", list, item: "c", k, acc: "sum", init: nat(0), to: NAT, body: plus(v("sum"), body), at });
+        const byRule = (arms: Record<string, Value>): Stmt => ({ s: "branch", on: "rule", at, otherwise: [], arms: Object.entries(arms).map(([tag, value]) => ({ tags: [tag], body: [ret(value)] })) });
+        const holds = fn("holds", { rule: RULE, cart: CART }, BOOL, byRule({
+          always: bool(true),
+          minQty: op("nat.ge", field("cart", "qty"), field("rule", "qty")),
+          all: over("every", field("rule", "rules"), RULE, callOf("holds", v("c"), v("cart"))),
+          not: op("bool.not", callOf("holds", field("rule", "rule"), v("cart"))),
+        }));
+        const needs = field("part", "needs");
+        const ofPart = (name: string, r: K, ...body: Stmt[]) => fn(name, { part: PART }, r, ...body);
+        const part = (qty: number, needed: unknown[] = [], spares: unknown[] = []) => ({ qty, needs: needed, spares });
+
+        const always = { kind: "always" };
+        const min = (qty: number) => ({ kind: "minQty", qty });
+        const all = (...rules: unknown[]) => ({ kind: "all", rules });
+        const not = (rule: unknown) => ({ kind: "not", rule });
+
+        test("`every` over the rules in a rule: one def recurses on the rule and on what is left of its list", async () => {
+          const { module, run } = await agreed(holds);
+          expect(module).toContain([
+            "    case T.All{rule_rules}:",
+            "      match rule_rules:",
+            "        case Nil{}:",
+            "          match step:",
+            "            case Zero{}: holds.of_All(Nil{})",
+            "            case Succ{left}: Nil{}",
+            "        case Con{item, rest}:",
+            "          match step:",
+            "            case Zero{}: holds.of_All(Con{holds.walk_rule(item, 0n, cart), holds.walk_rule(T.All{rest}, 1n, cart)})",
+            "            case Succ{left}: Con{holds.walk_rule(item, 0n, cart), holds.walk_rule(T.All{rest}, 1n, cart)}",
+          ].join("\n"));
+          const deep = all(min(1), all(always, not(min(9)), all(min(3))), not(all(min(5), always)));
+          expect([0, 3, 5, 9].map((qty) => run("holds", deep, { qty }))).toEqual([false, true, false, false]);
+          expect([all(), not(all()), not(not(min(2))), always].map((rule) => run("holds", rule, { qty: 2 }))).toEqual([true, false, true, true]);
+        }, T);
+
+        test("the count of all nodes, one more than the sum over the children", async () => {
+          const { run } = await agreed(
+            fn("count", { rule: RULE }, NAT, byRule({ always: nat(1), minQty: nat(1), all: plus(nat(1), sum(field("rule", "rules"), RULE, callOf("count", v("c")))), not: plus(nat(1), callOf("count", field("rule", "rule"))) })),
+            ofPart("size", NAT, ret(plus(nat(1), sum(needs, PART, callOf("size", v("c")))))),
+          );
+          expect([always, all(), all(always, not(all(min(1), always)), all())].map((rule) => run("count", rule))).toEqual([1, 1, 7]);
+          expect([part(0), part(0, [part(0), part(0, [part(0), part(0)])])].map((x) => run("size", x))).toEqual([1, 5]);
+        }, T);
+
+        test("`some`, `map`, `filter` and `find`, with the item read beside its answer", async () => {
+          const heavy = (name: string, x: string) => op("nat.gt", callOf(name, v(x)), nat(3));
+          const { module, run } = await agreed(
+            ofPart("anyFive", BOOL, ret(op("bool.or", op("nat.eq", field("part", "qty"), nat(5)), over("some", needs, PART, callOf("anyFive", v("c")))))),
+            ofPart("doubled", PART, ret(make(PART, undefined, { qty: plus(field("part", "qty"), field("part", "qty")), needs: { v: "over", how: "map", list: needs, item: "c", k: PART, to: PART, body: callOf("doubled", v("c")), at }, spares: field("part", "spares") }))),
+            ofPart("heavyKids", NAT, ret(plus(field("part", "qty"), { v: "over", how: "count", list: over("filter", needs, PART, heavy("heavyKids", "c")), k: PART, at }))),
+            ofPart("firstHeavy", NAT, ret({ v: "when", of: over("find", needs, PART, heavy("firstHeavy", "c")), name: "kid", some: plus(nat(10), field("kid", "qty")), none: field("part", "qty"), at })),
+            ofPart("weighted", NAT, ret(plus(field("part", "qty"), sum(needs, PART, op("nat.mul", field("c", "qty"), callOf("weighted", v("c"))))))),
+          );
+          expect(module).toContain("def heavyKids.filter_c(c_answers: List<&2, Nat>, items: List<&2, T.Part>) -> List<&2, T.Part>:");
+          const tree = part(1, [part(2, [part(5)]), part(4), part(3, [part(4), part(9)])]);
+          expect([run("anyFive", tree), run("anyFive", part(1, [part(2)])), run("anyFive", part(5))]).toEqual([true, false, true]);
+          expect(run("doubled", tree)).toEqual(part(2, [part(4, [part(10)]), part(8), part(6, [part(8), part(18)])]));
+          expect([run("heavyKids", tree), run("heavyKids", part(7))]).toEqual([3, 7]);
+          expect([run("firstHeavy", tree), run("firstHeavy", part(1, [part(2), part(4)])), run("firstHeavy", part(1, [part(2)]))]).toEqual([12, 14, 1]);
+          expect(run("weighted", tree)).toBe(1 + 2 * (2 + 25) + 16 + 3 * (3 + 16 + 81));
+        }, T);
+
+        test("a loop with locals, an early return and a `continue`, after a condition and a local of its own", async () => {
+          const params = { part: PART, by: NAT };
+          const total = callOf("cost", v("c"), v("next"));
+          const { run } = await agreed(
+            fn("cost", params, NAT,
+              iff(op("nat.eq", field("part", "qty"), nat(0)), [ret(nat(0))]),
+              local("next", NAT, op("nat.mul", v("by"), field("part", "qty"))),
+              local("sum", NAT, v("next")),
+              each("c", PART, needs, iff(op("nat.eq", field("c", "qty"), nat(7)), [{ s: "continue", at }]), iff(op("nat.gt", total, nat(400)), [ret(nat(1000))]), set("sum", plus(v("sum"), total))),
+              iff(op("nat.gt", v("sum"), nat(500)), [ret(nat(500))]),
+              ret(v("sum"))),
+          );
+          expect([run("cost", part(0, [part(1)]), 2), run("cost", part(3, [part(2), part(7, [part(1)]), part(1, [part(4)])]), 2)]).toEqual([0, 6 + 12 + 6 + 24]);
+          expect([run("cost", part(10, [part(20), part(30)]), 1), run("cost", part(10, [part(200)]), 1)]).toEqual([500, 1000]);
+        }, T);
+
+        test("two lists of one case, each with its own argument, and the same list twice", async () => {
+          const at2 = (name: string, by: Value) => sum(field("part", name), PART, callOf("cost", v("c"), by));
+          const { run } = await agreed(fn("cost", { part: PART, by: NAT }, NAT, ret(plus(op("nat.mul", v("by"), field("part", "qty")), plus(at2("needs", op("nat.mul", v("by"), field("part", "qty"))), at2("spares", v("by")))))),
+            ofPart("twice", NAT, ret(plus(field("part", "qty"), plus(sum(needs, PART, callOf("twice", v("c"))), sum(needs, PART, callOf("twice", v("c"))))))));
+          const tree = part(2, [part(3, [], [part(1)]), part(1)], [part(5), part(1, [part(1)])]);
+          expect(run("cost", tree, 10)).toBe(20 + (60 + 20) + 20 + 50 + (10 + 10));
+          expect([run("cost", part(2), 1), run("cost", part(2, [part(1)]), 1), run("cost", part(2, [], [part(1)]), 1)]).toEqual([2, 4, 3]);
+          expect(run("twice", part(1, [part(2, [part(3)])]))).toBe(1 + 2 * (2 + 6));
+        }, T);
+
+        test("a call on what isn't a part of the parameter, and one given what the loop changes, are refused", () => {
+          const problems = (...body: Stmt[]) => lower(fn("f", { part: PART, others: PARTS, by: NAT }, NAT, ...body)).problems;
+          const notAPart = [{ where: at, problem: "f calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends", fix: "call it on a field of the parameter it branches on, or on an item of a list that parameter holds" }];
+          expect(problems(ret(sum(v("others"), PART, callOf("f", v("c"), v("others"), v("by")))))).toEqual(notAPart);
+          expect(problems(ret(sum(needs, PART, callOf("f", v("part"), v("others"), v("by")))))).toEqual(notAPart);
+          const threaded = problems(local("n", NAT, v("by")), each("c", PART, needs, set("n", callOf("f", v("c"), v("others"), v("n")))), ret(v("n")));
+          expect(threaded).toEqual([{ where: at, problem: "f calls itself with an argument that isn't computed from its own parameters alone", fix: "pass it only its parameters and what is computed from them, and combine what it returns in the loop: `total += f(child)`, not `total = f(child, total)`" }]);
+          expect(problems(ret(sum(needs, PART, callOf("f", v("c"), needs, v("by"))))).map((p) => p.problem)).toEqual(["f calls itself with an argument computed from the list whose items it calls itself on"]);
+        });
+      });
+
       test("an unrelated loop above another leaves its helpers' names alone", async () => {
         const params = { events: EVENTS, others: EVENTS };
         const search = (over: string) => each("e", EVENT, v(over), iff(callOf("isRefund", v("e")), [ret(bool(true))]));
@@ -1930,7 +2038,7 @@ describe("host IR -> Bend", () => {
         const placed = (index: string, ...body: Stmt[]): Stmt => ({ s: "each", item: "e", index, k: EVENT, list: v("events"), body, at });
         expect(["limit", "e"].map((index) => problems(placed(index), ret(nat(1))))).toEqual([["`limit` is bound again where it already has a value"], ["`e` is bound again where it already has a value"]]);
         expect(problems(placed("i", set("i", nat(9))), ret(nat(1)))).toEqual(["`i` is given a new value in the loop that counts it"]);
-        expect(problems(each("e", EVENT, v("events"), ret(callOf("f", v("events"), v("limit")))), ret(nat(1)))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+        expect(problems(each("e", EVENT, v("events"), ret(callOf("f", v("events"), v("limit")))), ret(nat(1)))).toEqual(["f calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends"]);
       });
     });
   });

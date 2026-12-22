@@ -9,10 +9,11 @@
  * @module
  */
 import type { Symbol as TsSymbol } from "typescript/async";
+import { callsIn } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
 import type { Exported, KindReader } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
-import { contextFor, type Found } from "./read/context.ts";
+import { type Context, contextFor, type Found } from "./read/context.ts";
 import { lawCalls, readLaws } from "./read/laws.ts";
 import { calculated, extreme, joinedText, operation } from "./read/operators.ts";
 import { reportRanges } from "./read/ranges.ts";
@@ -25,17 +26,20 @@ import type { TsProject } from "./ts-project.ts";
 /** The JSDoc tag that selects one function for translation. */
 export const TARGET_TAG = "bend-ts";
 
-/** An app function bend-ts translates, selected or called by one that is: where it is (its declaration's and its name's start), and the symbol every reference to it resolves to. */
-export type Target = { readonly id: string; readonly file: string; readonly name: string; readonly symbol: TsSymbol; readonly start: number; readonly nameStart: number };
+/**
+ * An app function bend-ts translates, selected or called by one that is: where it is (its declaration's and its name's start), and the symbol every reference to it resolves to.
+ * `name` is what people call it, and `declared` the name the app gives it. The two differ for an instance of a generic function: `first<string>` and `first`.
+ */
+export type Target = { readonly id: string; readonly file: string; readonly name: string; readonly declared: string; readonly symbol: TsSymbol; readonly start: number; readonly nameStart: number };
 
 /** A law the app declared, and the file it lives in. */
 export type DeclaredLaw = HostLaw & { readonly file: string };
 
 /** What the frontend read: the functions, the laws, and every problem. */
 export type Frontend = {
-  /** The functions the app selected, by a tag or a file. */
+  /** The functions the app selected, by a tag or a file. A generic one is here as its instances that a law is about, or as itself when nothing uses it. */
   readonly targets: readonly Target[];
-  /** The app functions those call, at any depth, that aren't selected themselves. */
+  /** The app functions those call, at any depth, that aren't selected themselves, and the instances of selected ones that only a translated function uses. */
   readonly helpers: readonly Target[];
   /** The targets and the helpers, as host functions. */
   readonly fns: readonly HostFn[];
@@ -43,6 +47,21 @@ export type Frontend = {
   /** Every law the app declares, a refused one too: a build depends on what each mentions, whether or not it could be read. */
   readonly lawExports: readonly Exported[];
   readonly problems: readonly Problem[];
+};
+
+const isGeneric = ({ written }: Found): boolean => (written.fn.typeParameters?.length ?? 0) > 0;
+
+/** Which functions a law has to be about, and which only help those. */
+const rolesOf = ({ instances, helpers }: Pick<Context, "instances" | "helpers">, selected: readonly Found[], laws: readonly DeclaredLaw[]): Pick<Frontend, "targets" | "helpers"> => {
+  const about = new Set(laws.flatMap((l) => callsIn(l.lhs, l.rhs)));
+  const isProven = ({ target }: Found): boolean => about.has(target.id);
+  const used = [...instances.values()];
+  const targets = selected.flatMap((f) => {
+    const own = used.filter(({ target }) => target.symbol.id === f.target.symbol.id);
+    return own.length ? own.filter(isProven) : [f];
+  });
+  const called = [...helpers.values(), ...used.filter((f) => !isProven(f))];
+  return { targets: targets.map((f) => f.target), helpers: called.map((f) => f.target) };
 };
 
 /**
@@ -60,21 +79,35 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
     read: { value, operand, condition, both, withOther, kindOf, operation, calculated, extreme, joinedText, overArray },
   });
   await selectTargets(cx, prove);
-  const targetsOf = (list: Iterable<Found>): Target[] => [...list].map((f) => f.target);
-  const targets = targetsOf(cx.selected.values());
+  const selected = [...cx.selected.values()];
   const calls = await lawCalls(cx);
   const lawExports = calls.flatMap(({ exported }) => exported ?? []);
   // Every named type is known before a type written in place is named, so one of the same structure uses it.
-  await kOf.expect([...targets, ...lawExports]);
-  for (const f of cx.selected.values()) await signatureOf(cx, f);
+  await kOf.expect([...selected.map(({ target: { file, declared } }) => ({ file, name: declared })), ...lawExports]);
+  const plain = selected.filter((f) => !isGeneric(f));
+  for (const f of plain) await signatureOf(cx, f);
   const fns: HostFn[] = [];
-  // A helper's body can add helpers, and a Map's iteration reaches those too.
-  for (const functions of [cx.selected, cx.helpers])
-    for (const f of functions.values()) {
+  const reached = new Set<Found>();
+  const readAll = async (functions: Iterable<Found>): Promise<void> => {
+    for (const f of functions) {
+      if (reached.has(f)) continue;
+      reached.add(f);
       const fn = await readFunction(cx, f);
       if (fn) fns.push(fn);
     }
+  };
+  /** Read each function that calls have asked for. A body can ask for more, of either kind. */
+  const readCalled = async (): Promise<void> => {
+    for (let before = -1; before < reached.size; ) {
+      before = reached.size;
+      await readAll(cx.helpers.values());
+      await readAll(cx.instances.values());
+    }
+  };
+  await readAll(plain);
+  await readCalled();
   const laws = await readLaws(cx, calls);
+  await readCalled();
   reportRanges(cx, fns, laws);
-  return { targets, helpers: targetsOf(cx.helpers.values()), fns, laws, lawExports, problems: cx.problems };
+  return { ...rolesOf(cx, selected, laws), fns, laws, lawExports, problems: cx.problems };
 }

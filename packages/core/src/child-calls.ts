@@ -1,0 +1,197 @@
+/**
+ * A function that calls itself inside a loop, on the items of a list one of its parameters holds: a rule on the rules inside it, a
+ * comment on its replies. Bend has no mutual recursion, so the loop's def and the function can't call each other. Such a function is
+ * read here as one that is given the answers for the parts it asks about, and calls itself nowhere: {@link childCalls} replaces each
+ * call by a variable, and says which part each variable is the answer for. Lowering computes those answers.
+ *
+ * @module
+ */
+import { armOf, callsIn, direct, fieldsRead, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import type { Field, K, Problem } from "./ir.ts";
+
+/** What the function's answers are asked for: `field` of the parameter, or with `each` every item of the list it is; and the arguments it is called with, in order. The one for the parameter itself has no use. */
+export type Asked = { readonly field: string; readonly each: boolean; readonly args: readonly Value[] };
+
+/** A variable that stands for an answer. With `each` it is the list of the answers, one per item, and inside the loop over those items the answer for the current one. Two that ask the same have one `key`. */
+export type Answer = Asked & { readonly name: string; readonly key: string };
+
+/** What the function does where its parameter is case `c`: `stmts`, which read `answers` and call the function nowhere. */
+export type ChildCase<C> = { readonly c: C; readonly stmts: readonly Stmt[]; readonly answers: readonly Answer[] };
+
+/** The function by the case of parameter number `place`, or why Bend can't be shown that it ends. */
+export type ChildCalls<C> = { readonly ok: true; readonly place: number; readonly cases: readonly ChildCase<C>[] } | { readonly ok: false; readonly problems: readonly Problem[] };
+
+/** One case of a declared type, as a `match` opens it. */
+type Shape = { readonly tag: string | undefined; readonly fields: readonly Field[] };
+
+const ANSWER = / answer \d+$/;
+
+/** The name of the answer for the current item of a loop. No host variable has a space in its name, so it can't clash with one. */
+const answerFor = (item: string, n: number): string => `${item} answer ${n}`;
+
+/** Whether variable `name` is an answer for the item of the loop that names it `item`. */
+export const isAnswerFor = (item: string, name: string): boolean => ANSWER.test(name) && name.replace(ANSWER, "") === item;
+
+/** Variable `name` as a hint for a Bend name: a list of answers is named after the items they are for. */
+export const answersHint = (name: string): string => name.replace(ANSWER, "_answers");
+
+/** `v` with variable `to` in place of `from`. */
+const renamed = (v: Value, from: string, to: string): Value => (v.v === "var" ? (v.name === from ? { ...v, name: to } : v) : mapParts(v, (part) => renamed(part, from, to)));
+
+/** What a call asks for, as text that is the same for two calls that ask the same. */
+const keyOf = (asked: Asked): string => JSON.stringify(asked, (name, x: unknown) => (name === "at" ? undefined : x instanceof Map ? [...x] : x));
+
+/** A loop over list `field` of the parameter, and the answers its body reads so far, by key. */
+type Round = { readonly field: string; readonly answers: Map<string, string> };
+
+/** What is known at one point of a path: the value of each local that never changes, by the function's parameters where it can be, and the loops around it by item. */
+type Known = { readonly lets: ReadonlyMap<string, Value>; readonly rounds: ReadonlyMap<string, Round> };
+
+/** Why a call can't be read as an answer. */
+type Refused = Problem & { readonly why: "not a part" | "changes" };
+
+const notAPart = (fn: HostFn, where: Where): Refused => ({
+  why: "not a part", where, problem: `${fn.name} calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends`,
+  fix: "call it on a field of the parameter it branches on, or on an item of a list that parameter holds",
+});
+
+/** `fn` where parameter number `place` is case `c`. */
+function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"][number], c: C, sets: ReadonlySet<string>): ChildCase<C> & { readonly refused: readonly Refused[] } {
+  const answers: Answer[] = [];
+  const refused: Refused[] = [];
+  const given = new Set(fn.params.map((p) => p.name).filter((name) => name !== on.name && !sets.has(name)));
+
+  const resolved = (v: Value, { lets }: Known): Value => (v.v === "var" ? (lets.get(v.name) ?? v) : mapParts(v, (part) => resolved(part, { lets, rounds: new Map() })));
+  const isOn = (v: Value): boolean => v.v === "var" && v.name === on.name;
+  /** The field of the parameter `v` is, where that has the type `is` accepts. */
+  const fieldOf = (v: Value, is: (k: K) => boolean): string | undefined => {
+    if (!isPartRead(v) || !isOn(v.of)) return undefined;
+    return c.fields.find((f) => f.ts === partName(v) && is(f.type))?.ts;
+  };
+  const isOwn = (k: K): boolean => k.k === "ref" && on.k.k === "ref" && k.name === on.k.name;
+
+  /** Whether `v` reads the parameter other than by a field. */
+  const readsWhole = (v: Value): boolean => isOn(v) || (!(isPartRead(v) && isOn(v.of)) && partsOf(v).some(readsWhole));
+  /** Whether `v` can be computed from the parameters before the function's own statements run. */
+  const isGiven = (v: Value): boolean => !callsIn(v).includes(fn.id) && !readsWhole(v) && readsOf(v).every((name) => name === on.name || given.has(name));
+
+  /** The variable for what call `v` returns; `v` itself where it is refused. */
+  const answer = (v: Extract<Value, { v: "call" }>, known: Known): Value => {
+    const args = v.args.map((arg) => resolved(arg, known));
+    const part = args[place];
+    // Lowering reports a wrong number of arguments.
+    if (!part || args.length !== fn.params.length) return v;
+    const round = part.v === "var" ? known.rounds.get(part.name) : undefined;
+    const field = round?.field ?? fieldOf(part, isOwn);
+    if (field === undefined) {
+      refused.push(notAPart(fn, v.at));
+      return v;
+    }
+    if (!args.every((arg, i) => i === place || isGiven(arg))) {
+      refused.push({
+        why: "changes", where: v.at, problem: `${fn.name} calls itself with an argument that isn't computed from its own parameters alone`,
+        fix: "pass it only its parameters and what is computed from them, and combine what it returns in the loop: `total += f(child)`, not `total = f(child, total)`",
+      });
+      return v;
+    }
+    const asked: Asked = { field, each: round !== undefined, args: args.map((arg, i) => (i === place ? { v: "var", name: on.name, at: v.at } : arg)) };
+    const key = keyOf(asked);
+    const before = round?.answers.get(key);
+    if (before !== undefined) return { v: "var", name: before, at: v.at };
+    const name = round && part.v === "var" ? answerFor(part.name, answers.length) : `${field} result ${answers.length}`;
+    answers.push({ ...asked, name, key });
+    round?.answers.set(key, name);
+    return { v: "var", name, at: v.at };
+  };
+
+  /** What is known inside a loop over `list` that names its item `item`, and that loop where its items are parts of the parameter. */
+  const entered = (list: Value, item: string, known: Known): { readonly inside: Known; readonly round: Round | undefined } => {
+    const field = fieldOf(resolved(list, known), (k) => k.k === "array" && isOwn(k.item));
+    const round = field === undefined ? undefined : { field, answers: new Map<string, string>() };
+    return { round, inside: round ? { ...known, rounds: new Map(known.rounds).set(item, round) } : known };
+  };
+
+  /** The one answer the body of a loop reads, where it doesn't read the item itself: the loop is then over the answers. */
+  const onlyAnswer = (round: Round | undefined, readsItem: boolean): string | undefined => {
+    const names = [...(round?.answers.values() ?? [])];
+    return readsItem || names.length !== 1 ? undefined : names[0];
+  };
+
+  const over = (v: OverItems, known: Known): Value => {
+    const { inside, round } = entered(v.list, v.item, known);
+    const body = partsOf(v).length - 1;
+    const x = mapParts(v, (part, i) => value(part, i === body ? inside : known));
+    if (x.v !== "over" || x.how === "count" || x.how === "filter" || x.how === "find") return x;
+    const name = onlyAnswer(round, readsOf(x.body).includes(x.item));
+    return name === undefined ? x : { ...x, k: fn.ret, list: { v: "var", name, at: x.at }, body: renamed(x.body, name, x.item) };
+  };
+
+  const value = (v: Value, known: Known): Value => {
+    if (v.v === "call" && v.fn === fn.id) return answer(v, known);
+    if (v.v === "cases" && isOn(resolved(v.on, known))) return value(renamed(valueFor(v, c.tag), v.name, on.name), known);
+    if (v.v === "over" && v.how !== "count") return over(v, known);
+    return mapParts(v, (part) => value(part, known));
+  };
+
+  const each = (s: Extract<Stmt, { s: "each" }>, known: Known): Stmt => {
+    const { inside, round } = entered(s.list, s.item, known);
+    const body = list(s.body, inside);
+    const name = onlyAnswer(round, uses(s.item, body));
+    if (name === undefined) return { ...s, list: value(s.list, known), body };
+    return { ...s, k: fn.ret, list: { v: "var", name, at: s.at }, body: direct(body, sets, new Map([[name, s.item]])) };
+  };
+
+  const statement = (s: Stmt, known: Known): Stmt => {
+    switch (s.s) {
+      case "return":
+      case "let":
+      case "set":
+      case "continue":
+      case "break": return mapOwnValues(s, (v) => value(v, known));
+      case "each": return each(s, known);
+      case "count": return { ...s, from: value(s.from, known), to: value(s.to, known), body: list(s.body, known) };
+      case "if": return { ...s, cond: value(s.cond, known), yes: list(s.yes, known), no: list(s.no, known) };
+      case "branch": return { ...s, arms: s.arms.map((arm) => ({ ...arm, body: list(arm.body, known) })), otherwise: list(s.otherwise, known) };
+    }
+  };
+
+  /** `stmts` up to where every path has left them, with the arm for `c` in place of a branch on the parameter. */
+  const list = (stmts: readonly Stmt[], known: Known): readonly Stmt[] => {
+    const [first, ...rest] = stmts;
+    if (!first) return [];
+    if (first.s === "branch" && first.on === on.name) return list([...armOf(first, c.tag), ...rest], known);
+    const s = statement(first, known);
+    if (s.s === "return" || s.s === "continue" || s.s === "break") return [s];
+    const after = first.s === "let" && !sets.has(first.name) ? { ...known, lets: new Map(known.lets).set(first.name, resolved(first.value, known)) } : known;
+    return [s, ...list(rest, after)];
+  };
+
+  const stmts = direct(list(fn.body, { lets: new Map(), rounds: new Map() }), sets);
+  // What is left of a list differs from item to item, so no argument can be computed from one.
+  const lists = new Set(answers.flatMap((a) => (a.each ? [a.field] : [])));
+  for (const { args } of answers) {
+    if (args.some((arg) => fieldsRead(on.name, arg).some((field) => lists.has(field)))) {
+      refused.push({ why: "changes", where: fn.at, problem: `${fn.name} calls itself with an argument computed from the list whose items it calls itself on`, fix: "pass it only its parameters and what is computed from their other fields" });
+    }
+  }
+  return { c, stmts, answers, refused };
+}
+
+/**
+ * Read `fn`, whose statements are {@link direct}, as {@link ChildCalls} by the first parameter that every call of the function itself is
+ * given a part of. `casesOf` gives the cases of a type, none for one a `match` can't open by case.
+ */
+export function childCalls<C extends Shape>(fn: HostFn, casesOf: (k: K) => readonly C[]): ChildCalls<C> {
+  const sets = new Set(setIn(fn.body));
+  const tries = fn.params.flatMap((on, place) => {
+    if (on.k.k !== "ref" || sets.has(on.name)) return [];
+    const cases = casesOf(on.k).map((c) => inCase(fn, place, on, c, sets));
+    return cases.length ? [{ place, cases, refused: cases.flatMap((x) => x.refused) }] : [];
+  });
+  const read = tries.find((t) => !t.refused.length);
+  if (read) return { ok: true, place: read.place, cases: read.cases.map(({ c, stmts, answers }) => ({ c, stmts, answers })) };
+  const onParts = tries.find((t) => t.refused.every((r) => r.why === "changes"));
+  const [refused = notAPart(fn, fn.at)] = (onParts ?? tries[0])?.refused ?? [];
+  const { where, problem, fix } = refused;
+  return { ok: false, problems: [{ where, problem, fix }] };
+}

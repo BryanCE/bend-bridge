@@ -12,6 +12,7 @@ import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
 import { tagOfType, type KindReader, type Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
+import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-parameters.ts";
 
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. */
 export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index" };
@@ -42,8 +43,8 @@ type Named = { readonly name: string; readonly scope: Scope };
 /** A function as the app wrote it: its name, the function itself, and the statement that holds its tag and doc. */
 export type Written = { readonly name: Identifier; readonly fn: FunctionDeclaration | ArrowFunction; readonly st: Statement };
 
-/** A function bend-ts translates, as the app wrote it and as the build knows it. */
-export type Found = { readonly written: Written; readonly target: Target };
+/** A function bend-ts translates, as the app wrote it and as the build knows it. `standing` is what its type parameters stand for: nothing, unless it is one instance of a generic function. */
+export type Found = { readonly written: Written; readonly target: Target; readonly standing: Standing };
 
 /** What a call that leaves an argument out passes in its place: the `default` its parameter is given, or the absent value of an `x?`. */
 export type LeftOut = { readonly by: "default" | "question"; readonly value: Value };
@@ -111,28 +112,21 @@ type Given = {
   readonly read: Readers;
 };
 
-/** What every part of the reader shares, built once per run. */
-export type Context = Given & {
+/** What a run shares wherever it reads. */
+type Shared = Given & {
+  readonly kOf: KindReader;
   readonly checker: Checker;
   readonly appFiles: readonly SourceFile[];
   /** Whether `n` is in one of the app's own files. */
   readonly inApp: (n: Node) => boolean;
   /** Whether `name` is one of the app's own files. */
   readonly isAppFile: (name: string) => boolean;
-  /** Every problem found, in order. */
-  readonly problems: Problem[];
   readonly where: (n: Node) => Where;
-  /** Report a problem at `n`. */
-  readonly refuse: (n: Node, problem: string, fix: string) => undefined;
-  /** What `type` is in the type IR. `label` says where it is, and `mentionedBy` what uses it; `site` names one written in place. */
-  readonly kindOfType: (type: Type, label: string, mentionedBy: string, site?: Site) => Promise<K | undefined>;
-  /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself; `site` names one written in place. */
-  readonly kindAt: (n: Node, label: string, mentionedBy?: string, site?: Site) => Promise<K | undefined>;
-  /** The declared type whose structure `n` has; undefined, with nothing reported, when no one type is. */
-  readonly kindLike: (n: Node) => Promise<K | undefined>;
-  /** The functions the app selected, by their symbols' ids, in the order they are found. */
+  /** The functions the app selected, by their symbols' ids, in the order they are found. A generic one is here once, as it is written. */
   readonly selected: Map<number, Found>;
-  /** The app functions a selected one calls, at any depth, by id, in the order they are first called. */
+  /** The instances of the selected generic functions, by function and types, in the order they are first called. */
+  readonly instances: Map<string, Found>;
+  /** The app functions a selected one calls, at any depth, by id, in the order they are first called. A generic one is here once for each instance, by function and types. */
   readonly helpers: Map<string, Found>;
   /** Each function's signature by its id, read once; undefined when it has a problem (already reported). */
   readonly signatures: Map<string, Signature | undefined>;
@@ -142,29 +136,35 @@ export type Context = Given & {
   readonly narrowed: WeakMap<Value, ReadonlyMap<string, K>>;
 };
 
-/** A new run's context, with nothing read yet. */
-export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, given: Given): Context => {
-  const { show } = given;
-  const problems: Problem[] = [];
-  const names = new Set<string>(appFiles.map((f) => f.fileName));
-  const where = (n: Node): Where => {
-    const sf = n.getSourceFile();
-    return `${show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-  };
+/** What every part of the reader is given: what the run shares, and the reading of types for the function, or the instance of one, that is read. */
+export type Context = Shared & {
+  /** What the type parameters of the function being read stand for. */
+  readonly standing: Standing;
+  /** Every problem found, in order. */
+  readonly problems: Problem[];
+  /** Report a problem at `n`. */
+  readonly refuse: (n: Node, problem: string, fix: string) => undefined;
+  /** What `type` is in the type IR. `label` says where it is, and `mentionedBy` what uses it; `site` names one written in place. */
+  readonly kindOfType: (type: Type, label: string, mentionedBy: string, site?: Site) => Promise<K | undefined>;
+  /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself; `site` names one written in place. */
+  readonly kindAt: (n: Node, label: string, mentionedBy?: string, site?: Site) => Promise<K | undefined>;
+  /** The declared type whose structure `n` has; undefined, with nothing reported, when no one type is. */
+  readonly kindLike: (n: Node) => Promise<K | undefined>;
+};
+
+/** The context that reads a function whose type parameters stand for `standing`, and puts what it finds wrong in `problems`. */
+const contextOver = (shared: Shared, standing: Standing, problems: Problem[]): Context => {
+  const { checker, kOf, where } = shared;
   const kindOfType: Context["kindOfType"] = async (type, label, mentionedBy, site) => {
-    const r = await kOf.read(type, label, mentionedBy, site);
+    const r = await kOf.read(type, label, mentionedBy, site, standing);
     if ("k" in r) return r.k;
     problems.push(...r.problems);
     return undefined;
   };
   return {
-    ...given,
-    checker,
-    appFiles,
-    inApp: (n) => names.has(n.getSourceFile().fileName),
-    isAppFile: (name) => names.has(name),
+    ...shared,
+    standing,
     problems,
-    where,
     refuse: (n, problem, fix) => {
       problems.push({ where: where(n), problem, fix });
       return undefined;
@@ -172,15 +172,43 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, gi
     kindOfType,
     kindAt: async (n, label, mentionedBy = label, site) => kindOfType(await checker.getTypeAtLocation(n), `${where(n)} ${label}`, mentionedBy, site),
     kindLike: async (n) => {
-      const r = await kOf.read(await checker.getTypeAtLocation(n), where(n), n.getText(), undefined);
+      const r = await kOf.read(await checker.getTypeAtLocation(n), where(n), n.getText(), undefined, standing);
       return "k" in r ? r.k : undefined;
     },
+  };
+};
+
+/** A new run's context, with nothing read yet. */
+export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, given: Given): Context => {
+  const names = new Set<string>(appFiles.map((f) => f.fileName));
+  return contextOver({
+    ...given,
+    kOf,
+    checker,
+    appFiles,
+    inApp: (n) => names.has(n.getSourceFile().fileName),
+    isAppFile: (name) => names.has(name),
+    where: (n) => {
+      const sf = n.getSourceFile();
+      return `${given.show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
+    },
     selected: new Map(),
+    instances: new Map(),
     helpers: new Map(),
     signatures: new Map(),
     constants: new Map(),
     narrowed: new WeakMap(),
-  };
+  }, NONE_STANDING, []);
+};
+
+/** What `read` makes of the body of `f`, where each type parameter is what it stands for. A problem every instance of `f` has is reported once. */
+export const readWithin = async <R>(cx: Context, { standing }: Found, read: (inside: Context) => Promise<R>): Promise<R> => {
+  if (!standing.size) return read(cx);
+  const inside = contextOver(cx, standing, []);
+  const made = await read(inside);
+  const isKnown = (p: Problem): boolean => cx.problems.some((q) => q.where === p.where && q.problem === p.problem && q.fix === p.fix);
+  for (const p of inside.problems) if (!isKnown(p)) cx.problems.push(p);
+  return made;
 };
 
 /** A new variable, named `written` or, when the function already uses that, the first of `written2`, `written3`... that it doesn't. */
@@ -234,10 +262,10 @@ export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): Readon
 };
 
 /** The types `n` can have there: a union's members, or its one type. */
-export const membersAt = async (cx: Context, n: Node): Promise<readonly Type[]> => {
-  const type = await cx.checker.getTypeAtLocation(n);
-  return type.isUnionType() ? await type.getTypes() : [type];
-};
+export const membersAt = async (cx: Context, n: Node): Promise<readonly Type[]> => membersOf(cx.checker, await cx.checker.getTypeAtLocation(n), cx.standing);
+
+/** The type `e` has there where it is present. */
+export const presentTypeAt = async (cx: Context, e: Expression): Promise<Type> => cx.checker.getNonNullableType(await stoodFor(cx.checker, await cx.checker.getTypeAtLocation(e), cx.standing));
 
 /** Whether `type` has one of `flags`, as each member of a union does. A brand is an intersection, and has those of any part of it: a `Nat` is a number. */
 const hasFlags = async (type: Type, flags: TypeFlags): Promise<boolean> => {
@@ -247,7 +275,7 @@ const hasFlags = async (type: Type, flags: TypeFlags): Promise<boolean> => {
 };
 
 /** Whether each type `e` can have there, where it is present, has one of `flags`. */
-export const isAll = async (cx: Context, e: Expression, flags: TypeFlags): Promise<boolean> => hasFlags(await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(e)), flags);
+export const isAll = async (cx: Context, e: Expression, flags: TypeFlags): Promise<boolean> => hasFlags(await presentTypeAt(cx, e), flags);
 
 /** The tags (field `tagKey`) that the object `e` can have there, by TypeScript's narrowing. */
 export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promise<ReadonlySet<string>> => {

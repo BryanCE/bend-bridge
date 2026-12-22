@@ -44,7 +44,8 @@ const codecOf = (k: K, refPrefix = ""): string => {
   }
 };
 
-const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
+/** The app's type `k`, as people read it. */
+export const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
   switch (k.k) {
     case "bool": return "boolean";
     case "string": return "string";
