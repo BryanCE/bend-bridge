@@ -339,7 +339,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "record", name: "Box", bendName: "Box", tsExpr: "App.Box", ctor: "Box", fields: [{ ts: "shipment", bend: "shipment", type: { k: "ref", name: "Shipment" } }] }, { kind: "record", name: "Parcel", bendName: "Parcel", tsExpr: "App.Parcel", ctor: "Parcel", fields: [{ ts: "box", bend: "box", type: { k: "ref", name: "Box" } }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }, { kind: "tuple", name: "Split", bendName: "Split", tsExpr: "App.Split", ctor: "Split", items: [{ k: "array", item: { k: "ref", name: "Item" } }, { k: "array", item: { k: "ref", name: "Item" } }] }, { kind: "tuple", name: "Ranked", bendName: "Ranked", tsExpr: "App.Ranked", ctor: "Ranked", items: [NAT, { k: "ref", name: "Item" }] }, { kind: "record", name: "Cart", bendName: "Cart", tsExpr: "App.Cart", ctor: "Cart", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { kind: "union", name: "Rule", bendName: "Rule", tsExpr: "App.Rule", tagKey: "kind", cases: [{ tag: "always", ctor: "Always", fields: [] }, { tag: "minQty", ctor: "MinQty", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { tag: "all", ctor: "All", fields: [{ ts: "rules", bend: "rules", type: { k: "array", item: { k: "ref", name: "Rule" } } }] }, { tag: "not", ctor: "Not", fields: [{ ts: "rule", bend: "rule", type: { k: "ref", name: "Rule" } }] }] }, { kind: "record", name: "Part", bendName: "Part", tsExpr: "App.Part", ctor: "Part", fields: [{ ts: "qty", bend: "qty", type: NAT }, { ts: "needs", bend: "needs", type: { k: "array", item: { k: "ref", name: "Part" } } }, { ts: "spares", bend: "spares", type: { k: "array", item: { k: "ref", name: "Part" } } }] }],
+      decls: [...types.decls, { kind: "either", name: "Label", bendName: "Label", tsExpr: "App.Label", cases: [{ is: "string", ctor: "LabelString", type: { k: "string" } }, { is: "number", ctor: "LabelNumber", type: NAT }] }, { kind: "either", name: "Cell", bendName: "Cell", tsExpr: "App.Cell", cases: [{ is: "string", ctor: "CellString", type: { k: "string" } }, { is: "number", ctor: "CellNumber", type: NAT }, { is: "boolean", ctor: "CellBoolean", type: { k: "bool" } }] }, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "record", name: "Box", bendName: "Box", tsExpr: "App.Box", ctor: "Box", fields: [{ ts: "shipment", bend: "shipment", type: { k: "ref", name: "Shipment" } }] }, { kind: "record", name: "Parcel", bendName: "Parcel", tsExpr: "App.Parcel", ctor: "Parcel", fields: [{ ts: "box", bend: "box", type: { k: "ref", name: "Box" } }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }, { kind: "tuple", name: "Split", bendName: "Split", tsExpr: "App.Split", ctor: "Split", items: [{ k: "array", item: { k: "ref", name: "Item" } }, { k: "array", item: { k: "ref", name: "Item" } }] }, { kind: "tuple", name: "Ranked", bendName: "Ranked", tsExpr: "App.Ranked", ctor: "Ranked", items: [NAT, { k: "ref", name: "Item" }] }, { kind: "record", name: "Cart", bendName: "Cart", tsExpr: "App.Cart", ctor: "Cart", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { kind: "union", name: "Rule", bendName: "Rule", tsExpr: "App.Rule", tagKey: "kind", cases: [{ tag: "always", ctor: "Always", fields: [] }, { tag: "minQty", ctor: "MinQty", fields: [{ ts: "qty", bend: "qty", type: NAT }] }, { tag: "all", ctor: "All", fields: [{ ts: "rules", bend: "rules", type: { k: "array", item: { k: "ref", name: "Rule" } } }] }, { tag: "not", ctor: "Not", fields: [{ ts: "rule", bend: "rule", type: { k: "ref", name: "Rule" } }] }] }, { kind: "record", name: "Part", bendName: "Part", tsExpr: "App.Part", ctor: "Part", fields: [{ ts: "qty", bend: "qty", type: NAT }, { ts: "needs", bend: "needs", type: { k: "array", item: { k: "ref", name: "Part" } } }, { ts: "spares", bend: "spares", type: { k: "array", item: { k: "ref", name: "Part" } } }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -389,8 +389,15 @@ describe("host IR -> Bend", () => {
       if (decl?.kind === "tuple") return { kind: decl.kind, ctor: decl.ctor, fields: decl.items.map((type, i) => ({ ts: String(i), bend: `v${i}`, type })) };
       return decl?.kind === "record" ? { kind: decl.kind, ctor: decl.ctor, fields: decl.fields } : undefined;
     };
-    /** A host value as compiled Bend takes it, and back: Ints, lists, records, tuples, unions, optional values, and what is the same in both. */
+    /** The cases of `k` where it is an `either`. */
+    const plainCases = (k: K) => {
+      const decl = k.k === "ref" ? hostDecls.get(k.name) : undefined;
+      return decl?.kind === "either" ? decl.cases : [];
+    };
+    /** A host value as compiled Bend takes it, and back: Ints, lists, records, tuples, unions, optional values, those of an `either`, and what is the same in both. */
     const toBend = (k: K, x: unknown): unknown => {
+      const plain = plainCases(k).find((c) => c.is === typeof x);
+      if (plain) return { $: plain.ctor, value: toBend(plain.type, x) };
       if (k.k === "num" && k.bend === "Int") return Number(x) < 0 ? { $: "IntNeg", n: -Number(x) - 1 } : { $: "IntPos", n: x };
       if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
       if (k.k === "maybe") return x === undefined || x === null ? { $: "None" } : { $: "Some", value: toBend(k.inner, x) };
@@ -399,6 +406,8 @@ describe("host IR -> Bend", () => {
     };
     const fromBend = (k: K, x: unknown): unknown => {
       if (typeof x !== "object" || x === null) return x;
+      const plain = plainCases(k).find((c) => "$" in x && c.ctor === x.$);
+      if (plain && "value" in x) return fromBend(plain.type, x.value);
       if (k.k === "num" && "$" in x && "n" in x) return x.$ === "IntNeg" ? -Number(x.n) - 1 : x.n;
       if (k.k === "maybe") return "value" in x ? fromBend(k.inner, x.value) : k.style === "null" ? null : undefined;
       if (k.k === "array") {
@@ -441,6 +450,82 @@ describe("host IR -> Bend", () => {
       expect([[0, 3], [1, 3], [3, 3], [4, 3], [7, 2]].map(([a, b]) => run("pages", a, b))).toEqual([0, 1, 1, 2, 4]);
       expect(proven([divided("full", "nat.div")], [])).not.toContain("nat.bend");
     }, T);
+
+    describe("a type that is one of several plain values", () => {
+      const STRING: K = { k: "string" };
+      const LABEL: K = { k: "ref", name: "Label" };
+      const CELL: K = { k: "ref", name: "Cell" };
+      const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
+      const calls = (id: string, ...args: Value[]): Value => ({ v: "call", fn: id, args, at });
+      const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+      const wrap = (type: "Label" | "Cell", is: "string" | "number" | "boolean", value: Value): Value => ({ v: "wrap", type, is, value, at });
+      const hash = (n: Value): Value => op("string.concat", text("#"), op("nat.show", n));
+      /** `on` by its case, where it goes by `it`. */
+      const byCase = (on: Value, type: K, arms: Record<string, Value>, otherwise: Value): Value => ({ v: "cases", on, name: "it", type, arms: Object.entries(arms).map(([tag, value]) => ({ tags: [tag], value })), otherwise, at });
+      // `if (typeof value === "string") return value; return `#${value}`;`
+      const describes = fn("describe", { value: LABEL }, STRING, when("value", "string", ret(v("value"))), ret(hash(v("value"))));
+
+      test("it is a type with a constructor per case, and each arm of a branch has the plain value", async () => {
+        expect(emitBend(ways, "types.ts")).toContain('type Label is Data:\n  LabelString{value: String}  # typeof: "string"\n  LabelNumber{value: Nat}  # typeof: "number"\n');
+        const { module, run } = await agreed(describes);
+        expect(module).toContain(["def describe(value: T.Label) -> String:", "  match value:", "    case T.LabelString{value}: value", '    case T.LabelNumber{value}: String.append("#", Nat.show(value))'].join("\n"));
+        expect([run("describe", "home"), run("describe", ""), run("describe", 7), run("describe", 0)]).toEqual(["home", "", "#7", "#0"]);
+      }, T);
+
+      test("a function returns either value by a condition, and a call takes it", async () => {
+        const either = fn("either", { name: STRING, n: NAT }, LABEL, { s: "if", cond: op("string.eq", v("name"), text("")), yes: [ret(wrap("Label", "number", v("n")))], no: [], at }, ret(wrap("Label", "string", v("name"))));
+        const shown = fn("shown", { name: STRING, n: NAT }, STRING, ret(calls("describe", calls("either", v("name"), v("n")))));
+        const { run } = await agreed(describes, either, shown);
+        expect([run("either", "home", 7), run("either", "", 7), run("either", "", 0)]).toEqual(["home", 7, 0]);
+        expect([run("shown", "home", 7), run("shown", "", 7)]).toEqual(["home", "#7"]);
+      }, T);
+
+      test("a choice by case has the plain value by its name, and a tag test tells the cases apart", async () => {
+        const chosen = fn("chosen", { value: LABEL }, STRING, ret(byCase(v("value"), LABEL, { string: v("it") }, hash(v("it")))));
+        const isText = fn("isText", { value: LABEL }, BOOL, ret({ v: "is", of: v("value"), type: LABEL, tags: ["string"], at }));
+        const all = fn("all", { labels: { k: "array", item: LABEL } }, { k: "array", item: STRING }, ret({ v: "over", how: "map", list: v("labels"), item: "x", k: LABEL, to: STRING, body: byCase(v("x"), LABEL, { number: hash(v("it")) }, v("it")), at }));
+        const { run } = await agreed(chosen, isText, all);
+        expect(["home", 7].flatMap((x) => [run("chosen", x), run("isText", x)])).toEqual(["home", true, "#7", false]);
+        expect(run("all", ["a", 1, "b"])).toEqual(["a", "#1", "b"]);
+      }, T);
+
+      test("with the other cases gone, what is left is the plain value: after returns in a row, and in a value chosen after one", async () => {
+        const plusOne = op("nat.add", v("cell"), nat(1));
+        const inRow = fn("inRow", { cell: CELL }, NAT, when("cell", "string", ret(op("string.length", v("cell")))), when("cell", "boolean", ret(nat(0))), ret(plusOne));
+        const after = fn("after", { cell: CELL, limit: NAT }, NAT, when("cell", "string", ret(nat(9))), ret(op("nat.add", v("limit"), byCase(v("cell"), CELL, { boolean: nat(0) }, v("it")))));
+        // Two cases go on, so the value is still the whole there.
+        const kept = fn("kept", { cell: CELL }, CELL, when("cell", "string", ret(wrap("Cell", "boolean", { v: "lit", k: BOOL, value: false, at }))), ret(v("cell")));
+        const { run } = await agreed(inRow, after, kept);
+        expect(["home", true, 7].flatMap((x) => [run("inRow", x), run("after", x, 2), run("kept", x)])).toEqual([4, 9, false, 0, 2, true, 8, 9, 7]);
+      }, T);
+
+      test("a local, a loop and a helper def carry it", async () => {
+        const add = (value: Value): Stmt => ({ s: "set", name: "sum", value: op("nat.add", v("sum"), value), at });
+        const total = fn("total", { cells: { k: "array", item: CELL }, first: CELL, way: WAY }, NAT,
+          { s: "let", name: "sum", k: NAT, value: nat(0), at },
+          { s: "each", item: "x", k: CELL, list: v("cells"), body: [when("x", "number", add(v("x")))], at },
+          when("way", "a", ret(v("sum"))),
+          { s: "let", name: "own", k: CELL, value: v("first"), at },
+          when("own", "number", ret(op("nat.add", v("sum"), v("own")))),
+          ret(v("sum")),
+        );
+        const { module, call } = await compiled(total);
+        expect(module).toContain("T.CellNumber{");
+        const byId = new Map([[total.id, total]]);
+        const run = (cells: unknown[], first: unknown, way: string): unknown => {
+          const value = call("total", toBend(total.params[0]!.k, cells), toBend(CELL, first), { $: way === "a" ? "Aa" : "Bb" });
+          expect(runHost(byId, hostDecls, total.id, [cells, first, way])).toEqual({ kind: "value", value });
+          return value;
+        };
+        expect([run(["a", 2, true, 3], 10, "b"), run([4], 10, "a"), run([4], "x", "b")]).toEqual([15, 4, 4]);
+      }, T);
+
+      test("a case the type lacks, and an object built as one, are refused", () => {
+        const problems = (value: Value) => lower(fn("f", {}, LABEL, ret(value))).problems.map((p) => p.problem);
+        expect(problems(wrap("Label", "boolean", { v: "lit", k: BOOL, value: true, at }))).toEqual(["Label isn't a type with a boolean among its plain values"]);
+        expect(problems(make(LABEL, "string", { value: text("a") }))).toEqual(["this value's type isn't one of your declared types with named fields or tags"]);
+      });
+    });
 
     test("early returns in a row share one `_` arm each, so the output grows by the line", () => {
       const params = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, WAY]));

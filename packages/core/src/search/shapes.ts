@@ -59,7 +59,8 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const recursive = new Map<string, readonly Pattern[]>();
   for (const [name, decl] of decls) {
     const type = bendTypeOf({ k: "ref", name }, decls, types);
-    const read = (field: string): string => (decl.kind === "tuple" ? `[${field}]` : `.${field}`);
+    // The developer writes the plain value of an `either` as the `either` itself.
+    const read = (field: string): string => (decl.kind === "either" ? "" : decl.kind === "tuple" ? `[${field}]` : `.${field}`);
     const isSmaller = ({ type: k }: Field): boolean => k.k === "ref" && k.name === name;
     /** The type's constructors, with `use` for each field. */
     const patterns = (use: (field: Field) => "bound" | "smaller"): readonly Pattern[] =>

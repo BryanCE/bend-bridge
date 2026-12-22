@@ -34,6 +34,7 @@ const types: TypeSet = {
       ],
     },
     { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }] },
+    { kind: "either", name: "Label", bendName: "Label", tsExpr: "App.Label", cases: [{ is: "string", ctor: "LabelString", type: STRING }, { is: "number", ctor: "LabelNumber", type: NAT }] },
     { kind: "tuple", name: "Pair", bendName: "Pair", tsExpr: "App.Pair", ctor: "Pair", items: [WAY, NAT] },
     { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] },
     { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] },
@@ -476,6 +477,18 @@ describe("host IR, run in TypeScript", () => {
     expect(states.map((s) => run(due(amount, lit(NAT, 0)), s))).toEqual([7, 9, 2, 0].map((value) => ({ kind: "value", value })));
     expect(run(due(amount, call("gone")), states[0])).toEqual({ kind: "value", value: 7 });
     expect(run(due(call("gone"), lit(NAT, 0)), states[3])).toEqual({ kind: "value", value: 0 });
+  });
+
+  test("a value of an `either` is held bare, and told apart by its `typeof`", () => {
+    const LABEL: K = { k: "ref", name: "Label" };
+    const wrap = (is: "string" | "number", value: Value): Value => ({ v: "wrap", type: "Label", is, value, at });
+    const next = fn("next", { label: LABEL }, LABEL, { s: "branch", on: "label", at, otherwise: [], arms: [{ tags: ["number"], body: [ret(wrap("number", { v: "op", op: "nat.add", args: [v("label"), lit(NAT, 1)], at }))] }] }, ret(v("label")));
+    expect([4, "4", ""].map((x) => runHost(fns(next), decls, "next", [x]))).toEqual([5, "4", ""].map((value) => ({ kind: "value", value })));
+    const isText: Value = { v: "is", of: v("label"), type: LABEL, tags: ["string"], at };
+    const size: Value = { v: "cases", on: v("label"), name: "it", type: LABEL, arms: [{ tags: ["string"], value: { v: "op", op: "string.length", args: [v("it")], at } }], otherwise: v("it"), at };
+    const values = (x: unknown) => [isText, size].map((value) => evalHost(fns(), decls, value, new Map([["label", x]])));
+    expect([values("home"), values(7)]).toEqual([[true, 4], [false, 7]].map((row) => row.map((value) => ({ kind: "value", value }))));
+    expect(runHost(fns(fn("f", {}, LABEL, ret(make(LABEL, "string")))), decls, "f", [])).toEqual({ kind: "stuck", why: "Label is one of several plain values, and it is built by field names" });
   });
 
   test("an unknown function or variable is stuck", () => {

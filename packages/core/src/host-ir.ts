@@ -12,11 +12,13 @@
  *
  * A variable of an optional type is its inner value where a `branch` on it shows it is present: inside
  * the `some` arm, and after the branch when that is the only arm that goes on. Everywhere else, and
- * once it is set again, it is optional. {@link opened} is the one owner of that rule.
+ * once it is set again, it is optional. A variable of an `either` type is its plain value, of that case's type, where only one case
+ * is left: in an arm for one case, and after the branch when that is the only one that goes on. Elsewhere it is the whole `either`.
+ * The name a `cases` gives its value follows the same rule. {@link opened} is the one owner of it.
  *
  * @module
  */
-import type { K } from "./ir.ts";
+import type { K, PlainType } from "./ir.ts";
 import { INT, NAT, OPS, type OpName } from "./ops.ts";
 
 /** Where in the host source something is, for messages: e.g. `src/payments.ts:12 step`. */
@@ -32,10 +34,12 @@ export type Value =
   | { readonly v: "item"; readonly of: Value; readonly index: number; readonly at: Where }
   /** `yes` when `cond` (a bool) is true, else `no`. Only the chosen side is evaluated. */
   | { readonly v: "pick"; readonly cond: Value; readonly yes: Value; readonly no: Value; readonly at: Where }
-  /** Whether `of`, a value of the union, string-literal or optional type `type`, is one of `tags` (`"none"` and `"some"` for an optional). */
+  /** Whether `of`, a value of the union, `either`, string-literal or optional type `type`, is one of `tags` (`"none"` and `"some"` for an optional, a case's `is` for an `either`). */
   | { readonly v: "is"; readonly of: Value; readonly type: K; readonly tags: readonly string[]; readonly at: Where }
   /** A constructed value of declared type `type`: a union case by its `tag` (no tag for a record), fields by host name. A tuple is a `tuple`. */
   | { readonly v: "make"; readonly type: K; readonly tag: string | undefined; readonly fields: ReadonlyMap<string, Value>; readonly at: Where }
+  /** The plain value `value` as the case `is` of the `either` named `type`. The host holds it bare, so it is written wherever a plain value goes where an `either` is expected. */
+  | { readonly v: "wrap"; readonly type: string; readonly is: PlainType; readonly value: Value; readonly at: Where }
   /** A tuple of the declared tuple type `k`, one item for each of its elements, in order. */
   | { readonly v: "tuple"; readonly items: readonly Value[]; readonly k: K; readonly at: Where }
   /** A call of another translated function, by its id. */
@@ -87,9 +91,10 @@ export type Value =
    */
   | { readonly v: "when"; readonly of: Value; readonly name: string; readonly some: Value; readonly none: Value; readonly at: Where }
   /**
-   * The value for the case that `on`, a value of the union type `type`, is: that of the first of `arms` listing its tag, or `otherwise`
+   * The value for the case that `on`, a value of the union or `either` type `type`, is: that of the first of `arms` listing its tag, or `otherwise`
    * for a tag no arm lists. `name` is that value inside each arm, known to be one of the arm's cases, and inside `otherwise`, known to be
-   * none of the listed ones, so a field of that case is read from `name`. It never shadows a name an arm can see. Only the chosen side is
+   * none of the listed ones, so a field of that case is read from `name`. Where one case of an `either` is left, `name` is the plain value
+   * itself, of that case's type. It never shadows a name an arm can see. Only the chosen side is
    * computed, and each has the type of the whole.
    */
   | { readonly v: "cases"; readonly on: Value; readonly name: string; readonly type: K; readonly arms: readonly { readonly tags: readonly string[]; readonly value: Value }[]; readonly otherwise: Value; readonly at: Where }
@@ -114,11 +119,14 @@ export type Stmt =
   /** Run `yes` when `cond` (a bool) is true, else `no`. A side that doesn't return continues after the `if`. */
   | { readonly s: "if"; readonly cond: Value; readonly yes: readonly Stmt[]; readonly no: readonly Stmt[]; readonly at: Where }
   /**
-   * Branch on variable `on`'s tag (a union case, an enum value, a bool's `"true"` or `"false"`, or an optional's `"none"` or
+   * Branch on variable `on`'s tag (a union case, an `either`'s `is`, an enum value, a bool's `"true"` or `"false"`, or an optional's `"none"` or
    * `"some"`). The first arm listing the tag runs; a tag no arm lists runs `otherwise`. An arm that doesn't return continues after
-   * the branch. In the `some` arm of an optional, `on` is the inner value, with the inner type.
+   * the branch. In the `some` arm of an optional, `on` is the inner value, with the inner type; in an arm for one case of an `either`,
+   * it is the plain value, with that case's type.
    */
   | { readonly s: "branch"; readonly on: string; readonly arms: readonly { readonly tags: readonly string[]; readonly body: readonly Stmt[] }[]; readonly otherwise: readonly Stmt[]; readonly at: Where };
+
+type Branch = Extract<Stmt, { s: "branch" }>;
 
 /** A statement that runs its body in rounds. */
 export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
@@ -131,7 +139,7 @@ export const isPartRead = (v: Value): v is PartRead => v.v === "field" || v.v ==
 /** What `read`'s part goes by among the fields of its case: a field's host name, or an element's position. */
 export const partName = (read: PartRead): string => (read.v === "item" ? String(read.index) : read.field);
 
-/** A value chosen by a union's case. */
+/** A value chosen by the case of a union or an `either`. */
 export type Cases = Extract<Value, { v: "cases" }>;
 
 /** A value computed from every item of a list. */
@@ -205,6 +213,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "field":
     case "item":
     case "is": return [v.of];
+    case "wrap":
     case "some": return [v.value];
     case "when": return [v.of, v.some, v.none];
     case "cases": return [v.on, ...v.arms.map((arm) => arm.value), v.otherwise];
@@ -248,6 +257,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "field":
     case "item":
     case "is": return { ...v, of: to(v.of, 0) };
+    case "wrap":
     case "some": return { ...v, value: to(v.value, 0) };
     case "when": return { ...v, of: to(v.of, 0), some: to(v.some, 1), none: to(v.none, 2) };
     case "cases": return { ...v, on: to(v.on, 0), arms: v.arms.map((arm, i) => ({ ...arm, value: to(arm.value, i + 1) })), otherwise: to(v.otherwise, v.arms.length + 1) };
@@ -318,6 +328,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "pick": return eitherKind(kindOf(v.yes, kinds), kindOf(v.no, kinds));
     case "is": return { k: "bool" };
     case "make": return v.type;
+    case "wrap": return { k: "ref", name: v.type };
     case "call": return kinds.result(v.fn);
     case "op": return OPS[v.op].ret;
     case "list":
@@ -365,7 +376,7 @@ type Tags = { readonly tags: readonly string[] };
 const armFor = <Arm extends Tags>(arms: readonly Arm[], tag: string | undefined): Arm | undefined => arms.find((a) => tag !== undefined && a.tags.includes(tag));
 
 /** What a branch runs for a case's tag. */
-export const armOf = (s: Extract<Stmt, { s: "branch" }>, tag: string | undefined): readonly Stmt[] => armFor(s.arms, tag)?.body ?? s.otherwise;
+export const armOf = (s: Branch, tag: string | undefined): readonly Stmt[] => armFor(s.arms, tag)?.body ?? s.otherwise;
 
 /** The value a `cases` has for a case's tag. */
 export const valueFor = (v: Cases, tag: string | undefined): Value => armFor(v.arms, tag)?.value ?? v.otherwise;
@@ -441,7 +452,7 @@ const partsNaming = (v: Value): readonly { readonly part: Value; readonly own: r
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
   if (isPartRead(v) && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
-  return partsNaming(v).flatMap(({ part, own }) => readsIn(part).filter((r) => !own.includes(r.name)));
+  return partsNaming(v).flatMap(({ part, own }) => readsIn(part).filter((r) => !own.includes(sourceName(r.name))));
 };
 
 /** The fields `v` reads of variable `name`, by {@link partName}. */
@@ -480,10 +491,18 @@ const holdersOf = (name: string, stmts: readonly Stmt[]): ReadonlySet<string> =>
   return holders;
 };
 
-/** Whether `stmts` depend on which case variable `name` is: they branch on it, or read a field of it, by its own name or a local's. `stmts` are {@link direct}. */
+/** Whether a side of `v` reads the plain value of an `either`: the cases left there can be fewer than its type has, by what was known of `on`. */
+const readsPlain = (v: Cases): boolean => partsOf(v).slice(1).some((side) => readsOf(side).includes(presentOf(v.name)));
+
+/** Whether `stmts` depend on which case variable `name` is: they branch on it, read a field of it or choose by its case a value that reads it plain, by its own name or a local's. `stmts` are {@link direct}. */
 export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
   const holders = holdersOf(name, stmts);
-  return [...holders].some((n) => branchesOn(n, stmts)) || valuesOf(stmts).flatMap(readsIn).some((r) => r.field !== undefined && holders.has(r.name));
+  const values = valuesOf(stmts);
+  return (
+    [...holders].some((n) => branchesOn(n, stmts)) ||
+    values.flatMap(readsIn).some((r) => r.field !== undefined && holders.has(r.name)) ||
+    values.flatMap(within).some((v) => v.v === "cases" && v.on.v === "var" && holders.has(v.on.name) && readsPlain(v))
+  );
 };
 
 /** A name bound where it is already visible, and where. */
@@ -519,33 +538,72 @@ export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): r
 
 const PRESENT = " present";
 
-/** The name {@link opened} gives the inner value of optional variable `name`, where it is present. No host variable has a space in its name, so it can't clash with one. */
+/** The name {@link opened} gives the value variable `name` holds where its case is known: the inner value of an optional that is present, or the plain value of an `either`. No host variable has a space in its name, so it can't clash with one. */
 export const presentOf = (name: string): string => `${name}${PRESENT}`;
 
 /** Variable `name` as the developer wrote it. */
 export const sourceName = (name: string): string => (name.endsWith(PRESENT) ? name.slice(0, -PRESENT.length) : name);
 
-/** The variables visible at one point: their types, and the optional ones known to be present there. */
-type Visible = { readonly kinds: ReadonlyMap<string, K>; readonly present: ReadonlySet<string> };
+/** A case of a type, by its tag. `holds` is the type of the value inside it, for a case the host holds as that value with nothing around it: a present optional, and each case of an `either`. */
+export type HeldCase = { readonly tag: string | undefined; readonly holds?: K };
+
+/** The variables visible at one point: their types, those that go by {@link presentOf} there, and the tags a variable can still have where a branch has ruled some out. */
+type Visible = { readonly kinds: ReadonlyMap<string, K>; readonly present: ReadonlySet<string>; readonly left: ReadonlyMap<string, readonly string[]> };
 
 /** Statements in the form {@link opened} gives, and whether some path runs past their end. */
 type OpenedList = { readonly stmts: readonly Stmt[]; readonly goesOn: boolean };
 
+/** Branch `s` on an optional with an arm for `none` and one for `some`, in source order. An arm for neither tag stays, for lowering to refuse. */
+const byPresence = (s: Branch): Branch => {
+  const placeOf = (tag: string): number => {
+    const i = s.arms.findIndex((a) => a.tags.includes(tag));
+    return i < 0 ? s.arms.length : i;
+  };
+  const sides = ["none", "some"].map((tag) => ({ tags: [tag], body: armOf(s, tag) }));
+  const others = s.arms.filter((a) => !a.tags.includes("none") && !a.tags.includes("some"));
+  return { ...s, arms: [...(placeOf("some") < placeOf("none") ? sides.toReversed() : sides), ...others], otherwise: [] };
+};
+
 /**
- * `fn` where one name has one type: the inner value of an optional variable goes by {@link presentOf} wherever it is present, and
- * the variable's own name is always the optional. The statements after a branch that only its `some` arm goes on to move into
- * that arm, so the inner value is read only inside it. `tagsOf` gives the tags of a type, none for a type a branch can't match.
- * A function in this form stays as it is.
+ * `fn` where one name has one type: the inner value of an optional variable goes by {@link presentOf} wherever it is present, as the
+ * plain value of an `either` does where one case is left, and the variable's own name is always the whole. The statements after a
+ * branch that only one such case goes on to move into its arm, so that value is read only inside it. `casesOf` gives the cases of a
+ * type, none for a type a branch can't match. A function in this form stays as it is.
  */
-export const opened = (fn: HostFn, tagsOf: (k: K) => readonly string[]): HostFn => {
-  const without = (visible: Visible, names: readonly string[]): Visible => ({ ...visible, present: new Set([...visible.present].filter((name) => !names.includes(name))) });
+export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): HostFn => {
+  const tagsIn = (k: K): readonly string[] => casesOf(k).flatMap((c) => c.tag ?? []);
+  const without = (visible: Visible, names: readonly string[]): Visible => ({
+    ...visible,
+    present: new Set([...visible.present].filter((name) => !names.includes(name))),
+    left: new Map([...visible.left].filter(([name]) => !names.includes(name))),
+  });
   const typed = (visible: Visible, name: string, k: K): Visible => ({ ...visible, kinds: new Map(visible.kinds).set(name, k) });
+  /** What `name`, of type `k`, holds with nothing around it where `tags` are all it can be; undefined where that isn't one such case. */
+  const heldAs = (k: K, tags: readonly string[]): K | undefined => (tags.length === 1 ? casesOf(k).find((c) => c.tag === tags[0])?.holds : undefined);
+  /** `visible` where variable `name`, of type `k`, is one of `tags`. */
+  const narrowed = (visible: Visible, name: string, k: K, tags: readonly string[]): Visible => {
+    const at = { ...visible, left: new Map(visible.left).set(name, tags) };
+    const holds = heldAs(k, tags);
+    return holds ? { ...typed(at, presentOf(name), holds), present: new Set(at.present).add(name) } : at;
+  };
+  const nameAt = ({ present }: Visible, name: string): string => (present.has(name) ? presentOf(name) : name);
+
+  /** `v` with each name as `visible` has it. */
+  const value = (v: Value, visible: Visible): Value => {
+    if (v.v === "var") return { ...v, name: nameAt(visible, v.name) };
+    if (v.v !== "cases") return mapParts(v, (part) => value(part, visible));
+    const on = value(v.on, visible);
+    const sides = tagsByArm(v.arms, (on.v === "var" ? visible.left.get(on.name) : undefined) ?? tagsIn(v.type)).map((tags) => {
+      const inside = narrowed(visible, v.name, v.type, tags);
+      return on.v === "var" ? { ...inside, left: new Map(inside.left).set(on.name, tags) } : inside;
+    });
+    return mapParts(v, (part, place) => (place === 0 ? on : value(part, sides[place - 1] ?? visible)));
+  };
 
   const list = (stmts: readonly Stmt[], visible: Visible): OpenedList => {
     const [first, ...rest] = stmts;
     if (!first) return { stmts: [], goesOn: true };
-    const nameOf = (name: string): string => (visible.present.has(name) ? presentOf(name) : name);
-    const value = (v: Value): Value => (v.v === "var" ? { ...v, name: nameOf(v.name) } : mapParts(v, value));
+    const own = (v: Value): Value => value(v, visible);
     /** `s`, then the statements after it, which see `next`. */
     const then = (s: Stmt, next: Visible, goesOn = true): OpenedList => {
       const after = list(rest, next);
@@ -554,56 +612,50 @@ export const opened = (fn: HostFn, tagsOf: (k: K) => readonly string[]): HostFn 
     const later = without(visible, setIn([first]));
     /** The body of loop `s`, whose rounds see its variables and what any round before set. */
     const rounds = (s: LoopStmt): readonly Stmt[] => {
-      const own = roundVariables(s);
-      return list(s.body, own.reduce((at, { name, k }) => typed(at, name, k), without(later, own.map((x) => x.name)))).stmts;
+      const variables = roundVariables(s);
+      return list(s.body, variables.reduce((at, { name, k }) => typed(at, name, k), without(later, variables.map((x) => x.name)))).stmts;
     };
     switch (first.s) {
-      case "return": return then({ ...first, value: value(first.value) }, visible, false);
+      case "return": return then({ ...first, value: own(first.value) }, visible, false);
       case "continue":
       case "break": return then(first, visible, false);
-      case "let": return then({ ...first, value: value(first.value) }, typed(without(visible, [first.name]), first.name, first.k));
-      case "set": return then({ ...first, value: value(first.value) }, later);
-      case "each": return then({ ...first, list: value(first.list), body: rounds(first) }, later);
-      case "count": return then({ ...first, from: value(first.from), to: value(first.to), body: rounds(first) }, later);
+      case "let": return then({ ...first, value: own(first.value) }, typed(without(visible, [first.name]), first.name, first.k));
+      case "set": return then({ ...first, value: own(first.value) }, later);
+      case "each": return then({ ...first, list: own(first.list), body: rounds(first) }, later);
+      case "count": return then({ ...first, from: own(first.from), to: own(first.to), body: rounds(first) }, later);
       case "if": {
         const yes = list(first.yes, visible);
         const no = list(first.no, visible);
-        return then({ ...first, cond: value(first.cond), yes: yes.stmts, no: no.stmts }, later, yes.goesOn || no.goesOn);
+        return then({ ...first, cond: own(first.cond), yes: yes.stmts, no: no.stmts }, later, yes.goesOn || no.goesOn);
       }
-      case "branch": {
-        const on = nameOf(first.on);
-        const k = visible.kinds.get(on);
-        if (k?.k === "maybe") return optional({ ...first, on }, k.inner, rest, visible, then);
-        const arms = first.arms.map((a) => ({ ...a, body: list(a.body, visible) }));
-        const otherwise = list(first.otherwise, visible);
-        const tags = k ? tagsOf(k) : [];
-        const sides = tags.length ? tags.map((tag) => arms.find((a) => a.tags.includes(tag))?.body ?? otherwise) : [...arms.map((a) => a.body), otherwise];
-        return then({ ...first, on, arms: arms.map((a) => ({ ...a, body: a.body.stmts })), otherwise: otherwise.stmts }, later, sides.some((side) => side.goesOn));
-      }
+      case "branch": return branch({ ...first, on: nameAt(visible, first.on) }, rest, visible, then);
     }
   };
 
-  /** Branch `s` on an optional of `inner`, then `rest`. */
-  const optional = (s: Extract<Stmt, { s: "branch" }>, inner: K, rest: readonly Stmt[], visible: Visible, then: (s: Stmt, next: Visible, goesOn: boolean) => OpenedList): OpenedList => {
-    const inSome: Visible = { ...typed(visible, presentOf(s.on), inner), present: new Set(visible.present).add(s.on) };
-    const none = list(armOf(s, "none"), visible);
-    const some = list(armOf(s, "some"), inSome);
-    const placeOf = (tag: string): number => {
-      const i = s.arms.findIndex((a) => a.tags.includes(tag));
-      return i < 0 ? s.arms.length : i;
-    };
-    /** The branch, its arms in source order. An arm for neither tag stays, for lowering to refuse. */
-    const branch = (present: OpenedList): Stmt => {
-      const sides = [{ tags: ["none"], body: none.stmts }, { tags: ["some"], body: present.stmts }];
-      const others = s.arms.filter((a) => !a.tags.includes("none") && !a.tags.includes("some"));
-      return { ...s, arms: [...(placeOf("some") < placeOf("none") ? sides.toReversed() : sides), ...others], otherwise: [] };
-    };
-    if (none.goesOn || !some.goesOn) return then(branch(some), without(visible, setIn([s])), none.goesOn || some.goesOn);
-    const onward = list([...armOf(s, "some"), ...rest], inSome);
-    return { stmts: [branch(onward)], goesOn: onward.goesOn };
+  /** Branch `s`, then `rest`, which `then` puts after it. */
+  const branch = (s: Branch, rest: readonly Stmt[], visible: Visible, then: (s: Stmt, next: Visible, goesOn: boolean) => OpenedList): OpenedList => {
+    const k = visible.kinds.get(s.on);
+    const { arms, otherwise, ...head } = k?.k === "maybe" ? byPresence(s) : s;
+    const bodies = [...arms.map((a) => a.body), otherwise];
+    const sets = setIn([s]);
+    const later = without(visible, sets);
+    const put = (sides: readonly OpenedList[]): Stmt => ({ ...head, arms: arms.map((a, i) => ({ ...a, body: sides[i]?.stmts ?? a.body })), otherwise: sides.at(-1)?.stmts ?? otherwise });
+    if (!k || !casesOf(k).length) {
+      const sides = bodies.map((body) => list(body, visible));
+      return then(put(sides), later, sides.some((side) => side.goesOn));
+    }
+    const tags = tagsByArm(arms, visible.left.get(s.on) ?? tagsIn(k));
+    const insides = tags.map((taken) => narrowed(visible, s.on, k, taken));
+    const sides = bodies.map((body, i) => list(body, insides[i] ?? visible));
+    const onward = tags.flatMap((taken, i) => (sides[i]?.goesOn ? taken : []));
+    const only = heldAs(k, onward) ? tags.findIndex((taken) => taken.includes(onward[0] ?? "")) : -1;
+    const [body, inside] = [bodies[only], insides[only]];
+    if (!body || !inside) return then(put(sides), sets.includes(s.on) ? later : { ...later, left: new Map(later.left).set(s.on, onward) }, onward.length > 0);
+    const moved = list([...body, ...rest], inside);
+    return { stmts: [put(sides.with(only, moved))], goesOn: moved.goesOn };
   };
 
-  return { ...fn, body: list(fn.body, { kinds: new Map(fn.params.map((p) => [p.name, p.k])), present: new Set() }).stmts };
+  return { ...fn, body: list(fn.body, { kinds: new Map(fn.params.map((p) => [p.name, p.k])), present: new Set(), left: new Map() }).stmts };
 };
 
 /**

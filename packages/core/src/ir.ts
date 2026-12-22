@@ -76,7 +76,20 @@ export type Decl =
       readonly declaredIn?: string;
       readonly ctor: string;
       readonly items: readonly K[];
+    }
+  | {
+      /** One of several plain values, which the host holds bare and tells apart by `typeof`: a Bend type with a constructor per case, each with the one field `value`. */
+      readonly kind: "either";
+      readonly name: string;
+      readonly bendName: string;
+      readonly tsExpr: string;
+      readonly declaredIn?: string;
+      /** `is` is what `typeof` answers for the case, and no two cases share one. `type` is a string, a boolean or one number type. */
+      readonly cases: readonly { readonly is: PlainType; readonly ctor: string; readonly type: K }[];
     };
+
+/** What JavaScript's `typeof` answers for a value an `either` can hold. */
+export type PlainType = "string" | "number" | "boolean";
 
 /** What the host IR calls a union's case: its tag as a string. */
 export const tagName = ({ tag }: { readonly tag: string | boolean }): string => String(tag);
@@ -136,6 +149,7 @@ export const typesIn = (d: Decl): readonly K[] =>
   d.kind === "record" ? d.fields.map((f) => f.type)
   : d.kind === "union" ? d.cases.flatMap((c) => c.fields.map((f) => f.type))
   : d.kind === "tuple" ? d.items
+  : d.kind === "either" ? d.cases.map((c) => c.type)
   : [];
 
 /** True if any type in the set uses bend-bridge's Int (so int.bend must ship with it). */

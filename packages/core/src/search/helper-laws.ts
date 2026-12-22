@@ -7,7 +7,7 @@ import type { Refusal } from "../bend-failure.ts";
 import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Term } from "../bend-read.ts";
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
-import { COMPUTE, isEquation } from "./candidate.ts";
+import { COMPUTE, isEquation, type Smaller } from "./candidate.ts";
 import { BOOL_DEFS, differencesBetween, helperDef, termsIn, type Call } from "./terms.ts";
 
 /** A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them. */
@@ -15,9 +15,12 @@ export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { r
 
 /**
  * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, and
- * `around` is the goal's left side with a hole, `_`, where `from` is.
+ * `around` is the goal's left side with a hole, `_`, where `from` is. `smaller` has the smaller values it is told of.
  */
-export type GoalHelper = Helper & { readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term };
+export type GoalHelper = Helper & { readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly smaller: readonly string[] };
+
+/** A goal Bend refused, and what the law under proof says of smaller values that its arm may still use. */
+export type Stuck = Refusal & { readonly inHand: readonly Smaller[] };
 
 /** The mark for the rewritten place. */
 const HOLE: Term = { t: "var", name: "_" };
@@ -36,17 +39,16 @@ export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
   return `${types.join(", ")} -> ${placed(printExpr(lhs))} == ${placed(printExpr(rhs))}`;
 }
 
-/** The names of the variables in `x`. */
-const variablesOf = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
+/** The names in `x` that stand alone: its variables, and the types it passes to a def, as in `List.append(&2, T.Card, xs, ys)`. */
+const namesIn = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
 
-/** `names` as parameters, with the types they have where a goal was refused; undefined when one has none there. */
-function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Param[] | undefined {
+/** The variables among `names` as parameters, with the types they have where a goal was refused. Bend's context has every variable of the goal, so any other name is a type's. */
+function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Param[] {
   const types = new Map(context.map((c) => [c.name, c.type]));
-  const params = [...names].flatMap((name): Param[] => {
+  return [...names].flatMap((name): Param[] => {
     const type = types.get(name);
     return type === undefined ? [] : [{ name, type }];
   });
-  return params.length === names.size ? params : undefined;
 }
 
 // --- about a loop --------------------------------------------------------------
@@ -116,9 +118,8 @@ function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType):
  * parameters and of the variables in the kept values.
  */
 function givesBack(refused: Refusal, { fn, signature }: StuckLoop, c: Term, kept: ReadonlyMap<string, Term>): Helper | undefined {
-  const names = new Set([...kept.values()].flatMap((x) => [...variablesOf(x)]));
+  const names = new Set([...kept.values()].flatMap((x) => [...namesIn(x)]));
   const free = typedIn(refused, names);
-  if (!free) return undefined;
   const others: Param[] = [];
   const args = signature.params.map((p): Expr => {
     const known = kept.get(p.name);
@@ -176,30 +177,68 @@ export function* constantHelpers(refused: Refusal, printedType: PrintedType): Ge
 const CHOICE = helperDef("if", "pick");
 
 /**
- * The helper laws about conditions for a refused goal of Bend type `type`: for each `if` or `pick` in it whose condition `c` Bend
- * can't compute, the goal with a Bool variable `b` in place of `c`, for every value of that and of the goal's other variables, given
- * that `c` equals `b`. The goal is the helper law at `c`, which equals itself.
+ * The helper law about the condition `c` of a refused goal of Bend type `type`: the goal with a Bool variable `b` in place of `c`, for
+ * every value of that and of the goal's other variables, given that `c` equals `b`, and what the law says of each smaller value in
+ * `inHand`. The goal is the helper law at `c`, which equals itself.
  *
  * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there.
  */
+function helperOn(c: Term, [expected, observed]: readonly [Term, Term], { inHand, ...refused }: Stuck, type: string): GoalHelper {
+  const names = new Set([expected, observed, ...inHand.flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
+  const free = typedIn(refused, names);
+  const taken = new Set(names);
+  const fresh = (base: string): string => {
+    const name = freshName(base, taken);
+    taken.add(name);
+    return name;
+  };
+  const splits = fresh("b");
+  const told = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : Bool}` }, ...inHand.map((known): Param => ({ name: fresh("s"), type: `{${showTerm(known.lhs)} == ${showTerm(known.rhs)} : ${known.type}}` }))];
+  const over = (side: Term): Expr => ({ t: "lit", text: showTerm(replaceTerm(side, c, { t: "var", name: splits })) });
+  return {
+    law: { doc: [], params: [{ name: splits, type: "Bool" }, ...free, ...told], given: [], lhs: over(expected), rhs: over(observed), type }, splits: { on: splits },
+    args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...inHand.map((known) => known.name)], from: expected, to: observed, around: HOLE, smaller: inHand.map((known) => known.value),
+  };
+}
+
+/** The two sides of a refused goal; undefined when one is text {@link readTerm} doesn't cover. */
+function sidesOf({ expected, observed }: Refusal): readonly [Term, Term] | undefined {
+  const [lhs, rhs] = [readTerm(expected), readTerm(observed)];
+  return lhs && rhs && [lhs, rhs];
+}
+
+/** The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told nothing of smaller values. */
 export function* choiceHelpers(refused: Refusal, type: string): Generator<GoalHelper> {
-  const [expected, observed] = [readTerm(refused.expected), readTerm(refused.observed)];
-  if (!expected || !observed) return;
-  const names = new Set([...variablesOf(expected), ...variablesOf(observed)]);
-  for (const at of [...termsIn(expected), ...termsIn(observed)]) {
+  const sides = sidesOf(refused);
+  if (!sides) return;
+  for (const at of sides.flatMap((side) => [...termsIn(side)])) {
     const c = at.t === "call" && CHOICE.test(at.fn) ? at.args[0] : undefined;
     // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
-    if (c?.t !== "call") continue;
-    const free = typedIn(refused, names);
-    if (!free) return;
-    const splits = freshName("b", names);
-    const told = freshName("e", new Set([...names, splits]));
-    const [lhs, rhs] = [expected, observed].map((side): Expr => ({ t: "lit", text: showTerm(replaceTerm(side, c, { t: "var", name: splits })) }));
-    if (!lhs || !rhs) return;
-    const params: Param[] = [{ name: splits, type: "Bool" }, ...free, { name: told, type: `{${showTerm(c)} == ${splits} : Bool}` }];
-    yield { law: { doc: [], params, given: [], lhs, rhs, type }, splits: { on: splits }, args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text], from: expected, to: observed, around: HOLE };
+    if (c?.t === "call") yield helperOn(c, sides, { ...refused, inHand: [] }, type);
   }
 }
+
+/** Every call inside `x`, but for `&&`, `||` and `!`, each after those inside it. */
+const callsInside = (x: Term): readonly Call[] =>
+  childrenOf(x).flatMap((at) => [...callsInside(at), ...(at.t === "call" && !BOOL_DEFS.has(at.fn) ? [at] : [])]);
+
+/**
+ * The helper laws about conditions wherever they are in a refused goal of Bend type `type`, the innermost first: one for each call in it
+ * that `isCondition` says is a Bool Bend can't compute, told what the law says of smaller values. A side that is itself a condition
+ * isn't split: the goal says what it is.
+ */
+export function* conditionHelpers(stuck: Stuck, type: string, isCondition: (at: Call) => boolean): Generator<GoalHelper> {
+  const sides = sidesOf(stuck);
+  if (!sides) return;
+  const calls = new Map(sides.flatMap(callsInside).map((at) => [showTerm(at), at]));
+  for (const c of calls.values()) if (isCondition(c)) yield helperOn(c, sides, stuck, type);
+}
+
+/** Whether a call gives a Bool, by its def's type as Bend prints it. One short of arguments is a function. */
+export const givesBool = (printedType: PrintedType) => ({ fn, args }: Call): boolean => {
+  const signature = readSignature(printedType(fn) ?? "");
+  return signature?.ret === "Bool" && signature.params.length === args.length;
+};
 
 // --- about `&&`, `||` and `!` --------------------------------------------------
 
@@ -234,7 +273,7 @@ function tableOf(from: Term, to: Term): Omit<GoalHelper, "around"> | undefined {
   const names = TABLE_VARIABLES.slice(0, atoms.length);
   const variables = new Map(names.map((name, i) => [atoms[i] ?? name, name]));
   const [lhs, rhs] = [overVariables(from, variables), overVariables(to, variables)];
-  return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to };
+  return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to, smaller: [] };
 }
 
 /** The truth table for a place where the two sides differ and one is put together with `&&`, `||` and `!`; undefined when there is none. */
@@ -244,8 +283,18 @@ const tableAt = (a: Term, b: Term): Omit<GoalHelper, "around"> | undefined => (i
  * The helper laws about `&&`, `||` and `!` for a refused goal whose sides differ only in how they put the same terms together with
  * them: for each place they differ, that the two are equal whatever those terms are. None when a place differs in any other way.
  */
-export function tableHelpers({ expected, observed }: Refusal): readonly GoalHelper[] {
-  const [lhs, rhs] = [readTerm(expected), readTerm(observed)];
-  if (!lhs || !rhs) return [];
+export function tableHelpers(refused: Refusal): readonly GoalHelper[] {
+  const sides = sidesOf(refused);
+  if (!sides) return [];
+  const [lhs, rhs] = sides;
   return (differencesBetween(lhs, rhs, tableAt) ?? []).map((table) => ({ ...table, around: replaceTerm(lhs, table.from, HOLE) }));
+}
+
+/**
+ * Every helper law that a refused goal of Bend type `type` may have been stated for, each once: a found one rewrites the goal where it is among them.
+ * A call that gives no Bool is among them too, and no helper law was ever found for one.
+ */
+export function helpersAbout(stuck: Stuck, type: string): Iterable<GoalHelper> {
+  const about = [...choiceHelpers(stuck, type), ...tableHelpers(stuck), ...conditionHelpers(stuck, type, () => true)];
+  return new Map(about.map((helper) => [`${claimOf(helper.law)}(${helper.args.join(", ")})`, helper])).values();
 }

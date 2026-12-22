@@ -34,6 +34,7 @@ const types: TypeSet = {
       ],
     },
     { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] },
+    { kind: "either", name: "Label", bendName: "Label", tsExpr: "App.Label", cases: [{ is: "string", ctor: "LabelString", type: { k: "string" } }, { is: "number", ctor: "LabelNumber", type: NAT }] },
     { kind: "tuple", name: "Span", bendName: "Span", tsExpr: "App.Span", ctor: "Span", items: [NAT, NAT] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
@@ -484,5 +485,38 @@ describe("mutants of optional values", () => {
     expect(refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
     const answers = (f: HostFn) => [undefined, 0, 1, 5].flatMap((discount) => [0, 3].map((limit) => runHost(new Map([[f.id, f]]), decls, f.id, [discount, limit])));
     for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
+  }, T);
+});
+
+describe("mutants of a function on one of several plain values", () => {
+  const STRING: K = { k: "string" };
+  const LABEL: K = { k: "ref", name: "Label" };
+  const wrap = (is: "string" | "number", value: Value): Value => ({ v: "wrap", type: "Label", is, value, at });
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const cases = (arm: Value, otherwise: Value): Value => ({ v: "cases", on: v("label"), name: "it", type: LABEL, arms: [{ tags: ["string"], value: arm }], otherwise, at });
+  /** The number in `label`, else `n`. */
+  const amount = fn("amount", { label: LABEL, n: NAT }, NAT, on("label", { string: [ret(v("n"))] }), ret(v("label")));
+  const held = fn("held", { label: LABEL, name: STRING }, LABEL, on("label", { string: [ret(wrap("string", v("name")))] }), ret(wrap("number", nat(3))));
+
+  test("an arm returns the plain value where it has the type, and the other case where a parameter fills it", () => {
+    expect(changes(amount)).toEqual(["returns n where it returned label"]);
+    expect(changes(held)).toEqual(["returns label where it returned name", "returns name where it returned 3", "returns label where it returned 3"]);
+  });
+
+  test("a tag test is negated, and an arm takes the value of any other case only where that reads no plain value", () => {
+    const isText: Value = { v: "is", of: v("label"), type: LABEL, tags: ["string"], at };
+    expect(changes(fn("f", { label: LABEL }, BOOL, ret(isText)))).toEqual(["tests for the other tags"]);
+    expect(changes(fn("f", { label: LABEL }, NAT, ret(cases(nat(1), nat(2)))))).toEqual(['takes "string" as any other case']);
+    expect(changes(fn("f", { label: LABEL }, NAT, ret(cases(nat(1), v("it")))))).toEqual([]);
+  });
+
+  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+    const whole = fn("whole", { label: LABEL, other: LABEL }, LABEL, on("label", { string: [ret(v("other"))] }), ret(v("label")));
+    const given = new Map([[amount, [["a", 2], [1, 2]]], [held, [["a", "b"], [1, "b"]]], [whole, [["a", 2], [1, "b"], [1, 2], ["a", "b"]]]]);
+    expect(refused([...given.keys()].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    for (const [f, inputs] of given) {
+      const answers = (g: HostFn) => inputs.map((args) => runHost(new Map([[g.id, g]]), decls, g.id, args));
+      expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
+    }
   }, T);
 });

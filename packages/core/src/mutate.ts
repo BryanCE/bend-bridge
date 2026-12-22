@@ -9,7 +9,7 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariables, sourceName, tagsByArm, type Cases, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, OPS } from "./ops.ts";
@@ -18,7 +18,7 @@ import { isShow, NAT, OPS } from "./ops.ts";
 export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change: string };
 
 /** A case a value can be: the tag that picks it (none for a record or tuple) and its fields. */
-type Shape = { readonly tag: string | undefined; readonly fields: readonly Field[] };
+type Shape = HeldCase & { readonly fields: readonly Field[] };
 
 type Branch = Extract<Stmt, { s: "branch" }>;
 
@@ -94,6 +94,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
   switch (value.v) {
     case "var": return sourceName(value.name);
     case "none": return value.k.k === "maybe" && value.k.style === "null" ? "null" : "undefined";
+    case "wrap":
     case "some": return shown(value.value, decls);
     case "when": return "a value that may be absent";
     case "cases": return "a choice by case";
@@ -138,12 +139,15 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
   const shapesByArm = (shapes: readonly Shape[], arms: Cases["arms"] | Branch["arms"]): readonly (readonly Shape[])[] =>
     tagsByArm(arms, shapes.flatMap((c) => c.tag ?? [])).map((tags) => shapes.filter((c) => c.tag !== undefined && tags.includes(c.tag)));
 
-  /** `v` with what it gives for any other case in arm `i` too, when that differs and the arm's own cases have each field it reads, of the same type. */
+  /** The type of the value one of `shapes` is, held with nothing around it, where that is all they are. */
+  const heldAs = ([only, ...others]: readonly Shape[]): K | undefined => (others.length ? undefined : only?.holds);
+
+  /** `v` with what it gives for any other case in arm `i` too, when that differs and the arm's own cases have each field it reads, of the same type. The plain value of an `either` has another type in each case, so what reads that stays where it is. */
   const asOtherwise = (v: Cases, i: number): readonly Change<Value>[] => {
     const arm = v.arms[i];
     const byArm = shapesByArm(shapesOf(v.type), v.arms);
     const [here = [], others = []] = [byArm[i], byArm.at(-1)];
-    if (!arm || !here.length || codeOf(arm.value) === codeOf(v.otherwise)) return [];
+    if (!arm || !here.length || codeOf(arm.value) === codeOf(v.otherwise) || readsOf(v.otherwise).includes(presentOf(v.name))) return [];
     const canRead = fieldsRead(v.name, v.otherwise).every((field) => {
       const [first, ...rest] = [...here, ...others].map((c) => c.fields.find((f) => f.ts === field)?.type);
       return first && rest.every((k) => k && sameType(first, k));
@@ -164,6 +168,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "field":
       case "item":
       case "make":
+      case "wrap":
       case "tuple":
       case "call":
       case "op":
@@ -207,6 +212,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
   const tagOf = (v: Value, path: Path): string | undefined => {
     switch (v.v) {
       case "make": return v.tag;
+      case "wrap": return v.is;
       case "lit": return String(v.value);
       case "none":
       case "some": return v.v;
@@ -233,13 +239,23 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     }
   };
 
+  /** `value`, which the host holds with nothing around it, as case `tag` of type `k`; undefined where `k` has no such case. */
+  const heldIn = (k: K, tag: string | undefined, value: Value, at: Where): Value | undefined => {
+    if (k.k === "maybe") return tag === "some" ? { v: "some", value, k, at } : undefined;
+    const decl = k.k === "ref" ? decls.get(k.name) : undefined;
+    const c = decl?.kind === "either" ? decl.cases.find((x) => x.is === tag) : undefined;
+    return decl && c && { v: "wrap", type: decl.name, is: c.is, value, at };
+  };
+
   /**
    * What `name`, a parameter or local of type `k`, can be read as at `path`, each with its type. An optional that is present there
-   * is read as its inner value, and that value again as an optional.
+   * is read as its inner value, and that value again as an optional; so is an `either` whose case is known.
    */
   const readings = (path: Path, name: string, k: K, at: Where): readonly { readonly value: Value; readonly k: K }[] => {
+    const held = path.kinds.get(presentOf(name));
     const inner: Value = { v: "var", name: presentOf(name), at };
-    return k.k === "maybe" && path.kinds.has(presentOf(name)) ? [{ value: { v: "some", value: inner, k, at }, k }, { value: inner, k: k.inner }] : [{ value: { v: "var", name, at }, k }];
+    const whole = held && heldIn(k, shapesOf(k).find((c) => c.holds && sameType(c.holds, held))?.tag, inner, at);
+    return held && whole ? [{ value: whole, k }, { value: inner, k: held }] : [{ value: { v: "var", name, at }, k }];
   };
 
   /** What each parameter can be read as at `path`. */
@@ -254,10 +270,10 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
   /** What is known in each of `arms`, by the case variable `on` is there, and last where no arm lists its case; undefined where no path gets. */
   const inArms = (path: Path, on: string, arms: Cases["arms"] | Branch["arms"]): readonly (Path | undefined)[] => {
-    const k = path.kinds.get(on);
     return shapesByArm(leftOf(path, on), arms).map((taken) => {
       const at = narrowed(path, on, taken);
-      return at && k?.k === "maybe" && taken.some((c) => c.tag === "some") ? { ...at, kinds: new Map(at.kinds).set(presentOf(on), k.inner) } : at;
+      const holds = heldAs(taken);
+      return at && holds ? { ...at, kinds: new Map(at.kinds).set(presentOf(on), holds) } : at;
     });
   };
 
@@ -298,7 +314,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     left.delete(name);
     matched.delete(name);
     if (value.v === "var") aliases.set(name, nameOf(path, value.name));
-    if (value.v === "make" || value.v === "lit" || value.v === "none" || value.v === "some") left.set(name, shapesOf(path.kinds.get(name)).filter((c) => c.tag === tagOf(value, path)));
+    if (value.v === "make" || value.v === "wrap" || value.v === "lit" || value.v === "none" || value.v === "some") left.set(name, shapesOf(path.kinds.get(name)).filter((c) => c.tag === tagOf(value, path)));
     return { ...path, kinds, aliases, left, matched };
   };
 
@@ -317,12 +333,13 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       return given ? [[f.ts, given]] : [];
     });
     if (fields.length !== c.fields.length) return [];
-    if (fn.ret.k !== "maybe") return [{ v: "make", type: fn.ret, tag: c.tag, fields: new Map(fields), at: was.at }];
     const [inner] = fields;
-    return [inner ? { v: "some", value: inner[1], k: fn.ret, at: was.at } : { v: "none", k: fn.ret, at: was.at }];
+    const held = c.holds && inner && heldIn(fn.ret, c.tag, inner[1], was.at);
+    if (held) return [held];
+    return [fn.ret.k === "maybe" ? { v: "none", k: fn.ret, at: was.at } : { v: "make", type: fn.ret, tag: c.tag, fields: new Map(fields), at: was.at }];
   };
 
-  /** Each other case of the union, enum or optional type `fn` returns. */
+  /** Each other case of the union, `either`, enum or optional type `fn` returns. */
   const otherCases = (was: Value, path: Path): readonly Value[] => {
     if (fn.ret.k === "bool" || !tagsOf(fn.ret, decls).length) return [];
     const tag = tagOf(was, path);
@@ -341,9 +358,12 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return was.v === "make" && was.tag === only.tag && only.fields.every((f) => isOwnPart(was.fields.get(f.ts), f.ts));
   };
 
-  /** Whether `reading`, one of {@link readings}, gives what `was` does. */
-  const isSame = (reading: Value, was: Value, path: Path): boolean =>
-    reading.v === "some" ? was.v === "some" && isSame(reading.value, was.value, path) : reading.v === "var" && givesSame(reading.name, was, path);
+  /** Whether `reading`, one of {@link readings}, gives what `was` does. A value that is held with nothing around it can be returned as that or by the variable it is in. */
+  const isSame = (reading: Value, was: Value, path: Path): boolean => {
+    if (reading.v !== "some" && reading.v !== "wrap") return reading.v === "var" && givesSame(reading.name, was, path);
+    if (was.v === "var") return reading.value.v === "var" && reading.value.name === presentOf(nameOf(path, was.name));
+    return was.v === reading.v && isSame(reading.value, was.value, path);
+  };
 
   const otherParams = (was: Value, path: Path): readonly Value[] => paramsAt(path, was.at).filter((p) => sameType(p.k, fn.ret) && !isSame(p.value, was, path)).map((p) => p.value);
 
@@ -401,7 +421,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     const { v } = s.value;
     const k = path.kinds.get(s.name);
     const [was] = k ? readings(path, s.name, k, s.value.at) : [];
-    const computed = v === "call" || v === "list" || ((v === "make" || v === "tuple" || v === "some" || v === "none") && !givesSame(nameOf(path, s.name), s.value, path));
+    const computed = v === "call" || v === "list" || ((v === "make" || v === "wrap" || v === "tuple" || v === "some" || v === "none") && !givesSame(nameOf(path, s.name), s.value, path));
     return {
       changes: computed && was && !isSame(was.value, s.value, path) ? [{ to: { ...s, value: was.value }, at: s.at, change: `leaves ${s.name} unchanged where it was set` }] : [],
       after: assigned(path, s.name, s.value),
@@ -509,7 +529,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
  * shorter. None gives what `source` already gave.
  */
 export function mutantsOf(source: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {
-  const fn = opened(source, (k) => tagsOf(k, decls));
+  const fn = opened(source, (k) => casesOfType(k, decls));
   const start: Path = { kinds: new Map(fn.params.map((p) => [p.name, p.k])), aliases: new Map(), left: new Map(), matched: new Set() };
   return mutator(fn, decls)(fn.body, start).changes.map(({ to, at, change }) => ({ fn: { ...fn, body: to }, at, change }));
 }

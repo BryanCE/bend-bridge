@@ -27,20 +27,25 @@ compares the translation with the original. `examples/access` is the test bed, a
   tag test that narrows inside `? :`, `&&` and `||`, unions tagged by a string or a boolean field, string
   enums, object and array literals, object spread, `[first, ...rest]`, tuples, object and array patterns
   to any depth, a field set or a `push` on a fresh local copy, top-level constants (a literal, a list, a
-  lookup table), calls between translated functions, default and optional parameters, types written
-  inline in a signature, array methods (`some`, `every`, `filter`, `map`, `find`, `findIndex`,
-  `indexOf`, `reduce`, `includes`, `length`, `slice`, `concat`, `join`, `toReversed`), an item by
+  lookup table), calls between translated functions, a function that calls itself over a list of its
+  own children, generic functions and generic type aliases (one translation per concrete use), default
+  and optional parameters, a default in a pattern, types written inline in a signature, a local `Set` of
+  strings or numbers, array methods (`some`, `every`, `filter`, `map`, `find`, `findIndex`,
+  `indexOf`, `reduce`, `includes`, `length`, `slice`, `concat`, `join`, `flat`, `flatMap`,
+  `toReversed`, `toSorted` and `[...xs].sort` by number keys), an item by
   position (`xs[i]`, `xs[xs.length - 1]`, when TypeScript types it with `undefined`), record lookups
   and record literals (`stock[sku]`, `{ ...stock, [sku]: n }`), optional values (`T | undefined`,
   `null`, `??`, `?.`, a test for absence, also on the left of `&&` and `||`), template literals, string
-  concat, `startsWith`, `endsWith` and `includes` on strings, whether a string is empty by its length,
+  concat, a number in text, `startsWith`, `endsWith`, `includes`, `trim`, `split` and `length` on
+  strings,
   comparisons on `Nat`, `U32`, `Int` and strings, `&&`, `||`, `!`, `Nat` arithmetic (`+`, `-`, `*`, `%`,
-  `Math.floor(a / b)`, `Math.min`, `Math.max`, `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`,
+  `Math.floor(a / b)`, `Math.ceil(a / b)`, `Math.min`, `Math.max`, `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`,
   `Math.abs`). It refuses what JavaScript means differently, with the fix. The reader is one file per
   concern under `packages/ts/src/generator/read/`, and core's `kindOf` is the one owner of a host
   value's type.
 - **Number ranges.** core `ranges.ts` walks every function and law. A subtraction that can go below zero
-  and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused.
+  and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused. A local a
+  loop only adds a fixed step to is bounded by the loop's rounds, so a counter over a list passes.
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, and
   induction on a `Nat`, a list or one of the developer's own recursive types. Then it rewrites the goal
   Bend prints with the proven lemmas in `packages/core/bend/` (`nat.bend`, `int.bend`, `string.bend`,
@@ -294,13 +299,15 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    `reduce`, string methods, record lookups, constant tables, tuples, `concat`, `join`, `push` and field
    sets on a fresh local copy, `forEach`, `Math.abs`, `reverse`, `findIndex`, and narrowing inside
    `? :`, `&&` and `||`, numbers in text, `flat`, `flatMap`, the index in loops and callbacks, a `while`
-   that counts, and generic functions (one translation per concrete use). Inputs that bound a counted
-   loop are drawn small. Ten untuned trial modules
+   that counts, generic functions and type aliases (one translation per concrete use), recursion through
+   a list of children, `Math.ceil`, `sort`, `trim`, `split`, a string's length, a local `Set`, and a
+   default in a pattern. Inputs that bound a counted loop are drawn small. Twelve untuned trial modules
    build end to end with every law found by bend-ts.
-10. In progress: generic type aliases used at a concrete type; recursion through a list of children.
-    Next: more trial modules to find the forms still refused.
+10. In progress: a union of plain values told apart by `typeof`; in the search, a split on a condition
+    stuck inside a call, list lemmas for lengths, and order lemmas that need a fact. A trial with
+    general laws over lists finds 9 of 14 without them.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
-    build. It refuses today, which refuses `price * qty` and every counter and running total in a loop.
+    build. It refuses today, which refuses `price * qty` and every running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.
 13. N1: host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`,
     `map.style` and `readonly` move to the frontend's own tables; unions become plain named cases, and

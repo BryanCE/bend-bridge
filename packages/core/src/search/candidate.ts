@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { showTerm, substitute, type Term } from "../bend-read.ts";
+import { showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import { hypothesesOf, printTail, type BendLaw, type Expr, type Param, type Tail } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { How } from "../find-proof.ts";
@@ -24,21 +24,25 @@ export type Matches = { readonly shape: Shape; readonly openings: readonly Openi
 
 /**
  * A `%` line that rewrites a goal, and what it rewrites with: a lemma or a law, by the name a proof has for it, one of the law's own
- * hypotheses, or the law itself on a smaller value.
+ * hypotheses, or the law itself on the values in `smaller`. A helper law may be told what the law says of those too.
  */
-export type Step = { readonly line: string } & ({ readonly fact: string } | { readonly hypothesis: string } | { readonly smaller: string });
+export type Step = { readonly line: string } & ({ readonly fact: string; readonly smaller?: readonly string[] } | { readonly hypothesis: string } | { readonly smaller: readonly string[] });
+
+/** What the law under proof says of `value`, a smaller one: an equality with no parameters, whose `name` is the call that proves it. */
+export type Smaller = Lemma & { readonly value: string };
 
 /**
  * How one arm is proven: by the law on the smaller value `value`, or by computation, after rewriting its goal with each of `steps`.
- * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it.
+ * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it. `inHand` has what the law
+ * says of smaller values that a further step may still use.
  */
-export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | { readonly by: "computation"; readonly steps: readonly Step[] };
+export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | { readonly by: "computation"; readonly steps: readonly Step[]; readonly inHand: readonly Smaller[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
 type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
 
-/** A proof: how it goes, and its body. */
-export type Proof = { readonly how: How; readonly body: Body };
+/** A proof: how it goes, how each of its arms ends, and its body. */
+export type Proof = { readonly how: How; readonly endings: readonly Ending[]; readonly body: Body };
 
 /** Proof by computation: both sides reduce to the same value. */
 export const COMPUTE = { t: "lit", text: "{==}" } satisfies Expr;
@@ -203,4 +207,4 @@ function bodyWith(law: BendLaw, matches: Matches, endings: readonly Ending[]): B
 }
 
 /** The proof with these matches, each arm ending as `endings` says. */
-export const proofWith = (law: BendLaw, matches: Matches, endings: readonly Ending[]): Proof => ({ how: howOf(law, matches, endings), body: bodyWith(law, matches, endings) });
+export const proofWith = (law: BendLaw, matches: Matches, endings: readonly Ending[]): Proof => ({ how: howOf(law, matches, endings), endings, body: bodyWith(law, matches, endings) });

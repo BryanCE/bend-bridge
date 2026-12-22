@@ -24,6 +24,7 @@ const values: readonly Value[] = [
   { v: "make", type: STATE, tag: "paid", fields: new Map([["cents", n], ["__proto__", lit(NAT, 1)], ["$map", lit(NAT, 2)]]), at },
   { v: "make", type: STATE, tag: "open", fields: new Map(), at },
   { v: "make", type: { k: "ref", name: "Line" }, tag: undefined, fields: new Map([["inner", { v: "make", type: STATE, tag: undefined, fields: new Map([["cents", n]]), at }]]), at },
+  { v: "wrap", type: "Label", is: "number", value: n, at },
   { v: "call", fn: "orders.ts#total", args: [n, n], at },
   { v: "op", op: "nat.add", args: [n, lit(NAT, 2 ** 53 - 1)], at },
   { v: "op", op: "int.abs", args: [lit({ k: "num", bend: "Int" }, -1)], at },

@@ -8,7 +8,7 @@
  */
 import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Sort, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
-import { tagsOf } from "./lower-host.ts";
+import { casesOfType } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
 
 /** The result of running a host function: its value, or why it has none. */
@@ -40,7 +40,7 @@ const read = (vars: ReadonlyMap<string, unknown>, name: string, at: string): unk
 
 const fieldOf = (of: unknown, field: string): unknown => (typeof of === "object" && of !== null ? Reflect.get(of, field) : stuck(`\`${field}\` is read from a value that isn't an object`));
 
-/** A value of declared type `decl`, as the app spells it. A tuple has no field names, so no `make` builds one. */
+/** A value of declared type `decl`, as the app spells it. A tuple and an `either` have no field names, so no `make` builds one. */
 function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, unknown>): unknown {
   switch (decl.kind) {
     case "union":
@@ -49,6 +49,8 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
       return Object.fromEntries(fields);
     case "tuple":
       return stuck(`${decl.name} is a tuple, and it is built by field names`);
+    case "either":
+      return stuck(`${decl.name} is one of several plain values, and it is built by field names`);
     case "enum":
       return tag;
   }
@@ -66,10 +68,11 @@ const entriesOf = (map: unknown, at: string): Map<string, unknown> => {
 /** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
 const isAbsent = (value: unknown): boolean => value === undefined || value === null;
 
-/** The tag a branch or a `cases` picks its arm by, and an `is` tests: whether an optional is there, a union's tag key, else (an enum or a bool) the value itself. */
+/** The tag a branch or a `cases` picks its arm by, and an `is` tests: whether an optional is there, a union's tag key, the `typeof` of an `either`'s plain value, else (an enum or a bool) the value itself. */
 const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
   if (k?.k === "maybe") return isAbsent(on) ? "none" : "some";
   const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
+  if (decl?.kind === "either") return typeof on;
   return String(decl?.kind === "union" ? fieldOf(on, decl.tagKey) : on);
 };
 
@@ -202,6 +205,7 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield* mapped(value, vars, decls);
     case "none":
       return value.k.k === "maybe" && value.k.style === "null" ? null : undefined;
+    case "wrap":
     case "some":
       return yield* evaluate(value.value, vars, decls);
     case "when": {
@@ -210,7 +214,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     }
     case "cases": {
       const on = yield* evaluate(value.on, vars, decls);
-      return yield* evaluate(valueFor(value, tagOf(on, value.type, decls)), new Map(vars).set(value.name, on), decls);
+      // A value held with nothing around it goes by two names, and is the same value in both.
+      return yield* evaluate(valueFor(value, tagOf(on, value.type, decls)), new Map(vars).set(value.name, on).set(presentOf(value.name), on), decls);
     }
     case "lit":
       return value.value;
@@ -279,9 +284,10 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
         const on = read(frame.vars, s.on, s.at);
         const k = frame.kinds.get(s.on);
         const tag = tagOf(on, k, decls);
-        if (k?.k === "maybe" && tag === "some") {
+        const holds = casesOfType(k, decls).find((c) => c.tag === tag)?.holds;
+        if (holds) {
           frame.vars.set(presentOf(s.on), on);
-          frame.kinds.set(presentOf(s.on), k.inner);
+          frame.kinds.set(presentOf(s.on), holds);
         }
         flow = yield* block(armOf(s, tag), frame, decls);
         break;
@@ -299,7 +305,7 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
 
 /** Function `id`, ready to run. */
 const readied = ({ fns, decls, ready }: Program, id: string): HostFn => {
-  const fn = ready.get(id) ?? opened(fns.get(id) ?? stuck(`no function \`${id}\``), (k) => tagsOf(k, decls));
+  const fn = ready.get(id) ?? opened(fns.get(id) ?? stuck(`no function \`${id}\``), (k) => casesOfType(k, decls));
   ready.set(id, fn);
   return fn;
 };
@@ -341,7 +347,7 @@ function drive(program: Program, first: Running<unknown>): HostRun {
 
 /**
  * Run host function `id` on host values, the same values the app's own function takes:
- * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string, a map an object or a `Map`,
+ * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string, an `either` its plain value, a map an object or a `Map`,
  * an absent optional `undefined` or `null`.
  */
 export function runHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, id: string, args: readonly unknown[]): HostRun {

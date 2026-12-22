@@ -16,6 +16,7 @@ const NAT_TOP = 2n ** 48n - 1n;
 const decls = new Map<string, Decl>([
   ["Counter", { kind: "record", name: "Counter", bendName: "Counter", tsExpr: "App.Counter", ctor: "Counter", fields: [{ ts: "n", bend: "n", type: NAT }] }],
   ["Seat", { kind: "union", name: "Seat", bendName: "Seat", tsExpr: "App.Seat", tagKey: "status", cases: [{ tag: "held", ctor: "Held", fields: [{ ts: "n", bend: "n", type: NAT }] }, { tag: "sold", ctor: "Sold", fields: [{ ts: "n", bend: "n", type: NAT }] }, { tag: "free", ctor: "Free", fields: [] }] }],
+  ["Label", { kind: "either", name: "Label", bendName: "Label", tsExpr: "App.Label", cases: [{ is: "string", ctor: "LabelString", type: { k: "string" } }, { is: "number", ctor: "LabelNumber", type: NAT }] }],
   ["Way", { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "up", ctor: "Up" }, { value: "down", ctor: "Down" }] }],
 ]);
 
@@ -49,6 +50,35 @@ const guard = (opName: OpName, left: string, right: string): Extract<RangeFindin
 const minus = op("nat.sub", "a", "b");
 const over = op("nat.div", "a", "b");
 const times = op("nat.mul", "a", "b");
+
+describe("a number among the plain values of a type", () => {
+  const LABEL: K = { k: "ref", name: "Label" };
+  const wrapped = (n: Operand): Value => ({ v: "wrap", type: "Label", is: "number", value: v(n), at });
+  const onText = (...body: Stmt[]): Stmt => ({ s: "branch", on: "label", arms: [{ tags: ["string"], body }], otherwise: [], at });
+  const labelled = (...body: Stmt[]) => check(fn("f", { label: LABEL, b: NAT }, [onText(ret(0)), ...body]));
+
+  test("an arm's number has the range of its case, and what a condition says of it", () => {
+    expect(labelled(ret(op("nat.add", "label", "b")))).toEqual([]);
+    expect(labelled(ret(op("nat.mul", "label", "b")))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    expect(labelled(ret(op("nat.sub", "label", "b")))).toEqual([guard("nat.sub", "label", "b")]);
+    expect(labelled(iff(op("nat.ge", "label", "b"), [ret(op("nat.sub", "label", "b"))]), ret(0))).toEqual([]);
+  });
+
+  test("a choice by case has it too, and its guard spells the value", () => {
+    const less: Value = { v: "cases", on: v("label"), name: "it", type: LABEL, arms: [{ tags: ["string"], value: v(0) }], otherwise: op("nat.sub", "it", "b"), at };
+    expect(check(fn("f", { label: LABEL, b: NAT }, [ret(less)]))).toEqual([guard("nat.sub", "label", "b")]);
+    expect(check(fn("f", { label: LABEL, b: NAT }, [ret(op("nat.div", "b", less))]))).toContainEqual(guard("nat.div", "b", '(typeof label === "string" ? 0 : (label - b))'));
+  });
+
+  test("a wrapped number keeps its range, and one of two values has the range of both", () => {
+    const amount = fn("amount", { label: LABEL }, [onText(ret(0)), ret(op("nat.mul", "label", 32))]);
+    const wide = fn("f", { a: NAT, b: NAT }, [ret(call("amount", wrapped(op("nat.add", "a", "b"))))]);
+    expect(check(amount)).toEqual([]);
+    expect(check(amount, wide)).toEqual([exceeds("amount", "nat.mul", 64n * NAT_TOP)]);
+    const picked = fn("f", { label: LABEL, c: BOOL }, [local("x", pick(v("c"), "label", wrapped(5)), LABEL), { s: "branch", on: "x", arms: [{ tags: ["number"], body: [ret(op("nat.mul", "x", "x"))] }], otherwise: [ret(0)], at }]);
+    expect(check(picked)).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+  });
+});
 
 describe("results past what JavaScript holds exactly", () => {
   test("a + b is exact; a * b may not be", () => {

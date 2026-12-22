@@ -1,7 +1,7 @@
 // Laws stuck on a variable or a field: it is split where the goal waits on it, a field below the split of its record.
 import { expect, test } from "bun:test";
 import type { Value } from "../../src/index.ts";
-import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, INVITE, isFlat, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_COUPON, MAYBE_NAT, NAT, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, T, v, when } from "./fixtures.ts";
+import { ACCOUNT, ACTION, at, BOOL, canInvite, CARD, computed, describeLabel, field, FLAGS, gate, INVITE, isFlat, label, LABEL, labelText, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_COUPON, MAYBE_NAT, NAT, natLemmas, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, STRING, T, v, when } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const no = lit(BOOL, false);
@@ -78,6 +78,32 @@ test.each([
   const { found, open } = search([l], LIMIT, module);
   expect(open).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on, uses: [] }]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+const textStays = lawWithDefs("text_stays", { text: STRING }, of(describeLabel, label("string", v("text"))), v("text"), [], STRING);
+const sameText = lawWithDefs("same_text", { value: LABEL }, of(describeLabel, v("value")), of(labelText, v("value")), [], STRING);
+
+test("one of several plain values: a law about one case computes, and one about any is split into a goal per case", () => {
+  const known = search([textStays.l], LIMIT, textStays.module);
+  expect(known.found.map((f) => f.how)).toEqual([computed]);
+  expect(gate([textStays.l], known.found, textStays.module)).toBe(PROVEN);
+  const any = search([sameText.l], LIMIT, sameText.module);
+  expect(any.open).toEqual([]);
+  expect(any.found).toEqual([{
+    law: sameText.l,
+    body: ["  match value:", "    case T.LabelString{value_value}: {==}", "    case T.LabelNumber{value_value}: {==}"],
+    how: { method: "cases", on: ["value"], uses: [] },
+  }]);
+  expect(gate([sameText.l], any.found, sameText.module)).toBe(PROVEN);
+}, T);
+
+test("a law whose own left side reads more records than a shape splits has each of them opened", () => {
+  const same = (name: string): Value => op("nat.eq", field(name, "points"), field(name, "points"));
+  const { l, module } = lawWithDefs("each_is_itself", { a: CARD, b: CARD, c: CARD }, op("bool.and", op("bool.and", same("a"), same("b")), same("c")), yes, [], BOOL);
+  const { found, open } = search([l], LIMIT, module, natLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["a", "b", "c"], uses: ["N.Nat.lemma.eq_self"] }]);
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 

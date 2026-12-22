@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { BendLaw, HostFn, Value } from "../../src/index.ts";
-import { applyCoupon, at, BOOL, capped, cappedFlipped, computed, COUPON, gate, higher, ITEM, law, LIMIT, lineTotal, lit, lower, make, NAT, natLemmas, of, oneInOrder, op, PROVEN, search, seats, stepsWith, STRING, T, twoNats, v } from "./fixtures.ts";
+import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, NAT, natLemmas, of, oneInOrder, op, PROVEN, removeCard, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const flat = make(COUPON, "flat", { amountCents: v("amount") });
@@ -79,5 +79,37 @@ test.each([
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(open[0]!.output).toContain("observed");
   // A turn for the law and one for each of three helper laws: none is found, so the law has no other.
+  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+}, T);
+
+const [cards, card, id] = [v("cards"), v("card"), v("id")];
+const cardsAndId = { cards: CARDS, id: STRING };
+const removed = of(removeCard, cards, id);
+const searchCards = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas]);
+
+test.each([
+  { name: "a removed card is gone", ...lawWithDefs("a_removed_card_is_gone", cardsAndId, of(hasCard, removed, id), lit(BOOL, false), [], BOOL), on: ["cards"], stuckOn: "String.eq(cards_head_id, id)" },
+  { name: "removing a card twice is removing it once", ...lawWithDefs("removing_twice", cardsAndId, of(removeCard, removed, id), removed, [], CARDS), on: ["cards"], stuckOn: "String.eq(cards_head_id, id)" },
+  { name: "an added card is there", ...lawWithDefs("an_added_card_is_there", { cards: CARDS, card: CARD }, of(hasCard, of(addCard, cards, card), field("card", "id")), yes, [], BOOL), on: ["cards", "card"], stuckOn: "String.eq(cards_head_id, card_id)" },
+])("a condition inside a list method is split in the induction arm, and each side is told what the law says of the rest of the list: $name", ({ l, module, on, stuckOn }) => {
+  const { found, open } = searchCards(l, module);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1`, l.name], [l.name, undefined]]);
+  const [helper, proof] = found;
+  expect(helper!.how).toMatchObject({ method: "cases", on: ["b"] });
+  const [e, s] = helper!.law.params.slice(-2);
+  expect(e).toEqual({ name: "e", type: `{${stuckOn} == b : Bool}` });
+  expect(s!.type).toContain("cards_tail");
+  expect(proof!.how).toMatchObject({ method: "induction", on });
+  expect(proof!.body.join("\n")).toContain(`, {==}, L.${l.name}(cards_tail, `);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("a law that is false on one side of a condition inside a list method stays open, inside the limit of its own turn and its helper laws'", () => {
+  // The added card's id may be another.
+  const { l, module } = lawWithDefs("any_card_is_there", { cards: CARDS, card: CARD, id: STRING }, of(hasCard, of(addCard, cards, card), id), yes, [], BOOL);
+  const { found, open, attempts } = searchCards(l, module);
+  expect(found).toEqual([]);
+  expect(open.map((o) => o.law)).toEqual([l]);
   expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
 }, T);

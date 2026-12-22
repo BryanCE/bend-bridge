@@ -48,6 +48,7 @@ export function emitBend(t: TypeSet, sourceLabel: string): string {
     if (d.kind === "record") out.push(`  ${d.ctor}{${fields(d.fields)}}`);
     if (d.kind === "union") for (const c of d.cases) out.push(`  ${c.ctor}{${fields(c.fields)}}  # ${oneLine(d.tagKey)}: ${JSON.stringify(c.tag)}`);
     if (d.kind === "tuple") out.push(`  ${d.ctor}{${d.items.map((k, i) => `v${i}: ${bendTypeOf(k, byName)}`).join(", ")}}  # a tuple`);
+    if (d.kind === "either") for (const c of d.cases) out.push(`  ${c.ctor}{value: ${bendTypeOf(c.type, byName)}}  # typeof: ${JSON.stringify(c.is)}`);
     out.push("");
   }
   if (t.maps.length) out.push("# Map builders the host calls, so maps are built by Bend's own Map.from_list.");

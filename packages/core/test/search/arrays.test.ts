@@ -185,13 +185,13 @@ describe("laws about array methods", () => {
   }, T);
 
   test.each([
-    ["a reversed list is as long as the list", "E.List.lemma.length_reverse", lawOf("reversed_length", howMany, [{ name: "tasks", k: TASKS }], call(howMany, call(newestFirst, v("tasks"))), call(howMany, v("tasks")))],
-    ["two lists joined are as long as both together", "E.List.lemma.length_append", lawOf("joined_length", howMany, addTasks.params, call(howMany, call(addTasks, v("tasks"), v("more"))), op("nat.add", call(howMany, v("tasks")), call(howMany, v("more"))))],
-  ])("%s: found with a lemma of list.bend", (_, lemma, law) => {
+    ["a reversed list is as long as the list", "with a lemma of list.bend", { method: "computation", uses: ["E.List.lemma.length_reverse"] }, lawOf("reversed_length", howMany, [{ name: "tasks", k: TASKS }], call(howMany, call(newestFirst, v("tasks"))), call(howMany, v("tasks")))],
+    ["two lists joined are as long as both together", "by induction, with no lemma", { method: "induction", uses: [] }, lawOf("joined_length", howMany, addTasks.params, call(howMany, call(addTasks, v("tasks"), v("more"))), op("nat.add", call(howMany, v("tasks")), call(howMany, v("more"))))],
+  ])("%s: found %s", (_, __, how, law) => {
     const { found, open, refuted } = search(law);
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
-    expect(found.map((f) => f.how.uses)).toEqual([[lemma]]);
+    expect(found.map(({ how: { method, uses } }) => ({ method, uses }))).toEqual([how]);
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
