@@ -9,7 +9,7 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, fieldsRead, isInside, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, OPS } from "./ops.ts";
@@ -253,9 +253,9 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
    */
   const readings = (path: Path, name: string, k: K, at: Where): readonly { readonly value: Value; readonly k: K }[] => {
     const held = path.kinds.get(presentOf(name));
-    const inner: Value = { v: "var", name: presentOf(name), at };
-    const whole = held && heldIn(k, shapesOf(k).find((c) => c.holds && sameType(c.holds, held))?.tag, inner, at);
-    return held && whole ? [{ value: whole, k }, { value: inner, k: held }] : [{ value: { v: "var", name, at }, k }];
+    const inside = held ? readings(path, presentOf(name), held, at) : [];
+    const whole = held && inside[0] && heldIn(k, shapesOf(k).find((c) => c.holds && sameType(c.holds, held))?.tag, inside[0].value, at);
+    return whole ? [{ value: whole, k }, ...inside] : [{ value: { v: "var", name, at }, k }];
   };
 
   /** What each parameter can be read as at `path`. */
@@ -299,10 +299,9 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
   /** What is known after local `name` gets `value`. A local that went by `name` keeps what `name` was. */
   const assigned = (path: Path, name: string, value: Value): Path => {
     if (value.v === "var" && nameOf(path, value.name) === nameOf(path, name)) return path;
-    const kinds = new Map(path.kinds);
-    kinds.delete(presentOf(name));
+    const kinds = new Map([...path.kinds].filter(([host]) => !isInside(name, host)));
     const aliases = new Map(path.aliases);
-    const left = new Map(path.left);
+    const left = new Map([...path.left].filter(([host]) => !isInside(name, host)));
     const matched = new Set(path.matched);
     const [heir, ...others] = [...path.aliases].flatMap(([alias, root]) => (root === name ? [alias] : []));
     if (heir !== undefined) {

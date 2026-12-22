@@ -519,4 +519,33 @@ describe("mutants of a function on one of several plain values", () => {
       expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
     }
   }, T);
+
+  describe("where the value is optional too, so a variable is narrowed twice", () => {
+    const MAYBE_LABEL: K = { k: "maybe", inner: LABEL, style: "undefined" };
+    const some = (value: Value): Value => ({ v: "some", value, k: MAYBE_LABEL, at });
+    const none: Value = { v: "none", k: MAYBE_LABEL, at };
+    const params = { label: MAYBE_LABEL, n: NAT };
+    const same = fn("same", params, MAYBE_LABEL, on("label", { none: [ret(none)] }), on("label", { string: [ret(some(wrap("string", v("label"))))] }), ret(some(wrap("number", v("label")))));
+    const amountOr = fn("amountOr", params, NAT, on("label", { none: [ret(v("n"))] }), on("label", { string: [ret(v("n"))] }), ret(v("label")));
+    /** `label` is set where it is a string, and then is any case again. */
+    const again = fn("again", params, NAT,
+      on("label", { none: [ret(nat(0))] }),
+      on("label", { string: [{ s: "set", name: "label", value: some(wrap("number", v("n"))), at }, on("label", { none: [ret(nat(1))] }), on("label", { number: [ret(v("n"))] }), ret(nat(2))] }),
+      ret(nat(3)));
+
+    test("each return gives what the variable holds there, and what it already gives is no change", () => {
+      expect(changes(same)).toEqual(["returns undefined where it returned label", "returns undefined where it returned label"]);
+      expect(changes(amountOr)).toEqual(["returns n where it returned label"]);
+    });
+
+    test("a variable set again is no longer known to be the case it was", () => {
+      expect(changes(again).filter((c) => c === "returns label where it returned n")).toHaveLength(1);
+    });
+
+    test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+      expect(refused([same, amountOr, again].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+      const answers = (f: HostFn) => [undefined, "", "a", 0, 7].flatMap((label) => [2, 5].map((n) => runHost(new Map([[f.id, f]]), decls, f.id, [label, n])));
+      for (const f of [same, amountOr]) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
+    }, T);
+  });
 });
