@@ -9,7 +9,7 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariable, sourceName, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariable, sourceName, tagsByArm, type Cases, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -19,6 +19,8 @@ export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change:
 
 /** A case a value can be: the tag that picks it (none for a record or tuple) and its fields. */
 type Shape = { readonly tag: string | undefined; readonly fields: readonly Field[] };
+
+type Branch = Extract<Stmt, { s: "branch" }>;
 
 /** What is known at one point of a path. An alias goes by the name of the variable it was bound to. */
 type Path = {
@@ -69,42 +71,6 @@ const opposed = (v: Extract<Value, { v: "over" }>): readonly Change<Value>[] => 
 const alwaysAbsent = (v: Extract<Value, { v: "when" }>): readonly Change<Value>[] =>
   codeOf(v.some) === codeOf(v.none) ? [] : [{ to: v.none, at: v.at, change: fallsBack(v) ? "always uses the fallback" : "always takes the value as absent" }];
 
-/** The changes to `v` itself, leaving its parts as they are. */
-const ownChanges = (v: Value): readonly Change<Value>[] => {
-  switch (v.v) {
-    case "pick": return swapped(v);
-    case "is": return [negated(v)];
-    case "over": return opposed(v);
-    case "when": return alwaysAbsent(v);
-    case "var":
-    case "field":
-    case "item":
-    case "make":
-    case "tuple":
-    case "call":
-    case "op":
-    case "list":
-    case "join":
-    case "at":
-    case "slice":
-    case "lookup":
-    case "entries":
-    case "none":
-    case "some":
-    case "lit": return [];
-  }
-};
-
-/** The changes to the parts of `v`, as the whole of `v` with each. A `filter` that is one tag test keeps the other items when the test is negated, so that isn't a second change. */
-const changesInside = (v: Value): readonly Change<Value>[] =>
-  partsOf(v).flatMap((part, i) => {
-    const sameAsOpposed = v.v === "over" && v.how === "filter" && part === v.body && part.v === "is";
-    return around(sameAsOpposed ? changesInside(part) : changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)));
-  });
-
-/** Each `pick` in `v` swapped, each `is` negated, each `over` opposed and each `when` only its `none` side, at any depth, as the whole of `v` with that change. */
-const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...changesInside(v)];
-
 const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? name;
 
 /** What each form of `over` gives, as the developer would read it. */
@@ -125,6 +91,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "none": return value.k.k === "maybe" && value.k.style === "null" ? "null" : "undefined";
     case "some": return shown(value.value, decls);
     case "when": return "a value that may be absent";
+    case "cases": return "a choice by case";
     case "field": return value.of.v === "var" || value.of.v === "field" ? `${shown(value.of, decls)}.${value.field}` : `${value.field} of ${shown(value.of, decls)}`;
     case "pick": return "a value picked by a condition";
     case "lit": return JSON.stringify(value.value);
@@ -154,6 +121,60 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
   const sameType = (a: K, b: K): boolean => bendTypeOf(a, decls) === bendTypeOf(b, decls);
 
   const shapesOf = (k: K | undefined): readonly Shape[] => casesOfType(k, decls);
+
+  /** Those of `shapes` each of `arms` is run for, in order, and last those no arm lists. */
+  const shapesByArm = (shapes: readonly Shape[], arms: Cases["arms"] | Branch["arms"]): readonly (readonly Shape[])[] =>
+    tagsByArm(arms, shapes.flatMap((c) => c.tag ?? [])).map((tags) => shapes.filter((c) => c.tag !== undefined && tags.includes(c.tag)));
+
+  /** `v` with what it gives for any other case in arm `i` too, when that differs and the arm's own cases have each field it reads, of the same type. */
+  const asOtherwise = (v: Cases, i: number): readonly Change<Value>[] => {
+    const arm = v.arms[i];
+    const byArm = shapesByArm(shapesOf(v.type), v.arms);
+    const [here = [], others = []] = [byArm[i], byArm.at(-1)];
+    if (!arm || !here.length || codeOf(arm.value) === codeOf(v.otherwise)) return [];
+    const canRead = fieldsRead(v.name, v.otherwise).every((field) => {
+      const [first, ...rest] = [...here, ...others].map((c) => c.fields.find((f) => f.ts === field)?.type);
+      return first && rest.every((k) => k && sameType(first, k));
+    });
+    return canRead ? [{ to: { ...v, arms: v.arms.with(i, { ...arm, value: v.otherwise }) }, at: v.at, change: `takes ${arm.tags.map((tag) => JSON.stringify(tag)).join(" or ")} as any other case` }] : [];
+  };
+
+  /** The changes to `v` itself, leaving its parts as they are. */
+  const ownChanges = (v: Value): readonly Change<Value>[] => {
+    switch (v.v) {
+      case "pick": return swapped(v);
+      case "is": return [negated(v)];
+      case "over": return opposed(v);
+      case "when": return alwaysAbsent(v);
+      case "cases": return v.arms.flatMap((_, i) => asOtherwise(v, i));
+      case "var":
+      case "field":
+      case "item":
+      case "make":
+      case "tuple":
+      case "call":
+      case "op":
+      case "list":
+      case "join":
+      case "at":
+      case "slice":
+      case "lookup":
+      case "entries":
+      case "none":
+      case "some":
+      case "lit": return [];
+    }
+  };
+
+  /** The changes to the parts of `v`, as the whole of `v` with each. A `filter` that is one tag test keeps the other items when the test is negated, so that isn't a second change. */
+  const changesInside = (v: Value): readonly Change<Value>[] =>
+    partsOf(v).flatMap((part, i) => {
+      const sameAsOpposed = v.v === "over" && v.how === "filter" && part === v.body && part.v === "is";
+      return around(sameAsOpposed ? changesInside(part) : changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)));
+    });
+
+  /** Each `pick` in `v` swapped, each `is` negated, each `over` opposed, each `when` only its `none` side and each arm of a `cases` its `otherwise`, at any depth, as the whole of `v` with that change. */
+  const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...changesInside(v)];
 
   /** The cases variable `name` can still be at `path`. */
   const leftOf = (path: Path, name: string): readonly Shape[] => {
@@ -189,7 +210,8 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "slice":
       case "lookup":
       case "entries":
-      case "when": return undefined;
+      case "when":
+      case "cases": return undefined;
     }
   };
 
@@ -210,6 +232,15 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     if (!shapes.length) return undefined;
     const n = nameOf(path, name);
     return { ...path, left: new Map(path.left).set(n, shapes), matched: new Set(path.matched).add(n) };
+  };
+
+  /** What is known in each of `arms`, by the case variable `on` is there, and last where no arm lists its case; undefined where no path gets. */
+  const inArms = (path: Path, on: string, arms: Cases["arms"] | Branch["arms"]): readonly (Path | undefined)[] => {
+    const k = path.kinds.get(on);
+    return shapesByArm(leftOf(path, on), arms).map((taken) => {
+      const at = narrowed(path, on, taken);
+      return at && k?.k === "maybe" && taken.some((c) => c.tag === "some") ? { ...at, kinds: new Map(at.kinds).set(presentOf(on), k.inner) } : at;
+    });
   };
 
   /** What is known on every one of the paths `ends`, which parted at `before`. `matched` names the variables that can have been matched on the way. */
@@ -311,9 +342,10 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return left.length ? { ...path, left: new Map(path.left).set(nameOf(path, cond.of.name), left) } : undefined;
   };
 
-  /** The changes to `was`, a value returned at `at`. Each side of a `pick` is a value returned where its condition chooses it. */
+  /** The changes to `was`, a value returned at `at`. Each side of a `pick` is a value returned where its condition chooses it, and each arm of a `cases` where its value is that case. */
   const returnedValue = (was: Value, at: Where, path: Path | undefined): readonly Change<Value>[] => {
     if (!path) return [];
+    if (was.v === "cases") return returnedCase(was, path);
     if (was.v !== "pick") {
       const others = [...otherCases(was, path), ...flipped(was), ...otherParams(was, path)];
       return [...changesIn(was), ...others.map((to) => ({ to, at, change: `returns ${shown(to, decls)} where it returned ${shown(was, decls)}` }))];
@@ -325,6 +357,15 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       ...around(returnedValue(yes, yes.at, sideOf(path, cond, "true")), (to): Value => ({ ...was, yes: to })),
       ...around(returnedValue(no, no.at, sideOf(path, cond, "false")), (to): Value => ({ ...was, no: to })),
     ];
+  };
+
+  const returnedCase = (was: Cases, path: Path): readonly Change<Value>[] => {
+    const paths = inArms(assigned({ ...path, kinds: new Map(path.kinds).set(was.name, was.type) }, was.name, was.on), was.name, was.arms);
+    const inSides = partsOf(was).slice(1).flatMap((side, i) => around(returnedValue(side, side.at, paths[i]), (to) => mapParts(was, (x, place) => (place === i + 1 ? to : x))));
+    // Another value for an arm can be the one `otherwise` has.
+    const codes = new Set(inSides.map((c) => codeOf(c.to)));
+    const swaps = was.arms.flatMap((_, i) => (paths[i] ? asOtherwise(was, i) : [])).filter((c) => !codes.has(codeOf(c.to)));
+    return [...swaps, ...around(changesIn(was.on), (to): Value => ({ ...was, on: to })), ...inSides];
   };
 
   const returned = (s: Extract<Stmt, { s: "return" }>, path: Path): Walked<Stmt> => ({
@@ -392,17 +433,10 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     };
   };
 
-  const branched = (s: Extract<Stmt, { s: "branch" }>, path: Path): Walked<Stmt> => {
-    let rest = leftOf(path, s.on);
-    const arms = s.arms.map((arm) => {
-      const taken = rest.filter((c) => c.tag !== undefined && arm.tags.includes(c.tag));
-      rest = rest.filter((c) => !taken.includes(c));
-      const k = path.kinds.get(s.on);
-      const at = narrowed(path, s.on, taken);
-      const inside = at && k?.k === "maybe" && taken.some((c) => c.tag === "some") ? { ...at, kinds: new Map(at.kinds).set(presentOf(s.on), k.inner) } : at;
-      return { arm, walked: walk(arm.body, inside) };
-    });
-    const otherwise = walk(s.otherwise, narrowed(path, s.on, rest));
+  const branched = (s: Branch, path: Path): Walked<Stmt> => {
+    const paths = inArms(path, s.on, s.arms);
+    const arms = s.arms.map((arm, i) => ({ arm, walked: walk(arm.body, paths[i]) }));
+    const otherwise = walk(s.otherwise, paths.at(-1));
     // Lowering copies the statements after a branch into each case that reaches them, so a field of `on` can be read there.
     const end = joined(path, [...arms.map((a) => a.walked.after), otherwise.after], new Set(path.matched).add(nameOf(path, s.on)));
     return {
@@ -454,7 +488,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
  * Every single change to `source` that keeps its types, in source order: each `return` given another
  * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, each `some`
  * and `every` in place of the other, each `filter` keeping the other items, each `when` only its `none` side,
- * each `set` of a computed value left out, each `break` going on with its loop and each counted loop one round
+ * each arm of a `cases` its `otherwise`, each `set` of a computed value left out, each `break` going on with its loop and each counted loop one round
  * shorter. None gives what `source` already gave.
  */
 export function mutantsOf(source: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {

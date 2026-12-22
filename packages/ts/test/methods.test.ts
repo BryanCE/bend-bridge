@@ -7,8 +7,8 @@ const T = { timeout: 60_000 };
 
 const METHODS: Fixture = {
   file: "methods",
-  imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { LineItem, Pair, Role, Team } from "./types.ts";\n',
-  types: '\nexport type Role = "owner" | "editor" | "viewer";\nexport interface Team { roles: Role[] }\nexport type Pair = [Nat, string];\n',
+  imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { LineItem, Role, Team } from "./types.ts";\n',
+  types: '\nexport type Role = "owner" | "editor" | "viewer";\nexport interface Team { roles: Role[] }\n',
 };
 
 const NAT = { k: "num", bend: "Nat" };
@@ -80,6 +80,10 @@ export function starts(name: string, part: string): boolean { return name.starts
 export function ends(first: string, last: string): boolean { return (first + last).endsWith("!"); }
 export function holds(name: string, names: string[]): boolean { return name.includes("a") && names.includes("a"); }
 export function nick_starts(nick: string | undefined, part: string): boolean | undefined { return nick?.startsWith(part); }
+export function listed(names: string[], between: string): string { return names.join(between); }
+export function commas(names: readonly string[]): string { return names.join(); }
+export function skus_listed(lines: LineItem[]): string { return lines.map((line) => line.sku).join(" "); }
+export function nicks(names: string[] | undefined): string | undefined { return names?.join("-"); }
 export function change(a: Int, b: Int): Int { return a - b; }
 export function sums(a: Int, b: Int): Int { return -(a + b); }
 export function product(a: Int, b: Int): Int { if (a < 100 && a > -100 && b < 100 && b > -100) return a * b; return -1; }
@@ -89,11 +93,12 @@ export function moved(a: Int): Int { let at = a; at++; at -= 2; return at; }
 const LOWEST = -500;
 `,
   `import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { above, after, change, full, lower, most } from "./methods.ts";
+import { above, after, change, full, listed, lower, most } from "./methods.ts";
 export const counts = law((ns: Nat[]) => eq(ns.length, above(ns, 0).length));
 export const bounded = law((ns: Nat[], most: Nat) => implies(ns.every((n) => n > most), () => eq(ns.map((n) => n + 1), ns.map((n) => n + 1))));
 export const lowest = law((a: Nat, b: Nat) => eq(Math.min(a, b), lower(a, b)));
 export const joins = law((a: string, b: string) => eq(a + " " + b, full(a, b)));
+export const same_listed = law((names: string[]) => eq(names.join(","), listed(names, ",")));
 export const starts_with_first = law((a: string, b: string) => eq((a + b).startsWith(a), true));
 export const signed = law((a: Int) => eq(-a, change(0, a)));
 export const same_item = law((ns: Nat[], i: Nat) => eq(ns[i], ns.at(i)));
@@ -257,6 +262,15 @@ test("strings are joined from left to right, by a template or by +", () => {
   expect(plain(fns.find((f) => f.name === "joined")?.body)).toEqual([{ s: "let", name: "all", k: STRING, value: both }, { s: "set", name: "all", value: concat(v("all"), text("!")) }, { s: "return", value: v("all") }]);
 });
 
+test("join puts the separator between the strings of an array, and a comma where there is none", () => {
+  const joined = (list: unknown, between: unknown) => op("string.join", list, between);
+  expect(returned("listed")).toEqual(joined(v("names"), v("between")));
+  expect(returned("commas")).toEqual(joined(v("names"), text(",")));
+  expect(returned("skus_listed")).toEqual(joined({ ...over("map", v("lines"), "line", LINE, field("line", "sku")), to: STRING }, text(" ")));
+  expect(returned("nicks")).toEqual({ v: "when", of: v("names"), name: "string[]", some: { v: "some", value: joined(v("string[]"), text("-")), k: orUndefined(STRING) }, none: { v: "none", k: orUndefined(STRING) } });
+  expect(lawOf("same_listed")).toMatchObject({ lhs: joined(v("names"), text(",")), k: STRING });
+});
+
 test("startsWith, endsWith and includes on a string, and includes on an array as before", () => {
   const BOOL = { k: "bool" };
   expect(returned("starts")).toEqual(op("string.starts_with", v("name"), v("part")));
@@ -303,6 +317,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const POSITIONS = "pass whole-number positions that are not negative";
   const INDEX_ARRAY = "index an array, or compute it outside the proven function and pass the result in";
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
+  const OF_STRINGS = ["join on an array that isn't of strings isn't translated yet", "map each item to a string first"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
   const units = (value: string) => `\`${value}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
@@ -343,12 +358,13 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const all = ns.slice(); return on;", "`slice` takes one or two positions, and it is given 0", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],
     ["const one = name[0]; return on;", "indexing a string (`name[0]`) isn't translated yet", INDEX_ARRAY],
-    ["const one = pair[0]; return on;", "indexing a Pair (`pair[0]`) isn't translated yet", INDEX_ARRAY],
     ['const one = team["roles"]; return on;', 'indexing a Team (`team["roles"]`) isn\'t translated yet', INDEX_ARRAY],
-    ["const [one] = pair; return on;", "an array pattern takes apart a Pair here, and only an array can be", "name the value and read its fields"],
     ["const [, second] = ns; return on;", "a hole in an array pattern (`[, b]`) isn't translated yet", "read the item by its position, e.g. `const b = xs[1]`"],
     ["const [first = 1] = ns; return on;", "a default in an array pattern (`[a = 1]`) isn't translated yet", "take the item, and write `??` with its default where you use it"],
-    ["const [[first]] = rows; return on;", "a nested pattern isn't translated yet", "name the item, and test it for undefined before you read it"],
+    ["const [[first]] = rows; return on;", "a nested pattern isn't translated yet", "name the item, test it for undefined if it can be that, and then read it"],
+    ["const label = ns.join(); return on;", ...OF_STRINGS],
+    ['const label = roles.join(","); return on;', ...OF_STRINGS],
+    ["const label = names.join(role); return on;", "`role` is a Role, and `join` takes only strings", "write the separator as a string literal, or take a string"],
     ["return ns.includes(1, 2);", "`includes` is translated only with one argument, and it is given 2", "write `xs.includes(x)`"],
     ["return roles.includes(role);", "`includes` compares two values of the union type Role", "compare each against a literal"],
     ["return Math.min(a, b, 1) > 0;", "Math.min is translated only as Math.min(a, b), and it is given 3 argument(s)", nested("Math.min")],
@@ -367,7 +383,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return i < small;", "< mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
   ];
-  const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[], gaps: (Nat | undefined)[], rows: Nat[][], pair: Pair, team: Team";
+  const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[], gaps: (Nat | undefined)[], rows: Nat[][], names: string[], team: Team";
   const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\nconst larger = (a: Nat, b: Nat): Nat => Math.max(a, b);\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);

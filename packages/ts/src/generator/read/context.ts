@@ -7,7 +7,7 @@ import { SymbolFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
-import { innerOf, tagName } from "@bend-bridge/core";
+import { bendTypeOf, innerOf, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
 import { tagOfType, type KindReader, type Site } from "../read-types.ts";
@@ -253,6 +253,9 @@ export const tagIs = async (cx: Context, written: Expression, { value: of, k }: 
   if (of.v === "var" && d?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsOf(cx, written, d.tagKey));
   return { v: "is", of, type: k, tags: [tag], at };
 };
+
+/** Whether two types are one type in Bend. */
+export const sameKind = (cx: Context, a: K, b: K): boolean => bendTypeOf(a, cx.decls) === bendTypeOf(b, cx.decls);
 
 /** The type of a count, and of a position in an array. */
 export const NAT: K = { k: "num", bend: "Nat" };

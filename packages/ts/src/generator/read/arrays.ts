@@ -1,30 +1,28 @@
 /**
- * An array's methods, its items by position, and the arrays a loop goes over.
+ * An array's methods, its items by position (and a tuple's), and the arrays a loop goes over.
  *
  * @module
  */
 import { TypeFlags } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import type { CallExpression, ElementAccessExpression, Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrowFunction, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
+import { isArrowFunction, isElementAccessExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, type Operand, refuseForm, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
 import { forPlace, lifted, natIn, openedIn, plainOnly, widened } from "./optional.ts";
+import { textsJoined } from "./strings.ts";
 import { bare, negativeIn, returnedBy } from "./syntax.ts";
+import { tupleIn, tupleIndexed } from "./tuples.ts";
 
 /** The array methods that read as an `over` of the same name. */
 type CallbackMethod = "some" | "every" | "filter" | "find" | "map";
 
-const isCallbackMethod = (name: string): name is CallbackMethod => name === "some" || name === "every" || name === "filter" || name === "find" || name === "map";
-
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
-
-const isPositionMethod = (name: string): name is PositionMethod => name === "at" || name === "slice";
 
 const WRITE_CALLBACK = "write the callback as (x) => <expression>";
 
@@ -36,8 +34,8 @@ const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
 export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
-/** Why array method `name` is refused; undefined for one that is translated. */
-export const noMethod = (name: string): Advice | undefined => name === "includes" || name === "reduce" || isCallbackMethod(name) || isPositionMethod(name) ? undefined : [`\`${name}\` on an array isn't translated yet`, name === "forEach" ? WRITE_LOOP : PASS_RESULT];
+/** JavaScript appends an argument of `concat` that isn't an array as one item. */
+const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it: a.concat([x])" };
 
 const INDEX_PARAMETER = "a callback with an index parameter";
 
@@ -67,6 +65,20 @@ export const isOnArray = async (cx: Context, method: PropertyAccessExpression): 
 
 /** An array, and the type of its items. */
 type Items = { readonly list: Value; readonly item: K };
+
+/** A call of an array's method: the call, the array it is of, which is read when it is asked for, and the type its place expects. */
+type MethodCall = { readonly e: CallExpression; readonly of: () => Promise<Items | undefined>; readonly want: K | undefined; readonly scope: Scope };
+
+type MethodReader = (cx: Context, call: MethodCall) => Promise<Value | undefined>;
+
+/** The type of an array. */
+export type ArrayKind = Extract<K, { k: "array" }>;
+
+/** `read`, an array that `e` writes, as part of one of type `want`. `joins` is what a message says is done with it, and `mark` is written before it to do that. */
+export const sameItems = (cx: Context, e: Expression, { value, k }: Operand, want: ArrayKind, { joins, mark }: { readonly joins: string; readonly mark: string }): Value | undefined => {
+  const text = e.getText();
+  return sameKind(cx, k, want) ? value : cx.refuse(e, `\`${text}\` is a ${kindName(k)}, and it is ${joins} a ${kindName(want)}`, `make each item a ${kindName(want.item)} first, e.g. \`${mark}${text}.map((x) => x)\``);
+};
 
 /** `read`, which `e` writes, as an array to go over. */
 const itemsIn = (cx: Context, e: Expression, { k, value: list }: Operand): Items | undefined =>
@@ -116,25 +128,29 @@ export const itemNamed = async (cx: Context, name: Identifier, items: Items, ind
   return read && saidAbsent(cx, name, read);
 };
 
-/** What `e` reads of `of`, the value before its brackets: an array's item by position, or a `Record`'s value by key. */
+/** What `e` reads of `of`, the value before its brackets: an array's or a tuple's item by position, or a `Record`'s value by key. */
 const partAt = async (cx: Context, e: ElementAccessExpression, { value: of, k }: Operand, scope: Scope): Promise<Operand | undefined> => {
   if (k.k === "map" && k.style === "record") return valueAt(cx, e, of, k, e.argumentExpression, scope);
+  const tuple = tupleIn(cx, k);
+  if (tuple) return tupleIndexed(cx, e, of, tuple);
   if (k.k !== "array") return refuseForm(cx, e, { what: `indexing a ${kindName(k)} (\`${e.getText()}\`)`, fix: `index an array, or ${PASS_RESULT}` });
   const index = await positionIn(cx, e.argumentExpression, scope);
   return index && itemAt(cx, e, { list: of, item: k.item }, index);
 };
 
-/** `xs[i]`, or `stock[key]`. */
+/** `xs[i]`, `pair[0]` or `stock[key]`. */
 export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Scope): Promise<Value | undefined> => {
   const of = plainOnly(cx, e.expression, await cx.read.operand(cx, e.expression, undefined, scope), scope);
   const read = of && (await partAt(cx, e, of, scope));
   if (!read) return undefined;
   const known = openedIn(scope, read.value);
-  return known === read.value ? (await saidAbsent(cx, e, read))?.value : known;
+  return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
 /** `xs.at(i)`, or `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
-const byPosition = async (cx: Context, e: CallExpression, how: PositionMethod, items: Items, scope: Scope): Promise<Value | undefined> => {
+const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, scope }) => {
+  const items = await of();
+  if (!items) return undefined;
   const [first, second, ...more] = e.arguments;
   if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "one or two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
   const from = await positionIn(cx, first, scope);
@@ -144,8 +160,18 @@ const byPosition = async (cx: Context, e: CallExpression, how: PositionMethod, i
   return second && !to ? undefined : { v: "slice", list: items.list, from, ...(to && { to }), at: cx.where(e) };
 };
 
-/** `xs.some((x) => cond)` and its like: `callback`'s expression, with its parameter as the item. */
-const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, callback: Expression, { list, item: k }: Items, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+/** The one argument that `e`, a call of an array's method `name`, takes. */
+const onlyArgument = (cx: Context, e: CallExpression, name: string, fix: string): Expression | undefined => {
+  const [only, ...more] = e.arguments;
+  return only && !more.length ? only : cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
+};
+
+/** `xs.some((x) => cond)` and its like: the callback's expression, with its parameter as the item. */
+const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want, scope }) => {
+  const callback = onlyArgument(cx, e, how, WRITE_CALLBACK);
+  const items = callback && (await of());
+  if (!items) return undefined;
+  const { list, item: k } = items;
   const read = callbackIn(callback);
   if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_CALLBACK });
   const [named, ...more] = read.names;
@@ -176,7 +202,7 @@ const nextIn = async (cx: Context, gives: Expression, to: K, inside: Scope): Pro
 };
 
 /** `xs.reduce((acc, x) => next, start)`: the last value of `acc`, which has the type of `start`. */
-const folded = async (cx: Context, e: CallExpression, of: () => Promise<Items | undefined>, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   const [callback, start, ...more] = e.arguments;
   if (!callback || more.length) return cx.refuse(e, `\`reduce\` is translated only with a callback and a start value, and it is given ${e.arguments.length} argument(s)`, "write `xs.reduce((acc, x) => <expression>, start)`");
   if (!start) return cx.refuse(e, "reduce without a start value throws on an empty array", "pass the start value as the second argument");
@@ -212,7 +238,11 @@ const isListed = async (cx: Context, e: CallExpression, sought: Expression, k: K
 };
 
 /** `xs.includes(sought)`: whether some item equals it. */
-const included = async (cx: Context, e: CallExpression, sought: Expression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
+const included: MethodReader = async (cx, { e, of: from, scope }) => {
+  const sought = onlyArgument(cx, e, "includes", "write `xs.includes(x)`");
+  const items = sought && (await from());
+  if (!items) return undefined;
+  const { list, item: k } = items;
   const at = cx.where(e);
   const someItem = (test: (item: Value) => Value | undefined): Value | undefined => {
     const { name } = hold(scope, nameFor(k), { k, by: "const" });
@@ -237,27 +267,67 @@ const included = async (cx: Context, e: CallExpression, sought: Expression, { li
   });
 };
 
-/** A call of an array's `method`, on the array `of` gives. */
-const overItems = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: () => Promise<Items | undefined>, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  const name = method.name.text;
-  const why = noMethod(name);
-  if (why) return cx.refuse(e, ...why);
-  if (isPositionMethod(name)) {
-    const items = await of();
-    return items && byPosition(cx, e, name, items, scope);
-  }
-  if (name === "reduce") return folded(cx, e, of, want, scope);
-  const [only, ...more] = e.arguments;
-  if (!only || more.length) return cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, name === "includes" ? "write `xs.includes(x)`" : WRITE_CALLBACK);
+/** The list that `argument` of a `concat` adds to an array of type `want`. */
+const added = async (cx: Context, argument: Expression, want: ArrayKind, scope: Scope): Promise<Value | undefined> => {
+  // An object literal takes its type from its place, and an array's is no type for one.
+  if (isObjectLiteralExpression(bare(argument))) return refuseForm(cx, argument, SINGLE_ITEM);
+  const read = plainOnly(cx, argument, await cx.read.operand(cx, argument, want, scope), scope);
+  if (!read) return undefined;
+  return read.k.k === "array" ? sameItems(cx, argument, read, want, { joins: "joined to", mark: "" }) : refuseForm(cx, argument, SINGLE_ITEM);
+};
+
+/** `a.concat(b, c)`: the lists, joined in order. */
+const concatenated: MethodReader = async (cx, { e, of, scope }) => {
   const items = await of();
   if (!items) return undefined;
-  return isCallbackMethod(name) ? overEach(cx, e, name, only, items, want, scope) : included(cx, e, only, items, scope);
+  const { list, item: k } = items;
+  const parts = [list];
+  for (const argument of e.arguments) {
+    const part = await added(cx, argument, { k: "array", item: k }, scope);
+    if (!part) return undefined;
+    parts.push(part);
+  }
+  return { v: "join", k, parts, at: cx.where(e) };
+};
+
+/** `xs.join(between)`. */
+const joined: MethodReader = async (cx, { e, of, scope }) => {
+  const items = await of();
+  return items && textsJoined(cx, e, items.list, items.item, scope);
+};
+
+/** How each translated method of an array is read, by its name. A new method adds a row. */
+const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>([
+  ["some", overEach("some")],
+  ["every", overEach("every")],
+  ["filter", overEach("filter")],
+  ["find", overEach("find")],
+  ["map", overEach("map")],
+  ["reduce", folded],
+  ["includes", included],
+  ["at", byPosition("at")],
+  ["slice", byPosition("slice")],
+  ["concat", concatenated],
+  ["join", joined],
+]);
+
+/** Why array method `name` is refused, when no reader has it. */
+const untranslated = (name: string): Advice => [`\`${name}\` on an array isn't translated yet`, name === "forEach" ? WRITE_LOOP : PASS_RESULT];
+
+/** Why array method `name` is refused; undefined for one that is translated. */
+export const noMethod = (name: string): Advice | undefined => (METHODS.has(name) ? undefined : untranslated(name));
+
+/** A call of an array's `method`, on the array `of` gives. */
+const overItems = async (cx: Context, method: PropertyAccessExpression, call: MethodCall): Promise<Value | undefined> => {
+  const name = method.name.text;
+  const reader = METHODS.get(name);
+  return reader ? reader(cx, call) : cx.refuse(call.e, ...untranslated(name));
 };
 
 /** A call of an array's `method`. */
 export const overArray = (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> =>
-  overItems(cx, e, method, () => itemsOf(cx, method.expression, scope), want, scope);
+  overItems(cx, method, { e, of: () => itemsOf(cx, method.expression, scope), want, scope });
 
 /** A call of an array's `method`, on `of`, which was read before it. */
 export const overRead = (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> =>
-  overItems(cx, e, method, () => Promise.resolve(itemsIn(cx, method.expression, of)), want, scope);
+  overItems(cx, method, { e, of: () => Promise.resolve(itemsIn(cx, method.expression, of)), want, scope });

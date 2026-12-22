@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, foldLoop, opened, presentOf, roundVariable, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
+import { armOf, foldLoop, opened, presentOf, roundVariable, valueFor, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -66,7 +66,7 @@ const entriesOf = (map: unknown, at: string): Map<string, unknown> => {
 /** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
 const isAbsent = (value: unknown): boolean => value === undefined || value === null;
 
-/** The tag a branch picks its arm by, and an `is` tests: whether an optional is there, a union's tag key, else (an enum or a bool) the value itself. */
+/** The tag a branch or a `cases` picks its arm by, and an `is` tests: whether an optional is there, a union's tag key, else (an enum or a bool) the value itself. */
 const tagOf = (on: unknown, k: K | undefined, decls: ReadonlyMap<string, Decl>): string => {
   if (k?.k === "maybe") return isAbsent(on) ? "none" : "some";
   const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
@@ -179,6 +179,10 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     case "when": {
       const of = yield* evaluate(value.of, vars, decls);
       return isAbsent(of) ? yield* evaluate(value.none, vars, decls) : yield* evaluate(value.some, new Map(vars).set(value.name, of), decls);
+    }
+    case "cases": {
+      const on = yield* evaluate(value.on, vars, decls);
+      return yield* evaluate(valueFor(value, tagOf(on, value.type, decls)), new Map(vars).set(value.name, on), decls);
     }
     case "lit":
       return value.value;

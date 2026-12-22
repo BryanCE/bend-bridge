@@ -414,6 +414,16 @@ describe("host IR, run in TypeScript", () => {
     });
   });
 
+  test("a value chosen by a union's case runs only its own side, with the value by its name", () => {
+    const amount: Value = { v: "field", of: v("it"), field: "amountCents", at };
+    const due = (arm: Value, otherwise: Value): HostFn => fn("due", { state: STATE }, NAT, ret({ v: "cases", on: v("state"), name: "it", type: STATE, arms: [{ tags: ["paid", "refunded"], value: arm }, { tags: ["paid", "failed"], value: lit(NAT, 2) }], otherwise, at }));
+    const run = (f: HostFn, state: unknown) => runHost(fns(f), decls, f.id, [state]);
+    const states = [{ status: "paid", amountCents: 7 }, { status: "refunded", amountCents: 9 }, { status: "failed" }, { status: "pending" }];
+    expect(states.map((s) => run(due(amount, lit(NAT, 0)), s))).toEqual([7, 9, 2, 0].map((value) => ({ kind: "value", value })));
+    expect(run(due(amount, call("gone")), states[0])).toEqual({ kind: "value", value: 7 });
+    expect(run(due(call("gone"), lit(NAT, 0)), states[3])).toEqual({ kind: "value", value: 0 });
+  });
+
   test("an unknown function or variable is stuck", () => {
     expect(runHost(fns(), decls, "gone", [])).toEqual({ kind: "stuck", why: "no function `gone`" });
     expect(evalHost(fns(), decls, v("x"), new Map())).toEqual({ kind: "stuck", why: "`x` isn't bound (payments.ts)" });

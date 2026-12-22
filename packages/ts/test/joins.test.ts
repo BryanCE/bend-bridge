@@ -1,4 +1,4 @@
-// How arrays joined with spreads, `break` and `continue`, and a Nat where an Int is expected read into the host IR, in functions
+// How arrays joined with spreads and `concat`, `break` and `continue`, and a Nat where an Int is expected read into the host IR, in functions
 // and in laws, and which forms of them are refused. Then, through the built CLI, a build that needs Int with no Int in its types,
 // and one whose absent values are spelled either way.
 import { describe, expect, test } from "bun:test";
@@ -43,6 +43,11 @@ export function runs(a: Nat[], b: Nat[]): Nat[] { return [1, 2, ...a, 3, ...b, 4
 export function copied(a: Nat[]): Nat[] { return [...a]; }
 export function raised(ns: Nat[]): Int[] { return [...ns.map((n) => n), -1]; }
 export function kept(ns: Nat[], on: boolean): Nat[] { return [...ns, ...(on ? [1] : [])]; }
+export function added_to(a: Nat[], b: readonly Nat[]): Nat[] { return a.concat(b); }
+export function all_of(a: Nat[], b: Nat[], n: Nat): Nat[] { return a.concat(b, [n, 1], []); }
+export function in_turn(a: Nat[], b: Nat[]): Nat[] { return a.concat(b).concat(a); }
+export function alone(a: Nat[]): Nat[] { return a.concat(); }
+export function added_if(a: Nat[], on: boolean): Nat[] { return a.concat(on ? [1] : []); }
 export function until_zero(ns: Nat[]): Nat { let last: Nat = 0; for (const n of ns) { if (n === 0) break; last = n; } return last; }
 export function over_ten(ns: Nat[]): boolean { for (const n of ns) { if (n < 10) { continue; } return true; } return false; }
 export function pay_only(events: PaymentEvent[]): boolean { for (const e of events) { switch (e.type) { case "pay": continue; default: break; } return false; } return true; }
@@ -65,8 +70,9 @@ export function entry(n: Nat): Entry { return { change: n }; }
 export function holds(ns: Nat[], a: Int): boolean { return ns.includes(a); }
 `,
   `import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { both, put_first, shifted } from "./joins.ts";
+import { added_to, both, put_first, shifted } from "./joins.ts";
 export const nothing_before = law((a: Nat, b: Nat[]) => eq(put_first(a, b), [a, ...both([], b)]));
+export const either_way = law((a: Nat[], b: Nat[]) => eq(added_to(a, b), a.concat(b)));
 export const same = law((n: Nat) => eq(shifted(n), n));
 export const signed = law((a: Int, n: Nat) => implies(a < n, () => eq(-3, shifted(a))));
 `,
@@ -92,6 +98,14 @@ describe("a spread in an array literal", () => {
     expect(body("raised")).toEqual([ret({ v: "join", k: INT, parts: [items, { v: "list", k: INT, items: [int(-1)] }] })]);
     expect(body("kept")).toEqual([ret(joined(v("ns"), { v: "pick", cond: v("on"), yes: list(nat(1)), no: list() }))]);
   });
+});
+
+test("concat joins the array with each array it is given", () => {
+  expect(body("added_to")).toEqual([ret(joined(v("a"), v("b")))]);
+  expect(body("all_of")).toEqual([ret(joined(v("a"), v("b"), list(v("n"), nat(1)), list()))]);
+  expect(body("in_turn")).toEqual([ret(joined(joined(v("a"), v("b")), v("a")))]);
+  expect(body("alone")).toEqual([ret(joined(v("a")))]);
+  expect(body("added_if")).toEqual([ret(joined(v("a"), { v: "pick", cond: v("on"), yes: list(nat(1)), no: list() }))]);
 });
 
 describe("leaving a round of a loop", () => {
@@ -145,6 +159,7 @@ describe("where an Int is expected", () => {
 
 test("a law takes the same forms", () => {
   expect(lawOf("nothing_before")).toMatchObject({ rhs: joined(list(v("a")), call("both", list(), v("b"))), k: { k: "array", item: NAT } });
+  expect(lawOf("either_way")).toMatchObject({ rhs: joined(v("a"), v("b")), k: { k: "array", item: NAT } });
   expect(lawOf("same")).toMatchObject({ lhs: call("shifted", asInt(v("n"))), rhs: asInt(v("n")), k: INT });
   expect(lawOf("signed")).toMatchObject({ given: [op("int.lt", v("a"), asInt(v("n")))], lhs: int(-3), rhs: call("shifted", v("a")), k: INT });
 });
@@ -152,6 +167,7 @@ test("a law takes the same forms", () => {
 test("every form Bend can't keep is refused, with its fix", async () => {
   const LABEL = ["a labelled loop, `break` or `continue` isn't translated yet", "return from the function, or move the inner loop into its own function"] as const;
   const BUILD = "test that it is 0 or more and build the Nat in TypeScript, outside the proven function";
+  const SINGLE = ["concat with a single item isn't translated yet", "wrap it: a.concat([x])"] as const;
   const negative = (text: string) => [`\`${text}\` is an Int where a Nat is expected, and an Int can be negative`, BUILD] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["outer: for (const n of ns) { for (const m of ns) { if (m > n) break outer; } } return a;", ...LABEL],
@@ -166,9 +182,14 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const on = i > small; return a;", "> mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],
     ["const all: string[] = [...name]; return a;", "`name` is a string, and only an array can be spread into an array", "spread an array, or build one in TypeScript and pass it in"],
     ["const all: Int[] = [...ns, i]; return a;", "`ns` is a Nat[], and it is spread into a Int[]", "make each item a Int first, e.g. `...ns.map((x) => x)`"],
+    ["const all = ns.concat(a); return a;", ...SINGLE],
+    ["const all = ns.concat(ns, 1); return a;", ...SINGLE],
+    ["const all = entries.concat({ change: i }); return a;", ...SINGLE],
+    ["const all = ns.concat(more); return a;", "`more` may be undefined here", "test it in its own if first, e.g. `if (more === undefined) return ...`, and use it after that"],
+    ["const all = is.concat(ns); return a;", "`ns` is a Nat[], and it is joined to a Int[]", "make each item a Int first, e.g. `ns.map((x) => x)`"],
     ["const all = [...ns, a]; return a;", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
   ];
-  const params = "a: Nat, i: Int, m: Nat | undefined, small: U32, name: string, ns: Nat[]";
+  const params = "a: Nat, i: Int, m: Nat | undefined, small: U32, name: string, ns: Nat[], is: Int[], more: Nat[] | undefined, entries: Entry[]";
   const refused = await read(JOINS, "joins-refused", `const same = (n: Nat): Nat => n;\n${cases.map(([code], at) => `export function f${at}(${params}): Nat { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
 }, T);

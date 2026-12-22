@@ -76,6 +76,13 @@ export type Value =
    * `some` ({@link fallsBack}).
    */
   | { readonly v: "when"; readonly of: Value; readonly name: string; readonly some: Value; readonly none: Value; readonly at: Where }
+  /**
+   * The value for the case that `on`, a value of the union type `type`, is: that of the first of `arms` listing its tag, or `otherwise`
+   * for a tag no arm lists. `name` is that value inside each arm, known to be one of the arm's cases, and inside `otherwise`, known to be
+   * none of the listed ones, so a field of that case is read from `name`. It never shadows a name an arm can see. Only the chosen side is
+   * computed, and each has the type of the whole.
+   */
+  | { readonly v: "cases"; readonly on: Value; readonly name: string; readonly type: K; readonly arms: readonly { readonly tags: readonly string[]; readonly value: Value }[]; readonly otherwise: Value; readonly at: Where }
   /** A literal of type `k`. */
   | { readonly v: "lit"; readonly k: K; readonly value: string | number | boolean; readonly at: Where };
 
@@ -113,6 +120,9 @@ export const isPartRead = (v: Value): v is PartRead => v.v === "field" || v.v ==
 
 /** What `read`'s part goes by among the fields of its case: a field's host name, or an element's position. */
 export const partName = (read: PartRead): string => (read.v === "item" ? String(read.index) : read.field);
+
+/** A value chosen by a union's case. */
+export type Cases = Extract<Value, { v: "cases" }>;
 
 /** A value computed from every item of a list. */
 type Over = Extract<Value, { v: "over" }>;
@@ -170,6 +180,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "is": return [v.of];
     case "some": return [v.value];
     case "when": return [v.of, v.some, v.none];
+    case "cases": return [v.on, ...v.arms.map((arm) => arm.value), v.otherwise];
     case "pick": return [v.cond, v.yes, v.no];
     case "make": return [...v.fields.values()];
     case "call":
@@ -208,6 +219,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "is": return { ...v, of: to(v.of, 0) };
     case "some": return { ...v, value: to(v.value, 0) };
     case "when": return { ...v, of: to(v.of, 0), some: to(v.some, 1), none: to(v.none, 2) };
+    case "cases": return { ...v, on: to(v.on, 0), arms: v.arms.map((arm, i) => ({ ...arm, value: to(arm.value, i + 1) })), otherwise: to(v.otherwise, v.arms.length + 1) };
     case "pick": return { ...v, cond: to(v.cond, 0), yes: to(v.yes, 1), no: to(v.no, 2) };
     case "make": return { ...v, fields: new Map([...v.fields].map(([name, x], i) => [name, to(x, i)])) };
     case "call":
@@ -248,11 +260,15 @@ export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 /** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, a key a map lacks, and where it finds none. */
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
-/** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field, or a tuple's element by its {@link partName}. Each is undefined for a name it doesn't know. */
+/**
+ * What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field, or a tuple's element by its {@link partName}.
+ * Each is undefined for a name it doesn't know. `inCase` is what is known where the name `v` gives its value is the case `tag`, or with no `tag` one that no arm lists.
+ */
 export type Kinds = {
   readonly variable: (name: string) => K | undefined;
   readonly result: (fn: string) => K | undefined;
   readonly field: (of: Value, field: string) => K | undefined;
+  readonly inCase: (v: Cases, tag: string | undefined) => Kinds;
 };
 
 /** The type of `v`; undefined when it reads something `kinds` doesn't know. */
@@ -285,6 +301,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "lit": return v.k;
     // `kinds` doesn't know the inner value, which only `some` reads.
     case "when": return kindOf(v.none, kinds) ?? kindOf(v.some, kinds);
+    case "cases": return v.arms.reduce((k, arm) => k ?? kindOf(arm.value, kinds.inCase(v, arm.tags[0])), kindOf(v.otherwise, kinds.inCase(v, undefined)));
   }
 };
 
@@ -297,8 +314,20 @@ export const fallsBack = ({ name, some }: Extract<Value, { v: "when" }>): boolea
 /** `v` and every value inside it. */
 const within = (v: Value): readonly Value[] => [v, ...partsOf(v).flatMap(within)];
 
+/** An arm of a branch, or of a `cases`: the tags it is for. */
+type Tags = { readonly tags: readonly string[] };
+
+/** The arm for a case's tag: the first that lists it. */
+const armFor = <Arm extends Tags>(arms: readonly Arm[], tag: string | undefined): Arm | undefined => arms.find((a) => tag !== undefined && a.tags.includes(tag));
+
 /** What a branch runs for a case's tag. */
-export const armOf = (s: Extract<Stmt, { s: "branch" }>, tag: string | undefined): readonly Stmt[] => s.arms.find((a) => tag !== undefined && a.tags.includes(tag))?.body ?? s.otherwise;
+export const armOf = (s: Extract<Stmt, { s: "branch" }>, tag: string | undefined): readonly Stmt[] => armFor(s.arms, tag)?.body ?? s.otherwise;
+
+/** The value a `cases` has for a case's tag. */
+export const valueFor = (v: Cases, tag: string | undefined): Value => armFor(v.arms, tag)?.value ?? v.otherwise;
+
+/** Which of `tags` each of `arms` is run for, in order, and last those no arm lists. */
+export const tagsByArm = (arms: readonly Tags[], tags: readonly string[]): readonly (readonly string[])[] => [...arms, undefined].map((arm) => tags.filter((tag) => armFor(arms, tag) === arm));
 
 /** The statement lists inside `s`, one per side it can take. */
 const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
@@ -355,17 +384,24 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
-/** What `v` reads of its variables, in order: all of one, or only its `field`, by {@link partName}. The {@link bodyVariables} of an `over` and a `when`'s inner value are their own, so they are left out. */
+/** The values directly inside `v`, as {@link partsOf} gives them, each with the names `v` binds for it alone: the {@link bodyVariables} of an `over`, the inner value of a `when` and the known value of a `cases`. */
+const partsNaming = (v: Value): readonly { readonly part: Value; readonly own: readonly string[] }[] => {
+  const naming = (part: Value, ...own: readonly string[]) => ({ part, own });
+  if (v.v === "over" && v.how !== "count") return [...beforeItems(v).map((part) => naming(part)), naming(v.body, ...bodyVariables(v).map((x) => x.name))];
+  if (v.v === "when") return [naming(v.of), naming(v.some, v.name), naming(v.none)];
+  if (v.v === "cases") return [naming(v.on), ...v.arms.map((arm) => naming(arm.value, v.name)), naming(v.otherwise, v.name)];
+  return partsOf(v).map((part) => naming(part));
+};
+
+/** What `v` reads of its variables, in order: all of one, or only its `field`, by {@link partName}. The names a value inside it binds are its own, so they are left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
   if (isPartRead(v) && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
-  if (v.v === "over" && v.how !== "count") {
-    const own = bodyVariables(v).map((x) => x.name);
-    return [...beforeItems(v).flatMap(readsIn), ...readsIn(v.body).filter((r) => !own.includes(r.name))];
-  }
-  if (v.v === "when") return [...readsIn(v.of), ...readsIn(v.some).filter((r) => r.name !== v.name), ...readsIn(v.none)];
-  return partsOf(v).flatMap(readsIn);
+  return partsNaming(v).flatMap(({ part, own }) => readsIn(part).filter((r) => !own.includes(r.name)));
 };
+
+/** The fields `v` reads of variable `name`, by {@link partName}. */
+export const fieldsRead = (name: string, v: Value): readonly string[] => [...new Set(readsIn(v).flatMap((r) => (r.name === name && r.field !== undefined ? [r.field] : [])))];
 
 /** The ids of the functions `values` call, at any depth. */
 export const callsIn = (...values: readonly Value[]): readonly string[] => values.flatMap(within).flatMap((v) => (v.v === "call" ? [v.fn] : []));
@@ -403,18 +439,16 @@ export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
 /** A name bound where it is already visible, and where. */
 type Rebound = { readonly name: string; readonly at: Where };
 
-/** Every `over` and `when` in `v` that names one of its {@link bodyVariables} or its inner value as something already visible there: one of `visible`, or what it or a value around it names. */
-const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Rebound[] => {
-  const naming = (names: readonly string[], inside: Value): readonly Rebound[] => [
-    ...names.filter((name, i) => visible.has(name) || names.indexOf(name) < i).map((name) => ({ name, at: v.at })),
-    ...reboundInValue(new Set([...visible, ...names]), inside),
-  ];
-  if (v.v === "over" && v.how !== "count") return [...beforeItems(v).flatMap((x) => reboundInValue(visible, x)), ...naming(bodyVariables(v).map((x) => x.name), v.body)];
-  if (v.v === "when") return [...reboundInValue(visible, v.of), ...naming([v.name], v.some), ...reboundInValue(visible, v.none)];
-  return partsOf(v).flatMap((part) => reboundInValue(visible, part));
-};
+/** Every value in `v` that binds a name ({@link partsNaming}) already visible there: one of `visible`, or what it or a value around it names. */
+const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Rebound[] =>
+  partsNaming(v).flatMap(({ part, own }, place, parts) => {
+    // One name bound for several parts is one mistake.
+    const isFirst = (name: string): boolean => parts.findIndex((p) => p.own.includes(name)) === place;
+    const again = own.filter((name, i) => (visible.has(name) && isFirst(name)) || own.indexOf(name) < i);
+    return [...again.map((name) => ({ name, at: v.at })), ...reboundInValue(own.length ? new Set([...visible, ...own]) : visible, part)];
+  });
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, one of the {@link bodyVariables} of an `over` or the inner value of a `when`. */
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, or for a part of a value ({@link partsNaming}). */
 export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {

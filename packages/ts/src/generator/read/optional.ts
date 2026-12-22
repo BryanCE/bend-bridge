@@ -74,6 +74,7 @@ export const neverUndefined = (k: K): K => (k.k !== "maybe" || k.style === "null
 /** Whether `a` and `b` read the same variable, or the same field, item or value by key of one, by a path of any length. */
 const sameRead = (a: Value, b: Value): boolean => {
   if (a.v === "field" && b.v === "field") return a.field === b.field && sameRead(a.of, b.of);
+  if (a.v === "item" && b.v === "item") return a.index === b.index && sameRead(a.of, b.of);
   if (a.v === "at" && b.v === "at") return sameRead(a.list, b.list) && sameRead(a.index, b.index);
   if (a.v === "lookup" && b.v === "lookup") return sameRead(a.map, b.map) && sameRead(a.key, b.key);
   if (a.v === "lit" && b.v === "lit") return a.value === b.value;

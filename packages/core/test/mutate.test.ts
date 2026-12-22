@@ -360,6 +360,42 @@ describe("mutants of a value computed from every item of a list", () => {
   }, T);
 });
 
+describe("mutants of a value chosen by a union's case", () => {
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const cases = (arms: Record<string, Value>, otherwise: Value, of = v("state")): Value => ({ v: "cases", on: of, name: "it", type: STATE, arms: Object.entries(arms).map(([tags, value]) => ({ tags: tags.split(" "), value })), otherwise, at });
+  const params = { state: STATE, limit: NAT };
+  const due = (value: Value): HostFn => fn("due", params, NAT, ret(value));
+  const flip = fn("flip", params, STATE, ret(cases({ paid: make(STATE, "refunded", { amountCents: field("it") }) }, v("it"))));
+  const inside = fn("inside", params, NAT, ret({ v: "op", op: "nat.add", args: [cases({ paid: field("it"), failed: nat(1) }, nat(0)), v("limit")], at }));
+
+  test("an arm gives what any other case does, and each side returns another value of its type", () => {
+    expect(mutantsOf(due(cases({ paid: field("it") }, nat(0))), decls)).toEqual([
+      { fn: due(cases({ paid: nat(0) }, nat(0))), at, change: 'takes "paid" as any other case' },
+      { fn: due(cases({ paid: v("limit") }, nat(0))), at, change: "returns limit where it returned it.amountCents" },
+      { fn: due(cases({ paid: field("it") }, v("limit"))), at, change: "returns limit where it returned 0" },
+    ]);
+    expect(changes(inside)).toEqual(['takes "paid" as any other case', 'takes "failed" as any other case', "returns limit where it returned a computed value"]);
+    expect(changes(fn("some", { state: STATE }, { k: "maybe", inner: NAT, style: "undefined" }, ret({ v: "some", k: { k: "maybe", inner: NAT, style: "undefined" }, value: cases({ paid: field("it") }, nat(0)), at })))).toContain("returns undefined where it returned a choice by case");
+  });
+
+  test("an arm with the same value, or whose case lacks a field the other value reads, is left", () => {
+    expect(mutantsOf(fn("same", { state: STATE }, NAT, ret(cases({ paid: nat(0) }, nat(0)))), decls)).toEqual([]);
+    expect(changes(fn("other", { state: STATE }, NAT, ret(cases({ "pending failed": nat(0) }, field("it")))))).toEqual([]);
+  });
+
+  test("an arm whose other value is a parameter is changed to it once", () => {
+    expect(changes(due(cases({ paid: field("it") }, v("limit"))))).toEqual(["returns limit where it returned it.amountCents"]);
+  });
+
+  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+    const all = [due(cases({ paid: field("it") }, nat(0))), due(cases({ "pending failed": nat(3) }, field("it"))), flip, inside];
+    expect(refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    const states = [{ status: "pending" }, { status: "paid", amountCents: 1 }, { status: "refunded", amountCents: 2 }, { status: "failed" }];
+    const answers = (f: HostFn) => states.map((s) => runHost(new Map([[f.id, f]]), decls, f.id, [s, 5]));
+    for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
+  }, T);
+});
+
 describe("mutants of optional values", () => {
   const MAYBE_NAT: K = { k: "maybe", inner: NAT, style: "undefined" };
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });

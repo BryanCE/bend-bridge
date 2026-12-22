@@ -1,4 +1,4 @@
-// How object spread, destructuring and top-level constants read into the host IR, in functions and in laws,
+// How object spread, destructuring, tuples and top-level constants read into the host IR, in functions and in laws,
 // and which of them are refused.
 import { describe, expect, test } from "bun:test";
 import { plain, read, type Fixture } from "./read.ts";
@@ -205,7 +205,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const { bill: { id, ...others } } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { tags: [first] } = parcel; return on;", "an array pattern inside an object pattern isn't translated yet", NAME_IT],
     ["const { tags: { length } } = parcel; return on;", "a pattern takes apart a string[] here, and only a record can be", NAME_IT],
-    ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array can be", NAME_IT],
+    ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array or a tuple can be", NAME_IT],
     ["const { status } = state; return on;", "a pattern takes apart a Shipment here, and only a record can be", NAME_IT],
     ["for (const { qty = 0 } of lines) return on; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
     ["const { sku } = line; line.sku = sku; return on;", "`line.sku` is assigned here, and the caller would see the change", "build a new object: { ...line, sku }"],
@@ -292,6 +292,88 @@ describe("a union tagged by a boolean", () => {
       ["Result", "const next: Result = { ...r }; return next;", "`r` doesn't say which case of Result this object is", "write the case, e.g. `ok: true`"],
     ];
     const { problems } = await readAll("shapes-bool-refused", cases);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
+  }, T);
+});
+
+describe("a tuple", () => {
+  const TUPLES: Fixture = {
+    file: "tuples",
+    imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Held, Loose, Pair, Span } from "./types.ts";\n',
+    types: "export type Pair = [Nat, string];\nexport type Span = readonly [Pair, Int];\nexport type Loose = [Nat | undefined, Nat];\nexport interface Held { pair: Pair }\n",
+  };
+  const PARAMS = "pair: Pair, span: Span, loose: Loose, held: Held, pairs: Pair[], ns: Nat[], n: Nat, s: string, on: boolean";
+  const tuple = (type: string, ...items: unknown[]) => ({ v: "tuple", items, k: ref(type) });
+  const item = (of: unknown, index: number) => ({ v: "item", of, index });
+  const bound = (name: string, k: unknown, value: unknown) => ({ s: "let", name, k, value });
+  const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
+    read(TUPLES, name, `const FIRST = 0;\nconst START: Pair = [1, "a"];\nfunction swap(p: Pair): Pair { return p; }\n${bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join("")}`);
+
+  test("is an array literal where its type is expected, and is read by position or by a pattern", async () => {
+    const made = tuple("Pair", v("n"), v("s"));
+    const one = tuple("Pair", lit(NAT, 1), lit(STRING, "a"));
+    const cases: readonly (readonly [ret: string, code: string, body: unknown])[] = [
+      ["Pair", "return [n, s];", [ret(made)]],
+      ["Pair", "const next: Pair = [n, s]; return next;", [bound("next", ref("Pair"), made), ret(v("next"))]],
+      ["Pair", "return swap([n, s]);", [ret({ v: "call", fn: "src/tuples.ts#swap", args: [made] })]],
+      ["Pair | undefined", "return [n, s];", [ret({ v: "some", value: made, k: { k: "maybe", inner: ref("Pair"), style: "undefined" } })]],
+      ["Pair", "return on ? [n, s] : pair;", [ret({ v: "pick", cond: v("on"), yes: made, no: v("pair") })]],
+      ["Span", "return [[n, s], n];", [ret(tuple("Span", made, op("int.from_nat", v("n"))))]],
+      ["Held", "return { pair: [n, s] };", [ret(make("Held", { pair: made }))]],
+      ["Pair[]", "return [pair, [n, s]];", [ret({ v: "list", k: ref("Pair"), items: [v("pair"), made] })]],
+      ["Pair[]", "return pairs.concat([[n, s]]);", [ret({ v: "join", k: ref("Pair"), parts: [v("pairs"), { v: "list", k: ref("Pair"), items: [made] }] })]],
+      ["Pair[]", "return ns.map((x) => [x, s]);", [ret({ v: "over", how: "map", list: v("ns"), item: "x", k: NAT, to: ref("Pair"), body: tuple("Pair", v("x"), v("s")) })]],
+      ["Pair", "return START;", [ret(one)]],
+      ["Nat", "return pair[0];", [ret(item(v("pair"), 0))]],
+      ["string", "return pair[(1)];", [ret(item(v("pair"), 1))]],
+      ["Nat", "return pair[FIRST];", [ret(item(v("pair"), 0))]],
+      ["string", "return span[0][1];", [ret(item(item(v("span"), 0), 1))]],
+      ["string", "return held.pair[1];", [ret(item(field("held", "pair"), 1))]],
+      ["boolean", "return pair[0] > n;", [ret(op("nat.gt", item(v("pair"), 0), v("n")))]],
+      ["Nat", "return loose[0] ?? n;", [ret({ v: "when", of: item(v("loose"), 0), name: "nat", some: v("nat"), none: v("n") })]],
+      ["Nat", "return loose[0] === undefined ? loose[1] : loose[0];", [ret({ v: "when", of: item(v("loose"), 0), name: "nat", some: v("nat"), none: item(v("loose"), 1) })]],
+      ["string", "const [a, b] = pair; return b;", [bound("a", NAT, item(v("pair"), 0)), bound("b", STRING, item(v("pair"), 1)), ret(v("b"))]],
+      ["Nat", "for (const [a, b] of pairs) return a; return n;", [{ s: "each", item: "pair2", k: ref("Pair"), list: v("pairs"), body: [bound("a", NAT, item(v("pair2"), 0)), bound("b", STRING, item(v("pair2"), 1)), ret(v("a"))] }, ret(v("n"))]],
+    ];
+    const { fns, problems } = await readAll("shapes-tuples", cases);
+    expect(problems).toEqual([]);
+    for (const [i, [, code, body]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, body]);
+  }, T);
+
+  test("is taken apart where a parameter names it, and is a side of a law", async () => {
+    const { fns, laws, problems } = await read(
+      TUPLES,
+      "shapes-tuples-law",
+      "export function turned([n, s]: Pair): Pair { return [n, s]; }\n",
+      'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport type { Pair } from "./types.ts";\nimport { turned } from "./tuples.ts";\nexport const same = law((p: Pair) => eq(turned(p), [p[0], p[1]]));\nexport const first = law((n: Nat, s: string) => eq(turned([n, s])[0], n));\n',
+    );
+    expect(problems).toEqual([]);
+    const turned = fns.find((f) => f.name === "turned");
+    expect(plain(turned?.params)).toEqual([{ name: "pair", k: ref("Pair") }]);
+    expect(plain(turned?.body)).toEqual([bound("n", NAT, item(v("pair"), 0)), bound("s", STRING, item(v("pair"), 1)), ret(tuple("Pair", v("n"), v("s")))]);
+    const call = (arg: unknown) => ({ v: "call", fn: "src/tuples.ts#turned", args: [arg] });
+    expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ lhs: call(v("p")), rhs: tuple("Pair", item(v("p"), 0), item(v("p"), 1)), k: ref("Pair") });
+    expect(plain(laws.find((l) => l.name === "first"))).toMatchObject({ lhs: item(call(tuple("Pair", v("n"), v("s"))), 0), rhs: v("n"), k: NAT });
+  }, T);
+
+  test("is refused in the forms Bend can't keep, with the fix", async () => {
+    const literal = (text: string) => [`indexing a tuple by anything but a literal position (\`${text}\`) isn't translated yet`, "write the position, e.g. `pair[0]`"] as const;
+    const past = (text: string) => [`\`${text}\` reads position 2 of Pair, which has 2 item(s)`, "read a position the tuple has, counted from 0"] as const;
+    const length = (written: number) => [`Pair has 2 item(s), and this literal writes ${written}`, "write one item for each position of the tuple"] as const;
+    const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
+      ["Nat", "const x = pair[2]; return n;", ...past("pair[2]")],
+      ["Nat", "const [a, b, c] = pair; return n;", ...past("c")],
+      ["Nat", "const x = pair[n]; return n;", ...literal("pair[n]")],
+      ["Nat", "const x = pair[-1]; return n;", ...literal("pair[-1]")],
+      ["Pair", "return [...pair];", "a spread in a tuple literal isn't translated yet", "write each item by its position, e.g. `[pair[0], pair[1]]`"],
+      ["Nat", "const [a, ...rest] = pair; return n;", "a rest in a tuple pattern (`[a, ...rest]`) isn't translated yet", "name each item of the tuple"],
+      ["Pair", "return [n];", ...length(1)],
+      ["Pair", "return [n, s, n];", ...length(3)],
+      ["Nat", "const [[a]] = span; return n;", "a nested pattern isn't translated yet", "name the item, test it for undefined if it can be that, and then read it"],
+      ["Nat", "const all = pairs.concat(pair); return n;", "concat with a single item isn't translated yet", "wrap it: a.concat([x])"],
+      ["Nat", "const x = [n, s]; return n;", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
+    ];
+    const { problems } = await readAll("shapes-tuples-refused", cases);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
   }, T);
 });

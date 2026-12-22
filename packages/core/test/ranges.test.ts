@@ -15,6 +15,7 @@ const WAY: K = { k: "ref", name: "Way" };
 const NAT_TOP = 2n ** 48n - 1n;
 const decls = new Map<string, Decl>([
   ["Counter", { kind: "record", name: "Counter", bendName: "Counter", tsExpr: "App.Counter", ctor: "Counter", fields: [{ ts: "n", bend: "n", type: NAT }] }],
+  ["Seat", { kind: "union", name: "Seat", bendName: "Seat", tsExpr: "App.Seat", tagKey: "status", cases: [{ tag: "held", ctor: "Held", fields: [{ ts: "n", bend: "n", type: NAT }] }, { tag: "sold", ctor: "Sold", fields: [{ ts: "n", bend: "n", type: NAT }] }, { tag: "free", ctor: "Free", fields: [] }] }],
   ["Way", { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "up", ctor: "Up" }, { value: "down", ctor: "Down" }] }],
 ]);
 
@@ -207,6 +208,35 @@ describe("minimum and maximum", () => {
     expect(f(ret(op("nat.sub", minimum, "a")))).toEqual([guard("nat.sub", "Math.min(a, b)", "a")]);
     expect(f(ret(op("nat.sub", "c", minimum)))).toEqual([guard("nat.sub", "c", "Math.min(a, b)")]);
     expect(f(local("least", minimum), set("a", "c"), ret(op("nat.sub", "a", "least")))).toEqual([guard("nat.sub", "a", "least")]);
+  });
+});
+
+describe("a value chosen by a union's case", () => {
+  const SEAT: K = { k: "ref", name: "Seat" };
+  const cases = (arm: Operand, otherwise: Operand, name = "it", tag = "held"): Value => ({ v: "cases", on: v("seat"), name, type: SEAT, arms: [{ tags: [tag], value: v(arm) }], otherwise: v(otherwise), at });
+  const g = (...body: Stmt[]) => check(fn("f", { seat: SEAT, a: NAT }, body));
+  const less = op("nat.sub", "it.n", "a");
+
+  test("a comparison on a field of the case guards a subtraction in its arm, and a guard names the union's own field", () => {
+    expect(g(ret(cases(pick(op("nat.ge", "it.n", "a"), less, 0), 0)))).toEqual([]);
+    expect(g(ret(cases(0, pick(op("nat.ge", "it.n", "a"), less, 0))))).toEqual([]);
+    expect(g(ret(cases(less, 0)))).toEqual([guard("nat.sub", "seat.n", "a")]);
+    expect(g(ret(cases(0, less)))).toEqual([guard("nat.sub", "seat.n", "a")]);
+  });
+
+  test("the value has the range of any arm, and is one value wherever it is written", () => {
+    expect(g(ret(op("nat.mul", cases("it.n", 1), "a")))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    expect(g(ret(op("nat.mul", cases(3, 7), "a")))).toEqual([]);
+    const whole = (name: string) => cases(`${name}.n`, 0, name);
+    expect(g(iff(op("nat.ge", "a", whole("x")), [ret(op("nat.sub", "a", whole("y")))]), ret(0))).toEqual([]);
+    expect(g(ret(op("nat.sub", "a", whole("it"))))).toEqual([
+      { ...guard("nat.sub", "a", 'seat.status === "held" ? seat.n : 0'), guard: 'a >= (seat.status === "held" ? seat.n : 0)' },
+    ]);
+  });
+
+  test("a local set to it knows what every arm does, and an arm no case is left for is not checked", () => {
+    expect(g(local("least", cases(op("nat.min", "a", "it.n"), 0)), ret(op("nat.sub", "a", "least")))).toEqual([]);
+    expect(g(ret({ v: "cases", on: v("seat"), name: "it", type: SEAT, arms: [{ tags: ["held", "sold", "free"], value: v(0) }], otherwise: less, at }))).toEqual([]);
   });
 });
 

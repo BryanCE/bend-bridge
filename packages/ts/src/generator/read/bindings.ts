@@ -9,6 +9,7 @@ import type { K, Stmt, Value } from "@bend-bridge/core";
 import { itemNamed } from "./arrays.ts";
 import { bind, type Context, declOf, fieldsOfCase, hold, kindName, type Local, nameFor, NAT, type Operand, type Refusal, refuseForm, type Run, type Scope } from "./context.ts";
 import { declaredBy } from "./syntax.ts";
+import { tupleIn, tupleItem } from "./tuples.ts";
 
 /** How to write a pattern bend-ts refuses. */
 const NAME_THE_VALUE = "name the value and read its fields";
@@ -48,19 +49,33 @@ const fieldsTaken = (cx: Context, pattern: ObjectBindingPattern, { value: of, k:
 const itemNameIn = ({ name, initializer }: BindingElement): Identifier | Refusal => {
   if (!name) return { what: "a hole in an array pattern (`[, b]`)", fix: "read the item by its position, e.g. `const b = xs[1]`" };
   if (initializer) return { what: "a default in an array pattern (`[a = 1]`)", fix: "take the item, and write `??` with its default where you use it" };
-  return isIdentifier(name) ? name : { what: "a nested pattern", fix: "name the item, and test it for undefined before you read it" };
+  return isIdentifier(name) ? name : { what: "a nested pattern", fix: "name the item, test it for undefined if it can be that, and then read it" };
 };
 
-/** What each name of an array pattern takes: the item at its position, or every item from there on (`...rest`). */
-const itemsTaken = async (cx: Context, pattern: ArrayBindingPattern, { value: list, k }: Operand): Promise<readonly Taken[] | undefined> => {
-  if (k.k !== "array") return cx.refuse(pattern, `an array pattern takes apart a ${kindName(k)} here, and only an array can be`, NAME_THE_VALUE);
+/** What `element`, which binds `name` at position `i` of an array pattern, takes; undefined when it was refused. */
+type Take = (element: BindingElement, name: Identifier, i: number) => Operand | undefined | Promise<Operand | undefined>;
+
+/** How an array pattern takes `of` apart: a tuple's item at each position, or an array's, or every item of an array from there on (`...rest`). Undefined for a value that is neither. */
+const takeFrom = (cx: Context, { value: of, k }: Operand): Take | undefined => {
+  const tuple = tupleIn(cx, k);
+  if (tuple) return (element, name, i) => (element.dotDotDotToken ? refuseForm(cx, element, { what: "a rest in a tuple pattern (`[a, ...rest]`)", fix: "name each item of the tuple" }) : tupleItem(cx, name, of, tuple, i));
+  if (k.k !== "array") return undefined;
+  return (element, name, i) => {
+    const at = cx.where(element);
+    const from: Value = { v: "lit", k: NAT, value: i, at };
+    return element.dotDotDotToken ? { value: { v: "slice", list: of, from, at }, k } : itemNamed(cx, name, { list: of, item: k.item }, from);
+  };
+};
+
+/** What each name of an array pattern takes. */
+const itemsTaken = async (cx: Context, pattern: ArrayBindingPattern, of: Operand): Promise<readonly Taken[] | undefined> => {
+  const take = takeFrom(cx, of);
+  if (!take) return cx.refuse(pattern, `an array pattern takes apart a ${kindName(of.k)} here, and only an array or a tuple can be`, NAME_THE_VALUE);
   const out: Taken[] = [];
   for (const [i, element] of pattern.elements.entries()) {
     const name = itemNameIn(element);
     if ("what" in name) return refuseForm(cx, element, name);
-    const at = cx.where(element);
-    const from: Value = { v: "lit", k: NAT, value: i, at };
-    const taken: Operand | undefined = element.dotDotDotToken ? { value: { v: "slice", list, from, at }, k } : await itemNamed(cx, name, { list, item: k.item }, from);
+    const taken = await take(element, name, i);
     if (!taken) return undefined;
     out.push({ name, ...taken });
   }

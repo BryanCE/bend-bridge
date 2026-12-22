@@ -77,6 +77,12 @@ describe("loopBounds of a function", () => {
     expect(boundsIn("f", passed, repeat)).toContain("limit");
   });
 
+  test("through the value a union's case is known of", () => {
+    const by = (arm: Value, otherwise: Value): Value => ({ v: "cases", on: v("state"), name: "it", type: ORDER, arms: [{ tags: ["paid"], value: arm }], otherwise, at });
+    expect(boundsIn("f", fn("f", ["state", "b", "other"], rounds(by(field(v("it"), "tries"), v("other"))), ret(v("b"))))).toEqual(["state", "other"]);
+    expect(boundsIn("f", fn("f", ["state", "b"], ret(by(call("repeat", v("b"), field(v("it"), "tries")), lit(0)))), repeat)).toEqual(["state"]);
+  });
+
   test("through what a fold's body adds to the value it builds", () => {
     const LIST: K = { k: "array", item: NAT };
     const fold: Value = { v: "over", how: "fold", list: v("xs"), item: "x", k: NAT, acc: "sum", init: lit(0), to: NAT, body: call("repeat", v("step"), v("sum")), at };

@@ -154,7 +154,8 @@ You trust these parts, and nothing proves them:
 | `for...of` over an array | `for (const x of xs) last = x;` |
 | a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
 | `break` and `continue` in a loop | `if (x.done) break;` |
-| `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `length` | `xs.some((x) => x > 5)`, `xs.reduce((most, x) => Math.max(most, x), 0)` |
+| `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
+| tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |

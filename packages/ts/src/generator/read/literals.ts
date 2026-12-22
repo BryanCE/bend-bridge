@@ -5,10 +5,11 @@
  */
 import type { ArrayLiteralExpression, Expression, ObjectLiteralElementLike, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
 import { isComputedPropertyName, isIdentifier, isPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
-import { bendTypeOf, innerOf } from "@bend-bridge/core";
+import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Value } from "@bend-bridge/core";
+import { type ArrayKind, sameItems } from "./arrays.ts";
 import { caseNamed } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, kindName, type Operand, type Scope, tagsOf } from "./context.ts";
+import { type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
 import { fieldRead } from "./fields.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
@@ -94,9 +95,6 @@ const caseMade = async (cx: Context, e: Expression, { spread, written }: Entries
   return tag === undefined || others.length ? cx.refuse(e, `\`${spread.getText()}\` doesn't say which case of ${name} this object is`, WRITE_IT) : { tag };
 };
 
-/** Whether two types are one type in Bend. */
-const sameKind = (cx: Context, a: K, b: K): boolean => bendTypeOf(a, cx.decls) === bendTypeOf(b, cx.decls);
-
 /** Field `name`, of type `k`, of an object that spreads `from` (written `spread`) and doesn't write the field itself. */
 const supplied = async (cx: Context, spread: Expression, from: Operand, name: string, k: K, scope: Scope): Promise<Value | undefined> => {
   const WRITE_IT = "write the field in the literal";
@@ -163,12 +161,11 @@ export const withField = async (cx: Context, access: PropertyAccessExpression, f
 };
 
 /** The array that `...e` puts the items of into an array literal of type `want`. */
-const spreadIn = async (cx: Context, e: Expression, want: Extract<K, { k: "array" }>, scope: Scope): Promise<Value | undefined> => {
+const spreadIn = async (cx: Context, e: Expression, want: ArrayKind, scope: Scope): Promise<Value | undefined> => {
   const read = plainOnly(cx, e, await cx.read.operand(cx, e, want, scope), scope);
   if (!read) return undefined;
-  const text = e.getText();
-  if (read.k.k !== "array") return cx.refuse(e, `\`${text}\` is a ${kindName(read.k)}, and only an array can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
-  return sameKind(cx, read.k, want) ? read.value : cx.refuse(e, `\`${text}\` is a ${kindName(read.k)}, and it is spread into a ${kindName(want)}`, `make each item a ${kindName(want.item)} first, e.g. \`...${text}.map((x) => x)\``);
+  if (read.k.k !== "array") return cx.refuse(e, `\`${e.getText()}\` is a ${kindName(read.k)}, and only an array can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
+  return sameItems(cx, e, read, want, { joins: "spread into", mark: "..." });
 };
 
 /** An array literal, read as a list of the item type its place expects. With a spread in it, it is the lists it is written from joined in order: each spread array, and each run of items between them. */

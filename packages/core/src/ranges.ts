@@ -16,7 +16,7 @@
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariable, setIn, sourceName, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariable, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
@@ -206,6 +206,9 @@ const fact = (big: string, small: string): string => `${big} >= ${small}`;
 /** The value inside `v` that is the same number in another type: a present optional's, or the `Nat` an `Int` is made from. Undefined for any other value. */
 const sameNumber = (v: Value): Value | undefined => (v.v === "some" ? v.value : v.v === "op" && v.op === "int.from_nat" ? v.args[0] : undefined);
 
+/** Whether `v` is spelled with a `?:` or a `??`, which bind looser than any operator around them. */
+const isChoice = (v: Value): boolean => v.v === "pick" || v.v === "when" || v.v === "cases";
+
 /** The operations and slices in `v`, in the order they run. */
 const opsIn = (v: Value): readonly Checked[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" || v.v === "slice" ? [v] : [])];
 
@@ -279,25 +282,31 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return first && others.reduce(hull, first);
   };
 
+  /** What `path` says of the types in a value. */
+  const kindsOn = (path: Path): Kinds => ({
+    variable: (name) => path.names.get(name)?.k,
+    result: resultOf,
+    field: (of, field) => {
+      const decl = declOf(typeOf(path, of));
+      return decl && fieldTypes(decl, field)[0];
+    },
+    inCase: (v) => kindsOn({ ...path, names: naming(path, v.name, v.on, v.type, NOTHING_OVER) }),
+  });
+
   /** The type of `v` on `path`; undefined when it reads something `path` doesn't have. */
-  const typeOf = (path: Path, v: Value): K | undefined =>
-    kindOf(v, {
-      variable: (name) => path.names.get(name)?.k,
-      result: resultOf,
-      field: (of, field) => {
-        const decl = declOf(typeOf(path, of));
-        return decl && fieldTypes(decl, field)[0];
-      },
-    });
+  const typeOf = (path: Path, v: Value): K | undefined => kindOf(v, kindsOn(path));
 
-  /** The optional value each `when` met so far opens, by the name of its inner value: the app has no such name, so a guard spells the optional. */
-  const optionals = new Map<string, Value>();
+  /** The value each `when` and `cases` met so far names, by that name: the app has no such name, so a guard spells the value. */
+  const named = new Map<string, Value>();
 
-  /** The names `v`'s `some` side sees. An optional and its inner value are one number, so they have one key. */
-  const namesInside = (path: Path, v: When, over: PastType): Names => {
-    optionals.set(v.name, v.of);
-    return new Map(path.names).set(v.name, { key: keyOf(path, v.of), k: innerOf(typeOf(path, v.of) ?? fn.ret), from: undefined, over });
+  /** The names on `path`, and `name` for the value of `of`, of type `k` where it is named. An optional and its inner value are one number, and a union is one value in every case, so both names have one key. */
+  const naming = (path: Path, name: string, of: Value, k: K, over: PastType): Names => {
+    named.set(name, of);
+    return new Map(path.names).set(name, { key: keyOf(path, of), k, from: undefined, over });
   };
+
+  /** The names `v`'s `some` side sees. */
+  const namesInside = (path: Path, v: When, over: PastType): Names => naming(path, v.name, v.of, innerOf(typeOf(path, v.of) ?? fn.ret), over);
 
   /** The key of the value `v` has: equal for two expressions that compute the same thing from the same values. */
   const keyOf = (path: Path, v: Value): string => {
@@ -318,6 +327,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       // A present value and the optional that holds it are one number.
       case "some": return keyOf(path, v.value);
       case "when": return keyFor(`when ${keyOf(path, v.of)},${keyOf({ ...path, names: namesInside(path, v, NOTHING_OVER) }, v.some)},${keyOf(path, v.none)}`);
+      case "cases": {
+        const inside: Path = { ...path, names: naming(path, v.name, v.on, v.type, NOTHING_OVER) };
+        return keyFor(`cases ${JSON.stringify([v.type, v.arms.map((arm) => arm.tags)])} ${keyOf(path, v.on)},${[...v.arms.map((arm) => arm.value), v.otherwise].map((x) => keyOf(inside, x)).join(",")}`);
+      }
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
       case "list":
       case "tuple":
@@ -373,7 +386,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const { over } = reachOf(path, v.of);
         return { range: own && (over.get(`${decl.name}.${partName(v)}`) ?? own), over };
       }
-      case "pick": {
+      case "pick":
+      case "cases": {
         const [first = UNKNOWN, ...others] = sidesOf(path, v).map((side) => reachOf(side.path, side.value));
         return others.reduce(either, first);
       }
@@ -494,22 +508,46 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return relation ? related(path, holds ? relation : OPPOSITE[relation], a, b) : path;
   };
 
-  /** The sides of `v` a path can choose, each with what is known where it does. */
-  const sidesOf = (path: Path, v: Pick): readonly { readonly path: Path; readonly value: Value }[] =>
-    [{ at: assume(path, v.cond, true), value: v.yes }, { at: assume(path, v.cond, false), value: v.no }].flatMap(({ at, value }) => (at ? [{ path: at, value }] : []));
+  /** `path` where variable `on` has one of `tags`; undefined when there are none. */
+  const tagged = (path: Path, on: string, tags: readonly string[], at: Where): Path | undefined => {
+    if (!tags.length) return undefined;
+    const held = path.names.get(on);
+    if (held?.k.k === "maybe" && tags.includes("some")) return { ...path, names: new Map(path.names).set(presentOf(on), { ...held, k: held.k.inner, from: undefined }) };
+    const settled = tags.length === 1 && held?.k.k === "bool";
+    return settled ? assume(path, { v: "var", name: on, at }, tags[0] === "true") : path;
+  };
 
-  /** `v`, an `is` on `of`, as the host spells it: one comparison for each tag. */
-  const spelledTest = (v: Extract<Value, { v: "is" }>, of: string): string => {
-    if (v.type.k === "maybe") {
-      const { style } = v.type;
+  /** What is known in each of `arms`, by the case variable `on` is there, and last where no arm lists its case; undefined where no path gets. */
+  const inArms = (path: Path, on: string, arms: Branch["arms"] | Cases["arms"], at: Where): readonly (Path | undefined)[] => {
+    const tags = tagsOf(path.names.get(on)?.k, decls);
+    // A type with no known tags can take any side.
+    return tags.length ? tagsByArm(arms, tags).map((taken) => tagged(path, on, taken, at)) : [...arms, undefined].map(() => path);
+  };
+
+  /** What is known in each arm of `v`, and last in its `otherwise`. */
+  const inCases = (path: Path, v: Cases): readonly (Path | undefined)[] => inArms({ ...path, names: naming(path, v.name, v.on, v.type, reachOf(path, v.on).over) }, v.name, v.arms, v.at);
+
+  /** The sides of `v` a path can choose, each with what is known where it does. */
+  const sidesOf = (path: Path, v: Pick | Cases): readonly { readonly path: Path; readonly value: Value }[] => {
+    const [paths, values] = v.v === "pick" ? [[assume(path, v.cond, true), assume(path, v.cond, false)], [v.yes, v.no]] : [inCases(path, v), [...v.arms.map((arm) => arm.value), v.otherwise]];
+    return values.flatMap((value, i) => {
+      const at = paths[i];
+      return at ? [{ path: at, value }] : [];
+    });
+  };
+
+  /** Whether `of`, of type `type`, is one of `tags`, as the host spells it: one comparison for each tag. */
+  const spelledTest = (type: K, tags: readonly string[], of: string): string => {
+    if (type.k === "maybe") {
+      const { style } = type;
       // `== null` is true of both spellings of absent.
       const equals = style === "nullish" ? "=" : "==";
       const absent = style === "undefined" ? "undefined" : "null";
-      return v.tags.map((t) => `${of} ${t === "none" ? "=" : "!"}${equals} ${absent}`).join(" || ");
+      return tags.map((t) => `${of} ${t === "none" ? "=" : "!"}${equals} ${absent}`).join(" || ");
     }
-    const decl = declOf(v.type);
+    const decl = declOf(type);
     const tag = decl?.kind === "union" ? `${of}.${decl.tagKey}` : of;
-    return v.tags.map((t) => `${tag} === ${v.type.k === "bool" ? t : JSON.stringify(decl?.kind === "union" ? tagLiteral(decl, t) : t)}`).join(" || ");
+    return tags.map((t) => `${tag} === ${type.k === "bool" ? t : JSON.stringify(decl?.kind === "union" ? tagLiteral(decl, t) : t)}`).join(" || ");
   };
 
   /** `v` as the host spells it. */
@@ -518,13 +556,13 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const operand = (x: Value): string => {
       const same = sameNumber(x);
       if (same) return operand(same);
-      const of = x.v === "var" ? optionals.get(x.name) : undefined;
+      const of = x.v === "var" ? named.get(x.name) : undefined;
       if (of) return operand(of);
-      return x.v === "pick" || x.v === "when" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
-        const of = optionals.get(v.name);
+        const of = named.get(v.name);
         return of ? spelled(path, of) : sourceName(v.name);
       }
       case "none": return v.k.k === "maybe" && v.k.style === "null" ? "null" : "undefined";
@@ -534,7 +572,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "field": return `${operand(v.of)}.${v.field}`;
       case "item": return `${operand(v.of)}[${v.index}]`;
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
-      case "is": return spelledTest(v, operand(v.of));
+      case "cases": return v.arms.reduceRight((rest, arm) => `${spelledTest(v.type, arm.tags, operand(v.on))} ? ${operand(arm.value)} : ${rest}`, operand(v.otherwise));
+      case "is": return spelledTest(v.type, v.tags, operand(v.of));
       case "lit": return JSON.stringify(v.value);
       case "call": return `${nameOf(v.fn)}(${v.args.map(each).join(", ")})`;
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
@@ -569,9 +608,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   const compared = (path: Path, v: Value): string => {
     const same = sameNumber(v);
     if (same) return compared(path, same);
-    const of = v.v === "var" ? optionals.get(v.name) : undefined;
+    const of = v.v === "var" ? named.get(v.name) : undefined;
     if (of) return compared(path, of);
-    return v.v === "pick" || v.v === "when" ? `(${spelled(path, v)})` : spelled(path, v);
+    return isChoice(v) ? `(${spelled(path, v)})` : spelled(path, v);
   };
 
   /** The condition that `a - b` stays at zero or above still needs here; undefined when it is shown. */
@@ -599,8 +638,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** Report each operation in `v` that might differ here. */
   const check = (path: Path, v: Value): void => {
-    if (v.v === "pick") {
-      check(path, v.cond);
+    if (v.v === "pick" || v.v === "cases") {
+      check(path, v.v === "pick" ? v.cond : v.on);
       for (const side of sidesOf(path, v)) check(side.path, side.value);
       return;
     }
@@ -649,9 +688,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** How far variable `name`, which `path` has, reaches. */
   const heldBy = (path: Path, name: string): Reach => reachOf(path, { v: "var", name, at: fn.at });
 
-  /** `path` with `name` bound or set to `value`; undefined when no path gets there. A `pick` leaves what an `if` that sets `name` on each side does. */
+  /** `path` with `name` bound or set to `value`; undefined when no path gets there. A `pick` leaves what an `if` that sets `name` on each side does, and a `cases` what such a branch does. */
   const bound = (path: Path, name: string, k: K, value: Value): Path | undefined => {
-    if (value.v === "pick") return joined(holding(path, name, k, UNKNOWN), sidesOf(path, value).map((side) => bound(side.path, name, k, side.value)));
+    if (value.v === "pick" || value.v === "cases") return joined(holding(path, name, k, UNKNOWN), sidesOf(path, value).map((side) => bound(side.path, name, k, side.value)));
     const { range, over } = reachOf(path, value);
     const key = keyOf(path, value);
     return { ...path, names: new Map(path.names).set(name, { key, k, from: { value, names: path.names }, over }), ranges: range ? new Map(path.ranges).set(key, range) : path.ranges };
@@ -744,26 +783,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return start && looped(start, foldLoop(v));
   };
 
-  /** `path` where the variable `s` branches on has one of `tags`; undefined when there are none. */
-  const tagged = (path: Path, s: Branch, tags: readonly string[]): Path | undefined => {
-    if (!tags.length) return undefined;
-    const on = path.names.get(s.on);
-    if (on?.k.k === "maybe" && tags.includes("some")) return { ...path, names: new Map(path.names).set(presentOf(s.on), { ...on, k: on.k.inner, from: undefined }) };
-    const settled = tags.length === 1 && on?.k.k === "bool";
-    return settled ? assume(path, { v: "var", name: s.on, at: s.at }, tags[0] === "true") : path;
-  };
-
   const branched = (path: Path, s: Branch): Path | undefined => {
-    const tags = tagsOf(path.names.get(s.on)?.k, decls);
-    // A type with no known tags can take any side.
-    if (!tags.length) return joined(path, [...s.arms.map((a) => a.body), s.otherwise].map((side) => walk(side, path)));
-    let left = tags;
-    const ends = s.arms.map((arm) => {
-      const taken = left.filter((tag) => arm.tags.includes(tag));
-      left = left.filter((tag) => !taken.includes(tag));
-      return walk(arm.body, tagged(path, s, taken));
-    });
-    return joined(path, [...ends, walk(s.otherwise, tagged(path, s, left))]);
+    const bodies = [...s.arms.map((arm) => arm.body), s.otherwise];
+    return joined(path, inArms(path, s.on, s.arms, s.at).map((at, i) => walk(bodies[i] ?? [], at)));
   };
 
   let returned: Reach | undefined;

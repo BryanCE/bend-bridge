@@ -1,5 +1,5 @@
 /**
- * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, maps by key in maps.ts, and string methods in strings.ts.
+ * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, tuples in tuples.ts, maps by key in maps.ts, and string methods in strings.ts.
  *
  * @module
  */
@@ -19,6 +19,7 @@ import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, STRING } from "./operators.
 import { absenceTest, absentIn, belowNat, eitherKind, forPlace, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_INDEX, refuseTruthiness, testedBy, whenPresent } from "./optional.ts";
 import { bare, booleanIn, chainIn, objectIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
+import { tupleIn, tupleMade } from "./tuples.ts";
 
 /** `x++` or `x--` used as a value, by the operator it repeats. */
 const stepAsValue = (op: "+" | "-"): Refusal => ({ what: `\`${op}${op}\``, fix: `write \`x ${op}= 1\` on a line of its own` });
@@ -86,7 +87,10 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
     return table ? chosenFrom(cx, e, table, want, scope) : indexed(cx, e, scope);
   }
   if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
-  if (isArrayLiteralExpression(e)) return listOf(cx, e, want, scope);
+  if (isArrayLiteralExpression(e)) {
+    const tuple = tupleIn(cx, want);
+    return want && tuple ? tupleMade(cx, e, want, tuple, scope) : listOf(cx, e, want, scope);
+  }
   if (isCallExpression(e)) return called(cx, e, want, scope);
   if (isNewExpression(e)) return newMap(cx, e, want);
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
@@ -183,8 +187,8 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
     }
     case "slice": return kindOf(cx, v.list, objectIn(e), scope);
     case "item": {
-      const tuple = declOf(cx, await kindOf(cx, v.of, objectIn(e), scope));
-      return tuple?.kind === "tuple" ? tuple.items[v.index] : undefined;
+      const tuple = tupleIn(cx, await kindOf(cx, v.of, objectIn(e), scope));
+      return tuple?.items[v.index];
     }
     case "lookup": {
       const map = await kindOf(cx, v.map, objectIn(e), scope);
