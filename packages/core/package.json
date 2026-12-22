@@ -30,6 +30,7 @@
     "./int.bend": "./bend/int.bend",
     "./map.bend": "./bend/map.bend",
     "./nat.bend": "./bend/nat.bend",
+    "./string.bend": "./bend/string.bend",
     "./package.json": "./package.json"
   },
   "files": [

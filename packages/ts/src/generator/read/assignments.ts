@@ -1,26 +1,24 @@
 /**
- * Assignments to `let` locals: `x = value`, `x += value`, `x++` and their like, and why any other target is refused.
+ * Assignments to `let` locals and to the fields of a local's own object: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and why any other target is refused.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { Expression, ExpressionStatement, Identifier } from "typescript/ast";
+import type { Expression, ExpressionStatement, Identifier, PropertyAccessExpression } from "typescript/ast";
 import { isBinaryExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Advice, type Context, heldKind, kindName, nameIn, type Run, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, kindName, nameIn, type Run, type Scope, symbolRead } from "./context.ts";
+import { seenElsewhere } from "./fresh.ts";
+import { withField } from "./literals.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic } from "./operators.ts";
 import { belowNat, forPlace, lifted, refuseOptional } from "./optional.ts";
-import { bare, stepIn } from "./syntax.ts";
+import { bare, fieldPathIn, stepIn } from "./syntax.ts";
 import { unknownName } from "./values.ts";
 
-/** Why `target` can't be assigned to: only a `let` local can. `from` is the expression its value comes from. */
-const unassignable = async (cx: Context, target: Expression, from: Expression, scope: Scope): Promise<undefined> => {
+/** Why `target`, which is no field, can't be assigned to: only a `let` local can. */
+const unassignable = async (cx: Context, target: Expression, scope: Scope): Promise<undefined> => {
   const text = target.getText();
-  if (isPropertyAccessExpression(target)) {
-    const field = target.name.text;
-    return cx.refuse(target, `\`${text}\` is a field, and it is assigned here`, `build a new object: { ...${target.expression.getText()}, ${from.getText() === field ? field : `${field}: ...`} }`);
-  }
   if (isElementAccessExpression(target)) return cx.refuse(target, `\`${text}\` is an item of an array or object, and it is assigned here`, "build a new array with the changed item");
   if (!isIdentifier(target)) return cx.refuse(target, "destructuring isn't translated yet", "assign one local at a time");
   const name = await nameIn(cx, target, scope);
@@ -29,50 +27,79 @@ const unassignable = async (cx: Context, target: Expression, from: Expression, s
   return local ? cx.refuse(target, `\`${text}\` is a ${local.by}, and it is assigned here`, "copy it into a let local first") : unknownName(cx, target);
 };
 
-/** An assignment: what it assigns to, the expression its value comes from, and that value, given the local it assigns to and that local's declared type. */
-type Assignment = { readonly to: Expression; readonly from: Expression; readonly valueFor: (name: string, k: K) => Promise<Value | undefined> };
+/** An assignment: what it assigns to, the expression its value comes from, and that value, for a target declared as a `k`. */
+type Assignment = { readonly to: Expression; readonly from: Expression; readonly valueFor: (k: K) => Promise<Value | undefined> };
 
-/** What the step `e` gives `target`, local `name`, whose type here is `k`: 1 more or 1 less. */
-const stepped = (cx: Context, e: Expression, { target, by }: { readonly target: Expression; readonly by: "+" | "-" }, name: string, k: K, scope: Scope): Value | undefined => {
+/** What the step `e` gives `target`: 1 more or 1 less than it has. */
+const stepped = async (cx: Context, e: Expression, { target, by }: { readonly target: Expression; readonly by: "+" | "-" }, scope: Scope): Promise<Value | undefined> => {
+  const now = await cx.read.operand(cx, target, undefined, scope);
+  if (!now) return undefined;
+  const { value, k } = now;
   if (k.k === "maybe") return refuseOptional(cx, target, k, scope);
   const op = k.k === "num" ? calculating(k, by === "+" ? "add" : "sub") : undefined;
   if (!op) return cx.refuse(e, ...noArithmetic(`${by}${by}`, k));
   const at = cx.where(e);
-  return { v: "op", op, args: [{ v: "var", name, at }, { v: "lit", k, value: 1, at }], at };
+  return { v: "op", op, args: [value, { v: "lit", k, value: 1, at }], at };
 };
 
 /** The assignment `e` makes: `x = value`, `x += value` and its like, or `x++` and its like. Undefined when it makes none. */
 export const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignment | undefined => {
   const step = stepIn(e);
-  if (step) return { to: step.target, from: e, valueFor: (name, k) => Promise.resolve(stepped(cx, e, step, name, heldKind(scope, name) ?? k, scope)) };
+  if (step) return { to: step.target, from: e, valueFor: () => stepped(cx, e, step, scope) };
   if (!isBinaryExpression(e)) return undefined;
-  if (e.operatorToken.kind === SyntaxKind.EqualsToken) return { to: e.left, from: e.right, valueFor: async (_, k) => forPlace(cx, e.right, await cx.read.operand(cx, e.right, k, scope), k, scope)?.value };
+  if (e.operatorToken.kind === SyntaxKind.EqualsToken) return { to: e.left, from: e.right, valueFor: async (k) => forPlace(cx, e.right, await cx.read.operand(cx, e.right, k, scope), k, scope)?.value };
   const compound = COMPOUND.get(e.operatorToken.kind);
-  return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (_, k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
+  return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** Why `target`, a `let` local of type `held`, can't be given a value of type `k`; undefined when it can. TypeScript takes any number for a `let` whose type came from a literal: `let n = 0` is a Nat here. */
-const misfit = async (cx: Context, target: Identifier, held: K, k: K): Promise<Advice | undefined> => {
-  const [inner, given] = [innerOf(held), innerOf(k)];
-  if (given.k !== "num" || kindName(given) === kindName(inner)) return undefined;
+/** What `assignment`, which `st` makes, gives a target of type `held`. TypeScript takes any number for any other, so `misfit` says why one of another type `k` is refused. */
+const given = async (cx: Context, st: ExpressionStatement, assignment: Assignment, held: K, misfit: (k: K) => Advice | Promise<Advice>, scope: Scope): Promise<Value | undefined> => {
+  const v = await assignment.valueFor(held);
+  const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
+  if (!k) return undefined;
+  const read = lifted({ value: v, k }, held);
+  const inner = innerOf(read.k);
+  return inner.k !== "num" || kindName(inner) === kindName(innerOf(held)) ? read.value : cx.refuse(bare(st.expression), ...(await misfit(read.k)));
+};
+
+/** Why `target`, a `let` local of type `held`, can't be given a number of type `k`. With no type written, its first value gave it one: `let n = 0` is a Nat here. */
+const localMisfit = async (cx: Context, target: Identifier, held: K, k: K): Promise<Advice> => {
   const declared = await (await symbolRead(cx, target))?.declarations[0]?.resolve();
   const below = declared && isVariableDeclaration(declared) && declared.type ? belowNat(target.text, k, held) : undefined;
   return below ?? [`\`${target.text}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `declare it with its type, e.g. \`let ${target.text}: ${kindName(k)} = ...\``];
 };
 
-/** What the assignment `st` does, which is `assignment`: it sets a `let` local, or is refused. */
-export const setBy = async (cx: Context, st: ExpressionStatement, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
-  const target = bare(assignment.to);
-  if (!isIdentifier(target)) return unassignable(cx, target, assignment.from, scope);
-  const name = await nameIn(cx, target, scope);
-  const local = name === undefined ? undefined : scope.locals.get(name);
-  if (name === undefined || local?.by !== "let") return unassignable(cx, target, assignment.from, scope);
-  const v = await assignment.valueFor(name, local.k);
-  const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
-  if (!k) return undefined;
-  const { value, k: given } = lifted({ value: v, k }, local.k);
-  const why = await misfit(cx, target, local.k, given);
-  if (why) return cx.refuse(bare(st.expression), ...why);
+/** The run of `st`, which gives variable `name` a new value: a tag tested before it says nothing of that. */
+const setTo = (cx: Context, st: ExpressionStatement, name: string, value: Value, scope: Scope): Run => {
   scope.tested.delete(name);
   return { stmts: [{ s: "set", name, value, at: cx.where(st) }], scope };
+};
+
+/** What `st` does, which sets the field `target` by `assignment`. Nothing but its local holds the object, so the local is given a new one with the field in it, `const` or not. */
+const setField = async (cx: Context, st: ExpressionStatement, target: PropertyAccessExpression, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
+  const { root, fields } = fieldPathIn(target);
+  const name = isIdentifier(root) ? await nameIn(cx, root, scope) : undefined;
+  if (isIdentifier(root) && name === undefined) return unknownName(cx, root);
+  const local = name === undefined ? undefined : scope.locals.get(name);
+  const { from } = assignment;
+  const why = await seenElsewhere(cx, { whole: bare(st.expression), target, from }, root, fields.slice(0, -1), local?.by);
+  if (why) return cx.refuse(target, ...why);
+  const misfit = (held: K, k: K): Advice => belowNat(from.getText(), k, held) ?? [`\`${target.getText()}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `assign it a ${kindName(held)}`];
+  /** What a place of type `want` holds once the rest of the path is set in it: the value itself, when there is none. */
+  const within = (want: K, [access, ...deeper]: readonly PropertyAccessExpression[]): Promise<Value | undefined> =>
+    access ? withField(cx, access, from, want, (k) => within(k, deeper), scope) : given(cx, st, assignment, want, (k) => misfit(want, k), scope);
+  const value = local && (await within(local.k, fields));
+  return name !== undefined && value ? setTo(cx, st, name, value, scope) : undefined;
+};
+
+/** What the assignment `st` does, which is `assignment`: it sets a `let` local or a field of a local's own object, or is refused. */
+export const setBy = async (cx: Context, st: ExpressionStatement, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
+  const target = bare(assignment.to);
+  if (isPropertyAccessExpression(target)) return setField(cx, st, target, assignment, scope);
+  if (!isIdentifier(target)) return unassignable(cx, target, scope);
+  const name = await nameIn(cx, target, scope);
+  const local = name === undefined ? undefined : scope.locals.get(name);
+  if (name === undefined || local?.by !== "let") return unassignable(cx, target, scope);
+  const value = await given(cx, st, assignment, local.k, (k) => localMisfit(cx, target, local.k, k), scope);
+  return value && setTo(cx, st, name, value, scope);
 };

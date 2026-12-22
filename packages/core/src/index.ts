@@ -8,7 +8,7 @@
  * - `findProofs`: tries candidate proofs of each law; `emitFoundProofs` and `emitProofsEntry` write what the gate checks
  * - `readBindings`: compiled Bend module -> callable defs typed in the IR, with their laws
  * - `lemmasOf`: the laws of a Bend file, as facts `findProofs` may rewrite with
- * - `proveLaws` / `compileModule` / `intBendFile` / `natBendFile` / `mapBendFile`: the build steps every target runs,
+ * - `proveLaws` / `compileModule` / `intBendFile` / `natBendFile` / `stringBendFile` / `mapBendFile`: the build steps every target runs,
  *   on the `Files` and `Bend` they are given
  * - `nodeFiles` / `nodeBend`: the real disk and bend binary, for the composition root
  * - `bendVersion` / `bendBaseNames`: what bend-bridge asks bend
@@ -23,7 +23,7 @@ export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type B
 export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, Files } from "./workspace.ts";
-export { checkText, compileModule, INT_BEND_PATH, intBendFile, MAP_BEND_PATH, mapBendFile, NAT_BEND_PATH, natBendFile, proveLaws,type CompileResult, type ProveResult } from "./steps.ts";
+export { checkText, compileModule, INT_BEND_PATH, intBendFile, MAP_BEND_PATH, mapBendFile, NAT_BEND_PATH, natBendFile, proveLaws, STRING_BEND_PATH, stringBendFile, type CompileResult, type ProveResult } from "./steps.ts";
 export { armOf, callsIn, innerOf, opened, optionalOf, overKind, presentOf, readsOf, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { hostFromJson, hostToJson } from "./host-json.ts";
 export { loopBounds, type LoopBounds } from "./loop-bounds.ts";

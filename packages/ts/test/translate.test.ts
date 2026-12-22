@@ -151,7 +151,7 @@ describe("a law that needs a helper law", () => {
 });
 
 /** What a proofs file of the example imports, with the generated files in `folder`. */
-const importsFrom = (folder: string): string[] => ["import Base", `import ${folder}/types.bend as T`, `import ${folder}/int.bend as BendBridgeInt`, `import ${folder}/proven-ts.bend as P`, `import ${folder}/nat.bend as N`, `import ${folder}/laws-ts.bend as L`];
+const importsFrom = (folder: string): string[] => ["import Base", `import ${folder}/types.bend as T`, `import ${folder}/int.bend as BendBridgeInt`, `import ${folder}/proven-ts.bend as P`, `import ${folder}/nat.bend as N`, `import ${folder}/string.bend as S`, `import ${folder}/laws-ts.bend as L`];
 const IMPORTS = importsFrom(".");
 
 /** The generated files under src/. */

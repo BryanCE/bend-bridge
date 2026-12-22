@@ -43,7 +43,7 @@ const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDe
 /** Why a statement of `st`'s kind is refused. */
 const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for, for...of, and switch on a tag" };
 
-/** A statement that is an expression: only an assignment to a `let` local has a meaning in Bend. */
+/** A statement that is an expression: only an assignment has a meaning in Bend. */
 const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promise<Run | undefined> => {
   const e = bare(st.expression);
   const assignment = assignmentIn(cx, e, scope);

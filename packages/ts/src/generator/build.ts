@@ -42,6 +42,7 @@ import {
   readBindings,
   readFoundProofs,
   scanBend,
+  stringBendFile,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
   usesInt,
@@ -424,13 +425,17 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const intBecause = needsInt(types, translation);
   const intBend = intBecause === undefined ? undefined : libraryFile(intBendFile(files, bendTypes), intBecause, show);
   const mapBend = translation && usesLibrary(translation, TRANSLATION_ALIASES.maps) ? libraryFile(mapBendFile(files, bendTypes), "your functions or laws read a map by key", show) : undefined;
-  const natBend = translation ? libraryFile(natBendFile(files, bendTypes), "proofs of your laws may use lemmas about Nat", show) : undefined;
+  /** The library of lemmas about `about`, which every build with a translation ships. */
+  const lemmasAbout = (about: string, fileOf: typeof natBendFile) => (translation ? { about, ...libraryFile(fileOf(files, bendTypes), `proofs of your laws may use lemmas about ${about}`, show) } : undefined);
+  const natBend = lemmasAbout("Nat", natBendFile);
+  const stringBend = lemmasAbout("String", stringBendFile);
+  const lemmaBends = [natBend, stringBend].filter((library) => library !== undefined);
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [
     [bendTypes, "the Bend types (bendTypes)"],
     ...(intBend ? [[intBend.path, "int.bend, beside the Bend types"] as const] : []),
     ...(mapBend ? [[mapBend.path, "map.bend, beside the Bend types"] as const] : []),
-    ...(natBend ? [[natBend.path, "nat.bend, beside the Bend types"] as const] : []),
+    ...lemmaBends.map(({ path }) => [path, `${basename(path)}, beside the Bend types`] as const),
     ...generatedBend,
     ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
     [p(cfg.codecs), "the codecs (codecs)"],
@@ -465,11 +470,9 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     write(mapBend.path, mapBend.text);
     log(`    maps by key -> ${show(mapBend.path)}`);
   }
-  if (natBend) {
-    write(natBend.path, natBend.text);
-    log(`    lemmas about Nat -> ${show(natBend.path)}`);
-  }
-  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), maps: mapBend && relativeSpecifier(f, mapBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path) });
+  for (const { path, text } of lemmaBends) write(path, text);
+  if (lemmaBends.length) log(`    lemmas about ${lemmaBends.map(({ about }) => about).join(" and ")} -> ${lemmaBends.map(({ path }) => show(path)).join(", ")}`);
+  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), maps: mapBend && relativeSpecifier(f, mapBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path), strings: stringBend && relativeSpecifier(f, stringBend.path) });
   const imports = importsFrom(paths.module);
   /** The statements file with `laws` in it. */
   const statementsOf = (laws: readonly BendLaw[]): string => {
@@ -522,6 +525,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   if (translation) {
     const lemmas = lemmaPool([
       { library: natBend, alias: TRANSLATION_ALIASES.lemmas },
+      { library: stringBend, alias: TRANSLATION_ALIASES.strings },
       { library: intBend, alias: INT_ALIAS },
       { library: mapBend, alias: TRANSLATION_ALIASES.maps },
     ]);

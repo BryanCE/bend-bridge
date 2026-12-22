@@ -23,6 +23,7 @@ import {
   printLaw,
   proofStub,
   proveLaws,
+  STRING_BEND_PATH,
   runHost,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
@@ -322,7 +323,10 @@ describe("host IR -> Bend", () => {
       const maps = JSON.stringify(defs).includes(`"${TRANSLATION_ALIASES.maps}.`) ? "./map.bend" : undefined;
       const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int, maps, lemmas: undefined });
       if (int) copyFileSync(INT_BEND_PATH, join(dir, int));
-      if (maps) copyFileSync(MAP_BEND_PATH, join(dir, maps));
+      if (maps) {
+        copyFileSync(MAP_BEND_PATH, join(dir, maps));
+        copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
+      }
       writeFileSync(join(dir, "types.bend"), emitBend(ways, "types.ts"));
       writeFileSync(join(dir, "m.bend"), module);
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
@@ -1264,6 +1268,7 @@ describe("host IR -> Bend", () => {
         const o = { types: "./types.bend", int: undefined, maps: "./map.bend", lemmas: undefined };
         writeFileSync(join(lawDir, "types.bend"), emitBend(ways, "types.ts"));
         copyFileSync(MAP_BEND_PATH, join(lawDir, "map.bend"));
+        copyFileSync(STRING_BEND_PATH, join(lawDir, "string.bend"));
         writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule([], "x.ts", o));
         const prove = (law: (typeof laws)[number], proof: string) => {
           writeFileSync(join(lawDir, "attempt.bend"), emitAttempt(law, [`  ${proof}`], "./m.bend", o));

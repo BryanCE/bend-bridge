@@ -217,6 +217,7 @@ It prints the law in Bend, Bend's last output, which is cut here, and a stub:
     import ../bend-ts/int.bend as BendBridgeInt
     import ../bend-ts/proven-ts.bend as P
     import ../bend-ts/nat.bend as N
+    import ../bend-ts/string.bend as S
     import ../bend-ts/laws-ts.bend as L
 
 bend-ts: bend-ts couldn't find a proof for: replay_in_two_parts
@@ -323,7 +324,7 @@ The build writes to `bend-ts/`, except `bend-ts.lock.json`, which `bend-ts check
 | `types.bend`, `proven-ts.bend` | your types and functions in Bend |
 | `laws-ts.bend`, `proofs-ts.bend` | your laws in Bend, and the proofs bend-ts found |
 | `check-ts.bend` | the entry Bend checks, which also imports your `bend/proofs.bend` |
-| `nat.bend`, and `int.bend` when you use `Int` | bend-bridge's own lemmas and `Int` |
+| `nat.bend`, `string.bend`, and `int.bend` when you use `Int` | bend-bridge's own lemmas and `Int` |
 | `types.gen.ts`, `proven.gen.ts`, `proven.mjs`, `proven.d.mts` | the codecs, and the compiled translation the build compares with your function |
 
 The first build that creates `bend-ts/` puts a `.gitignore` in it, so git ignores the generated

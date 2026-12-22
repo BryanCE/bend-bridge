@@ -78,6 +78,23 @@ export const objectIn = (e: Expression): Expression => {
   return isPropertyAccessExpression(read) || isElementAccessExpression(read) ? read.expression : (methodIn(read)?.expression ?? read);
 };
 
+/** A path of fields, such as `a.b.c`: what it starts from, and each field read from there on. */
+type FieldPath = { readonly root: Expression; readonly fields: readonly PropertyAccessExpression[] };
+
+/** The path of fields `e` reads. It has none when `e` reads no field. */
+export const fieldPathIn = (e: Expression): FieldPath => {
+  const read = bare(e);
+  if (!isPropertyAccessExpression(read)) return { root: read, fields: [] };
+  const { root, fields } = fieldPathIn(read.expression);
+  return { root, fields: [...fields, read] };
+};
+
+/** The names of the fields read from `e` where it is written, in order: `b` and `c` for the `a` of `a.b.c`, and none where `a` is used whole. */
+export const fieldsReadFrom = ({ parent }: Expression): readonly string[] => {
+  if (isParenthesizedExpression(parent)) return fieldsReadFrom(parent);
+  return isPropertyAccessExpression(parent) ? [parent.name.text, ...fieldsReadFrom(parent)] : [];
+};
+
 /** What a step changes by 1, and which way. */
 type Step = { readonly target: Expression; readonly by: "+" | "-" };
 

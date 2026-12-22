@@ -24,6 +24,8 @@ import {
   nodeBend,
   nodeFiles,
   proveLaws,
+  STRING_BEND_PATH,
+  TRANSLATION_ALIASES,
   type BendLaw,
   type FoundProof,
   type HostFn,
@@ -38,6 +40,7 @@ import {
 export const T = { timeout: 120_000 };
 export const LIMIT = 20;
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
+export const stringLemmas = lemmasOf(readFileSync(STRING_BEND_PATH, "utf8"), TRANSLATION_ALIASES.strings);
 export const intLemmas = lemmasOf(readFileSync(INT_BEND_PATH, "utf8"), INT_ALIAS);
 /** No proofs from an earlier search. */
 export const NO_EARLIER: ReadonlyMap<string, FoundProof> = new Map();
@@ -257,7 +260,7 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
 export const files = nodeFiles(process.platform);
-export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
+export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend" };
 
 /** The translated module in a build whose laws use Int. */
 export const INT_MODULE = emitTranslatedModule(lowered.defs, "payments.ts", { ...o, int: "./int.bend" });
@@ -281,6 +284,7 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
   write("types.bend", emitBend(types, "types.ts"));
   write("payments-ts.bend", module);
   copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+  copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
   copyFileSync(INT_BEND_PATH, join(dir, "int.bend"));
   return write;
 };

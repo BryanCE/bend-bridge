@@ -12,17 +12,17 @@ import { assignmentIn } from "./assignments.ts";
 import { received } from "./bindings.ts";
 import { bind, type Context, kindName, nameIn, NAT, refuseForm, type Run, type Scope } from "./context.ts";
 import { belowNat, natIn, presentAfter } from "./optional.ts";
-import { bare, countingIn, isConst } from "./syntax.ts";
+import { bare, countingIn, fieldPathIn, isConst } from "./syntax.ts";
 
 /** How to write a `for` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
 
-/** Each variable of `scope` that the body of loop `st` assigns to, by its name in the IR, with a place that does. */
+/** Each variable of `scope` that the body of loop `st` assigns to, or sets a field of, by its name in the IR, with a place that does. */
 const assignedIn = async (cx: Context, st: ForOfStatement | ForStatement, scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
     const assignment = isExpressionStatement(n) ? assignmentIn(cx, bare(n.expression), scope) : undefined;
-    const target = assignment && bare(assignment.to);
+    const target = assignment && fieldPathIn(assignment.to).root;
     if (target && isIdentifier(target)) targets.push(target);
     n.forEachChild(visit);
   };

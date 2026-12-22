@@ -8,8 +8,8 @@ const T = { timeout: 60_000 };
 
 const LOCALS: Fixture = {
   file: "locals",
-  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Order, PaymentState, Size } from "./types.ts";\n',
-  types: '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\n',
+  imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Order, PaymentState, Size, User } from "./types.ts";\n',
+  types: '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\nexport interface Address { city: string; zip: Nat }\nexport interface User { name: string; age: Nat; nick?: string; address: Address }\n',
 };
 
 const NAT = { k: "num", bend: "Nat" };
@@ -203,3 +203,74 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
+
+describe("a field set on a local's own object", () => {
+  const PARAMS = "user: User, other: User, users: User[], name: string, age: Nat, below: Int, small: U32, on: boolean, stock: Record<string, Nat>";
+  const functions = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(${PARAMS}): User { ${code} }\n`).join("");
+
+  test("is read as the spread form is", async () => {
+    const OWN = "{ ...user, address: { ...user.address } }";
+    const pairs: readonly (readonly [set: string, spread: string])[] = [
+      ["const next = { ...user }; next.name = name; return next;", "let next = { ...user }; next = { ...next, name }; return next;"],
+      ["let next = { ...user }; next.age = 1; (next).age = age; return next;", "let next = { ...user }; next = { ...next, age: 1 }; next = { ...next, age: age }; return next;"],
+      ["const next: User = { name, age, address: { city: name, zip: age } }; next.age += 2; return next;", "let next: User = { name, age, address: { city: name, zip: age } }; next = { ...next, age: next.age + 2 }; return next;"],
+      ["const next = { ...user }; next.age++; --next.age; return next;", "let next = { ...user }; next = { ...next, age: next.age + 1 }; next = { ...next, age: next.age - 1 }; return next;"],
+      ["const next = { ...user }; next.nick = name; next.nick = undefined; return next;", "let next = { ...user }; next = { ...next, nick: name }; next = { ...next, nick: undefined }; return next;"],
+      ["const next = { ...user }; const before = next.age; next.age = before; return next;", "let next = { ...user }; const before = next.age; next = { ...next, age: before }; return next;"],
+      ["const next = { ...user }; const held = next.address; next.age = held.zip; return next;", "let next = { ...user }; const held = next.address; next = { ...next, age: held.zip }; return next;"],
+      ["const next = { ...user }; if (on) next.name = name; else { next.age = age; } return next;", "let next = { ...user }; if (on) next = { ...next, name }; else { next = { ...next, age }; } return next;"],
+      ["const next = { ...user }; if (on) return next; next.name = name; return next;", "let next = { ...user }; if (on) return next; next = { ...next, name }; return next;"],
+      ["const next = { ...user }; for (const u of users) { next.age = u.age; if (on) return next; } return next;", "let next = { ...user }; for (const u of users) { next = { ...next, age: u.age }; if (on) return next; } return next;"],
+      ["for (const u of users) { const next = { ...u }; next.name = name; return next; } return user;", "for (const u of users) { let next = { ...u }; next = { ...next, name }; return next; } return user;"],
+      ["const next = { ...user }; if (on) { const next = 1; const same = next; } next.name = name; return next;", "let next = { ...user }; if (on) { const next = 1; const same = next; } next = { ...next, name }; return next;"],
+      [`const next = ${OWN}; next.address.city = name; next.address.zip += 1; return next;`, `let next = ${OWN}; next = { ...next, address: { ...next.address, city: name } }; next = { ...next, address: { ...next.address, zip: next.address.zip + 1 } }; return next;`],
+    ];
+    const bodiesOf = async (name: string, side: 0 | 1) => {
+      const { fns, problems } = await read(LOCALS, name, functions(pairs.map((pair) => pair[side])));
+      expect(problems).toEqual([]);
+      return pairs.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+    };
+    const set = await bodiesOf("fields-set", 0);
+    expect(set).toEqual(await bodiesOf("fields-spread", 1));
+    expect(set[0]).toMatchObject([{ s: "let", name: "next" }, { s: "set", name: "next", value: { v: "make", fields: { name: v("name"), age: field("next", "age") } } }, { s: "return" }]);
+  }, T);
+
+  test("is refused where something else holds the object, with why", async () => {
+    const CALLER = "the caller would see the change";
+    const shared = (text: string) => `\`${text}\` isn't a copy, so whatever else holds the object would see the change`;
+    const whole = (text: string, where = "above") => `\`${text}\` is already used as a whole value ${where}`;
+    const COPY = "copy it first: const next = { ...user }";
+    const NAME = "build a new object: { ...next, name }";
+    const CITY = "build a new object: { ...next.address, city: ... }";
+    const OWN = "const next = { ...user, address: { ...user.address } };";
+    const cases: readonly (readonly [code: string, target: string, why: string, fix: string])[] = [
+      ["user.name = name; return user;", "user.name", CALLER, "build a new object: { ...user, name }"],
+      ["user.address.zip++; return user;", "user.address.zip", CALLER, "build a new object: { ...user.address, zip: ... }"],
+      ["const next = user; next.name = name; return next;", "next.name", shared("next"), COPY],
+      ["const next = copied(user); next.name = name; return next;", "next.name", shared("next"), "copy it first: const next = { ...copied(user) }"],
+      ["for (const u of users) u.name = name; return user;", "u.name", shared("u"), "copy it first: const next = { ...u }"],
+      ["const { address } = user; address.zip = age; return user;", "address.zip", shared("address"), "copy it first: const next = { ...address }"],
+      ["const next = { ...user }; const held = next; next.name = name; return held;", "next.name", whole("next"), NAME],
+      ["const next = { ...user }; const all: User[] = [next]; next.name = name; return next;", "next.name", whole("next"), NAME],
+      ["const next = { ...user }; const all = users.map((u) => { return next; }); next.name = name; return next;", "next.name", whole("next"), NAME],
+      ["let next = { ...user }; next = other; next.name = name; return next;", "next.name", whole("next"), NAME],
+      ["const next = { ...user }; next.address = copied(next).address; return next;", "next.address", whole("next", "in the value it is given"), "build a new object: { ...next, address: ... }"],
+      ["const next = { ...user }; let held = user; for (const u of users) { next.name = name; held = next; } return held;", "next.name", whole("next", "in the loop around this"), NAME],
+      // A spread copies the fields, and the address in both is the one object.
+      ["const next = { ...user }; next.address.city = name; return next;", "next.address.city", shared("next.address"), "copy it where `next` is declared: address: { ...user.address }"],
+      ["const next = { ...user, address: other.address }; next.address.city = name; return next;", "next.address.city", shared("next.address"), "copy it where `next` is declared: address: { ...other.address }"],
+      [`${OWN} const held = next.address; next.address.city = name; return next;`, "next.address.city", whole("next.address"), CITY],
+      [`${OWN} next.address = other.address; next.address.city = name; return next;`, "next.address.city", whole("next.address"), CITY],
+    ];
+    const others: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["const next = { ...user }; next.age = small; return next;", "`next.age` is a Nat, and it is assigned a U32", "assign it a Nat"],
+      ["const next = { ...user }; next.age = below; return next;", "`below` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
+      ["const next: Record<string, Nat> = { ...stock }; next.apple = age; return user;", "`next.apple` is assigned here, and `next` is a map, not one of your declared types", "build a new value: { ...next, apple: ... }"],
+      ["const next = { ...user }; for (let i = 0; i < next.age; i++) { next.age = i; } return next;", "the loop's bound reads `next`, and the loop assigns to it", "copy the bound into a const before the loop"],
+      ["const next = { ...user }; const y = (next.age = 1); return next;", "an assignment used as a value isn't translated yet", "put the assignment on a line of its own, and use the local after it"],
+    ];
+    const { fns, problems } = await read(LOCALS, "fields-refused", `export function copied(user: User): User { return { ...user }; }\n${functions([...cases, ...others].map(([code]) => code))}`);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual([...cases.map(([, target, why, fix]) => [`\`${target}\` is assigned here, and ${why}`, fix]), ...others.map(([, problem, fix]) => [problem, fix])]);
+    expect(fns.map((f) => f.name)).toEqual(["copied", "step"]);
+  }, T);
+});

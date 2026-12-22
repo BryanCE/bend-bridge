@@ -4,6 +4,7 @@
 # only that, so every read of a key in generated code is this one def.
 # The Map.fact.* laws are steps for the proofs here, not rewrites for a goal.
 import Base
+import ./string.bend as S
 
 def Map.lookup.fin(-V: Data, r: Map<&2, V> & Maybe<&2, V>) -> Maybe<&2, V>:
   (m2, found) = r
@@ -12,46 +13,6 @@ def Map.lookup.fin(-V: Data, r: Map<&2, V> & Maybe<&2, V>) -> Maybe<&2, V>:
 # The value `key` has in `m`; absent when `m` lacks it.
 def Map.lookup(-V: Data, m: Map<&2, V>, key: String) -> Maybe<&2, V>:
   Map.lookup.fin(V, Map.pop(&2, V, m, key))
-
-# --- a key against itself ------------------------------------------------------
-
-law Map.fact.word_self:
-  for n: Nat
-  for a: Word(n)
-  {Word.cmp(n, a, a) == EQ{} : Cmp}
-
-def Map.fact.word_self(n, a):
-  match n:
-    case 0n: {==}
-    case 1n++p:
-      match a:
-        case WCon{True{}, +t}:
-          %Equal.sym(Cmp, Word.cmp(p, t, t), EQ{}, Map.fact.word_self(p, t)) : {Word.cmp.fin(True{}, True{}, _) == EQ{} : Cmp}
-          {==}
-        case WCon{False{}, +t}:
-          %Equal.sym(Cmp, Word.cmp(p, t, t), EQ{}, Map.fact.word_self(p, t)) : {Word.cmp.fin(False{}, False{}, _) == EQ{} : Cmp}
-          {==}
-
-law Map.fact.char_self:
-  for c: Char
-  {Char.is_eq(c, c) == True{} : Bool}
-
-def Map.fact.char_self(c):
-  match c:
-    case Chr{U32{+w}}:
-      %Equal.sym(Cmp, Word.cmp(32n, w, w), EQ{}, Map.fact.word_self(32n, w)) : {Cmp.is_eq(_) == True{} : Bool}
-      {==}
-
-law Map.fact.key_self:
-  for key: String
-  {String.eq(key, key) == True{} : Bool}
-
-def Map.fact.key_self(key):
-  match key:
-    case SNil{}: {==}
-    case SCon{+c, +t}:
-      %Equal.sym(Bool, Char.is_eq(c, c), True{}, Map.fact.char_self(c)) : {String.eq.go(t, t, _) == True{} : Bool}
-      Map.fact.key_self(t)
 
 # --- Map.bit gives back the key it reads ---------------------------------------
 
@@ -170,7 +131,7 @@ law Map.fact.in_leaf:
   {Map.lookup(V, MLeaf{key, x}, key) == Some{x} : Maybe<&2, V>}
 
 def Map.fact.in_leaf(V, key, x):
-  %Equal.sym(Bool, String.eq(key, key), True{}, Map.fact.key_self(key)) : {Map.lookup.fin(V, Map.pop.leaf.eq(&2, V, x, key, _)) == Some{x} : Maybe<&2, V>}
+  %Equal.sym(Bool, String.eq(key, key), True{}, S.String.lemma.eq_self(key)) : {Map.lookup.fin(V, Map.pop.leaf.eq(&2, V, x, key, _)) == Some{x} : Maybe<&2, V>}
   {==}
 
 law Map.fact.in_splice_bit:
