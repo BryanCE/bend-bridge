@@ -425,6 +425,42 @@ describe("calls", () => {
     expect(again(op("nat.add", "b", call("f", less, "b")))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
     expect(again(call("f", less, op("nat.add", "b", 1)))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)]);
   });
+
+  describe("that count a number down", () => {
+    const less = op("nat.sub", "a", 1);
+    const isZero = op("nat.eq", "a", 0);
+    const plus = (x: Operand, y: Operand) => op("nat.add", x, y);
+    const f1 = (...body: Stmt[]) => fn("f", { a: NAT }, body);
+    const past = (bound: number) => iff(op("bool.or", isZero, op("nat.gt", "a", bound)), [ret(0)]);
+    /** `f` returns at most `hi`, and no less. */
+    const reaches = (hi: bigint, one: HostFn) => {
+      const caller = (room: bigint) => fn("g", { a: NAT }, [ret(plus(call("f", "a"), Number(room)))]);
+      expect(check(one, caller(SAFE_MAX - hi))).toEqual([]);
+      expect(check(one, caller(SAFE_MAX - hi + 1n))).toEqual([exceeds("g", "nat.add", SAFE_MAX + 1n, SAFE_MAX - hi + 1n)]);
+    };
+
+    test("a result that grows by a fixed step is at most the step for each number it can count", () => {
+      reaches(NAT_TOP, f1(iff(isZero, [ret(0)]), ret(plus(1, call("f", less)))));
+      reaches(100n, f1(past(100), ret(plus(1, call("f", less)))));
+      reaches(700n, f1(past(100), ret(plus(plus(3, call("f", less)), 4))));
+      reaches(105n, f1(iff(isZero, [ret(5)]), iff(op("nat.gt", "a", 100), [ret(0)]), local("r", call("f", less)), ret(plus("r", 1))));
+      reaches(100n, f1(ret(pick(op("bool.and", op("nat.gt", "a", 0), op("nat.le", "a", 100)), plus(call("f", less), 1), 0))));
+    });
+
+    test("a step too large for the numbers it can count may exceed, and passes under a bound", () => {
+      const step = 100;
+      const by = (...tests: Stmt[]) => check(f1(...tests, ret(plus(step, call("f", less)))));
+      expect(by(iff(isZero, [ret(0)]))).toEqual([exceeds("f", "nat.add", SAFE_MAX + BigInt(step), BigInt(step))]);
+      expect(by(past(1000))).toEqual([]);
+    });
+
+    test("one that multiplies its own result, or adds it to itself, may exceed under a bound too", () => {
+      const kinds = (x: Value) => check(f1(past(15), ret(x))).map((found) => found.kind);
+      expect(kinds(op("nat.mul", "a", call("f", less)))).toEqual(["may-exceed"]);
+      expect(kinds(plus(call("f", less), call("f", less)))).toEqual(["may-exceed"]);
+      expect(check(f1(iff(isZero, [ret(0)]), ret(op("nat.min", 100, plus(1, op("nat.min", 100, call("f", less)))))))).toEqual([]);
+    });
+  });
 });
 
 describe("locals given a new value", () => {

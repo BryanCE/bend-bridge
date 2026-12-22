@@ -181,5 +181,6 @@ export const only_the_big = law((xs: Nat[]) => eq(big([11, ...xs]), [11, ...big(
   expect(b.code).toBe(0);
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   expect(functions.map((f) => f.name).sort()).toEqual(["above", "big", "capped"]);
-  for (const { compared } of functions) expect([compared.reading, compared.agreed]).toEqual([compared.cases, compared.cases]);
+  // A sum past compiled Bend's whole numbers is compared with the reading only.
+  for (const { compared } of functions) expect([compared.reading, compared.agreed + compared.beyondBend]).toEqual([compared.cases, compared.cases]);
 }, 240_000);

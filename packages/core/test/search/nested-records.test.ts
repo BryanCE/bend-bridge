@@ -8,7 +8,7 @@ const moved = (to: string): Value => of(moveTo, user, v(to));
 const read = (from: Value, name: string): Value => ({ v: "field", of: from, field: name, at });
 const oneMove = { user: USER, city: STRING };
 
-test.each([
+test.concurrent.each([
   { name: "moving keeps the name", ...lawWithDefs("moving_keeps_the_name", oneMove, read(moved("city"), "name"), field("user", "name"), [], STRING), uses: [] },
   { name: "moving sets the city", ...lawWithDefs("moving_sets_the_city", oneMove, read(read(moved("city"), "address"), "city"), v("city"), [], STRING), uses: [] },
   { name: "the last move wins", ...lawWithDefs("last_move_wins", { user: USER, a: STRING, b: STRING }, of(moveTo, moved("a"), v("b")), moved("b"), [], USER), uses: [] },
@@ -20,7 +20,7 @@ test.each([
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("opening a record isn't one of the three splits an arm may have", async () => {
+test.concurrent("opening a record isn't one of the three splits an arm may have", async () => {
   // `p.flags.a ? 1 : p.flags.b ? 1 : p.flags.c ? 1 : 1`
   const one = lit(NAT, 1);
   const chosen = ["a", "b", "c"].reduceRight<Value>((rest, flag) => ({ v: "pick", cond: read(field("panel", "flags"), flag), yes: one, no: rest, at }), one);

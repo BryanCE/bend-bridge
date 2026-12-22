@@ -28,7 +28,7 @@ const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), r
 const lowered = lowerFunctions(fns, decls, names);
 const module = emitTranslatedModule(lowered.defs, "history.ts", o);
 
-test.each([
+test.concurrent.each([
   { name: "the last item of a list with one put at the end is that one", law: "last_of_push", k: MAYBE_CARD, lhs: of(last, of(push, xs, x)), rhs: { v: "some", value: x, k: MAYBE_CARD, at } as const, uses: "get_append_length" },
   { name: "a list with one put at the end, without its last item, is the list", law: "init_of_push", k: CARDS, lhs: of(init, of(push, xs, x)), rhs: xs, uses: "take_append_length" },
 ])("$name: found", async ({ law, k, lhs, rhs, uses }) => {

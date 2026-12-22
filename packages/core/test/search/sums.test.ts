@@ -16,7 +16,7 @@ const addInt = joining("int.add");
 const [N, I] = ["N.Nat", "BendBridgeInt.Int"];
 const lemmas = [...natLemmas, ...intLemmas];
 
-test.each([
+test.concurrent.each([
   { name: "two sums of two", l: law("swaps_the_middle", nats, add(add(a, b), add(c, d)), add(add(a, c), add(b, d)), [], NAT), fact: `${N}.fact.add_left_comm` },
   { name: "the same sum inside a field", l: law("refund_regroups_a_sum", nats, after(paid(add(add(a, b), add(c, d))), refund), refunded(add(add(a, c), add(b, d)))), fact: `${N}.fact.add_left_comm` },
   { name: "literals, which Bend prints as `1n+`", l: law("adds_literals", nats, add(add(a, lit(NAT, 1)), add(b, add(lit(NAT, 2), c))), add(add(c, lit(NAT, 3)), add(b, a)), [], NAT), fact: `${N}.fact.add_left_comm` },
@@ -32,14 +32,14 @@ test.each([
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a sum of three is found", async () => {
+test.concurrent("a sum of three is found", async () => {
   const l = law("turns_around", nats, add(add(a, b), c), add(c, add(b, a)), [], NAT);
   const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a minimum in one field and a maximum in another are sorted in one attempt", async () => {
+test.concurrent("a minimum in one field and a maximum in another are sorted in one attempt", async () => {
   const l = law("span_is_symmetric", { a: SLOT, b: SLOT }, of(spanOf, a, b), of(spanOf, b, a), [], SLOT);
   const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -47,7 +47,7 @@ test("a minimum in one field and a maximum in another are sorted in one attempt"
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a sum of Ints is found by sorting the terms", async () => {
+test.concurrent("a sum of Ints is found by sorting the terms", async () => {
   const l = law("swaps_ints", { a: INT, b: INT, c: INT, d: INT }, addInt(addInt(a, b), addInt(c, d)), addInt(addInt(a, c), addInt(b, d)), [], INT);
   const { found, open } = await search([l], LIMIT, undefined, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -56,7 +56,7 @@ test("a sum of Ints is found by sorting the terms", async () => {
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", async () => {
+test.concurrent("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", async () => {
   const l = law("pointed_first_keeps_every_card", { cards: CARDS }, cardCount(of(pointedFirst, v("cards"))), cardCount(v("cards")), [], NAT);
   const { found, open } = await search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -65,7 +65,7 @@ test("the law on a smaller value is brought to normal form as the goal is, and i
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a goal whose terms differ is left open, with no attempt at sorting it", async () => {
+test.concurrent("a goal whose terms differ is left open, with no attempt at sorting it", async () => {
   const l = law("adds_one_twice", nats, add(add(a, b), add(c, d)), add(add(a, c), add(b, b)), [], NAT);
   const tried: string[] = [];
   const { found, open } = await search([l], LIMIT, undefined, natLemmas, NO_EARLIER, tried);

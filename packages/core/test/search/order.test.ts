@@ -20,12 +20,12 @@ const proofsOf = async (l: BendLaw, module?: string) => {
   return found;
 };
 
-test("a filtered list is no longer than the list: the kept side closes by what the law says of the rest, and the dropped side by a lemma from that", async () => {
+test.concurrent("a filtered list is no longer than the list: the kept side closes by what the law says of the rest, and the dropped side by a lemma from that", async () => {
   const found = await proofsOf(holds("filtered_is_no_longer", { cards: CARDS }, op("nat.le", cardCount(of(pointedCards, v("cards"))), cardCount(v("cards")))));
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["b"], uses: ["N.Nat.lemma.le_succ"] }, { method: "induction", on: ["cards"], uses: ["L.filtered_is_no_longer.helper1"] }]);
 }, T);
 
-test("an inequality that says nothing of what a list is made of is proven for any list in its place", async () => {
+test.concurrent("an inequality that says nothing of what a list is made of is proven for any list in its place", async () => {
   const removed = of(removeCard, v("cards"), v("id"));
   const l = holds("filtered_again_is_no_longer", { cards: CARDS, id: STRING }, op("nat.le", cardCount(of(pointedCards, removed)), cardCount(removed)));
   const found = await proofsOf(l);
@@ -33,14 +33,14 @@ test("an inequality that says nothing of what a list is made of is proven for an
   expect(found.at(-1)?.how).toEqual({ method: "computation", on: [], uses: [`L.${l.name}.helper1`] });
 }, T);
 
-test.each([
+test.concurrent.each([
   { name: "the lower of two is at most the first", l: holds("min_is_at_most_a", { a: NAT, b: NAT }, op("nat.le", op("nat.min", a, b), a)), uses: ["N.Nat.lemma.min_le_left"] },
   { name: "what is left is at most what there was", l: holds("less_is_at_most_a", { a: NAT, b: NAT }, op("nat.le", op("nat.sub", a, b), a)), uses: ["N.Nat.lemma.sub_le"] },
 ])("a comparison that needs no fact is a rewrite: $name", async ({ l, uses }) => {
   expect((await proofsOf(l)).map((f) => f.how.uses)).toEqual([uses]);
 }, T);
 
-test.each([
+test.concurrent.each([
   { name: "`a <= b` and `b <= c` give `a <= c`", l: holds("le_le", three, op("nat.le", a, c), [op("nat.le", a, b), op("nat.le", b, c)]), uses: "le_trans" },
   { name: "`a < b` and `b <= c` give `a < c`, whichever is first", l: holds("le_lt", three, op("nat.lt", a, c), [op("nat.le", b, c), op("nat.lt", a, b)]), uses: "lt_of_lt_of_le" },
   { name: "`a <= b` and `b < c` give `a < c`", l: holds("lt_le", three, op("nat.lt", a, c), [op("nat.le", a, b), op("nat.lt", b, c)]), uses: "lt_of_le_of_lt" },
@@ -55,7 +55,7 @@ test.each([
   expect(found[0]!.how.uses).toContain(`N.Nat.lemma.${uses}`);
 }, T);
 
-test.each([
+test.concurrent.each([
   { name: "at most the high end", l: holds("clamp_is_at_most_hi", inRange, op("nat.le", clamped, hi), [op("nat.le", lo, hi)]) },
   { name: "at least the low end", l: holds("clamp_is_at_least_lo", inRange, op("nat.ge", clamped, lo), [op("nat.le", lo, hi)]) },
 ])("a clamped number is $name: the second condition is split inside the helper law about the first, and each is told the law's condition", async ({ l }) => {
@@ -64,7 +64,7 @@ test.each([
   expect(found.map((f) => f.how.method)).toEqual(["cases", "cases", "computation"]);
 }, T);
 
-test.each([
+test.concurrent.each([
   { name: "between 0 and a high end", l: law("clamp_twice_from_zero", { x: NAT, hi: NAT }, of(clamp, of(clamp, x, lit(NAT, 0), hi), lit(NAT, 0), hi), of(clamp, x, lit(NAT, 0), hi), [], NAT), inner: ["N.Nat.lemma.lt_zero", "N.Nat.lemma.gt_self", "N.Nat.fact.gt_not_le"] },
   { name: "between any two ends in order", l: law("clamp_twice", inRange, of(clamp, clamped, lo, hi), clamped, [op("nat.le", lo, hi)], NAT), inner: ["N.Nat.fact.lt_not_le", "N.Nat.lemma.gt_self", "N.Nat.fact.gt_not_le"] },
 ])("clamping twice $name is clamping once: the inner clamp's conditions are split first, and only in the arm that waits on them", async ({ l, inner }) => {
@@ -77,7 +77,7 @@ test.each([
 
 const twoSlots = { a: SLOT, b: SLOT };
 
-test.each([
+test.concurrent.each([
   { name: "by a condition of the law that is a call, as Bend computes it once the slot is split", l: holds("a_real_slot_overlaps_itself", { a: SLOT }, of(overlaps, a, a), [op("bool.not", of(isEmpty, a))]), on: ["a"], uses: ["N.Nat.fact.le_not_lt"] },
   { name: "by a lemma each, that needs no fact", l: holds("a_span_contains_its_first", twoSlots, of(contains, of(spanOf, a, b), a)), on: ["a", "b"], uses: ["N.Nat.lemma.min_le_left", "N.Nat.lemma.le_max_left"] },
 ])("two comparisons put together with `&&` are settled in one attempt: $name", async ({ l, on, uses }) => {
@@ -88,14 +88,14 @@ const inSeats = op("nat.le", field("squad", "used"), field("squad", "seats"));
 const staysInSeats = op("nat.le", usedAfterAdding, field("squad", "seats"));
 const squadAndCount = { squad: SQUAD, count: NAT };
 
-test.each([
+test.concurrent.each([
   { name: "in the claim", ...lawWithDefs("adding_never_passes_seats", squadAndCount, { v: "pick", cond: inSeats, yes: staysInSeats, no: lit(BOOL, true), at }, lit(BOOL, true), [], BOOL), helpers: [".helper1.helper1", ".helper1"] },
   { name: "as the law's own", ...lawWithDefs("adding_stays_in_seats", squadAndCount, staysInSeats, lit(BOOL, true), [inSeats], BOOL), helpers: [".helper1"] },
 ])("a condition with another inside it that is asked for nowhere else is split whole, with the law's condition $name", async ({ l, module, helpers }) => {
   expect((await proofsOf(l, module)).map((f) => f.law.name)).toEqual([...helpers.map((helper) => l.name + helper), l.name]);
 }, T);
 
-test.each([
+test.concurrent.each([
   { name: "no fact links the two", l: holds("unlinked", three, op("nat.le", a, c), [op("nat.le", a, b)]) },
   { name: "the facts link them the wrong way", l: holds("backwards", three, op("nat.le", c, a), [op("nat.le", a, b), op("nat.le", b, c)]) },
 ])("a comparison the facts don't give isn't found: $name", async ({ l }) => {

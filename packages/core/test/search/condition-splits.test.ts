@@ -13,7 +13,7 @@ const couponNeverAdds = law("coupon_never_adds", { total: NAT, coupon: COUPON },
 const totalNeverLess = law("total_never_less", { total: NAT, amount: NAT }, yes, op("nat.ge", v("total"), of(applyCoupon, v("total"), flat)), [], BOOL);
 const searchWith = (l: BendLaw) => search([l], LIMIT, undefined, natLemmas);
 
-test.each([
+test.concurrent.each([
   { name: "none_of_item", l: noneOfItem, others: ["price"] },
   { name: "flat_never_adds", l: flatNeverAdds, others: ["amount", "total"] },
   { name: "coupon_never_adds, in one arm of a split", l: couponNeverAdds, others: ["coupon_amountCents", "total"] },
@@ -35,7 +35,7 @@ test.each([
 
 const atMostThree = (name: string, fn: HostFn) => law(name, seats, op("nat.le", of(fn, v("seats")), lit(NAT, 3)), yes, [], BOOL);
 
-test.each([
+test.concurrent.each([
   { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.fact.gt_not_le"] },
   { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.fact.lt_not_le"] },
   { name: "the lower of two is at most the first", l: law("lower_is_at_most_x", { x: NAT, y: NAT }, op("nat.le", of(lower, v("x"), v("y")), v("x")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
@@ -51,7 +51,7 @@ test.each([
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a law's own condition says what the same condition in its goal computes to", async () => {
+test.concurrent("a law's own condition says what the same condition in its goal computes to", async () => {
   const l = law("in_order_gives_one", twoNats, of(oneInOrder, v("a"), v("b")), lit(NAT, 1), [op("nat.le", v("a"), v("b"))], NAT);
   const { found, open } = await searchWith(l);
   expect(open).toEqual([]);
@@ -61,7 +61,7 @@ test("a law's own condition says what the same condition in its goal computes to
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("the helper law is the goal with a variable for the condition", async () => {
+test.concurrent("the helper law is the goal with a variable for the condition", async () => {
   const [helper] = (await searchWith(noneOfItem)).found;
   expect(printExpr(helper!.law.lhs)).toMatch(/^P\.lineTotal\.if_item\(b, /);
   expect(printExpr(helper!.law.rhs)).toBe("0n");
@@ -69,7 +69,7 @@ test("the helper law is the goal with a variable for the condition", async () =>
   expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses: ["N.Nat.lemma.mul_zero"] });
 }, T);
 
-test.each([
+test.concurrent.each([
   { why: "is false", l: law("flat_takes_all", { total: NAT, amount: NAT }, of(applyCoupon, v("total"), flat), lit(NAT, 0), [], NAT) },
   { why: "is false on the side where its condition is", l: law("at_most_two", seats, op("nat.le", of(capped, v("seats")), lit(NAT, 2)), yes, [], BOOL) },
 ])("a law that $why stays open, inside the limit of its own turn and its helper laws'", async ({ l }) => {
@@ -87,7 +87,7 @@ const cardsAndId = { cards: CARDS, id: STRING };
 const removed = of(removeCard, cards, id);
 const searchCards = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas]);
 
-test.each([
+test.concurrent.each([
   { name: "a removed card is gone", ...lawWithDefs("a_removed_card_is_gone", cardsAndId, of(hasCard, removed, id), lit(BOOL, false), [], BOOL), on: ["cards"], stuckOn: "String.eq(cards_head_id, id)" },
   { name: "removing a card twice is removing it once", ...lawWithDefs("removing_twice", cardsAndId, of(removeCard, removed, id), removed, [], CARDS), on: ["cards"], stuckOn: "String.eq(cards_head_id, id)" },
   { name: "an added card is there", ...lawWithDefs("an_added_card_is_there", { cards: CARDS, card: CARD }, of(hasCard, of(addCard, cards, card), field("card", "id")), yes, [], BOOL), on: ["cards", "card"], stuckOn: "String.eq(cards_head_id, card_id)" },
@@ -108,7 +108,7 @@ test.each([
 const titled = of(removeTitled, v("cards"), v("id"), v("title"));
 const cardsAndTexts = { cards: CARDS, id: STRING, title: STRING };
 
-test.each([
+test.concurrent.each([
   { name: "the list is no longer", ...lawWithDefs("removing_never_adds", cardsAndTexts, op("nat.le", cardCount(titled), cardCount(v("cards"))), yes, [], BOOL) },
   { name: "filtering twice is filtering once", ...lawWithDefs("removing_twice", cardsAndTexts, of(removeTitled, titled, v("id"), v("title")), titled, [], CARDS) },
 ])("a filter's condition of two comparisons is split as one: $name", async ({ l, module }) => {
@@ -119,7 +119,7 @@ test.each([
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law that is false on one side of a condition inside a list method stays open, inside the limit of its own turn and its helper laws'", async () => {
+test.concurrent("a law that is false on one side of a condition inside a list method stays open, inside the limit of its own turn and its helper laws'", async () => {
   // The added card's id may be another.
   const { l, module } = lawWithDefs("any_card_is_there", { cards: CARDS, card: CARD, id: STRING }, of(hasCard, of(addCard, cards, card), id), yes, [], BOOL);
   const { found, open, attempts } = await searchCards(l, module);

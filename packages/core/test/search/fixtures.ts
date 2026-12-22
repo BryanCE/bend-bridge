@@ -1,13 +1,14 @@
 // What the proof search's tests share: a payments module as host IR, laws about it, and a search and a gate that run the real Bend.
 import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { presentOf } from "../../src/host-ir.ts";
 import type { How } from "../../src/find-proof.ts";
 import type { OpName } from "../../src/ops.ts";
 import {
+  atMost,
   checkText,
   declsByName,
   emitAttempt,
@@ -434,6 +435,8 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
 export const bend = nodeBend(place);
 const startBend = startNodeBend(place);
+/** Lets as many checks run at once as a build does, over every search of a test file. */
+const inTurn = atMost(availableParallelism() - 1);
 export const files = nodeFiles(process.platform);
 export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
 
@@ -472,7 +475,7 @@ export const search = async (laws: readonly BendLaw[], limit = LIMIT, module?: s
     const asked = body.join("\n").trim();
     if (/^\w+(?:\.\w+)+$/.test(asked)) printed.push(asked);
     else tried.push(asked);
-    return checkText(files, startBend, write("attempt.bend", ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven));
+    return inTurn((place) => checkText(files, startBend, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
   };
   return { ...(await findProofs({ laws, decls, lemmas, earlier, accepts, limit })), attempts: tried.length, printed };
 };

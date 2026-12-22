@@ -2,12 +2,13 @@
 // their list, and the laws a developer would write about them, found with the lemmas the build uses.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { availableParallelism, homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
 import type { How } from "../../src/find-proof.ts";
 import {
+  atMost,
   checkText,
   declsByName,
   emitAttempt,
@@ -123,6 +124,7 @@ describe("laws about array methods", () => {
   const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
   const bend = nodeBend(place);
   const startBend = startNodeBend(place);
+  const inTurn = atMost(availableParallelism() - 1);
   const files = nodeFiles(process.platform);
   const imports: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
   /** The files of lemmas every build ships, in the build's order. */
@@ -147,7 +149,7 @@ describe("laws about array methods", () => {
   const search = (law: BendLaw) => {
     const write = workspace();
     const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): Promise<string | undefined> =>
-      checkText(files, startBend, write("attempt.bend", ""), emitAttempt(l, body, "./tasks-ts.bend", imports, proven));
+      inTurn((place) => checkText(files, startBend, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./tasks-ts.bend", imports, proven)));
     return findProofs({ laws: [law], decls, lemmas, earlier: new Map(), accepts, limit: LIMIT });
   };
 
@@ -160,13 +162,13 @@ describe("laws about array methods", () => {
     return r.ok ? r.status : r.output;
   };
 
-  test("the task-list functions lower, each list method to a def that recurses on its list, with an item's position beside it where that is read", () => {
+  test.concurrent("the task-list functions lower, each list method to a def that recurses on its list, with an item's position beside it where that is read", () => {
     expect(lowered.problems).toEqual([]);
     const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some|find|for|forIndex)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
     expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]], ["nextTask.find_task", ["tasks", "unit"]], ["anyDone.for_task", ["tasks", "any"]], ["startsDone.some_task", ["tasks", "index", "unit"]], ["seenDone.forIndex_task", ["tasks", "index", "seen"]]]);
   });
 
-  test.each([
+  test.concurrent.each([
     ["every task of a completed list is done", onceCompleted("all_done", allDone, bool(true))],
     ["a completed list has no open task", onceCompleted("none_open", openTasks, noTasks)],
     ["a completed list has nothing urgent", onceCompleted("none_urgent", hasUrgent, bool(false))],
@@ -178,7 +180,7 @@ describe("laws about array methods", () => {
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
-  test("reversing a list twice gives the list back: found with a lemma of list.bend", async () => {
+  test.concurrent("reversing a list twice gives the list back: found with a lemma of list.bend", async () => {
     const law = lawOf("reversed_twice", newestFirst, [{ name: "tasks", k: TASKS }], call(newestFirst, call(newestFirst, v("tasks"))), v("tasks"));
     const { found, open, refuted } = await search(law);
     expect(open.map((o) => o.output)).toEqual([]);
@@ -199,7 +201,7 @@ describe("laws about array methods", () => {
   }, T);
 
   const chores = (...items: Value[]): Value => ({ v: "list", k: CHORE, items, at });
-  test.each([
+  test.concurrent.each([
     ["sorting no chores gives none", lawOf("sorts_none", easiestFirst, [], call(easiestFirst, chores()), chores())],
     ["sorting one chore gives that chore", lawOf("sorts_one", easiestFirst, [{ name: "chore", k: CHORE }], call(easiestFirst, chores(v("chore"))), chores(v("chore")))],
   ])("%s: found", async (_, law) => {
@@ -210,7 +212,7 @@ describe("laws about array methods", () => {
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
-  test("a fold that reads each position keeps what it has seen: found with a helper law for every position", async () => {
+  test.concurrent("a fold that reads each position keeps what it has seen: found with a helper law for every position", async () => {
     const law = lawOf("stays_seen", seenDone, [{ name: "tasks", k: TASKS }], call(seenDone, v("tasks"), bool(true)), bool(true));
     const { found, open, refuted } = await search(law);
     expect(open.map((o) => o.output)).toEqual([]);
@@ -219,7 +221,7 @@ describe("laws about array methods", () => {
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
-  test.each([
+  test.concurrent.each([
     ["a find over no tasks is absent", lawOf("no_next", nextTask, [], call(nextTask, noTasks), { v: "none", k: nextTask.ret, at })],
     ["no first task is done where there are no tasks", lawOf("no_first", startsDone, [], call(startsDone, noTasks), bool(false))],
     ["a fold over no tasks is its start value", lawOf("starts", anyDone, [{ name: "start", k: BOOL }], call(anyDone, noTasks, v("start")), v("start"))],

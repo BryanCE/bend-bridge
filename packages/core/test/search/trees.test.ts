@@ -7,7 +7,7 @@ const LIMIT = 40;
 const [tree, label] = [v("tree"), v("label")];
 const mirroredTwice = of(mirror, of(mirror, tree));
 
-test.each([
+test.concurrent.each([
   { name: "mirroring a tree twice gives it back", l: law("mirror_twice", { tree: TREE }, mirroredTwice, tree, [], TREE) },
   { name: "the same law with its sides swapped", l: law("is_mirrored_twice", { tree: TREE }, tree, mirroredTwice, [], TREE) },
 ])("$name: found by induction on the tree, with the law used on both sides of a node", async ({ l }) => {
@@ -20,7 +20,7 @@ test.each([
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a law that also needs `||` reordered is found: the law on both sides leaves the two sides' answers swapped, and a helper law swaps them", async () => {
+test.concurrent("a law that also needs `||` reordered is found: the law on both sides leaves the two sides' answers swapped, and a helper law swaps them", async () => {
   const l = law("mirror_keeps_labels", { tree: TREE, label: STRING }, of(hasLabel, of(mirror, tree), label), of(hasLabel, tree, label), [], BOOL);
   const { found, open } = await search([l], LIMIT);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -33,7 +33,7 @@ test("a law that also needs `||` reordered is found: the law on both sides leave
 const [rule, cart] = [v("rule"), v("cart")];
 const not = (inner: typeof rule) => make(RULE, "not", { rule: inner });
 
-test.each([
+test.concurrent.each([
   { name: "a rule with no rules in it holds", l: law("no_rules_hold", { cart: CART }, of(holds, make(RULE, "all", { rules: { v: "list", k: RULE, items: [], at: "rules.ts" } }), cart), lit(BOOL, true), [], BOOL) },
   { name: "a rule negated twice holds where the rule does", l: law("negated_twice", { rule: RULE, cart: CART }, of(holds, not(not(rule)), cart), of(holds, rule, cart), [], BOOL) },
 ])("a function that calls itself on a list of children: $name", async ({ l }) => {

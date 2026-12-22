@@ -2,7 +2,7 @@
  * The proof search: candidate proofs of a law, in a fixed order, until Bend accepts one. Nothing
  * here is trusted: every candidate is a Bend def, and Bend's checker decides.
  *
- * Pure: the caller runs Bend (`accepts`), which may take time, and writes the files. The search asks for one check at a time, and waits for it. Each step is a file under `search/`.
+ * Pure: the caller runs Bend (`accepts`), which may take time, and writes the files. The search asks for many checks at once, and how many run is the caller's. Each step is a file under `search/`.
  *
  * @module
  */
@@ -11,9 +11,9 @@ import type { BendLaw } from "./bend-term.ts";
 import type { Decl } from "./ir.ts";
 import { contextOf } from "./search/context.ts";
 import { reuseEarlier } from "./search/earlier.ts";
-import type { Helper } from "./search/helper-laws.ts";
+import { helpFor, turnsFor } from "./search/passes.ts";
 import { shapesOf } from "./search/shapes.ts";
-import { help, helpersFor, lastAnswer, lastHelpersFor, prove, tableHelpersFor, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
+import { helpersFor, lastAnswer, lastHelpersFor, tableHelpersFor, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
 
 /**
  * How a proof goes. `method` is induction when an arm uses the law on a smaller value, cases when it splits and no arm does, else
@@ -114,7 +114,9 @@ export type SearchInput = {
  * An arm whose `{==}` is refused with two sides that can never be equal, where every condition is true, shows the law is false:
  * the law is refuted, and has no more candidates or turns.
  *
- * Every law has a turn, in order. While a turn finds a law, those left open before it have another, which is step 6 alone.
+ * Every open law has a turn, all of them at once, each against the proofs found before that pass began. Their results are taken in the laws' order, by one rule: a law that found its proof keeps it, and one that didn't keeps what its turn learned (the
+ * candidates refused, the attempts used, the helper laws tried) only where no law before it in the pass found a proof. Else its turn is dropped, and it has it again in the next pass, with that proof in hand. So what is found never depends on which check ends first.
+ * While a pass finds a law, those left open have another, which is step 6 alone. The laws get their helper laws, below, at once too, by the same rule: the first law in order that one is found for is taken, and what the laws after it did is dropped.
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
  * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. Where the loop gives back another type than constants it carries, as a record built once it ends from two counters, the goal gets a helper law
@@ -156,27 +158,21 @@ export async function findProofs(input: SearchInput): Promise<Search> {
   const { found, ways } = context;
   const reused = await reuseEarlier(input, context);
   const refuted: ({ readonly law: BendLaw } & Disproof)[] = [];
-  /** Give a law of the developer's a turn, one that splits further when `deeper`; whether it is still open. */
-  const isOpen = async (o: Unproven, deeper: boolean): Promise<boolean> => {
-    const proved = await prove(context, o, deeper);
-    if (typeof proved === "object") refuted.push({ law: o.law, ...proved });
-    return proved === false;
-  };
-  let open = input.laws.filter((law) => !reused.has(law)).map((law) => unproven(context, law, shapesOf(law, ways)));
+  let open: readonly Unproven[] = input.laws.filter((law) => !reused.has(law)).map((law) => unproven(context, law, shapesOf(law, ways)));
   /** Give every open law a turn; whether one was found. */
   const turns = async (deeper: boolean): Promise<boolean> => {
     const before = found.length;
-    const left: Unproven[] = [];
-    for (const o of open) if (await isOpen(o, deeper)) left.push(o);
-    open = left;
+    const pass = await turnsFor(context, open, deeper);
+    open = pass.open;
+    refuted.push(...pass.refuted);
     return found.length > before;
   };
-  /** Try the helper laws `helpers` gives for each open law, in order, until one is found; whether one was. */
-  const helped = async (helpers: (o: Unproven) => Iterable<Helper> | AsyncIterable<Helper>): Promise<boolean> => {
-    for (const o of open) if (await help(context, o, helpers(o))) return true;
-    return false;
+  /** Try the helper laws `helpers` gives for every open law; whether one was found. */
+  const helped = async (helpers: Parameters<typeof helpFor>[2]): Promise<boolean> => {
+    const pass = await helpFor(context, open, helpers);
+    open = pass.open;
+    return pass.isHelped;
   };
-  while ((await turns(false)) || (await helped((o) => helpersFor(context, o))) || (await turns(true))
-    || (await helped((o) => lastHelpersFor(context, o))) || (await helped(tableHelpersFor)));
+  while ((await turns(false)) || (await helped(helpersFor)) || (await turns(true)) || (await helped(lastHelpersFor)) || (await helped((_, o) => tableHelpersFor(o))));
   return { found: withoutUnused(found), reused: reused.size, refuted, open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }

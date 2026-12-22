@@ -18,6 +18,7 @@
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  atMost,
   bendBaseNames,
   bendVersion,
   checkText,
@@ -120,6 +121,8 @@ export type BuildInput = {
   readonly bend: Bend;
   /** The same bend, run without blocking: the proof search's checks. */
   readonly startBend: StartBend;
+  /** The most of those checks that run at once. */
+  readonly checksAtOnce: number;
   /** The app's own TypeScript compiler binary (`projectTsc`). */
   readonly tsc: string;
   /** Runs the property runner with the app's module resolution. */
@@ -283,13 +286,21 @@ const needsInt = (types: TypeSet, translation: Translation | undefined): string 
 /** The most candidate proofs tried for one law. */
 const ATTEMPTS = 40;
 
+/** The file a candidate proof is checked in, as a build names it. Those checked at once are each in a file of their own, named after this one. */
+const ATTEMPT_FILE = ".bend-ts-attempt.bend";
+
 /** Find a proof, the last build's first, rewriting with `lemmas` where that helps, of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
-async function searchProofs(files: Files, startBend: StartBend, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, lemmas: readonly Lemma[], imports: TranslationImports): Promise<{ readonly search: Search; readonly owned: number; readonly own: boolean }> {
+async function searchProofs({ files, startBend, checksAtOnce }: Pick<BuildInput, "files" | "startBend" | "checksAtOnce">, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, lemmas: readonly Lemma[], imports: TranslationImports): Promise<{ readonly search: Search; readonly owned: number; readonly own: boolean }> {
   const own = files.read(paths.proofs);
   const proofs = new Set(scanBend(own ?? "").flatMap((item) => (item.kind === "def" ? [item.name] : [])));
   const unowned = laws.filter((l) => !proofs.has(`${TRANSLATION_ALIASES.laws}.${l.name}`));
-  const attempt = join(dirname(paths.module), ".bend-ts-attempt.bend");
-  const accepts = (law: BendLaw, body: readonly string[], proven: Search["found"]) => checkText(files, startBend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports, proven));
+  const inTurn = atMost(checksAtOnce);
+  const accepts = (law: BendLaw, body: readonly string[], proven: Search["found"]) => inTurn(async (place) => {
+    const attempt = join(dirname(paths.module), ATTEMPT_FILE.replace(/(?=\.bend$)/, `-${place}`));
+    const output = await checkText(files, startBend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports, proven));
+    // Which place a check had is chance, so what the build prints doesn't say.
+    return output?.replaceAll(basename(attempt), ATTEMPT_FILE);
+  });
   const earlier = readFoundProofs(files.read(paths.found) ?? "");
   return { search: await findProofs({ laws: unowned, decls: declsByName(types), lemmas, earlier, accepts, limit: ATTEMPTS }), owned: laws.length - unowned.length, own: own !== undefined };
 }
@@ -376,7 +387,7 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
  * succeeded, and taken back if anything then stops the comparison with the original, so a failed
  * build leaves the app's side as it was. Throws {@link BuildError} when the build stops.
  */
-export async function build({ config: cfg, configPath, files, bend, startBend, tsc, runTs, seed, log }: BuildInput): Promise<BuildResult> {
+export async function build({ config: cfg, configPath, files, bend, startBend, checksAtOnce, tsc, runTs, seed, log }: BuildInput): Promise<BuildResult> {
   const root = dirname(configPath);
   const bad = [cfg.codecs, ...cfg.modules.map((m) => m.out)].map(specifierProblem).find((x) => x !== undefined);
   if (bad) throw new BuildError(`${bad} (in ${basename(configPath)}; nothing was written)`);
@@ -548,7 +559,7 @@ export async function build({ config: cfg, configPath, files, bend, startBend, t
       { library: intBend, alias: INT_ALIAS },
       { library: mapBend, alias: TRANSLATION_ALIASES.maps },
     ]);
-    const { search, owned, own } = await searchProofs(files, startBend, paths, translation.laws, types, lemmas, imports);
+    const { search, owned, own } = await searchProofs({ files, startBend, checksAtOnce }, paths, translation.laws, types, lemmas, imports);
     const helpers = search.found.flatMap(({ law, helps }) => (helps ? [law] : []));
     log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length - helpers.length} found by bend-ts${search.reused ? ` (${search.reused} from the last build)` : ""}, ${owned} from ${show(paths.proofs)}`);
     if (search.refuted.length) throw new BuildError(falseLaws(search.refuted, frontend.laws));

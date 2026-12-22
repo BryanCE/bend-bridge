@@ -2389,6 +2389,93 @@ describe("host IR -> Bend", () => {
         });
       });
 
+      describe("a function that calls itself with one less than a number", () => {
+        const less = op("nat.sub", v("n"), nat(1));
+        const isZero = op("nat.eq", v("n"), nat(0));
+        const isPositive = op("nat.gt", v("n"), nat(0));
+        const not = (x: Value) => op("bool.not", x);
+        const plus = (a: Value, b: Value) => op("nat.add", a, b);
+        const pick = (cond: Value, yes: Value, no: Value): Value => ({ v: "pick", cond, yes, no, at });
+        const again = (...args: Value[]) => callOf("f", ...args);
+        const f = (params: Record<string, K>, r: K, ...body: Stmt[]) => fn("f", params, r, ...body);
+        const isEven = (...body: Stmt[]) => f({ n: NAT }, BOOL, ...body);
+        const rounds = [0, 1, 2, 50];
+
+        test("each way to test the number is one def that matches it, with the call on what the match binds", async () => {
+          const spelled = [
+            isEven(iff(isZero, [ret(bool(true))]), ret(not(again(less)))),
+            isEven(iff(isPositive, [ret(not(again(less)))]), ret(bool(true))),
+            isEven(iff(op("nat.ge", v("n"), nat(1)), [ret(not(again(less)))]), ret(bool(true))),
+            isEven(ret(pick(isPositive, not(again(less)), bool(true)))),
+            isEven(ret(pick(op("nat.ne", nat(0), v("n")), not(again(less)), bool(true)))),
+            isEven(local("done", BOOL, isZero), iff(v("done"), [ret(bool(true))]), local("m", NAT, less), ret(not(again(v("m"))))),
+          ];
+          const defs = spelled.map((one) => lower(one));
+          for (const one of defs) expect(one).toEqual(defs[0]!);
+          const { module, run } = await agreed(spelled[0]!);
+          expect(module).toContain([
+            "def f(n: Nat) -> Bool:",
+            "  match n:",
+            "    case Zero{}: True{}",
+            "    case Succ{n_less}: Bool.not(f(n_less))",
+          ].join("\n"));
+          expect(rounds.map((n) => run("f", n))).toEqual([true, false, true, true]);
+        }, T);
+
+        test("the other parameters may change; one before the number that does puts the number first in a def of its own", async () => {
+          const turned = [iff(isZero, [ret(v("on"))])];
+          const after = await agreed(f({ n: NAT, on: BOOL }, BOOL, ...turned, ret(again(less, not(v("on"))))));
+          expect(after.module).toContain("    case Succ{n_less}: f(n_less, Bool.not(on))");
+          const before = await agreed(f({ on: BOOL, n: NAT }, BOOL, ...turned, ret(again(not(v("on")), less))));
+          expect(before.module).toContain([
+            "# f, what it returns for each n, down to 0.",
+            "def f.down_n(n: Nat, on: Bool) -> Bool:",
+            "  match n:",
+            "    case Zero{}: on",
+            "    case Succ{n_less}: f.down_n(n_less, Bool.not(on))",
+            "",
+            "def f(on: Bool, n: Nat) -> Bool:",
+            "  f.down_n(n, on)",
+          ].join("\n"));
+          const kept = await agreed(f({ a: NAT, n: NAT }, NAT, iff(isZero, [ret(v("a"))]), ret(plus(nat(1), again(v("a"), less)))));
+          expect(kept.module).toContain("    case Succ{n_less}: Nat.add(1n, f(a, n_less))");
+          expect(rounds.map((n) => [after.run("f", n, true), before.run("f", true, n), kept.run("f", 3, n)])).toEqual([[true, true, 3], [false, false, 4], [true, true, 5], [true, true, 53]]);
+        }, T);
+
+        test("a condition beside it takes the call as a function, so a path that doesn't make the call doesn't run it", async () => {
+          const { module, run } = await agreed(f({ n: NAT }, NAT, iff(op("bool.or", isZero, op("nat.gt", v("n"), nat(100))), [ret(nat(0))]), ret(plus(nat(1), again(less)))));
+          expect(helpers(module, "f")).toEqual(["f.if_n", "f.step_n", "f.down_n"]);
+          expect(module).toContain("def f.if_n(if_n: Bool, next: Unit -> Nat) -> Nat:");
+          expect(module).toContain("    case Succ{+n_less}: f.step_n(n_less, f.down_n(n_less))");
+          expect([...rounds, 100, 101, 2 ** 48 - 1].map((n) => run("f", n))).toEqual([0, 1, 2, 50, 100, 0, 0]);
+        }, T);
+
+        test("a branch, a local and a loop before the call, and different calls on different paths", async () => {
+          const isOdd = op("nat.eq", op("nat.mod", v("n"), nat(2)), nat(1));
+          const odds = await agreed(f({ a: NAT, n: NAT }, NAT, iff(isZero, [ret(plus(v("a"), v("a")))]), iff(isOdd, [ret(again(plus(v("a"), v("n")), less))]), ret(again(v("a"), less))));
+          expect(rounds.map((n) => odds.run("f", 1, n))).toEqual([2, 4, 4, 1252]);
+          const both = await agreed(f({ n: NAT, on: BOOL }, NAT, iff(isZero, [iff(v("on"), [ret(nat(1))], [ret(nat(2))])]), local("r", NAT, again(less, not(v("on")))), iff(op("nat.gt", v("r"), nat(20)), [ret(v("r"))]), ret(plus(v("r"), v("n")))));
+          expect(rounds.map((n) => both.run("f", n, true))).toEqual([1, 3, 4, 22]);
+          const summed = await agreed(f({ xs: NATS, n: NAT }, NAT, iff(isZero, [ret(nat(0))]), local("t", NAT, nat(0)), each("x", NAT, v("xs"), set("t", plus(v("t"), v("x")))), ret(plus(v("t"), again(v("xs"), less)))));
+          expect(rounds.map((n) => summed.run("f", [1, 2], n))).toEqual([0, 3, 6, 150]);
+        }, T);
+
+        test("what doesn't count down by one under a test is refused, and the fix says what is missing", () => {
+          const problems = (params: Record<string, K>, ...body: Stmt[]) => lower(f(params, NAT, ...body)).problems;
+          const rule = "a function may call itself with n - 1, under a test that n is not 0: here ";
+          const inOwn = (needs: string) => `f calls itself after a ${needs} that Bend needs in a function of its own`;
+          const N_M = { n: NAT, m: NAT };
+          expect(problems(N, iff(op("nat.le", v("n"), nat(1)), [ret(nat(0))]), ret(again(op("nat.sub", v("n"), nat(2)))))).toEqual([{ where: at, problem: inOwn("condition"), fix: `${rule}no parameter is passed less 1 at every call` }]);
+          expect(problems(N, ret(again(less)))).toEqual([{ where: at, problem: "f calls itself where Bend can't see that it ends", fix: `${rule}n can be 0 where it calls itself` }]);
+          expect(problems(N_M, iff(op("nat.eq", v("m"), nat(0)), [ret(nat(0))]), ret(again(less, v("m"))))).toEqual([{ where: at, problem: inOwn("condition"), fix: `${rule}n can be 0 where it calls itself` }]);
+          const half = local("h", NAT, op("nat.div", v("n"), nat(2)));
+          expect(problems(N, half, iff(op("nat.gt", v("h"), nat(0)), [ret(again(op("nat.sub", v("h"), nat(1))))]), ret(nat(0))).at(-1)?.fix).toBe(`${rule}no parameter is passed less 1 at every call`);
+          expect(problems({ n: NAT, xs: NATS }, iff(isZero, [ret(nat(0))]), each("x", NAT, v("xs"), iff(op("nat.gt", v("x"), nat(3)), [ret(again(less, v("xs")))])), ret(nat(1)))).toEqual([{ where: at, problem: inOwn("loop"), fix: `${rule}it calls itself inside a loop, so make the call before the loop or after it` }]);
+          const twice = plus(again(less, nat(1)), again(less, nat(2)));
+          expect(problems(N_M, iff(isZero, [ret(nat(0))]), iff(op("nat.gt", v("m"), nat(3)), [ret(twice)]), ret(nat(1))).map((p) => p.fix)).toEqual([`${rule}one path calls it more than once, so keep what it returns in a local`]);
+        });
+      });
+
       test("an unrelated loop above another leaves its helpers' names alone", async () => {
         const params = { events: EVENTS, others: EVENTS };
         const search = (over: string) => each("e", EVENT, v(over), iff(callOf("isRefund", v("e")), [ret(bool(true))]));

@@ -15,7 +15,7 @@ const sizeStays = lawWithDefs("starting_keeps_the_size", { queue: QUEUE }, of(si
 const noFailed: Value = { v: "list", k: JOB, items: [], at };
 const noneIsEmpty = lawWithDefs("a_count_of_none_is_empty", { queue: QUEUE }, failed, noFailed, [op("nat.eq", jobCount(failed), lit(NAT, 0))], JOBS);
 
-test("a list field whose first item and rest the goal reads is split where the goal waits on it, and its first item opened", async () => {
+test.concurrent("a list field whose first item and rest the goal reads is split where the goal waits on it, and its first item opened", async () => {
   const { l, module } = fullStartsNothing;
   const { found, open } = await searchQueue(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -26,7 +26,7 @@ test("a list field whose first item and rest the goal reads is split where the g
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a goal that waits on the job a helper finds is split on whether there is one, and each side is told which", async () => {
+test.concurrent("a goal that waits on the job a helper finds is split on whether there is one, and each side is told which", async () => {
   const { l, module } = successKeepsFailed;
   const { found, open } = await searchQueue(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -38,7 +38,7 @@ test("a goal that waits on the job a helper finds is split on whether there is o
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a list whose length a condition compares with a number written out is split, and its side with an item refuted", async () => {
+test.concurrent("a list whose length a condition compares with a number written out is split, and its side with an item refuted", async () => {
   const { l, module } = noneIsEmpty;
   const { found, open } = await searchQueue(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -46,7 +46,7 @@ test("a list whose length a condition compares with a number written out is spli
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law whose sides are the same once two list lemmas simplify the goal and its sum is sorted is found, all of it in one arm", async () => {
+test.concurrent("a law whose sides are the same once two list lemmas simplify the goal and its sum is sorted is found, all of it in one arm", async () => {
   const { l, module } = sizeStays;
   const { found, open } = await searchQueue(l, module);
   expect(open.map((o) => o.output)).toEqual([]);

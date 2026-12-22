@@ -18,19 +18,19 @@ const only = async (l: BendLaw): Promise<readonly string[]> => {
   return found[0]!.body;
 };
 
-test("for a paid payment, a refund returns the amount: the other states are refuted", async () => {
+test.concurrent("for a paid payment, a refund returns the amount: the other states are refuted", async () => {
   expect(await only(refundOfPaid)).toEqual(["  match state:", ...refuted("T.Pending{}", "h1", refundOfPaid), "    case T.Paid{state_amountCents}: {==}", ...refuted("T.Refunded{state_amountCents}", "h1", refundOfPaid), ...refuted("T.Failed{}", "h1", refundOfPaid)]);
 }, T);
 
-test("an arm where only the second condition is false is refuted with it", async () => {
+test.concurrent("an arm where only the second condition is false is refuted with it", async () => {
   expect(await only(refundOfLivePaid)).toEqual(["  match state:", ...refuted("T.Pending{}", "h2", refundOfLivePaid), "    case T.Paid{state_amountCents}: {==}", ...refuted("T.Refunded{state_amountCents}", "h1", refundOfLivePaid), ...refuted("T.Failed{}", "h1", refundOfLivePaid)]);
 }, T);
 
-test("a law whose conditions are never true together is found, however false its claim: every arm is refuted", async () => {
+test.concurrent("a law whose conditions are never true together is found, however false its claim: every arm is refuted", async () => {
   expect(await only(never)).toEqual(["  match state:", ...refuted("T.Pending{}", "h1", never), ...refuted("T.Paid{state_amountCents}", "h2", never), ...refuted("T.Refunded{state_amountCents}", "h1", never), ...refuted("T.Failed{}", "h1", never)]);
 }, T);
 
-test("the proofs check in the files the gate reads, also with --verdict", async () => {
+test.concurrent("the proofs check in the files the gate reads, also with --verdict", async () => {
   const laws = [refundOfPaid, refundOfLivePaid, never];
   const { found } = await search(laws);
   expect(gate(laws, found)).toBe(PROVEN);

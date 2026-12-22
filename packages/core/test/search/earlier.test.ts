@@ -9,12 +9,12 @@ const fileOf = (found: readonly FoundProof[]): string => emitFoundProofs(found, 
 const readBack = (found: readonly FoundProof[]) => readFoundProofs(fileOf(found));
 const again = (laws: readonly BendLaw[], earlier: ReadonlyMap<string, FoundProof>) => search(laws, LIMIT, undefined, [], earlier);
 
-test("a law whose earlier proof still holds costs one attempt, and keeps how it goes", async () => {
+test.concurrent("a law whose earlier proof still holds costs one attempt, and keeps how it goes", async () => {
   const { found } = await search([refundable]);
   expect((await again([refundable], readBack(found)))).toEqual({ found, reused: 1, refuted: [], open: [], attempts: 1, printed: [] });
 }, T);
 
-test("a helper law is checked before the law that uses it, and neither is searched for", async () => {
+test.concurrent("a helper law is checked before the law that uses it, and neither is searched for", async () => {
   const refundedStays = law("refunded_stays", { events: EVENTS, n: NAT }, of(replay, v("events"), refunded(v("n"))), refunded(v("n")));
   const { found } = await search([amountIsKept]);
   expect(found.map((f) => f.helps?.name)).toEqual(["amount_is_kept", undefined]);
@@ -26,13 +26,13 @@ test("a helper law is checked before the law that uses it, and neither is search
   expect((await again([amountIsKept], readBack(found))).attempts).toBe(2);
 }, T);
 
-test("an earlier proof Bend refuses falls back to the search, one attempt later", async () => {
+test.concurrent("an earlier proof Bend refuses falls back to the search, one attempt later", async () => {
   const { found, attempts } = await search([refundable]);
   const refused = new Map([[refundable.name, { law: refundable, body: ["  {==}"], how: computed }]]);
   expect(await again([refundable], refused)).toEqual({ found, reused: 0, refuted: [], open: [], attempts: attempts + 1, printed: [] });
 }, T);
 
-test("the earlier proof of a law that says something else now isn't tried, and a new doc changes nothing", async () => {
+test.concurrent("the earlier proof of a law that says something else now isn't tried, and a new doc changes nothing", async () => {
   const { found } = await search([refundReturns]);
   const changed = { ...firstPayWins, name: refundReturns.name };
   const { reused, attempts } = await again([changed], readBack(found));
@@ -41,7 +41,7 @@ test("the earlier proof of a law that says something else now isn't tried, and a
   expect((await again([documented], readBack(found)))).toMatchObject({ found: [{ law: documented }], reused: 1, attempts: 1 });
 }, T);
 
-test("a file that has no proof lines, or one that can't be read, gives no earlier proofs", () => {
+test.concurrent("a file that has no proof lines, or one that can't be read, gives no earlier proofs", () => {
   const file = fileOf([{ law: firstPayWins, body: ["  {==}"], how: computed }, { law: refundReturns, body: ["  {==}"], how: computed }]);
   expect([...readFoundProofs(file).keys()]).toEqual([firstPayWins.name, refundReturns.name]);
   expect([...readFoundProofs(file.replaceAll("\n", "\r\n")).keys()]).toEqual([firstPayWins.name, refundReturns.name]);

@@ -50,7 +50,7 @@ describe("an existing TS function, proven end to end", () => {
     expect(found).toContain("def L.first_pay_wins(a, b):\n  {==}");
     expect(found).toContain("def L.refund_returns_the_amount(a):\n  {==}");
     expect(existsSync(join(dir, "bend/proofs.bend"))).toBe(false);
-    expect(readdirSync(join(dir, "bend"))).not.toContain(".bend-ts-attempt.bend");
+    expect(readdirSync(join(dir, "bend")).filter((name) => name.includes("attempt"))).toEqual([]);
   }, T);
 
   test("the app imports the original step, and the build writes no *.proven.ts beside it", () => {

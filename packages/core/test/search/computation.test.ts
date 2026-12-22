@@ -14,7 +14,7 @@ const tried = async (l: BendLaw, limit = LIMIT): Promise<string[]> => {
 describe("the candidates", () => {
   const same = (params: Record<string, K>) => law("same", params, pending, pending);
 
-  test("computation, then each parameter that can be split, then each pair, then induction, alone and with each other split, in parameter order", async () => {
+  test.concurrent("computation, then each parameter that can be split, then each pair, then induction, alone and with each other split, in parameter order", async () => {
     const l = same({ n: NAT, b: BOOL, s: STATE, e: EVENT });
     const splits = (await tried(l)).map((body) => [...new Set([...body.matchAll(/match (\w+):/g)].map((m) => m[1]))].join(" "));
     expect(splits).toEqual(["", "b", "s", "e", "b s", "b e", "s e", "n", "n b", "n s", "n e"]);
@@ -22,16 +22,16 @@ describe("the candidates", () => {
     expect((await tried(l))[1]).toBe(["  match b:", "    case True{}: {==}", "    case False{}: {==}"].join("\n"));
   });
 
-  test("a field's name never clashes with a parameter or a field bound outside it", async () => {
+  test.concurrent("a field's name never clashes with a parameter or a field bound outside it", async () => {
     expect((await tried(same({ s: STATE, s_amountCents: NAT })))[1]).toContain("case T.Paid{s_amountCents2}: {==}");
     expect((await tried(same({ p: ref("Span"), l: ref("Line") })))[3]).toBe(["  match p:", "    case T.Span{p_v0, p_v1}:", "      match l:", "        case T.Line{l_gift, l_qty}: {==}"].join("\n"));
   });
 
-  test("a split of more than 64 arms is skipped", async () => {
+  test.concurrent("a split of more than 64 arms is skipped", async () => {
     expect((await tried(same({ x: ref("Nine"), y: ref("Nine"), b: BOOL }))).map((body) => body.split("{==}").length - 1)).toEqual([1, 9, 9, 2, 18, 18]);
   });
 
-  test("the search stops at the limit, for each law on its own", async () => {
+  test.concurrent("the search stops at the limit, for each law on its own", async () => {
     expect((await tried(same({ s: STATE, e: EVENT }), 2))).toHaveLength(2);
     let calls = 0;
     const { found, open } = await findProofs({ laws: [firstPayWins, refundReturns], decls, lemmas: [], earlier: NO_EARLIER, accepts: () => Promise.resolve(`no ${++calls}`), limit: 1 });
@@ -41,12 +41,12 @@ describe("the candidates", () => {
 });
 
 describe("with the bend binary", () => {
-  test("the payment laws are found by computation, in one attempt each", async () => {
+  test.concurrent("the payment laws are found by computation, in one attempt each", async () => {
     expect(lowered.problems).toEqual([]);
     for (const l of [firstPayWins, refundReturns]) expect(await search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
   }, T);
 
-  test("a law over every event is found by one split, when computation is stuck on the event", async () => {
+  test.concurrent("a law over every event is found by one split, when computation is stuck on the event", async () => {
     // step matches the state first and never looks at the event of a refunded payment, so this one only computes.
     const final = law("refunded_is_final", { n: NAT, e: EVENT }, after(refunded(v("n")), v("e")), refunded(v("n")));
     expect(await search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
@@ -56,7 +56,7 @@ describe("with the bend binary", () => {
     expect(await search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], reused: 0, refuted: [], open: [], attempts: 2, printed: [] });
   }, T);
 
-  test("a law over every state and event is found by a split on both", async () => {
+  test.concurrent("a law over every state and event is found by a split on both", async () => {
     const once = after(v("s"), v("e"));
     const r = await search([law("twice_is_once", { s: STATE, e: EVENT }, after(once, v("e")), once)]);
     expect(r.open).toEqual([]);
@@ -64,7 +64,7 @@ describe("with the bend binary", () => {
     expect(r.found[0]!.body.filter((line) => line.includes("match"))).toEqual(["  match s:", ...Array.from({ length: 4 }, () => "      match e:")]);
   }, T);
 
-  test("booleans, records and tuples split the way Bend names them", async () => {
+  test.concurrent("booleans, records and tuples split the way Bend names them", async () => {
     const l = law("same", { b: BOOL, l: ref("Line"), p: ref("Span") }, pending, pending);
     const write = workspace();
     for (const body of (await tried(l))) {
@@ -73,7 +73,7 @@ describe("with the bend binary", () => {
     }
   }, T);
 
-  test("the statements, the found proofs and the entry check together, also with --verdict", async () => {
+  test.concurrent("the statements, the found proofs and the entry check together, also with --verdict", async () => {
     const laws = [firstPayWins, refundReturns];
     const { found } = await search(laws);
     const write = workspace();

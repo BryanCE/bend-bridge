@@ -7,7 +7,7 @@ describe("about counted loops", () => {
   const zero = lit(NAT, 0);
   const yes = lit(BOOL, true);
 
-  test("the lowered loops have the shapes these laws are about", () => {
+  test.concurrent("the lowered loops have the shapes these laws are about", () => {
     const loops = lowered.defs.filter((d) => d.name.includes(".times_"));
     expect(loops.map((d) => [d.name, d.params.map((p) => p.name)])).toEqual([
       ["repeat.times_i", ["left", "i", "x", "out"]],
@@ -16,7 +16,7 @@ describe("about counted loops", () => {
     ]);
   });
 
-  test("no rounds give what the loop starts from, by computation", async () => {
+  test.concurrent("no rounds give what the loop starts from, by computation", async () => {
     const laws = [
       law("repeat_no_times", { x: NAT }, of(repeat, zero, v("x")), zero, [], NAT),
       law("flip_no_times", { start: BOOL }, of(flip, zero, v("start")), v("start"), [], BOOL),
@@ -28,7 +28,7 @@ describe("about counted loops", () => {
     expect(gate(laws, found)).toBe(PROVEN);
   }, T);
 
-  test("a law about any number of rounds is found with a helper law, whose proof goes on with the next index", async () => {
+  test.concurrent("a law about any number of rounds is found with a helper law, whose proof goes on with the next index", async () => {
     const staysUp = law("stays_up", { n: NAT }, of(latch, v("n"), yes), yes, [], BOOL);
     const { found, open } = await search([staysUp], undefined, undefined, natLemmas);
     expect(open).toEqual([]);
@@ -42,7 +42,7 @@ describe("about counted loops", () => {
     expect(gate([staysUp], found)).toBe(PROVEN);
   }, T);
 
-  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", async () => {
+  test.concurrent("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", async () => {
     const addsNothing = law("adds_nothing", { n: NAT }, of(repeat, v("n"), zero), zero, [], NAT);
     const { found, open } = await search([addsNothing], undefined, undefined, natLemmas);
     expect(open).toEqual([]);

@@ -6,6 +6,7 @@
 import { readBendOutcome } from "../bend-failure.ts";
 import { readTerm, type Lemma } from "../bend-read.ts";
 import { printExpr, type BendLaw } from "../bend-term.ts";
+import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { FoundProof, SearchInput } from "../find-proof.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { claimOf, type SplitResult } from "./helper-laws.ts";
@@ -28,31 +29,49 @@ function lemmaFact(lemma: Lemma): Fact {
 /** The type of a def or a law as Bend prints it, asked for in a file about `law`, once it has; undefined when Bend prints none. */
 type TypeOf = (name: string, law: BendLaw) => Promise<string | undefined>;
 
-/** One search. `found` and `facts` grow as proofs are kept. */
-export type Context = Pick<SearchInput, "accepts" | "limit"> & {
+/** What one search has learned so far. A turn has its own copy, put back when the turn is taken. */
+type Learned = {
+  /** The proofs found so far. */
+  readonly found: FoundProof[];
+  /** The laws found so far that a goal may be rewritten with. */
+  readonly facts: Fact[];
+  /** The claims of the helper laws tried so far, for any law. */
+  readonly stated: Set<string>;
+  /** The types Bend printed that may depend on what is found or on the law asked about, by both names. */
+  readonly printed: Map<string, Promise<string | undefined>>;
+};
+
+/** One search, or one turn of it. `found` and `facts` grow as proofs are kept. */
+export type Context = Pick<SearchInput, "accepts" | "limit"> & Omit<Learned, "found" | "facts" | "printed"> & {
   readonly ways: Ways;
   /** The lemmas the search was given. */
   readonly known: readonly Fact[];
-  /** The proofs found so far. */
   readonly found: readonly FoundProof[];
-  /** The laws found so far that a goal may be rewritten with. */
   readonly facts: readonly Fact[];
-  /** The claims of the helper laws tried so far, for any law. */
-  readonly stated: Set<string>;
   readonly typeOf: TypeOf;
   /** Add a proof Bend accepted. */
   readonly keep: (proof: FoundProof) => void;
+  /** A copy for one turn: nothing the turn learns is here until `take` puts it back. Once `isStopped`, its next check rejects instead. */
+  readonly turn: (isStopped: () => boolean) => Turn;
 };
 
-/** Has Bend print types: a name alone as a proof is refused with its type. Each is printed once. `found` holds the proofs found so far. */
-function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): TypeOf {
-  const printed = new Map<string, string | undefined>();
-  return async (name, law) => {
-    if (!printed.has(name)) {
-      const outcome = readBendOutcome((await accepts(law, [`  ${name}`], found)) ?? "");
-      printed.set(name, outcome.kind === "wrong-proof" ? outcome.observed : undefined);
-    }
-    return printed.get(name);
+/** One turn's copy of a {@link Context}. */
+type Turn = { readonly context: Context; readonly take: () => void };
+
+/** The name of a def or a lemma of a library or of the translated module: Bend prints the same type for it in every file, whatever is found. */
+const isShared = (name: string): boolean => /^[\w.]+$/.test(name) && !name.startsWith(`${TRANSLATION_ALIASES.laws}.`);
+
+/** Has Bend print types: a name alone as a proof is refused with its type. Each is printed once: a shared one for the whole search, by `always`, as no turn's end may leave it unprinted, any other for the turn, `own`. `found` holds the proofs found so far. */
+function printerOf(accepts: SearchInput["accepts"], always: SearchInput["accepts"], library: Learned["printed"], { found, printed: own }: Learned): TypeOf {
+  const print = async (check: SearchInput["accepts"], name: string, law: BendLaw, proven: readonly FoundProof[]): Promise<string | undefined> => {
+    const outcome = readBendOutcome((await check(law, [`  ${name}`], proven)) ?? "");
+    return outcome.kind === "wrong-proof" ? outcome.observed : undefined;
+  };
+  return (name, law) => {
+    const [cache, key, proven] = isShared(name) ? [library, name, []] : [own, `${law.name}: ${name}`, found];
+    const known = cache.get(key) ?? print(isShared(name) ? always : accepts, name, law, proven);
+    cache.set(key, known);
+    return known;
   };
 }
 
@@ -76,22 +95,40 @@ export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitRe
 };
 
 /** A search over `input` that has found nothing yet. */
-export function contextOf(input: SearchInput): Context {
-  const { accepts, limit, decls, lemmas } = input;
-  const found: FoundProof[] = [];
-  const facts: Fact[] = [];
-  return {
-    accepts,
-    limit,
-    ways: waysToSplit(decls),
-    known: lemmas.map(lemmaFact),
-    found,
-    facts,
-    stated: new Set(),
-    typeOf: printerOf(input, found),
-    keep: (proof) => {
-      found.push(proof);
-      facts.push(...factOf(proof));
-    },
+export function contextOf({ accepts: check, limit, decls, lemmas }: SearchInput): Context {
+  const ways = waysToSplit(decls);
+  const known = lemmas.map(lemmaFact);
+  const library: Learned["printed"] = new Map();
+  const over = (learned: Learned, isStopped: () => boolean): Context => {
+    const accepts: SearchInput["accepts"] = async (law, body, proven) => {
+      if (isStopped()) throw new StoppedTurn();
+      return check(law, body, proven);
+    };
+    const { found, facts, stated, printed } = learned;
+    return {
+      accepts, limit, ways, known, found, facts, stated,
+      typeOf: printerOf(accepts, check, library, learned),
+      keep: (proof) => {
+        found.push(proof);
+        facts.push(...factOf(proof));
+      },
+      turn: (stopped) => {
+        const own: Learned = { found: [...found], facts: [...facts], stated: new Set(stated), printed: new Map(printed) };
+        const start = { found: found.length, facts: facts.length };
+        const take = (): void => {
+          found.push(...own.found.slice(start.found));
+          facts.push(...own.facts.slice(start.facts));
+          for (const claim of own.stated) stated.add(claim);
+          for (const [name, type] of own.printed) printed.set(name, type);
+        };
+        return { context: over(own, stopped), take };
+      },
+    };
   };
+  return over({ found: [], facts: [], stated: new Set(), printed: new Map() }, () => false);
+}
+
+/** Thrown where a turn whose result is dropped would check another candidate. */
+class StoppedTurn extends Error {
+  override readonly name = "StoppedTurn";
 }

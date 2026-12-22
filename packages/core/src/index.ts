@@ -20,6 +20,7 @@ export { bareConstructors, scanBend, type BendItem } from "./bend-source.ts";
 export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
 export { bendTypeOf, declsByName, emitBend, INT_ALIAS } from "./emit-bend.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
+export { atMost, type Limiter } from "./at-most.ts";
 export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, startNodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, BendRun, Files, StartBend } from "./workspace.ts";

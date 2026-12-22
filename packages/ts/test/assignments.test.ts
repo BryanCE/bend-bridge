@@ -13,6 +13,7 @@ export type Kind = "small" | "large";
 export interface Item { id: string; name: string; qty: Nat }
 export interface Named { name: string; qty: Nat }
 export interface User { name: string; nickname?: string; active: boolean }
+export interface Extras { nickname?: string; active: boolean }
 export type State = { status: "open"; at: Nat } | { status: "closed" };
 export type Pair = [string, Nat];
 export interface Chain { next: Chain }
@@ -121,8 +122,15 @@ describe("an assignment that its target decides", () => {
       ["User", "const next = { ...user }; next.nickname ??= next.name; return next;", []],
       ["boolean", "let x = on; x ||= a > b; return x;", []],
       ["boolean", "let x = on; x &&= a > b; return x;", []],
+      ["boolean", 'let label = note; if (on) label ??= "none"; return label === undefined;', []],
+      ["boolean", "let label = note; label ??= user.nickname; return label === undefined;", []],
     ]);
-    for (const body of bodies.slice(0, 2)) expect(body).toMatchObject([{ s: "let", name: "label" }, { s: "branch", on: "label", arms: [{ tags: ["none"], body: [{ s: "set", name: "label", value: { v: "some", value: none } }] }], otherwise: [] }, { s: "return" }]);
+    for (const [i, value] of [[5, { v: "some", value: none }], [6, field("user", "nickname")]] as const) {
+      const branch = { s: "branch", on: "label", arms: [{ tags: ["none"], body: [{ s: "set", name: "label", value }] }], otherwise: [] };
+      expect(bodies[i]).toMatchObject([{ s: "let", name: "label" }, i === 5 ? { s: "if", cond: v("on"), yes: [branch] } : branch, { s: "return" }]);
+    }
+    // A local that is never absent after it is a plain one from there on.
+    for (const body of bodies.slice(0, 2)) expect(body).toMatchObject([{ s: "let", name: "label" }, { s: "let", name: "label2", k: STRING, value: { v: "when", of: v("label"), none } }, ret(v("label2"))]);
     expect(bodies[2]).toMatchObject([{ s: "let", name: "next" }, { s: "if", cond: { v: "is", of: field("next", "nickname"), tags: ["none"] }, yes: [{ s: "set", name: "next", value: { v: "make", fields: { nickname: { v: "some", value: field("next", "name") } } } }], no: [] }, ret(v("next"))]);
     const larger = op("nat.gt", v("a"), v("b"));
     expect(bodies[3]).toEqual([let_("x", BOOL, v("on")), when(op("bool.not", v("x")), [set("x", larger)]), ret(v("x"))]);
@@ -201,6 +209,12 @@ test("the rest of a record is a record of the fields its pattern doesn't name", 
     ["boolean", "return [item].some(({ id, ...rest }) => rest.qty > a);", []],
   ]);
   expect(bodies[0]).toEqual([let_("id", STRING, field("item", "id")), let_("rest", ref("Named"), rest), ret(v("rest"))]);
-  expect(bodies[1]).toMatchObject([let_("name", STRING, field("user", "name")), { s: "let", name: "others", k: { k: "ref" }, value: { v: "make", fields: { nickname: field("user", "nickname"), active: field("user", "active") } } }, { s: "return" }]);
+  expect(bodies[1]).toMatchObject([let_("name", STRING, field("user", "name")), { s: "let", name: "others", k: ref("Extras"), value: { v: "make", fields: { nickname: field("user", "nickname"), active: field("user", "active") } } }, { s: "return" }]);
   expect(bodies[2]).toMatchObject([{ s: "return", value: { v: "over", how: "some", body: { v: "op", op: "nat.gt" } } }]);
+}, T);
+
+test("the rest of a record is refused where no declared type has its fields", async () => {
+  await refusals("assigned-rest-refused", [
+    ["const { id, name, ...rest } = item;", "`...rest` leaves { qty: number; }, which is none of your declared types", "declare a type with those fields and use it in the function's signature, or read the fields by name"],
+  ]);
 }, T);

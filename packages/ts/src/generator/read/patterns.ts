@@ -27,17 +27,18 @@ const fieldNamed = ({ name, propertyName }: BindingElement): (Pick<Part, "to"> &
   return name && key && (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
 };
 
-/** What `...rest` takes of `of`, a record of type `whole`: a record of the type the checker gives `rest`, whose fields are those the pattern names no other way. */
-const restTaken = async (cx: Context, element: BindingElement, { value: of, k: whole }: Operand): Promise<Part | undefined> => {
+/** What `...rest` takes of `of`, a record: one of the declared type that has the fields the pattern names no other way. TypeScript gives those a type of their own, which nothing in the app names. */
+const restTaken = async (cx: Context, element: BindingElement, of: Value): Promise<Part | undefined> => {
   const { name: to } = element;
   if (!to) return undefined;
   const text = to.getText();
-  const k = await cx.kindAt(to, `rest ${text}`, `\`...${text}\``, { owner: kindName(whole), part: text });
-  if (!k) return undefined;
+  const k = await cx.kindLike(to);
+  if (!k || declOf(cx, k)?.kind !== "record") {
+    const left = await cx.checker.typeToString(await cx.checker.getTypeAtLocation(to));
+    return cx.refuse(element, `\`...${text}\` leaves ${left}, which is none of your declared types`, "declare a type with those fields and use it in the function's signature, or read the fields by name");
+  }
   const at = cx.where(element);
-  return declOf(cx, k)?.kind === "record"
-    ? { to, k, value: { v: "make", type: k, tag: undefined, fields: new Map([...fieldsOfCase(cx, k, undefined).keys()].map((field) => [field, { v: "field", of, field, at }])), at } }
-    : cx.refuse(element, `\`...${text}\` is a ${kindName(k)}, and only a record can be what a pattern leaves`, NAME_THE_VALUE);
+  return { to, k, value: { v: "make", type: k, tag: undefined, fields: new Map([...fieldsOfCase(cx, k, undefined).keys()].map((field) => [field, { v: "field", of, field, at }])), at } };
 };
 
 /** How an object pattern takes `of` apart: a field of a record for each element, and the rest of them for `...rest`. */
@@ -45,7 +46,7 @@ const takeFields = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: 
   if (declOf(cx, whole)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(whole)} here, and only a record can be`, NAME_THE_VALUE);
   const fields = fieldsOfCase(cx, whole, undefined);
   return (element) => {
-    if (element.dotDotDotToken) return restTaken(cx, element, { value: of, k: whole });
+    if (element.dotDotDotToken) return restTaken(cx, element, of);
     const taken = fieldNamed(element);
     if (typeof taken === "string") return cx.refuse(element, `${taken} isn't translated yet`, NAME_THE_VALUE);
     const { to, field } = taken;

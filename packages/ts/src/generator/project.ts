@@ -6,7 +6,7 @@
  * @module
  */
 import { spawnSync } from "node:child_process";
-import { homedir } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { resolve } from "node:path";
 import { nodeBend, nodeFiles, startNodeBend } from "@bend-bridge/core";
 import { build, BuildError, checkBuild, parseConfig, type BuildInput, type BuildResult } from "./build.ts";
@@ -30,7 +30,7 @@ function projectAt(named: string | undefined): Omit<BuildInput, "runTs" | "seed"
   const found = projectTsc(path);
   if ("missing" in found) throw new BuildError(NO_TYPESCRIPT, found.missing);
   const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
-  return { config, configPath: path, files, bend: nodeBend(place), startBend: startNodeBend(place), tsc: found.tsc };
+  return { config, configPath: path, files, bend: nodeBend(place), startBend: startNodeBend(place), checksAtOnce: Math.max(1, availableParallelism() - 1), tsc: found.tsc };
 }
 
 /** Every change since the last build of the project at `configPath`, by default the current folder's (empty when it is current). Throws {@link BuildError} when the config can't be read. */

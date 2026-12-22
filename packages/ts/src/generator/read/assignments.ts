@@ -13,8 +13,8 @@ import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT
 import { arrayChanged, arrayReordered, type Change, fieldSet, refused, type Reordering, seenElsewhere } from "./fresh.ts";
 import type { Items } from "./items.ts";
 import { withField, withItems } from "./literals.ts";
-import { ARITHMETIC, calculating, COMPOUND, negatedIf, noArithmetic } from "./operators.ts";
-import { belowNat, forPlace, isOpenable, lifted, refuseOptional, whereKnown } from "./optional.ts";
+import { ARITHMETIC, calculating, COMPOUND, negatedIf, noArithmetic, orElse } from "./operators.ts";
+import { belowNat, forPlace, isOpenable, lifted, type Openable, refuseOptional, whereKnown } from "./optional.ts";
 import { setAfterAdd, type SetLocal } from "./sets.ts";
 import { ordered } from "./sorting.ts";
 import { bare, fieldPathIn, mentions, methodIn, stepIn } from "./syntax.ts";
@@ -212,7 +212,25 @@ const byTruthiness = (e: Conditional, k: K): Advice => {
   ];
 };
 
-/** What `e` does, an assignment that a condition decides: the `if` it means, `if (x === undefined || x === null) x = v` for `x ??= v`. */
+/** Whether `e` is a statement of the block that declares the variable `target`, so that everything that reads the variable after `e` runs after it. */
+const inOwnBlock = async (cx: Context, e: Expression, target: Identifier): Promise<boolean> => {
+  const declared = await (await symbolRead(cx, target))?.declarations[0]?.resolve();
+  const { parent: line } = e;
+  return declared !== undefined && isVariableDeclaration(declared) && isExpressionStatement(line) && line.parent === declared.parent.parent.parent;
+};
+
+/** `x ??= v`, where `x`, which `read` reads, is never absent after it: a local with no absent value, `x ?? v`, that `x` names from there on; "absent" where `v` may be absent too. */
+const filled = async (cx: Context, e: Conditional, target: Identifier, read: Openable, scope: Scope): Promise<Run | "absent" | undefined> => {
+  const symbol = await symbolRead(cx, target);
+  const value = symbol && (await orElse(cx, e, "??=", read, e.right, scope));
+  const k = value && (await cx.read.kindOf(cx, value, e, scope));
+  if (!symbol || !k) return undefined;
+  if (k.k === "maybe") return "absent";
+  const held = hold(scope, target.text, { k, by: "let" });
+  return { stmts: [{ s: "let", name: held.name, k, value, at: cx.where(e) }], scope: { ...held.scope, names: new Map(held.scope.names).set(symbol.id, held.name) } };
+};
+
+/** What `e` does, an assignment that a condition decides: the `if` it means, `if (x === undefined || x === null) x = v` for `x ??= v`, or what {@link filled} makes of that. */
 export const setWhere = async (cx: Context, e: Conditional, scope: Scope): Promise<Run | undefined> => {
   const target = bare(e.left);
   const read = await cx.read.operand(cx, target, undefined, scope);
@@ -228,7 +246,10 @@ export const setWhere = async (cx: Context, e: Conditional, scope: Scope): Promi
   }
   if (!isOpenable(read)) return cx.refuse(e, `\`${target.getText()}\` is a ${kindName(read.k)} here, which is never absent`, "remove the assignment");
   const on = isIdentifier(target) ? await nameIn(cx, target, scope) : undefined;
-  if (on === undefined) return where({ v: "is", of: read.value, type: read.k, tags: ["none"], at });
+  if (!isIdentifier(target) || on === undefined) return where({ v: "is", of: read.value, type: read.k, tags: ["none"], at });
+  if (scope.locals.get(on)?.by !== "let") return unassignable(cx, target, scope);
+  const plain = (await inOwnBlock(cx, e, target)) ? await filled(cx, e, target, read, scope) : "absent";
+  if (plain !== "absent") return plain;
   // A branch on the variable says that it is present after this.
   scope.tested.delete(on);
   const run = await set(whereKnown(cx, { on, tags: ["none"] }, scope));

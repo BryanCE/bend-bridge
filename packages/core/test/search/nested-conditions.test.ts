@@ -10,7 +10,7 @@ const searchAll = (l: BendLaw, module: string) => search([l], LIMIT, module, [..
 /** `<list>.length <= cards.length`. */
 const noMoreThanCards = (list: Value): Value => op("nat.le", cardCount(list), cardCount(cards));
 
-test("a call whose type its def computes from a step is split as what that type computes to", async () => {
+test.concurrent("a call whose type its def computes from a step is split as what that type computes to", async () => {
   const oneRule = make(RULE, "all", { rules: { v: "list", k: RULE, items: [v("rule")], at: "payments.ts" } });
   const { l, module } = lawWithDefs("all_of_one_is_that_one", { rule: RULE, cart: CART }, of(holds, oneRule, v("cart")), of(holds, v("rule"), v("cart")), [], BOOL);
   const { found, open } = await searchAll(l, module);
@@ -21,7 +21,7 @@ test("a call whose type its def computes from a step is split as what that type 
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law's condition that waits on the condition split is told of its value, and refutes the side where it is false", async () => {
+test.concurrent("a law's condition that waits on the condition split is told of its value, and refutes the side where it is false", async () => {
   const counted = of(countSame, v("x"), v("y"));
   const { l, module } = lawWithDefs("some_is_worth_one", { x: STRING, y: STRING }, of(worth, counted), lit(NAT, 1), [of(isSome, counted)], NAT);
   const { found, open } = await searchAll(l, module);
@@ -34,7 +34,7 @@ test("a law's condition that waits on the condition split is told of its value, 
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("three conditions of an induction arm, one inside another, are each told what the law says of the rest of the list", async () => {
+test.concurrent("three conditions of an induction arm, one inside another, are each told what the law says of the rest of the list", async () => {
   const { l, module } = lawWithDefs("picks_no_more", { cards: CARDS, id: STRING }, noMoreThanCards(of(pickedCards, cards, id)), yes, [], BOOL);
   const { found, open } = await searchAll(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -43,7 +43,7 @@ test("three conditions of an induction arm, one inside another, are each told wh
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("one side of a condition that waits on what a helper finds is split on that, then on a field of it", async () => {
+test.concurrent("one side of a condition that waits on what a helper finds is split on that, then on a field of it", async () => {
   const progress = of(progressOf, cards, id, v("own"));
   const { l, module } = lawWithDefs("doing_is_not_done", { cards: CARDS, id: STRING, own: STRING }, of(isDone, progress), lit(BOOL, false), [of(isDoing, progress)], BOOL);
   const { found, open } = await searchAll(l, module);
@@ -53,7 +53,7 @@ test("one side of a condition that waits on what a helper finds is split on that
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("one side of a condition about a whole list that needs induction on it is stated alone, told nothing", async () => {
+test.concurrent("one side of a condition about a whole list that needs induction on it is stated alone, told nothing", async () => {
   const { l, module } = lawWithDefs("removing_adds_none", { cards: CARDS, by: STRING, id: STRING }, noMoreThanCards(of(removeCardBy, cards, v("by"), id)), yes, [], BOOL);
   const { found, open } = await searchAll(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -63,7 +63,7 @@ test("one side of a condition about a whole list that needs induction on it is s
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("an arm is split on the field its goal waits on once a lemma has rewritten it", async () => {
+test.concurrent("an arm is split on the field its goal waits on once a lemma has rewritten it", async () => {
   const { l, module } = lawWithDefs("the_owner_may_open", { account: ACCOUNT }, of(mayOpen, v("account"), field("account", "id")), yes, [], BOOL);
   const { found, open } = await searchAll(l, module);
   expect(open.map((o) => o.output)).toEqual([]);

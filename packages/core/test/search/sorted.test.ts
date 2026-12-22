@@ -11,7 +11,7 @@ const keepsLength = (name: string, sort: HostFn, list: K, item: K) => {
   return lawWithDefs(name, { xs: list }, count(of(sort, v("xs"))), count(v("xs")), [], NAT);
 };
 
-test.each([
+test.concurrent.each([
   { name: "records by a number", ...keepsLength("sorted_jobs", freshestFirst, JOBS, JOB), item: "T.Job", insert: "P.freshestFirst.insert_a(xs_head, v)" },
   { name: "numbers", ...keepsLength("sorted_numbers", rising, NATS, NAT), item: "Nat", insert: "P.rising.insert_a(xs_head, v)" },
 ])("a sorted list is as long as the list: found with a helper law about the insert, for any list in place of the sorted rest: $name", async ({ l, module, item, insert }) => {
@@ -26,7 +26,7 @@ test.each([
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", async () => {
+test.concurrent("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", async () => {
   const { l, module } = lawWithDefs("freshest_of", { jobs: JOBS, id: STRING }, op("nat.le", jobCount(of(freshestOf, v("jobs"), v("id"))), jobCount(v("jobs"))), lit(BOOL, true), [], BOOL);
   const { found, open } = await search([l], LIMIT, module, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
@@ -36,7 +36,7 @@ test("a filtered, sorted list is no longer than the list: the insert's helper la
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", async () => {
+test.concurrent("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", async () => {
   const { l, module } = lawWithDefs("sorting_twice", { xs: NATS }, of(rising, of(rising, v("xs"))), of(rising, v("xs")), [], NATS);
   const { found, open, attempts } = await search([l], LIMIT, module, lemmas);
   expect(found).toEqual([]);
