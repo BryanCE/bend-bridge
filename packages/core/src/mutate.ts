@@ -52,13 +52,15 @@ const swapped = (v: Extract<Value, { v: "pick" }>): readonly Change<Value>[] =>
 /** `v` answering the other way. */
 const negated = (v: Extract<Value, { v: "is" }>): Change<Value> => ({ to: { v: "op", op: "bool.not", args: [v], at: v.at }, at: v.at, change: "tests for the other tags" });
 
-/** `v` asking the other question of its items, or keeping the others. What it makes of each item, or how many there are, has no opposite. */
+/** `v` asking the other question of its items, or keeping the others. What it makes of its items, how many there are, or the first one it finds, has no opposite. */
 const opposed = (v: Extract<Value, { v: "over" }>): readonly Change<Value>[] => {
   switch (v.how) {
     case "some": return [{ to: { ...v, how: "every" }, at: v.at, change: "asks for every item where it asked for some" }];
     case "every": return [{ to: { ...v, how: "some" }, at: v.at, change: "asks for some item where it asked for every" }];
     case "filter": return [{ to: { ...v, body: { v: "op", op: "bool.not", args: [v.body], at: v.at } }, at: v.at, change: "keeps the other items" }];
+    case "find":
     case "map":
+    case "fold":
     case "count": return [];
   }
 };
@@ -101,6 +103,17 @@ const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...
 
 const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? name;
 
+/** What each form of `over` gives, as the developer would read it. */
+const GIVEN: Readonly<Record<Extract<Value, { v: "over" }>["how"], string>> = {
+  some: "a condition",
+  every: "a condition",
+  filter: "a computed list",
+  find: "the first item that matches",
+  map: "a computed list",
+  fold: "a value built up over a list",
+  count: "a computed value",
+};
+
 /** `value` as the developer would read it. */
 function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
   switch (value.v) {
@@ -116,7 +129,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "op": return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
     case "join": return "[ ... ]";
-    case "over": return value.how === "some" || value.how === "every" ? "a condition" : value.how === "count" ? "a computed value" : "a computed list";
+    case "over": return GIVEN[value.how];
     case "at": return "an item read by position";
     case "slice": return "part of a list";
     case "make": {

@@ -305,6 +305,16 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(others.map((m) => m.change)).toEqual(["keeps the other items"]);
   });
 
+  test("a find and a fold are changed in their bodies, and named in what is returned in their place", () => {
+    const found: K = { k: "maybe", inner: EVENT, style: "undefined" };
+    const first = fn("first", { events }, found, ret({ v: "over", how: "find", list: v("events"), item: "e", k: EVENT, body: isPay, at }));
+    expect(changes(first)).toEqual(["tests for the other tags", "returns undefined where it returned the first item that matches"]);
+    const body: Value = { v: "pick", cond: isPay, yes: v("n"), no: v("limit"), at };
+    const last = fn("last", { events, limit: NAT }, NAT, ret({ v: "over", how: "fold", list: v("events"), item: "e", k: EVENT, acc: "n", init: v("limit"), to: NAT, body, at }));
+    expect(changes(last)).toEqual(["picks the other side of the condition", "tests for the other tags", "returns limit where it returned a value built up over a list"]);
+    expect(refused([first, last].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
+
   test("a map is changed in its body, and a count has nothing to change", () => {
     expect(changes(sizes)).toEqual(["picks the other side of the condition", "tests for the other tags"]);
     expect(changes(count)).toEqual([]);

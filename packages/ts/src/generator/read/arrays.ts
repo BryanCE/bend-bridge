@@ -117,4 +117,4 @@ export const overArray = (cx: Context, e: CallExpression, method: PropertyAccess
 
 /** A call of an array's `method`, on `of`, which was read before it. */
 export const overRead = (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> =>
-  overItems(cx, e, method, async () => itemsIn(cx, method.expression, of), want, scope);
+  overItems(cx, e, method, () => Promise.resolve(itemsIn(cx, method.expression, of)), want, scope);

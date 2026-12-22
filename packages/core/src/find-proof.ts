@@ -12,7 +12,7 @@ import type { Decl } from "./ir.ts";
 import { contextOf } from "./search/context.ts";
 import { reuseEarlier } from "./search/earlier.ts";
 import { shapesOf } from "./search/shapes.ts";
-import { help, helpersFor, lastAnswer, lastHelpersFor, prove, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
+import { help, helpersFor, lastAnswer, lastHelpersFor, prove, tableHelpersFor, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
 
 /**
  * How a proof goes. `method` is induction when an arm uses the law on a smaller value, cases when it splits and no arm does, else
@@ -113,6 +113,10 @@ export type SearchInput = {
  *
  * Last, when none of that finds a law, one still open with a goal stuck on a loop that carries two or more constants gets the helper law
  * "the loop from `c` gives `c`" with all of them kept, as one of its three. One that is found gives the open laws all their turns again.
+ *
+ * After even those, one still open with a goal whose sides are the same but for how they put at most four terms together with `&&`, `||`
+ * and `!` gets the helper law that the two are equal whatever those terms are, as one of its three. It is stated only where the
+ * truth table says so, and proven by a split on every variable. It too gives the open laws all their turns again.
  */
 export function findProofs(input: SearchInput): Search {
   const context = contextOf(input);
@@ -132,6 +136,7 @@ export function findProofs(input: SearchInput): Search {
     open = open.filter((o) => isOpen(o, deeper));
     return found.length > before;
   };
-  while (turns(false) || open.some((o) => help(context, o, helpersFor(context, o))) || turns(true) || open.some((o) => help(context, o, lastHelpersFor(context, o))));
+  while (turns(false) || open.some((o) => help(context, o, helpersFor(context, o))) || turns(true)
+    || open.some((o) => help(context, o, lastHelpersFor(context, o))) || open.some((o) => help(context, o, tableHelpersFor(o))));
   return { found: withoutUnused(found), reused: reused.size, refuted, open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }

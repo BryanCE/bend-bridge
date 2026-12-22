@@ -1,17 +1,26 @@
 /**
- * Helper laws: what the search states itself for a goal Bend refused, about the loop or the condition the goal is stuck on.
+ * Helper laws: what the search states itself for a goal Bend refused, about the loop or the condition the goal is stuck on, or the `&&`, `||` and `!` left in it.
  *
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { printedLemma, readTerm, replaceTerm, showTerm, substitute, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Term } from "../bend-read.ts";
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
 import { COMPUTE, isEquation } from "./candidate.ts";
-import { helperDef, termsIn, type Call } from "./terms.ts";
+import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
 
-/** A helper law without its name: what it says, and the parameter every proof of it splits. */
-export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: string };
+/** A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them. */
+export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every" };
+
+/**
+ * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, and
+ * `around` is the goal's left side with a hole, `_`, where `from` is.
+ */
+export type GoalHelper = Helper & { readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term };
+
+/** The mark for the rewritten place. */
+const HOLE: Term = { t: "var", name: "_" };
 
 /** What a helper law claims, as text, whatever its parameters are called: two with the same claim are the same helper. */
 export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
@@ -120,7 +129,7 @@ function givesBack(refused: Refusal, { fn, signature }: StuckLoop, c: Term, kept
     return { t: "var", name };
   });
   const [left] = others;
-  return left && { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: { t: "lit", text: showTerm(c) }, type: signature.ret }, splits: left.name };
+  return left && { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: { t: "lit", text: showTerm(c) }, type: signature.ret }, splits: { on: left.name } };
 }
 
 /**
@@ -166,9 +175,6 @@ export function* constantHelpers(refused: Refusal, printedType: PrintedType): Ge
 /** The def an `if` or a `pick` calls. It takes the condition first, a Bool. */
 const CHOICE = helperDef("if", "pick");
 
-/** A helper law about a condition, and what to call it with to prove the goal it was stated for. */
-type ChoiceHelper = Helper & { readonly args: readonly string[] };
-
 /**
  * The helper laws about conditions for a refused goal of Bend type `type`: for each `if` or `pick` in it whose condition `c` Bend
  * can't compute, the goal with a Bool variable `b` in place of `c`, for every value of that and of the goal's other variables, given
@@ -176,7 +182,7 @@ type ChoiceHelper = Helper & { readonly args: readonly string[] };
  *
  * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there.
  */
-export function* choiceHelpers(refused: Refusal, type: string): Generator<ChoiceHelper> {
+export function* choiceHelpers(refused: Refusal, type: string): Generator<GoalHelper> {
   const [expected, observed] = [readTerm(refused.expected), readTerm(refused.observed)];
   if (!expected || !observed) return;
   const names = new Set([...variablesOf(expected), ...variablesOf(observed)]);
@@ -191,6 +197,75 @@ export function* choiceHelpers(refused: Refusal, type: string): Generator<Choice
     const [lhs, rhs] = [expected, observed].map((side): Expr => ({ t: "lit", text: showTerm(replaceTerm(side, c, { t: "var", name: splits })) }));
     if (!lhs || !rhs) return;
     const params: Param[] = [{ name: splits, type: "Bool" }, ...free, { name: told, type: `{${showTerm(c)} == ${splits} : Bool}` }];
-    yield { law: { doc: [], params, given: [], lhs, rhs, type }, splits, args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text] };
+    yield { law: { doc: [], params, given: [], lhs, rhs, type }, splits: { on: splits }, args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text], from: expected, to: observed, around: HOLE };
   }
+}
+
+// --- about `&&`, `||` and `!` --------------------------------------------------
+
+/** The variables a truth table has, one for each term that isn't `&&`, `||`, `!`, `True{}` or `False{}`. A goal with more has none. */
+const TABLE_VARIABLES = ["p", "q", "r", "s"] as const;
+
+/** Whether `x` is `&&`, `||` or `!` of other terms, `True{}` or `False{}`. */
+const isBoolean = (x: Term): boolean => (x.t === "call" ? BOOL_DEFS.has(x.fn) : x.t === "ctor" && (x.ctor === "True" || x.ctor === "False"));
+
+/** The terms Bend can't compute that `x` puts together with `&&`, `||` and `!`. */
+const atomsOf = (x: Term): readonly Term[] => (isBoolean(x) ? childrenOf(x).flatMap(atomsOf) : [x]);
+
+/** `x` with each of its atoms replaced by the variable `variables` has for its text. */
+const overVariables = (x: Term, variables: ReadonlyMap<string, string>): Expr =>
+  x.t === "call" && isBoolean(x) ? { ...x, args: x.args.map((arg) => overVariables(arg, variables)) } : { t: "lit", text: variables.get(showTerm(x)) ?? showTerm(x) };
+
+/** What `x` computes to where the atoms in `holding`, by their text, are true and every other is false. */
+function computes(x: Term, holding: ReadonlySet<string>): boolean {
+  if (x.t === "ctor" && isBoolean(x)) return x.ctor === "True";
+  const compute = x.t === "call" ? BOOL_DEFS.get(x.fn) : undefined;
+  if (!compute) return holding.has(showTerm(x));
+  const [first = false, second = false] = childrenOf(x).map((arg) => computes(arg, holding));
+  return compute(first, second);
+}
+
+/** The helper law that `from` equals `to`, whatever their atoms are; undefined when a row of their truth table differs, or they have too many atoms for one. */
+function tableOf(from: Term, to: Term): Omit<GoalHelper, "around"> | undefined {
+  const atoms = [...new Set([...atomsOf(from), ...atomsOf(to)].map(showTerm))];
+  if (atoms.length > TABLE_VARIABLES.length) return undefined;
+  const rows = Array.from({ length: 2 ** atoms.length }, (_, row) => new Set(atoms.filter((_atom, i) => (row >> i) % 2 === 1)));
+  if (!rows.every((holding) => computes(from, holding) === computes(to, holding))) return undefined;
+  const names = TABLE_VARIABLES.slice(0, atoms.length);
+  const variables = new Map(names.map((name, i) => [atoms[i] ?? name, name]));
+  const [lhs, rhs] = [overVariables(from, variables), overVariables(to, variables)];
+  return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to };
+}
+
+/** What `x` is but for the terms right inside it. */
+function headOf(x: Term): string {
+  switch (x.t) {
+    case "call": return `${x.fn}()`;
+    case "ctor": return `${x.ctor}{}`;
+    case "succ": return `${x.n}n+`;
+    case "cons": return "<>";
+    case "var":
+    case "lit": return showTerm(x);
+  }
+}
+
+/** A truth table for each place `a` and `b` differ, outermost first; undefined when they differ at a place that has none. */
+function tablesBetween(a: Term, b: Term): readonly Omit<GoalHelper, "around">[] | undefined {
+  if (showTerm(a) === showTerm(b)) return [];
+  const table = isBoolean(a) || isBoolean(b) ? tableOf(a, b) : undefined;
+  if (table) return [table];
+  const [inA, inB] = [childrenOf(a), childrenOf(b)];
+  if (headOf(a) !== headOf(b) || inA.length !== inB.length) return undefined;
+  const inside = inA.map((x, i) => tablesBetween(x, inB[i] ?? x));
+  return inside.every((tables) => tables !== undefined) ? inside.flat() : undefined;
+}
+
+/**
+ * The helper laws about `&&`, `||` and `!` for a refused goal whose sides differ only in how they put the same terms together with
+ * them: for each place they differ, that the two are equal whatever those terms are. None when a place differs in any other way.
+ */
+export function tableHelpers({ expected, observed }: Refusal): readonly GoalHelper[] {
+  const [lhs, rhs] = [readTerm(expected), readTerm(observed)];
+  if (!lhs || !rhs) return [];
+  return (tablesBetween(lhs, rhs) ?? []).map((table) => ({ ...table, around: replaceTerm(lhs, table.from, HOLE) }));
 }

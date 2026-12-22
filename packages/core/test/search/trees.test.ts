@@ -20,10 +20,12 @@ test.each([
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a law that also needs `||` reordered stays open: the law on both sides leaves the two sides' answers swapped", () => {
+test("a law that also needs `||` reordered is found: the law on both sides leaves the two sides' answers swapped, and a helper law swaps them", () => {
   const l = law("mirror_keeps_labels", { tree: TREE, label: STRING }, of(hasLabel, of(mirror, tree), label), of(hasLabel, tree, label), [], BOOL);
-  const { found, refuted, open } = search([l], LIMIT);
-  expect(found).toEqual([]);
-  expect(refuted).toEqual([]);
-  expect(open.map((o) => o.law)).toEqual([l]);
+  const { found, open } = search([l], LIMIT);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["mirror_keeps_labels.helper1", "mirror_keeps_labels"], ["mirror_keeps_labels", undefined]]);
+  expect(found[0]!.law.params.every((p) => p.type === "Bool")).toBe(true);
+  expect(found[1]!.how).toEqual({ method: "induction", on: ["tree"], uses: ["L.mirror_keeps_labels.helper1"] });
+  expect(gate([l], found)).toBe(PROVEN);
 }, T);

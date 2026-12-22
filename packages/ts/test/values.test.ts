@@ -130,6 +130,60 @@ describe("what is read", () => {
   });
 });
 
+test("an enum's member reads as the string literal it is", async () => {
+  const functions = (free: string, pro: string): string => `
+const START = ${free};
+const TOP: Level = ${pro};
+export function is_pro(user: User): boolean { return user.level === ${pro}; }
+export function not_pro(user: User): boolean { return ${pro} !== user.level; }
+export function branched(level: Level): Nat { if (level === ${free} || level === ${pro}) return 1; return 0; }
+export function switched(level: Level): Nat { switch (level) { case ${free}: return 0; case ${pro}: return 1; } }
+export function chosen(on: boolean): Level { return on ? ${pro} : ${free}; }
+export function start(): Level { return START; }
+export function top(level: Level): boolean { return level === TOP; }
+export function upgraded(user: User): User { return { ...user, level: ${pro} }; }
+export function all(): Level[] { return [${free}, ${pro}]; }
+export function some(levels: Level[]): boolean { return levels.includes(${pro}); }
+export function past(user: User): Level { return user.was ?? ${free}; }
+export function passed(on: boolean): Nat { return switched(${pro}); }
+export function texted(name: string): string { const label: string = ${pro}; return name + label; }
+export function seats(plan: Plan): Nat { if (plan.kind === ${free}) return 1; return plan.seats; }
+export function planned(on: boolean): Plan { return on ? { kind: ${free} } : { kind: ${pro}, seats: 2 }; }
+`;
+  const laws = (free: string, pro: string): string => `import { eq, implies, law } from "@bend-bridge/ts";
+import { Level, type User } from "./types.ts";
+import { chosen, upgraded } from "./values.ts";
+export const picks = law((on: boolean) => eq(chosen(on), on ? ${pro} : ${free}));
+export const upgrades = law((u: User) => implies(u.level !== ${pro}, () => eq(${pro}, upgraded(u).level)));
+`;
+  const readWith = (name: string, level: string, free: string, pro: string) =>
+    read(
+      {
+        file: "values",
+        imports: 'import type { Nat } from "@bend-bridge/ts";\nimport { Level, type Plan, type User } from "./types.ts";\n',
+        types: `\nexport ${level}\nexport interface User { level: Level; was?: Level }\nexport type Plan = { kind: ${level.startsWith("enum") ? "Level.Free" : free} } | { kind: ${level.startsWith("enum") ? "Level.Pro" : pro}; seats: Nat };\n`,
+      },
+      name,
+      functions(free, pro),
+      laws(free, pro),
+    );
+  const members = await readWith("values-enum", 'enum Level { Free = "free", Pro = "pro" }', "Level.Free", "Level.Pro");
+  const literals = await readWith("values-enum-literals", 'type Level = "free" | "pro";', '"free"', '"pro"');
+  expect([members.problems, literals.problems]).toEqual([[], []]);
+  expect(members.fns.length).toBe(16);
+  expect(plain(members.fns)).toEqual(plain(literals.fns));
+  expect(plain(members.laws.map(({ file: _, ...law }) => law))).toEqual(plain(literals.laws.map(({ file: _, ...law }) => law)));
+  // With nothing to say its type, a member has its enum's, where a plain literal is a string.
+  const local = await read(
+    { file: "values", imports: 'import { Level } from "./types.ts";\n', types: '\nexport enum Level { Free = "free", Pro = "pro" }\n' },
+    "values-enum-local",
+    "export function held(): Level { const level = Level.Pro; return level; }\n",
+  );
+  expect(local.problems).toEqual([]);
+  const LEVEL = ref("Level");
+  expect(plain(local.fns.find((f) => f.name === "held")?.body)).toEqual([{ s: "let", name: "level", k: LEVEL, value: { v: "make", type: LEVEL, tag: "pro", fields: {} } }, ret(v("level"))]);
+}, T);
+
 test("every form Bend can't keep is refused, with its fix", async () => {
   const EACH = "compare each against a literal";
   const LOOSE = ["`grant.expiresAt` is read where grant's case isn't known", "test the tag in its own if first, and put the rest inside it"] as const;

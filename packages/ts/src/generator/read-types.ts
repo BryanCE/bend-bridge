@@ -9,8 +9,9 @@
 import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import type { Expression, Identifier, Node } from "typescript/ast";
-import { isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral } from "typescript/ast/is";
+import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral } from "typescript/ast/is";
 import { APP, inPlaceExpr, inPlaceText, RT } from "./names.ts";
+import { textIn } from "./read/syntax.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
@@ -20,6 +21,9 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 /** A union or intersection, by its flags (the only types with parts). */
 const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
 const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
+
+/** A declaration that gives a type its name: an alias, an interface or an enum. */
+const NAMES_A_TYPE = SymbolFlags.TypeAlias | SymbolFlags.Interface | SymbolFlags.Enum;
 
 /** The part of a signature or law a type is written at, which names a type written in place there: `badge` and `status` give `BadgeStatus`. */
 export type Site = { readonly owner: string; readonly part: string };
@@ -204,10 +208,10 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return undefined;
   };
 
-  /** What an export stands for, and the type it names when that is an alias or interface. */
+  /** What an export stands for, and the type it names when it names one. */
   const exportedBy = async (s: Symbol): Promise<{ readonly target: Symbol; readonly type: Type | undefined }> => {
     const target = s.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(s) : s;
-    return { target, type: target.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface) ? await checker.getDeclaredTypeOfSymbol(target) : undefined };
+    return { target, type: target.flags & NAMES_A_TYPE ? await checker.getDeclaredTypeOfSymbol(target) : undefined };
   };
   const reserved = (name: string): K => problem(name, "names starting with $ are reserved for the code bend-ts generates", "rename the type");
   const unnamedDefault = (where: string): K => problem(where, "a default export has no name for its Bend type", "export it by name, e.g. `export interface Receipt`");
@@ -253,13 +257,39 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return names;
   };
 
+  /** The enum `t` is, or is a member of; undefined for any other type. */
+  const enumOf = async (t: Type): Promise<Symbol | undefined> => {
+    if (!has(t, TypeFlags.EnumLike)) return undefined;
+    const symbol = await t.getSymbol();
+    return symbol && symbol.flags & SymbolFlags.EnumMember ? await symbol.getParent() : symbol;
+  };
+  /** Whether each member of an enum is set to a string literal, and the enum is there at run time. */
+  const isOfStrings = async (symbol: Symbol): Promise<boolean> => {
+    if (symbol.flags & SymbolFlags.ConstEnum) return false;
+    const declared = await Promise.all(symbol.declarations.map((d) => d.resolve()));
+    return declared.every((d) => !d || !isEnumDeclaration(d) || d.members.every((m) => m.initializer !== undefined && textIn(m.initializer) !== undefined));
+  };
+  /** Whether `types` are, or have among their members, an enum that isn't translated. */
+  const useRefusedEnum = async (types: readonly Type[]): Promise<boolean> => {
+    for (const t of types)
+      for (const m of await membersOf(t)) {
+        const symbol = await enumOf(m);
+        if (symbol && !(await isOfStrings(symbol))) return true;
+      }
+    return false;
+  };
+  const refusedEnum = (where: string): K => problem(where, "only enums whose members are string literals are translated", "give each member a string value, or use a union of string literals");
+
   const appFileNames = new Set<string>(appFiles.map((f) => f.fileName));
-  /** The alias or interface that names `t`, and the app file it is in; undefined for a type written in place, a generic one's instance, or one from outside the app. */
+  /** The alias, interface or enum that names `t`, and the app file it is in; undefined for a type written in place, a generic one's instance, or one from outside the app. */
   const declarationOf = async (t: Type): Promise<{ readonly name: string; readonly file: string } | undefined> => {
     const alias = await t.getAliasSymbol();
     if (alias && (await t.getAliasTypeArguments()).length) return undefined;
-    const symbol = alias ?? (await t.getSymbol());
-    if (!symbol || !(symbol.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface))) return undefined;
+    const own = alias ?? (await t.getSymbol());
+    // The type of an enum with one member is that member's.
+    const parent = own && own.flags & SymbolFlags.EnumMember ? await own.getParent() : undefined;
+    const symbol = parent && (await checker.getDeclaredTypeOfSymbol(parent)).id === t.id ? parent : own;
+    if (!symbol || !(symbol.flags & NAMES_A_TYPE)) return undefined;
     const file = (await symbol.declarations[0]?.resolve())?.getSourceFile().fileName;
     return file !== undefined && appFileNames.has(file) ? { name: symbol.name, file } : undefined;
   };
@@ -268,7 +298,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const ownedByApp = async (file: SourceFile): Promise<boolean> =>
     appFileNames.has(file.fileName) || !(/[\\/]node_modules[\\/]/.test(file.fileName) || (await isLib(file)) || (await program.isSourceFileFromExternalLibrary(file)));
 
-  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; and the app's aliases and interfaces. */
+  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; and the app's named types. */
   const seen = new Set<number>();
   const passed = new Set<string>();
   const files = new Set<string>();
@@ -298,7 +328,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
       if (seen.has(symbol.id)) continue;
       seen.add(symbol.id);
-      if (symbol.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) typesReached.push(symbol);
+      if (symbol.flags & NAMES_A_TYPE) typesReached.push(symbol);
       const isAlias = (symbol.flags & SymbolFlags.Alias) !== 0;
       const target = isAlias ? await checker.getImmediateAliasedSymbol(symbol) : undefined;
       if (target) queue.push(target);
@@ -337,18 +367,19 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const literalsOf = (members: readonly Type[]): readonly string[] | undefined =>
     members.every((m) => has(m, TypeFlags.StringLiteral) && !has(m, TypeFlags.EnumLiteral)) ? members.map((m) => (m as StrLit).value) : undefined;
 
-  /** The field that tells a union's objects apart, a distinct string literal in each, and its value in each; undefined when there is none. */
-  const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly string[] } | undefined> => {
+  /** The field that tells a union's objects apart, a distinct string literal in each, and its value and type in each; undefined when there is none. */
+  const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly string[]; readonly types: readonly Type[] } | undefined> => {
     const first = (await checker.getPropertiesOfType(members[0]!)).map((p) => p.name);
     const common: string[] = [];
     for (const n of first) if ((await Promise.all(members.map((m) => checker.getPropertyOfType(m, n)))).every(Boolean)) common.push(n);
     for (const key of [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common]) {
-      const tags: string[] = [];
+      const types: StrLit[] = [];
       for (const m of members) {
         const vt = await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!);
-        if (has(vt, TypeFlags.StringLiteral)) tags.push((vt as StrLit).value);
+        if (has(vt, TypeFlags.StringLiteral)) types.push(vt as StrLit);
       }
-      if (new Set(tags).size === members.length) return { key, tags };
+      const tags = types.map((x) => x.value);
+      if (new Set(tags).size === members.length) return { key, tags, types };
     }
     return undefined;
   };
@@ -497,6 +528,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     }
     if (isNullish(t)) return problem(where, "a field that is only null/undefined carries no data", "remove it");
     if (await isBoolean(t)) return { k: "bool" };
+    if (await useRefusedEnum([t])) return refusedEnum(where);
 
     const kind = await numberKind(t);
     if (kind) return { k: "num", bend: kind };
@@ -604,7 +636,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
         problem(where, `union ${name} has no tag field, so its members can't be told apart reliably`, 'add the same literal field to every member, e.g. `type: "pay"` and `type: "refund"`');
         return;
       }
-      const { key: tagKey, tags } = tagged;
+      const { key: tagKey, tags, types } = tagged;
+      if (await useRefusedEnum(types)) {
+        refusedEnum(`${where}.${tagKey}`);
+        return;
+      }
       const bendName = bendTypeName(bendFrom);
       const cases = [];
       for (const [i, m] of members.entries()) {

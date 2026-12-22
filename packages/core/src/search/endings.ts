@@ -8,7 +8,7 @@ import { printedLemma, readTerm, replaceTerm, rewriteWith, showTerm, substitute,
 import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
 import { onSmaller, toldTo, type Arm, type Ending, type Step } from "./candidate.ts";
 import type { Context, Fact } from "./context.ts";
-import { choiceHelpers, claimOf } from "./helper-laws.ts";
+import { choiceHelpers, claimOf, tableHelpers, type GoalHelper } from "./helper-laws.ts";
 
 /**
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
@@ -150,10 +150,9 @@ function assume({ name, lhs, rhs, type }: Lemma, goal: Goal): { readonly line: s
   };
 }
 
-/** The step that proves `goal` whole with the found helper law `name`, called with `args`: what is left of it is its right side, twice. */
-function settleWith(name: string, args: readonly string[], goal: Goal): Step {
-  const [lhs, rhs] = [showTerm(goal.lhs), showTerm(goal.rhs)];
-  return { line: `%Equal.sym(${goal.type}, ${lhs}, ${rhs}, ${name}(${args.join(", ")})) : {_ == ${rhs} : ${goal.type}}`, fact: name };
+/** The step that rewrites the left side of `goal` with the found helper law `name`, which `helper` states for it. */
+function settleWith(name: string, { law, args, from, to, around }: GoalHelper, goal: Goal): Step {
+  return { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${name}(${args.join(", ")})) : {${showTerm(around)} == ${showTerm(goal.rhs)} : ${goal.type}}`, fact: name };
 }
 
 /** A goal after one rewrite, and the step that made it. */
@@ -218,7 +217,7 @@ function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewri
     yield* bridges(goal, hypotheses, onward);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else for (const { law: helper, args } of choiceHelpers(refused, law.type)) if (claimOf(helper) === fact.claim) yield [settleWith(fact.name, args, goal)];
+      else for (const helper of [...choiceHelpers(refused, law.type), ...tableHelpers(refused)]) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];
     }
   };
 }

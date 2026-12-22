@@ -11,12 +11,12 @@
  * conditions on each path say. What is known is about values, not names: two expressions that
  * compute the same thing from the same values are one value, and a name given a new value leaves
  * what was known of the old one behind. An optional number has the range of the number it may hold. A loop is walked until what its locals can hold stops
- * growing. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
+ * growing, and a `fold` is walked as the loop it is. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
  * callee again with that wider range.
  *
  * @module
  */
-import { fallsBack, innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, K, NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
@@ -44,7 +44,6 @@ type Slice = Extract<Value, { v: "slice" }>;
 /** A value the check can have a finding about. */
 type Checked = OpValue | Slice;
 type Pick = Extract<Value, { v: "pick" }>;
-type Over = Extract<Value, { v: "over" }>;
 type When = Extract<Value, { v: "when" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
 type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg";
@@ -318,9 +317,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
       case "over": {
         if (v.how === "count") return keyFor(`count ${inner()}`);
-        // Its item has a key of its own, so that it is no variable of that name.
-        const names = new Map(path.names).set(v.item, { key: keyFor(`item ${v.item}`), k: v.k, from: undefined, over: NOTHING_OVER });
-        return keyFor(`${v.how} ${v.item} ${JSON.stringify(overKind(v))} ${keyOf(path, v.list)},${keyOf({ ...path, names }, v.body)}`);
+        // What only its body sees has a key of its own, so that it is no variable of that name.
+        const own = bodyVariables(v);
+        const names = new Map(path.names);
+        for (const { name, k } of own) names.set(name, { key: keyFor(`item ${name}`), k, from: undefined, over: NOTHING_OVER });
+        return keyFor(`${v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
       case "at":
       case "slice": return keyFor(`${v.v} ${inner()}`);
@@ -371,7 +372,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
           case "some":
           case "every": return UNKNOWN;
           case "filter": return reachOf(path, v.list);
+          case "find": return itemReach(reachOf(path, v.list), v.k);
           case "map": return listReach(v.to, reachOf(withItem(path, v), v.body));
+          case "fold": {
+            const end = folded(path, v);
+            return end ? heldBy(end, v.acc) : UNKNOWN;
+          }
           case "count": return { range: COUNT, over: NOTHING_OVER };
         }
       case "at": {
@@ -383,7 +389,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   /** `path` inside the body of `v`, where its item is any the list can hold. */
-  const withItem = (path: Path, v: Exclude<Over, { how: "count" }>): Path => holding(path, v.item, v.k, itemReach(reachOf(path, v.list), v.k));
+  const withItem = (path: Path, v: Exclude<OverItems, Fold>): Path => holding(path, v.item, v.k, itemReach(reachOf(path, v.list), v.k));
 
   /** `path` inside the `some` side of `v`, where its inner value is any the optional can hold. */
   const whenPresent = (path: Path, v: When): Path => {
@@ -510,7 +516,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
       case "list": return `[${v.items.map(spelled).join(", ")}]`;
       case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(spelled) : [`...${spelled(part)}`])).join(", ")}]`;
-      case "over": return v.how === "count" ? `${operand(v.list)}.length` : `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
+      case "over":
+        if (v.how === "count") return `${operand(v.list)}.length`;
+        if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(v.body)}, ${spelled(v.init)})`;
+        return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
       case "at": return `${operand(v.list)}[${spelled(v.index)}]`;
       case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(spelled).join(", ")})`;
       case "op":
@@ -563,8 +572,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       return;
     }
     if (v.v === "over" && v.how !== "count") {
-      check(path, v.list);
-      check(withItem(path, v), v.body);
+      for (const x of beforeItems(v)) check(path, x);
+      if (v.how === "fold") folded(path, v);
+      else check(withItem(path, v), v.body);
       return;
     }
     if (v.v === "when") {
@@ -693,6 +703,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (grown.every((x, i) => x === locals[i])) return joined(start, [start, ...breaks]);
       locals = grown;
     }
+  };
+
+  /** What is known after the loop of `v`, where its `acc` holds what `v` gives; its body is checked on the way. Undefined when no path gets there. */
+  const folded = (path: Path, v: Fold): Path | undefined => {
+    const start = bound(path, v.acc, v.to, v.init);
+    return start && looped(start, foldLoop(v));
   };
 
   /** `path` where the variable `s` branches on has one of `tags`; undefined when there are none. */

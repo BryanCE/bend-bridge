@@ -920,9 +920,10 @@ describe("host IR -> Bend", () => {
       const field = (of: Value, name: string): Value => ({ v: "field", of, field: name, at });
       const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
       const pick = (cond: Value, yes: Value, no: Value): Value => ({ v: "pick", cond, yes, no, at });
-      const over = (how: "some" | "every" | "filter", list: Value, item: string, k: K, body: Value): Value => ({ v: "over", how, list, item, k, body, at });
+      const over = (how: "some" | "every" | "filter" | "find", list: Value, item: string, k: K, body: Value): Value => ({ v: "over", how, list, item, k, body, at });
       const mapped = (list: Value, item: string, k: K, to: K, body: Value): Value => ({ v: "over", how: "map", list, item, k, to, body, at });
       const count = (list: Value, k: K): Value => ({ v: "over", how: "count", list, k, at });
+      const folded = (list: Value, item: string, k: K, to: K, init: Value, body: Value): Value => ({ v: "over", how: "fold", list, item, k, acc: "acc", init, to, body, at });
       const qty = field(v("i"), "qty");
       const defsOf = (module: string) => [...module.matchAll(/^def ([\w.]+)/gm)].map((m) => m[1]);
 
@@ -1021,6 +1022,74 @@ describe("host IR -> Bend", () => {
         expect(defsOf(module)).toEqual(["both.some_x", "both.some_x2", "both"]);
         expect([run("both", [2, 1]), run("both", [1]), run("both", [])]).toEqual([true, false, false]);
       }, T);
+
+      test("find is the first item its body holds for, and absent when there is none", async () => {
+        const maybe = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+        const { module, call, run } = await agreed(
+          fn("firstOver", { items: ITEMS, limit: NAT }, maybe(ITEM), ret(over("find", v("items"), "i", ITEM, op("nat.gt", qty, v("limit"))))),
+          fn("firstBig", { xs: NATS }, NAT, ret({ v: "when", of: over("find", v("xs"), "x", NAT, op("nat.gt", v("x"), nat(4))), name: "big", some: v("big"), none: nat(0), at })),
+        );
+        expect(module).toContain([
+          "# firstOver, the first i that passes its test.",
+          "def firstOver.find_i(items: List<&2, T.Item>, +limit: Nat, unit: Unit) -> Maybe<&2, T.Item>:",
+          "  match items:",
+          "    case Nil{}: None{}",
+          "    case Con{i, rest}:",
+          "      match i:",
+          "        case T.Item{i_sku, +i_qty, i_priceCents}: List.find.if(T.Item, T.Item{i_sku, i_qty, i_priceCents}, firstOver.find_i(rest, limit), Nat.is_gt(i_qty, limit))",
+        ].join("\n"));
+        expect([[], [cart[0]], cart].map((items) => run("firstOver", items, 1))).toEqual([undefined, cart[0], cart[0]]);
+        expect([run("firstOver", [cart[1]], 1), run("firstOver", cart, 2), run("firstOver", cart, 5)]).toEqual([undefined, cart[2], undefined]);
+        expect([[], [7], [1, 6, 9]].map((xs) => run("firstBig", xs))).toEqual([0, 7, 6]);
+        // The rest of the list is never read once an item is found.
+        const found = { $: "Con", head: 7, tail: { get $(): unknown { throw new Error("the rest of the list was read"); } } };
+        expect(call("firstBig", found)).toBe(7);
+      }, T);
+
+      test("a fold is the def of the loop that sets one local", async () => {
+        const step = op("nat.add", v("acc"), qty);
+        const loop: Stmt = { s: "each", item: "i", k: ITEM, list: v("items"), body: [{ s: "set", name: "acc", value: step, at }], at };
+        const { module, run } = await agreed(
+          fn("units", { items: ITEMS, start: NAT }, NAT, ret(folded(v("items"), "i", ITEM, NAT, v("start"), step))),
+          fn("looped", { items: ITEMS, start: NAT }, NAT, local("acc", NAT, v("start")), loop, ret(v("acc"))),
+        );
+        const defOf = (name: string) => module.split("\n\n").find((d) => d.includes(`def ${name}.for_i(`))?.replaceAll(name, "f");
+        expect(defOf("units")).toContain("def f.for_i(items: List<&2, T.Item>, acc: Nat) -> Nat:");
+        expect(defOf("units")).toBe(defOf("looped"));
+        expect(module).toContain("def units(items: List<&2, T.Item>, start: Nat) -> Nat:\n  units.for_i(items, start)");
+        expect([[], [cart[0]], cart, long].map((items) => run("units", items, 3))).toEqual([3, 5, 10, 3 + LONG * 1.5]);
+      }, T);
+
+      test("a fold inside other values: picks in its start and body, another list in its body, and a start of another type", async () => {
+        const has = op("bool.or", v("acc"), op("nat.eq", v("x"), v("n")));
+        const higher = pick(op("nat.gt", v("x"), v("acc")), v("x"), v("acc"));
+        const { run } = await agreed(
+          fn("highest", { xs: NATS, n: NAT }, NAT, ret(op("nat.add", folded(v("xs"), "x", NAT, NAT, pick(op("nat.gt", v("n"), nat(5)), nat(5), v("n")), higher), nat(1)))),
+          fn("has", { xs: NATS, n: NAT }, BOOL, ret(folded(v("xs"), "x", NAT, BOOL, bool(false), has))),
+          fn("shared", { xs: NATS, ys: NATS }, NAT, ret(folded(v("xs"), "x", NAT, NAT, nat(0), op("nat.add", v("acc"), count(over("filter", v("ys"), "y", NAT, op("nat.eq", v("x"), v("y"))), NAT))))),
+          fn("reversed", { xs: NATS }, NATS, ret(folded(v("xs"), "x", NAT, NATS, { v: "list", k: NAT, items: [], at }, { v: "join", k: NAT, parts: [{ v: "list", k: NAT, items: [v("x")], at }, v("acc")], at }))),
+          fn("inEach", { orders: listOf(ORDER), xs: NATS }, NATS, ret(mapped(v("orders"), "o", ORDER, NAT, folded(v("xs"), "x", NAT, NAT, field(v("o"), "total"), op("nat.add", v("acc"), v("x")))))),
+          fn("sums", { xs: NATS }, NAT, local("total", NAT, nat(0)), { s: "each", item: "y", k: NAT, list: v("xs"), body: [{ s: "set", name: "total", value: op("nat.add", v("total"), folded(v("xs"), "x", NAT, NAT, v("y"), op("nat.add", v("acc"), v("x")))), at }], at }, ret(v("total"))),
+        );
+        const lists = [[], [7], [2, 9, 4]];
+        expect(lists.map((xs) => run("highest", xs, 8))).toEqual([6, 8, 10]);
+        expect(lists.map((xs) => run("has", xs, 4))).toEqual([false, false, true]);
+        expect(lists.map((xs) => run("shared", xs, [9, 7, 9]))).toEqual([0, 1, 2]);
+        expect(lists.map((xs) => run("reversed", xs))).toEqual([[], [7], [4, 9, 2]]);
+        const orders = [{ customer: { points: 1 }, total: 1 }, { customer: { points: 1 }, total: 3 }];
+        expect(lists.map((xs) => run("inEach", orders, xs))).toEqual([[1, 3], [8, 10], [16, 18]]);
+        expect(lists.map((xs) => run("sums", xs))).toEqual([0, 14, 60]);
+      }, T);
+
+      test("a find over items that may be absent is refused, and so is a fold whose names clash or whose body calls the function", () => {
+        const problems = (ret_: K, value: Value) => lower(fn("f", { xs: NATS, ms: listOf({ k: "maybe", inner: NAT, style: "undefined" }), acc: NAT }, ret_, ret(value))).problems.map((p) => p.problem);
+        const inner: K = { k: "maybe", inner: NAT, style: "undefined" };
+        expect(problems(inner, over("find", v("ms"), "m", inner, bool(true)))).toEqual(["an item that may be absent is looked for, so finding an absent item and finding none look the same"]);
+        expect(problems(NAT, folded(v("xs"), "x", NAT, NAT, nat(0), v("x")))).toEqual(["`acc` is bound again where it already has a value"]);
+        const own = (item: string, acc: string, body: Value): Value => ({ v: "over", how: "fold", list: v("xs"), item, k: NAT, acc, init: nat(0), to: NAT, body, at });
+        expect(problems(NAT, own("n", "n", v("n")))).toEqual(["`n` is bound again where it already has a value"]);
+        expect(problems(NAT, own("x", "sum", { v: "call", fn: "f", args: [v("xs"), v("ms"), v("sum")], at }))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+      });
 
       test("an item named as a variable already there, and a call to itself in a body, are refused", () => {
         const problems = (value: Value) => lower(fn("f", { xs: NATS, x: NAT }, BOOL, ret(value))).problems.map((p) => p.problem);

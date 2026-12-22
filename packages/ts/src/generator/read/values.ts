@@ -10,7 +10,7 @@ import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isCondi
 import { bendTypeOf, innerOf, OPS, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
-import { constantIn, sidesOf, textOf } from "./constants.ts";
+import { constantIn, memberIn, memberValue, sidesOf, textOf } from "./constants.ts";
 import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
 import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, plainOnly, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
@@ -94,7 +94,10 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
     const name = await nameIn(cx, e, scope);
     return name ? openedIn(scope, { v: "var", name, at }) : constantValue(cx, e, want, scope);
   }
-  if (isPropertyAccessExpression(e)) return fieldOf(cx, e, scope);
+  if (isPropertyAccessExpression(e)) {
+    const member = await memberIn(cx, e);
+    return member ? memberValue(cx, e, member, want) : fieldOf(cx, e, scope);
+  }
   if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
   if (isArrayLiteralExpression(e)) return listOf(cx, e, want, scope);
   if (isCallExpression(e)) return called(cx, e, want, scope);

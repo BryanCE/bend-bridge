@@ -1,5 +1,5 @@
 // How values that may be absent read into the host IR, in functions and in laws: `undefined` and `null`, tests for them,
-// `??` and optional fields, and which uses of an optional value are refused.
+// `??`, `?.` and optional fields, and which uses of an optional value are refused.
 import { describe, expect, test } from "bun:test";
 import { plain, read, type Fixture } from "./read.ts";
 
@@ -7,10 +7,11 @@ const T = { timeout: 60_000 };
 
 const OPTIONAL: Fixture = {
   file: "optional",
-  imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Coupon, Receipt } from "./types.ts";\n',
+  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, PaymentEvent, Receipt } from "./types.ts";\n',
   types: `
 export interface Coupon { percent: Nat; label?: string }
 export interface Receipt { totalCents: Nat; note?: string; memo: string | null }
+export interface Basket { coupon?: Coupon; receipt: Receipt; memo: string | null; codes?: Nat[] }
 `,
 };
 
@@ -22,10 +23,12 @@ const v = (name: string) => ({ v: "var", name });
 const nat = (value: number) => ({ v: "lit", k: NAT, value });
 const text = (value: string) => ({ v: "lit", k: STRING, value });
 const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
-const field = (of: string, name: string) => ({ v: "field", of: v(of), field: name });
+const path = (of: unknown, name: string) => ({ v: "field", of, field: name });
+const field = (of: string, name: string) => path(v(of), name);
 const none = (inner: unknown, style?: string) => ({ v: "none", k: maybe(inner, style) });
 const some = (value: unknown, inner: unknown, style?: string) => ({ v: "some", value, k: maybe(inner, style) });
 const is = (of: unknown, type: unknown, tag: string) => ({ v: "is", of, type, tags: [tag] });
+const when = (of: unknown, name: string, present: unknown, absent: unknown) => ({ v: "when", of, name, some: present, none: absent });
 const call = (name: string, ...args: unknown[]) => ({ v: "call", fn: `src/optional.ts#${name}`, args });
 const ret = (value: unknown) => ({ s: "return", value });
 const branch = (on: string, tag: string, body: unknown[], otherwise: unknown[] = []) => ({ s: "branch", on, arms: [{ tags: [tag], body }], otherwise });
@@ -118,25 +121,111 @@ test("a law compares an optional result with `undefined` or a plain value, and t
   expect(lawOf("present")).toMatchObject({ given: [is(v("discount"), maybe(NAT), "none")], lhs: call("discounted", v("discount")) });
 });
 
+describe("a test for absence in a `?:`", () => {
+  const signature = "(coupon: Coupon | undefined, basket: Basket, memo: string | null, both: string | null | undefined, total: Nat)";
+  const opened = when(v("coupon"), "coupon2", field("coupon2", "percent"), nat(0));
+  const cases: readonly (readonly [name: string, ret: string, code: string, value: unknown])[] = [
+    ["equal", "Nat", "coupon === undefined ? 0 : coupon.percent", opened],
+    ["unequal", "Nat", "undefined !== coupon ? coupon.percent : 0", opened],
+    ["in brackets", "Nat", "((coupon) === undefined) ? 0 : (coupon).percent", opened],
+    ["loose", "string", 'both == null ? "none" : both', when(v("both"), "string", v("string"), text("none"))],
+    ["loose unequal", "string", 'both != null ? both : "none"', when(v("both"), "string", v("string"), text("none"))],
+    ["null", "string", 'memo === null ? "none" : memo', when(v("memo"), "string", v("string"), text("none"))],
+    ["a field", "string", 'basket.memo !== null ? basket.memo : "none"', when(field("basket", "memo"), "string", v("string"), text("none"))],
+    ["a longer path", "string", 'basket.receipt.note === undefined ? "none" : basket.receipt.note', when(path(field("basket", "receipt"), "note"), "string", v("string"), text("none"))],
+    ["a field read through", "Nat", "basket.coupon === undefined ? 0 : basket.coupon.percent", when(field("basket", "coupon"), "coupon2", field("coupon2", "percent"), nat(0))],
+    ["another field stays as it is", "string | null", "basket.coupon === undefined ? null : basket.memo", when(field("basket", "coupon"), "coupon2", field("basket", "memo"), none(STRING, "null"))],
+    ["a call", "Nat", "found(total) === undefined ? 0 : 1", when(call("found", v("total")), "coupon2", nat(1), nat(0))],
+    ["one inside another", "string", 'basket.coupon === undefined ? "none" : basket.coupon.label === undefined ? "plain" : basket.coupon.label',
+      when(field("basket", "coupon"), "coupon2", when(field("coupon2", "label"), "string", v("string"), text("plain")), text("none"))],
+    ["an optional side", "string | undefined", "coupon === undefined ? undefined : coupon.label", when(v("coupon"), "coupon2", field("coupon2", "label"), none(STRING))],
+  ];
+  const functions = cases.map(([, ret, code], i) => `export function f${i}${signature}: ${ret} { return ${code}; }\n`).join("");
+  const reading = read(OPTIONAL, "optional-conditional", `${functions}export function found(total: Nat): Coupon | undefined { return undefined; }\n`);
+
+  test("nothing is refused", async () => expect((await reading).problems).toEqual([]), T);
+  test.each(cases.map(([name, , , value], i) => [name, i, value] as const))("%s: it opens the value it tests", async (_, i, value) => {
+    expect(plain((await reading).fns.find((f) => f.name === `f${i}`)?.body)).toEqual([ret(value)]);
+  }, T);
+});
+
+describe("`?.`", () => {
+  const signature = "(coupon: Coupon | undefined, basket: Basket | undefined, held: Coupon | null, codes: Nat[] | undefined, total: Nat, sought: Int)";
+  const percent = when(v("coupon"), "coupon2", some(field("coupon2", "percent"), NAT), none(NAT));
+  const count = (list: unknown) => ({ v: "over", how: "count", list, k: NAT });
+  const over = (how: string, list: unknown, item: string, test: unknown) => ({ v: "over", how, list, item, k: NAT, body: test });
+  const inner = v("nat[]");
+  const BOOL = { k: "bool" };
+  const NATS = { k: "array", item: NAT };
+  // Each with the conditional it stands for, where the app can write that one.
+  const cases: readonly (readonly [ret: string, code: string, value: unknown, written?: string])[] = [
+    ["Nat | undefined", "coupon?.percent", percent, "coupon === undefined ? undefined : coupon.percent"],
+    ["Nat | undefined", "held?.percent", when(v("held"), "coupon2", some(field("coupon2", "percent"), NAT), none(NAT)), "held === null ? undefined : held.percent"],
+    ["string | undefined", "coupon?.label", when(v("coupon"), "coupon2", field("coupon2", "label"), none(STRING)), "coupon === undefined ? undefined : coupon.label"],
+    ["string | null | undefined", "basket?.memo", when(v("basket"), "basket2", field("basket2", "memo"), none(STRING, "nullish"))],
+    ["Nat | undefined", "basket?.receipt.totalCents", when(v("basket"), "basket2", some(path(field("basket2", "receipt"), "totalCents"), NAT), none(NAT)), "basket === undefined ? undefined : basket.receipt.totalCents"],
+    ["Nat | undefined", "basket?.coupon?.percent", when(v("basket"), "basket2", when(field("basket2", "coupon"), "coupon2", some(field("coupon2", "percent"), NAT), none(NAT)), none(NAT)),
+      "basket === undefined ? undefined : basket.coupon === undefined ? undefined : basket.coupon.percent"],
+    ["Nat", "coupon?.percent ?? 0", when(percent, "nat", v("nat"), nat(0)), "(coupon === undefined ? undefined : coupon.percent) ?? 0"],
+    ["boolean", "coupon?.label === undefined", is(when(v("coupon"), "coupon2", field("coupon2", "label"), none(STRING)), maybe(STRING), "none"), "(coupon === undefined ? undefined : coupon.label) === undefined"],
+    ["Nat | undefined", "found(total)?.percent", when(call("found", v("total")), "coupon2", some(field("coupon2", "percent"), NAT), none(NAT))],
+    ["Nat | undefined", "codes?.length", when(v("codes"), "nat[]", some(count(inner), NAT), none(NAT)), "codes === undefined ? undefined : codes.length"],
+    ["Nat | undefined", "basket?.codes?.length", when(v("basket"), "basket2", when(field("basket2", "codes"), "nat[]", some(count(inner), NAT), none(NAT)), none(NAT))],
+    ["boolean | undefined", "codes?.includes(total)", when(v("codes"), "nat[]", some(over("some", inner, "nat", op("nat.eq", v("nat"), v("total"))), BOOL), none(BOOL)), "codes === undefined ? undefined : codes.includes(total)"],
+    ["boolean | undefined", "codes?.some((n) => n > codes.length)", when(v("codes"), "nat[]", some(over("some", inner, "n", op("nat.gt", v("n"), count(inner))), BOOL), none(BOOL)), "codes === undefined ? undefined : codes.some((n) => n > codes.length)"],
+    ["Nat[] | undefined", "codes?.map((n) => n)", when(v("codes"), "nat[]", some({ ...over("map", inner, "n", v("n")), to: NAT }, NATS), none(NATS)), "codes === undefined ? undefined : codes.map((n) => n)"],
+    ["Nat | undefined", "codes?.filter((n) => n > 1).length", when(v("codes"), "nat[]", some(count(over("filter", inner, "n", op("nat.gt", v("n"), nat(1)))), NAT), none(NAT)), "codes === undefined ? undefined : codes.filter((n) => n > 1).length"],
+    ["Int | undefined", "coupon?.percent", when(v("coupon"), "coupon2", some(op("int.from_nat", field("coupon2", "percent")), { k: "num", bend: "Int" }), none({ k: "num", bend: "Int" }))],
+  ];
+  const functions = cases.flatMap(([ret, code, , written], i) => [`export function f${i}${signature}: ${ret} { return ${code}; }\n`, ...(written ? [`export function w${i}${signature}: ${ret} { return ${written}; }\n`] : [])]).join("");
+  const local = `export function local${signature}: Nat { const percent = coupon?.percent; if (percent === undefined) return 0; return percent; }\n`;
+  const reading = read(OPTIONAL, "optional-chain", `${functions}${local}export function found(total: Nat): Coupon | undefined { return undefined; }\n`);
+  const bodyOf = async (name: string): Promise<unknown> => plain((await reading).fns.find((f) => f.name === name)?.body);
+
+  test("nothing is refused", async () => expect((await reading).problems).toEqual([]), T);
+  test.each(cases.map(([, code, value, written], i) => [code, i, value, written] as const))("`%s` reads the rest where the value before it is present", async (_, i, value, written) => {
+    expect(await bodyOf(`f${i}`)).toEqual([ret(value)]);
+    if (written) expect(await bodyOf(`f${i}`)).toEqual(await bodyOf(`w${i}`));
+  }, T);
+  test("a const holds it, with its optional type", async () => {
+    expect(await bodyOf("local")).toEqual([{ s: "let", name: "percent", k: maybe(NAT), value: percent }, branch("percent", "none", [ret(nat(0))]), ret(v("percent"))]);
+  }, T);
+});
+
 test("every use Bend can't keep is refused, with its fix", async () => {
   const FIRST = "test for undefined first, then read the field";
+  const NAMED = "call a named function declared at the top level of one of your files";
+  const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
   const asCondition = (name: string, absent: string) => `\`${name}\` may be ${absent}, and it is used as a condition, where JavaScript also takes 0, "" and false as absent`;
   const ownIf = (name: string) => `test it in its own if first, e.g. \`if (${name} === undefined) return ...\`, and use it after that`;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["if (x) return true; return on;", asCondition("x", "undefined"), "compare with undefined: `x !== undefined`"],
     ["return !memo;", asCondition("memo", "null"), "compare with null: `memo !== null`"],
     ["const z = x || y; return on;", asCondition("x", "undefined"), "write `??`"],
-    ["const p = c?.percent; return on;", "`?.` isn't translated yet", FIRST],
+    ["const p = y?.percent; return on;", "`y` is a Nat, which is never absent", "write `.` in place of `?.`"],
+    ["const p = f?.(); return on;", "an optional call (`f?.()`) isn't translated yet", NAMED],
+    ["const p = c?.percent?.(); return on;", "an optional call (`f?.()`) isn't translated yet", NAMED],
+    ["const p = maybes?.[0]; return on;", "optional indexing (`x?.[i]`) isn't translated yet", "test the array for undefined first, then loop over it with for...of"],
+    ["const p = c?.round(); return on;", "`c?.round` isn't a function bend-ts translates", `${NAMED}, or compute the value outside the proven function and pass it in`],
+    ["const p = (r2?.memo).length; return on;", "`r2?.memo` may be null or undefined here", "hold it in a const, test that in its own if first, e.g. `if (x == null) return ...`, and use the const after it"],
+    ["const p = c?.percent + 1; return on;", "`c?.percent` may be undefined here", IN_CONST],
+    ["const p = c?.label.length; return on;", "`c?.label` may be undefined here", IN_CONST],
+    ['const p = event?.type === "cancel"; return on;', "`event?.type` is a union's tag, and it is read here as a value", "test what it is read from for undefined first, then compare the tag against a literal"],
+    ["const p = maybes?.reduce((a, b) => a); return on;", "`reduce` on an array isn't translated yet", "write a for...of loop"],
+    ["const p = y === undefined ? 0 : y; return on;", "`y` is a Nat, which is never undefined", "remove the test"],
+    ["const p = both === undefined ? on : on; return on;", "`both` can be null or undefined, and this tests only for undefined", "write `both == null`"],
+    ["const p = x === undefined ? x + 1 : 0; return on;", "`x` may be undefined here", ownIf("x")],
+    ["const p = r.note === undefined ? memo.length : 0; return on;", "`memo` may be null here", "test it in its own if first, e.g. `if (memo === null) return ...`, and use it after that"],
     ["const p = c!.percent; return on;", "a non-null assertion (`!`) isn't translated yet", FIRST],
     ["if (x !== undefined && x > 1) return true; return on;", "`x` may be undefined here", ownIf("x")],
     ["let left = x; if (left === undefined) return on; for (const n of ns) { if (left > n) return true; left = x; } return on;", "`left` may be undefined here", ownIf("left")],
-    ["if (r.note !== undefined) { const note: string = r.note; } return on;", "`r.note` may be undefined here", "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it"],
+    ["if (r.note !== undefined) { const note: string = r.note; } return on;", "`r.note` may be undefined here", IN_CONST],
     ["return both === undefined;", "`both` can be null or undefined, and this tests only for undefined", "write `both == null`"],
     ["return y === undefined;", "`y` is a Nat, which is never undefined", "remove the test"],
     ["const z = y ?? 1; return on;", "`y` is a Nat, which is never absent", "remove the `??` and what follows it"],
     ["const z = undefined; return on;", "`undefined` is written where nothing says what type it is absent from", "give it a type, e.g. a typed local: `const note: string | undefined = undefined`"],
   ];
-  const params = "on: boolean, x: Nat | undefined, y: Nat, c: Coupon | undefined, r: Receipt, memo: string | null, both: string | null | undefined, ns: Nat[]";
+  const params = "on: boolean, x: Nat | undefined, y: Nat, c: Coupon | undefined, r: Receipt, memo: string | null, both: string | null | undefined, ns: Nat[], maybes: Nat[] | undefined, r2: Receipt | undefined, event: PaymentEvent | undefined";
   const refused = await read(OPTIONAL, "optional-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);

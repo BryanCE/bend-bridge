@@ -12,10 +12,10 @@ import { claimOf } from "./helper-laws.ts";
 import { waysToSplit, type Ways } from "./shapes.ts";
 
 /**
- * What a goal may be rewritten with: a lemma or a found law, at any place its left side is, or a found helper law about a condition, which
- * is the whole goal at that condition. `claim` is that law's {@link claimOf}.
+ * What a goal may be rewritten with: a lemma or a found law, at any place its left side is, or a found helper law stated for
+ * a goal, which rewrites only a goal it would be stated for again. `claim` is that law's {@link claimOf}.
  */
-export type Fact = { readonly kind: "lemma"; readonly lemma: Lemma } | { readonly kind: "choice"; readonly name: string; readonly claim: string };
+export type Fact = { readonly kind: "lemma"; readonly lemma: Lemma } | { readonly kind: "stated"; readonly name: string; readonly claim: string };
 
 /** The type of a def or a law as Bend prints it, asked for in a file about `law`; undefined when Bend prints none. */
 type TypeOf = (name: string, law: BendLaw) => string | undefined;
@@ -48,11 +48,12 @@ function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): Type
   };
 }
 
-/** `law` as a fact later laws may rewrite with; none for a law with conditions, which holds only where they do. */
-function factOf(law: BendLaw): readonly Fact[] {
+/** A proven law as a fact later laws may rewrite with; none for a law with conditions, which holds only where they do. */
+function factOf({ law, helps }: FoundProof): readonly Fact[] {
   if (law.given.length > 0) return [];
   const name = provenName(law);
-  if (law.params.some(isEquation)) return [{ kind: "choice", name, claim: claimOf(law) }];
+  // A helper law about a condition is told what it equals, and one about `&&`, `||` and `!` is over Bools alone. One about a loop splits its rounds, never a Bool.
+  if (helps && (law.params.some(isEquation) || law.params.every((p) => p.type === "Bool"))) return [{ kind: "stated", name, claim: claimOf(law) }];
   const lhs = readTerm(printExpr(law.lhs));
   const rhs = readTerm(printExpr(law.rhs));
   return lhs && rhs ? [{ kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : [];
@@ -74,7 +75,7 @@ export function contextOf(input: SearchInput): Context {
     typeOf: printerOf(input, found),
     keep: (proof) => {
       found.push(proof);
-      facts.push(...factOf(proof.law));
+      facts.push(...factOf(proof));
     },
   };
 }

@@ -229,3 +229,46 @@ describe("a type written in place", () => {
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
   }, 60_000);
 });
+
+describe("an enum", () => {
+  const LEVEL = 'export enum Level { Free = "free", Pro = "pro" }\n';
+
+  test("reads as the union of its members' strings, under its own name, wherever a type mentions it", async () => {
+    const { types, fns, problems, dir } = await reached("enum-named", {
+      "src/level.ts": `${LEVEL}export enum Only { One = "one" }\n`,
+      "src/app.ts": 'import type { Level, Only } from "./level.ts";\nexport interface User { level: Level; was: Level | null; next?: Level; only: Only }\n/** @bend-ts */\nexport function same(user: User, level: Level, only: Only): User { return user; }\n',
+    });
+    expect([problems, types.problems]).toEqual([[], []]);
+    const [level, only] = [{ k: "ref", name: "Level" }, { k: "ref", name: "Only" }] as const;
+    expect(fns[0]?.params.map((p) => p.k)).toEqual([{ k: "ref", name: "User" }, level, only]);
+    const user = types.decls.find((d) => d.name === "User");
+    expect(user?.kind === "record" ? user.fields.map((f) => f.type) : []).toEqual([level, { k: "maybe", inner: level, style: "null" }, { k: "maybe", inner: level, style: "undefined" }, only]);
+    const declaredIn = join(dir, "src", "level.ts");
+    expect(types.decls.filter((d) => d.kind === "enum")).toEqual([
+      { kind: "enum", name: "Level", bendName: "Level", tsExpr: "$App.Level", declaredIn, values: [{ value: "free", ctor: "Free" }, { value: "pro", ctor: "Pro" }] },
+      { kind: "enum", name: "Only", bendName: "Only", tsExpr: "$App.Only", declaredIn, values: [{ value: "one", ctor: "One" }] },
+    ]);
+  }, 30_000);
+
+  test("its codec type-checks against the enum itself", async () => {
+    const { types, problems, dir } = await reached("enum-codec", {
+      "src/app.ts": `${LEVEL}export type Plan = { level: Level.Free } | { level: Level.Pro; seats: string };\n/** @bend-ts */\nexport function same(level: Level, plan: Plan): Level { return level; }\n`,
+    });
+    expect(problems).toEqual([]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    writeFileSync(join(dir, "src", "use.ts"), 'import type { Codec } from "@bend-bridge/ts";\nimport { Level as App } from "./app.ts";\nimport { Level, type B_Level } from "./types.gen.ts";\nexport const asLevel: Codec<App, B_Level> = Level;\nexport const free = Level.encode(App.Free);\n');
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+
+  test("one whose members aren't all string literals, or that is const, is refused", async () => {
+    const enums = ["enum E { A, B }", "enum E { A = 1 }", "const enum E { A = \"a\" }", "enum E { A = \"a\", B = \"b\".length }", "enum E { A = \"a\", B = A }"];
+    const refusal = (where: string): Problem => ({ where, problem: "only enums whose members are string literals are translated", fix: "give each member a string value, or use a union of string literals" });
+    for (const [i, declared] of enums.entries()) {
+      const { problems } = await reached(`enum-refused-${i}`, { "src/app.ts": `export ${declared}\n/** @bend-ts */\nexport function f(e: E): boolean { return true; }\n/** @bend-ts */\nexport function g(on: boolean): boolean { const e = E.A; return on; }\n` });
+      expect([declared, problems]).toEqual([declared, [refusal("src/app.ts:3 parameter e"), refusal("src/app.ts:5 E.A")]]);
+    }
+    const { problems } = await reached("enum-refused-tag", { "src/app.ts": 'const enum E { A = "a", B = "b" }\nexport type U = { kind: E.A } | { kind: E.B; on: boolean };\n/** @bend-ts */\nexport function f(u: U): boolean { return true; }\n' });
+    expect(problems).toEqual([refusal("src/app.ts:4 parameter u.kind")]);
+  }, 60_000);
+});

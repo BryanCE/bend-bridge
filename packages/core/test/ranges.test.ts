@@ -427,6 +427,35 @@ describe("values computed from every item of a list", () => {
   const over = (how: "some" | "every" | "filter", list: Operand, body: Value): Value => ({ v: "over", how, list: v(list), item: "x", k: NAT, body, at });
   const mapped = (list: Operand, item: string, k: K, body: Value): Value => ({ v: "over", how: "map", list: v(list), item, k, to: NAT, body, at });
   const count = (list: Operand): Value => ({ v: "over", how: "count", list: v(list), k: NAT, at });
+  const fold = (init: Operand, body: Operand): Value => ({ v: "over", how: "fold", list: v("xs"), item: "x", k: NAT, acc: "sum", init: v(init), to: NAT, body: v(body), at });
+  const find = (list: Operand, body: Value): Value => ({ v: "over", how: "find", list: v(list), item: "x", k: NAT, body, at });
+
+  test("a fold is found as the loop that sets one local is", () => {
+    const sum = op("nat.add", "sum", "x");
+    const asLoop = (body: Operand) => g(local("sum", 0), each("xs", set("sum", body)), ret("sum"));
+    expect(g(ret(fold(0, sum)))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
+    expect(g(ret(fold(0, sum)))).toEqual(asLoop(sum));
+    const upTo = pick(op("nat.le", "sum", 1000), sum, "sum");
+    expect(g(ret(op("nat.mul", fold(0, upTo), 2)))).toEqual([]);
+    expect(asLoop(upTo)).toEqual([]);
+  });
+
+  test("a fold's start and body are checked, and what it gives keeps its range", () => {
+    expect(g(ret(fold(op("nat.sub", "a", 1), "sum")))).toEqual([guard("nat.sub", "a", "1")]);
+    expect(g(ret(fold("a", op("nat.sub", "sum", "x"))))).toEqual([guard("nat.sub", "sum", "x")]);
+    expect(g(ret(op("nat.add", fold(1, 2), 1)))).toEqual([]);
+    expect(g(ret(op("nat.sub", fold("a", "x"), 1)))).toEqual([guard("nat.sub", "xs.reduce((sum, x) => x, a)", "1")]);
+    expect(g(iff(op("nat.ge", fold("a", "x"), 1), [ret(op("nat.sub", fold("a", "x"), 1))]), ret(0))).toEqual([]);
+    expect(g(iff(op("nat.ge", fold("a", "x"), 1), [ret(op("nat.sub", fold(0, "x"), 1))]), ret(0))).toEqual([guard("nat.sub", "xs.reduce((sum, x) => x, 0)", "1")]);
+  });
+
+  test("a find's body is checked like a some's, and it gives an item of the list", () => {
+    expect(g(ret(find("xs", op("nat.gt", op("nat.sub", "a", "x"), 0))))).toEqual([guard("nat.sub", "a", "x")]);
+    const orNone = (list: Operand): Value => ({ v: "when", of: find(list, op("nat.gt", "x", 0)), name: "got", some: v("got"), none: v(0), at });
+    expect(g(ret(op("nat.mul", orNone("xs"), 2)))).toEqual([]);
+    expect(g(ret(op("nat.mul", orNone(mapped("xs", "x", NAT, op("nat.mul", "x", 32))), 2)))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(ret(op("nat.sub", orNone("xs"), 1)))).toEqual([guard("nat.sub", "(xs.find((x) => x > 0) ?? 0)", "1")]);
+  });
 
   test("a count is 0 to 2^32 - 1", () => {
     expect(g(ret(op("nat.add", count("xs"), 1)))).toEqual([]);

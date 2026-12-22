@@ -46,10 +46,13 @@ export type Value =
    * A value computed from every item of `list`, in order. `item` names the current item (of type `k`) inside `body`, and never
    * shadows a name `body` can see.
    * `some`: whether `body` (a bool) holds for an item. `every`: whether it holds for all. `filter`: the items it holds for.
+   * `find`: the first item it holds for, as an optional value: absent when it holds for none.
    * `map`: `body` of each item, a list of `to`. `count`: how many items; it has no `item`, `body` or `to`.
+   * `fold`: the last value of `acc`, of type `to`. `acc` starts as `init`, which can't see it, and each item makes it `body`. It is named as `item` is.
    */
-  | { readonly v: "over"; readonly how: "some" | "every" | "filter"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "some" | "every" | "filter" | "find"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "fold"; readonly list: Value; readonly item: string; readonly k: K; readonly acc: string; readonly init: Value; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
   /** The item of `list` at position `index` (a `Nat`), from 0, as an optional value: absent where the list has no such position. */
   | { readonly v: "at"; readonly list: Value; readonly index: Value; readonly at: Where }
@@ -95,6 +98,15 @@ export type Stmt =
 /** A statement that runs its body in rounds. */
 export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
 
+/** A value computed from every item of a list. */
+type Over = Extract<Value, { v: "over" }>;
+
+/** An {@link Over} with a body, which it computes for an item at a time. */
+export type OverItems = Exclude<Over, { how: "count" }>;
+
+/** An {@link Over} that builds one value up. */
+export type Fold = Extract<Over, { how: "fold" }>;
+
 /** The type of a position in a list, and of a loop's count. */
 export const NAT: K = { k: "num", bend: "Nat" };
 
@@ -125,6 +137,15 @@ export type HostLaw = {
   readonly at: Where;
 };
 
+/** The variables only the body of `v` sees, and their types. */
+export const bodyVariables = (v: OverItems): readonly { readonly name: string; readonly k: K }[] => [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), { name: v.item, k: v.k }];
+
+/** The values directly inside `v` that are computed once, before its first item. */
+export const beforeItems = (v: Over): readonly Value[] => (v.how === "fold" ? [v.list, v.init] : [v.list]);
+
+/** The loop that computes `v`: a local `acc` that holds `init` before it holds the value of `v` after it. */
+export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, k: v.k, list: v.list, body: [{ s: "set", name: v.acc, value: v.body, at: v.at }], at: v.at });
+
 /** The values directly inside `v`. */
 export const partsOf = (v: Value): readonly Value[] => {
   switch (v.v) {
@@ -138,12 +159,24 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "op": return v.args;
     case "list": return v.items;
     case "join": return v.parts;
-    case "over": return v.how === "count" ? [v.list] : [v.list, v.body];
+    case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
     case "at": return [v.list, v.index];
     case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
     case "var":
     case "none":
     case "lit": return [];
+  }
+};
+
+const mapOver = (v: Over, to: (part: Value, place: number) => Value): Value => {
+  switch (v.how) {
+    case "count": return { ...v, list: to(v.list, 0) };
+    case "fold": return { ...v, list: to(v.list, 0), init: to(v.init, 1), body: to(v.body, 2) };
+    case "some":
+    case "every":
+    case "filter":
+    case "find":
+    case "map": return { ...v, list: to(v.list, 0), body: to(v.body, 1) };
   }
 };
 
@@ -160,7 +193,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "op": return { ...v, args: v.args.map(to) };
     case "list": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
-    case "over": return v.how === "count" ? { ...v, list: to(v.list, 0) } : { ...v, list: to(v.list, 0), body: to(v.body, 1) };
+    case "over": return mapOver(v, to);
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
     case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
     case "var":
@@ -170,12 +203,14 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
 };
 
 /** The type of an `over`'s value. */
-export const overKind = (v: Extract<Value, { v: "over" }>): K => {
+export const overKind = (v: Over): K => {
   switch (v.how) {
     case "some":
     case "every": return { k: "bool" };
     case "filter": return { k: "array", item: v.k };
+    case "find": return optionalOf(v.k);
     case "map": return { k: "array", item: v.to };
+    case "fold": return v.to;
     case "count": return NAT;
   }
 };
@@ -183,7 +218,7 @@ export const overKind = (v: Extract<Value, { v: "over" }>): K => {
 /** The type a present value of type `k` has: the inner type of an optional one, else `k`. */
 export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 
-/** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item. */
+/** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, and where it finds none. */
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
 /** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field. Each is undefined for a name it doesn't know. */
@@ -286,11 +321,14 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
-/** What `v` reads of its variables, in order: all of one, or only its `field`. An `over`'s item and a `when`'s inner value are their own, so they are left out. */
+/** What `v` reads of its variables, in order: all of one, or only its `field`. The {@link bodyVariables} of an `over` and a `when`'s inner value are their own, so they are left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
   if (v.v === "field" && v.of.v === "var") return [{ name: v.of.name, field: v.field }];
-  if (v.v === "over" && v.how !== "count") return [...readsIn(v.list), ...readsIn(v.body).filter((r) => r.name !== v.item)];
+  if (v.v === "over" && v.how !== "count") {
+    const own = bodyVariables(v).map((x) => x.name);
+    return [...beforeItems(v).flatMap(readsIn), ...readsIn(v.body).filter((r) => !own.includes(r.name))];
+  }
   if (v.v === "when") return [...readsIn(v.of), ...readsIn(v.some).filter((r) => r.name !== v.name), ...readsIn(v.none)];
   return partsOf(v).flatMap(readsIn);
 };
@@ -331,15 +369,18 @@ export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
 /** A name bound where it is already visible, and where. */
 type Rebound = { readonly name: string; readonly at: Where };
 
-/** Every `over` and `when` in `v` that names its item or inner value as something already visible there: one of `visible`, or what a value around it names. */
+/** Every `over` and `when` in `v` that names one of its {@link bodyVariables} or its inner value as something already visible there: one of `visible`, or what it or a value around it names. */
 const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Rebound[] => {
-  const naming = (name: string, inside: Value): readonly Rebound[] => [...(visible.has(name) ? [{ name, at: v.at }] : []), ...reboundInValue(new Set([...visible, name]), inside)];
-  if (v.v === "over" && v.how !== "count") return [...reboundInValue(visible, v.list), ...naming(v.item, v.body)];
-  if (v.v === "when") return [...reboundInValue(visible, v.of), ...naming(v.name, v.some), ...reboundInValue(visible, v.none)];
+  const naming = (names: readonly string[], inside: Value): readonly Rebound[] => [
+    ...names.filter((name, i) => visible.has(name) || names.indexOf(name) < i).map((name) => ({ name, at: v.at })),
+    ...reboundInValue(new Set([...visible, ...names]), inside),
+  ];
+  if (v.v === "over" && v.how !== "count") return [...beforeItems(v).flatMap((x) => reboundInValue(visible, x)), ...naming(bodyVariables(v).map((x) => x.name), v.body)];
+  if (v.v === "when") return [...reboundInValue(visible, v.of), ...naming([v.name], v.some), ...reboundInValue(visible, v.none)];
   return partsOf(v).flatMap((part) => reboundInValue(visible, part));
 };
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, the item of an `over` or the inner value of a `when`. */
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, one of the {@link bodyVariables} of an `over` or the inner value of a `when`. */
 export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {

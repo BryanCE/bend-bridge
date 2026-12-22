@@ -85,15 +85,17 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
 const armsOf = (splits: Shape): number =>
   splits.reduce((n, s) => n * s.patterns.reduce((sum, p) => sum + armsOf(p.fields.flatMap((f) => (f.use === "opened" ? [{ on: f.name, patterns: f.patterns }] : []))), 0), 1);
 
+/** A split of each parameter of `law` that `way` splits. */
+export const splitsBy = (law: BendLaw, way: PatternsOf): Shape =>
+  law.params.flatMap((p) => {
+    const patterns = way(p.type);
+    return patterns ? [{ on: p.name, patterns }] : [];
+  });
+
 /** The shapes of a proof of `law`, simplest first. */
 export function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
-  const splitsBy = (way: PatternsOf): Shape =>
-    law.params.flatMap((p) => {
-      const patterns = way(p.type);
-      return patterns ? [{ on: p.name, patterns }] : [];
-    });
-  const cases = splitsBy(ways.cases);
-  const inductions = ways.inductions.flatMap(splitsBy);
+  const cases = splitsBy(law, ways.cases);
+  const inductions = ways.inductions.flatMap((way) => splitsBy(law, way));
   // Bend matches parameters only in the order they are declared.
   const inOrder = (splits: Shape): Shape => law.params.flatMap((p) => splits.filter((s) => s.on === p.name));
   return [

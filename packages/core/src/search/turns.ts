@@ -10,8 +10,8 @@ import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { provenName } from "./candidate.ts";
 import type { Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, constantHelpers, loopHelpers, type Helper } from "./helper-laws.ts";
-import { shapesOf, type Shape } from "./shapes.ts";
+import { choiceHelpers, claimOf, constantHelpers, loopHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
 /** The most helper laws tried for one law. */
 const MAX_HELPERS = 3;
@@ -82,6 +82,15 @@ export function* lastHelpersFor({ typeOf }: Context, open: Unproven): Generator<
   for (const goal of refusedGoals(open)) yield* constantHelpers(goal, (fn) => typeOf(fn, open.law));
 }
 
+/** The helper laws to try for `open` when not even those find it: those for a goal with nothing left but `&&`, `||` and `!` put together differently. */
+export function* tableHelpersFor(open: Unproven): Generator<Helper> {
+  for (const goal of refusedGoals(open)) yield* tableHelpers(goal);
+}
+
+/** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. */
+const helperShapes = (named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] =>
+  splits === "every" ? [splitsBy(named, ways.cases)] : shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === splits.on));
+
 /** Try `helpers` for `open`, as many as it has left; whether one was found. */
 export function help(context: Context, open: Unproven, helpers: Iterable<Helper>): boolean {
   const { found, stated, ways } = context;
@@ -93,8 +102,7 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     stated.add(claim);
     open.helpers++;
     const named: BendLaw = { ...helper.law, name: helperName(law, found) };
-    const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.splits));
-    if (prove(context, { ...unproven(context, named, shapes), helps: law }) === true) return true;
+    if (prove(context, { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law }) === true) return true;
   }
   return false;
 }

@@ -313,7 +313,8 @@ describe("host IR, run in TypeScript", () => {
     const NATS: K = { k: "array", item: NAT };
     const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
     const above = (n: number): Value => op("nat.gt", v("x"), lit(NAT, n));
-    const over = (how: "some" | "every" | "filter", body: Value): Value => ({ v: "over", how, list: v("xs"), item: "x", k: NAT, body, at });
+    const over = (how: "some" | "every" | "filter" | "find", body: Value): Value => ({ v: "over", how, list: v("xs"), item: "x", k: NAT, body, at });
+    const fold = (init: Value, body: Value): Value => ({ v: "over", how: "fold", list: v("xs"), item: "x", k: NAT, acc: "acc", init, to: NAT, body, at });
     const plusOne: Value = { v: "over", how: "map", list: v("xs"), item: "x", k: NAT, to: NAT, body: op("nat.add", v("x"), lit(NAT, 1)), at };
     const count: Value = { v: "over", how: "count", list: v("xs"), k: NAT, at };
     const run = (value: Value, xs: unknown): unknown => {
@@ -321,24 +322,32 @@ describe("host IR, run in TypeScript", () => {
       return got.kind === "value" ? got.value : got;
     };
 
-    test("each of the five, on no items and on a few", () => {
-      const all = (xs: readonly number[]) => [over("some", above(4)), over("every", above(4)), over("filter", above(4)), plusOne, count].map((value) => run(value, xs));
-      expect(all([])).toEqual([false, true, [], [], 0]);
-      expect(all([3, 7, 5])).toEqual([true, false, [7, 5], [4, 8, 6], 3]);
-      expect(all([5, 6])).toEqual([true, true, [5, 6], [6, 7], 2]);
+    test("each of the seven, on no items and on a few", () => {
+      // The last item counts most, so the order shows.
+      const digits = fold(lit(NAT, 1), op("nat.add", op("nat.mul", v("acc"), lit(NAT, 10)), v("x")));
+      const all = (xs: readonly number[]) => [over("some", above(4)), over("every", above(4)), over("filter", above(4)), over("find", above(4)), plusOne, digits, count].map((value) => run(value, xs));
+      expect(all([])).toEqual([false, true, [], undefined, [], 1, 0]);
+      expect(all([3, 7, 5])).toEqual([true, false, [7, 5], 7, [4, 8, 6], 1375, 3]);
+      expect(all([5, 6])).toEqual([true, true, [5, 6], 5, [6, 7], 156, 2]);
     });
 
-    test("some and every stop at the first item that settles them", () => {
+    test("some, every and find stop at the first item that settles them", () => {
       // The body calls a function that isn't there for every item past 1.
       const body = (first: boolean): Value => ({ v: "pick", cond: op("nat.eq", v("x"), lit(NAT, 1)), yes: lit(BOOL, first), no: call("gone"), at });
-      expect([run(over("some", body(true)), [1, 2]), run(over("every", body(false)), [1, 2])]).toEqual([true, false]);
+      expect([run(over("some", body(true)), [1, 2]), run(over("every", body(false)), [1, 2]), run(over("find", body(true)), [1, 2])]).toEqual([true, false, 1]);
       const gone = { kind: "stuck", why: "no function `gone`" };
-      expect([run(over("some", body(false)), [1, 2]), run(over("every", body(true)), [1, 2])]).toEqual([gone, gone]);
+      expect([run(over("some", body(false)), [1, 2]), run(over("every", body(true)), [1, 2]), run(over("find", body(false)), [1, 2])]).toEqual([gone, gone, gone]);
     });
 
     test("the item is seen only in the body, and a list that isn't an array is stuck", () => {
       expect(run(op("bool.and", over("some", above(1)), above(1)), [5])).toEqual({ kind: "stuck", why: "`x` isn't bound (payments.ts)" });
       expect(run(count, 5)).toEqual({ kind: "stuck", why: "the list isn't an array (payments.ts)" });
+    });
+
+    test("what a fold builds up is seen only in its body", () => {
+      const unbound = { kind: "stuck", why: "`acc` isn't bound (payments.ts)" };
+      expect(run(fold(v("acc"), v("x")), [5])).toEqual(unbound);
+      expect(run(op("nat.add", fold(lit(NAT, 0), v("x")), v("acc")), [5])).toEqual(unbound);
     });
   });
 

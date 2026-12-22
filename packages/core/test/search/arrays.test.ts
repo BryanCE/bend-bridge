@@ -52,7 +52,7 @@ const v = (name: string): Value => ({ v: "var", name, at });
 const field = (name: string): Value => ({ v: "field", of: v("task"), field: name, at });
 const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
 const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
-const overTasks = (how: "some" | "every" | "filter", body: Value): Value => ({ v: "over", how, list: v("tasks"), item: "task", k: TASK, body, at });
+const overTasks = (how: "some" | "every" | "filter" | "find", body: Value): Value => ({ v: "over", how, list: v("tasks"), item: "task", k: TASK, body, at });
 /** `function <name>(<param>) { return <value>; }` */
 const fn = (name: string, param: string, k: K, ret: K, value: Value): HostFn => ({ id: name, name, doc: [], at, params: [{ name: param, k }], ret, body: [{ s: "return", value, at }] });
 const call = (f: HostFn, ...args: Value[]): Value => ({ v: "call", fn: f.id, args, at });
@@ -67,16 +67,26 @@ const openTasks = fn("openTasks", "tasks", TASKS, TASKS, overTasks("filter", op(
 const allDone = fn("allDone", "tasks", TASKS, BOOL, overTasks("every", field("done")));
 // `return tasks.some((task) => task.priority === "urgent" && !task.done);`
 const hasUrgent = fn("hasUrgent", "tasks", TASKS, BOOL, overTasks("some", op("bool.and", { v: "is", of: field("priority"), type: PRIORITY, tags: ["urgent"], at }, op("bool.not", field("done")))));
-const fns = [complete, completeAll, openTasks, allDone, hasUrgent];
+// `return tasks.find((task) => !task.done);`
+const nextTask = fn("nextTask", "tasks", TASKS, { k: "maybe", inner: TASK, style: "undefined" }, overTasks("find", op("bool.not", field("done"))));
+// `return tasks.reduce((any, task) => any || task.done, start);`
+const anyDone: HostFn = {
+  id: "anyDone", name: "anyDone", doc: [], at, params: [{ name: "tasks", k: TASKS }, { name: "start", k: BOOL }], ret: BOOL,
+  body: [{ s: "return", value: { v: "over", how: "fold", list: v("tasks"), item: "task", k: TASK, acc: "any", init: v("start"), to: BOOL, body: op("bool.or", v("any"), field("done")), at }, at }],
+};
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 
-/** The law that `f` of a completed list is `rhs`, for every list. */
-const onceCompleted = (name: string, f: HostFn, rhs: Value): BendLaw => {
+/** The law `lhs`, a call of `f`, is `rhs` for every value of `params`. */
+const lawOf = (name: string, f: HostFn, params: HostFn["params"], lhs: Value, rhs: Value): BendLaw => {
   const sigs = new Map(fns.map((g) => [g.id, { params: g.params.map((p) => p.k), ret: g.ret }]));
-  const { laws: [law], problems } = lowerLaws([{ name, doc: [], at, k: f.ret, params: [{ name: "tasks", k: TASKS }], given: [], lhs: call(f, call(completeAll, v("tasks"))), rhs }], sigs, decls, names);
+  const { laws: [law], problems } = lowerLaws([{ name, doc: [], at, k: f.ret, params, given: [], lhs, rhs }], sigs, decls, names);
   expect(problems).toEqual([]);
   return law!;
 };
+/** The law that `f` of a completed list is `rhs`, for every list. */
+const onceCompleted = (name: string, f: HostFn, rhs: Value): BendLaw => lawOf(name, f, [{ name: "tasks", k: TASKS }], call(f, call(completeAll, v("tasks"))), rhs);
+const noTasks: Value = { v: "list", k: TASK, items: [], at };
 
 describe("laws about array methods", () => {
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
@@ -119,19 +129,30 @@ describe("laws about array methods", () => {
 
   test("the task-list functions lower, each list method to a def that recurses on its list alone", () => {
     expect(lowered.problems).toEqual([]);
-    const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
-    expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]]]);
+    const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some|find|for)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
+    expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]], ["nextTask.find_task", ["tasks", "unit"]], ["anyDone.for_task", ["tasks", "any"]]]);
   });
 
   test.each([
     ["every task of a completed list is done", onceCompleted("all_done", allDone, bool(true))],
-    ["a completed list has no open task", onceCompleted("none_open", openTasks, { v: "list", k: TASK, items: [], at })],
+    ["a completed list has no open task", onceCompleted("none_open", openTasks, noTasks)],
     ["a completed list has nothing urgent", onceCompleted("none_urgent", hasUrgent, bool(false))],
   ])("%s: found by induction on the list", (_, law) => {
     const { found, open, refuted } = search(law);
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.method)).toEqual(["induction"]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
+  test.each([
+    ["a find over no tasks is absent", lawOf("no_next", nextTask, [], call(nextTask, noTasks), { v: "none", k: nextTask.ret, at })],
+    ["a fold over no tasks is its start value", lawOf("starts", anyDone, [{ name: "start", k: BOOL }], call(anyDone, noTasks, v("start")), v("start"))],
+  ])("%s: found by computation", (_, law) => {
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => f.how.method)).toEqual(["computation"]);
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 });

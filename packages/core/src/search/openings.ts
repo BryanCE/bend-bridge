@@ -8,16 +8,13 @@ import { printedLemma, readTerm, type Term } from "../bend-read.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { Arm, Opening } from "./candidate.ts";
 import type { PatternsOf } from "./shapes.ts";
-import { helperDef, termsIn, type Call } from "./terms.ts";
+import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
 
 /** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. */
 const MAX_OPENINGS = 3;
 
 /** The lifted defs that match their first argument. */
 const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when");
-
-/** Base's defs on a Bool that match their first argument. */
-const BOOL_DEFS: ReadonlySet<string> = new Set(["Bool.and", "Bool.or", "Bool.not"]);
 
 /** The arguments a call Bend can't compute may be waiting on. Nothing printed says which one any other translated def matches, so each of its may be. */
 function awaited({ fn, args }: Call): readonly Term[] {

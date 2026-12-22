@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, opened, presentOf, roundVariable, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
+import { armOf, foldLoop, opened, presentOf, roundVariable, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
 import type { Decl, K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -73,8 +73,16 @@ function* evaluateAll(values: readonly Value[], vars: ReadonlyMap<string, unknow
   return out;
 }
 
-/** What `value` computes from its items, each bound to its name in turn. `some` and `every` stop at the first item that settles them. */
+/** What the loop of `value` leaves in the local it builds up. */
+function* folded(value: Fold, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  const frame: Frame = { vars: new Map(vars).set(value.acc, yield* evaluate(value.init, vars, decls)), kinds: new Map([[value.acc, value.to]]) };
+  yield* loop(foldLoop(value), frame, decls);
+  return frame.vars.get(value.acc);
+}
+
+/** What `value` computes from its items, each bound to its name in turn. `some`, `every` and `find` stop at the first item that settles them. */
 function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  if (value.how === "fold") return yield* folded(value, vars, decls);
   const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
   if (value.how === "count") return items.length;
   const inner = new Map(vars);
@@ -92,12 +100,21 @@ function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, u
       case "filter":
         if (got === true) made.push(item);
         break;
+      case "find":
+        if (got === true) return item;
+        break;
       case "map":
         made.push(got);
         break;
     }
   }
-  return value.how === "some" ? false : value.how === "every" ? true : made;
+  switch (value.how) {
+    case "some": return false;
+    case "every": return true;
+    case "find": return undefined;
+    case "filter":
+    case "map": return made;
+  }
 }
 
 function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
