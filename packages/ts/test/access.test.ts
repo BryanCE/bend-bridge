@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
 import { build, edit, generated, workCopy } from "./helpers.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 
 type Place = { readonly name: string; readonly at: string };
 

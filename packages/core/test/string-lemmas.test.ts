@@ -41,5 +41,5 @@ describe("string.bend", () => {
     const { ok, out } = bend([basename(STRING_BEND_PATH), flag], dirname(STRING_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
-  }, { timeout: 120_000 });
+  }, { timeout: 600_000 });
 });

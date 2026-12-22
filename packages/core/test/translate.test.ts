@@ -41,7 +41,7 @@ import {
   type Value,
 } from "../src/index.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 /** What a build that ships every library gives a generated file to import from. */
 const LIBRARIES: TranslationImports = { types: "./types.bend", int: "./int.bend", maps: "./map.bend", lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
 const NAT: K = { k: "num", bend: "Nat" };

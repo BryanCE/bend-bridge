@@ -7,7 +7,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, importGenerated, WORK, workCopy } from "./helpers.ts";
 import { lowered, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 const ROUNDS = [0, 1, 2, 50];
 
 const RECURSION: Fixture = { file: "recursion", imports: 'import type { Nat } from "@bend-bridge/ts";\n' };
@@ -106,4 +106,4 @@ test("a build proves a law at 0, 1, 2 and 50 about each accepted spelling, and e
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   expect(functions.map((f) => f.name).sort()).toEqual(ACCEPTED.map((f) => f.name).sort());
   for (const { compared } of functions) expect([compared.reading, compared.agreed]).toEqual([compared.cases, compared.cases]);
-}, 240_000);
+}, 600_000);

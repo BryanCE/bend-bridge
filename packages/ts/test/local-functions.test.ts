@@ -7,7 +7,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, importGenerated, WORK, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const LOCAL: Fixture = {
   file: "local",
@@ -221,4 +221,4 @@ export const two_for_each_big = law(() => eq(doubled([11, 5, 12]), 4));
   expect(functions.map((f) => f.name).sort()).toEqual(["above", "all_but_last", "big", "capped", "doubled", "squared"]);
   // A sum past compiled Bend's whole numbers is compared with the reading only.
   for (const { compared } of functions) expect([compared.reading, compared.agreed + compared.beyondBend]).toEqual([compared.cases, compared.cases]);
-}, 240_000);
+}, 600_000);

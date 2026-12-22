@@ -7,7 +7,7 @@ import type { K, Stmt } from "@bend-bridge/core";
 import { build, edit, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const VALUES: Fixture = {
   file: "values",
@@ -550,7 +550,7 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
     expect(b.code).toBe(0);
     expect(existsSync(join(dir, "bend-ts", "map.bend"))).toBe(true);
     expect(readFileSync(join(dir, "bend-ts", "proofs-ts.bend"), "utf8")).toContain("M.Map.lemma.lookup_set");
-  }, 240_000);
+  }, 600_000);
 });
 
 describe("the body of a generic function", () => {

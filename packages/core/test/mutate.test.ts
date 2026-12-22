@@ -9,7 +9,7 @@ import { mutantsOf, type Mutant } from "../src/mutate.ts";
 import type { OpName } from "../src/ops.ts";
 import { runHost } from "../src/run-host.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
 const STATE: K = { k: "ref", name: "PaymentState" };

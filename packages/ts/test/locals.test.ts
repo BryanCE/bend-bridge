@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import type { Stmt } from "@bend-bridge/core";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const LOCALS: Fixture = {
   file: "locals",

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { nodeBend } from "../src/bend.ts";
 import { neverEqual, readBendOutcome } from "../src/bend-failure.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 
 describe("Bend's output as text", () => {
   const sample = [

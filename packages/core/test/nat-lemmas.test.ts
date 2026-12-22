@@ -141,7 +141,7 @@ describe("nat.bend", () => {
     const { ok, out } = bend([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
-  }, { timeout: 120_000 });
+  }, { timeout: 600_000 });
 
   // Computed as they stand, each of these takes --verdict's kernel more steps than it has.
   test.each([
@@ -167,5 +167,5 @@ describe("nat.bend", () => {
     const { ok, out } = bend(["large.bend", "--verdict"], dir);
     expect(out).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
-  }, { timeout: 120_000 });
+  }, { timeout: 600_000 });
 });

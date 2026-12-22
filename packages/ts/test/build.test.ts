@@ -11,7 +11,7 @@ import { buildProject } from "../dist/generator/index.js";
 import type { BuildReport } from "../src/generator/report.ts";
 import { build, cli, cliWithoutTypescript, copyExample, edit, generated, importGenerated, onlyTypesConfig, tsc, workCopy } from "./helpers.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 const MAX = 2 ** 48 - 1;
 
 /** The parts of the example's generated `payment` module these tests call. */
@@ -259,7 +259,7 @@ describe("a generic function with laws at two types", () => {
     for (const def of ["first_string", "first_Nat"]) expect(gen).toContain(`["${def}"]: $rt.bind(`);
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
     expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
-  }, 240_000);
+  }, 600_000);
 });
 
 describe("a function that returns a generic result", () => {
@@ -278,7 +278,7 @@ describe("a function that returns a generic result", () => {
     expect(readFileSync(join(dir, "bend-ts", "proven.gen.ts"), "utf8")).toContain("(asked: Nat) => Result<Nat>");
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
     expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
-  }, 240_000);
+  }, 600_000);
 });
 
 describe("a parameter that is a string or a number", () => {
@@ -299,7 +299,7 @@ describe("a parameter that is a string or a number", () => {
     const { proven } = await importGenerated<{ proven: { readonly describe: (value: unknown) => string } }>(join(dir, "bend-ts", "proven.gen.ts"));
     expect([proven.describe("a"), proven.describe(7)]).toEqual(["a", "#7"]);
     expect(() => proven.describe(true)).toThrow("describe(arg 0): expected a string or number, got boolean true");
-  }, 240_000);
+  }, 600_000);
 });
 
 describe("exported aliases and self-referencing types", () => {

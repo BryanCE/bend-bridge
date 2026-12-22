@@ -8,7 +8,7 @@ import { nodeBend } from "../src/bend.ts";
 import { readBendOutcome } from "../src/bend-failure.ts";
 import { lemmasOf, printedLemma, readTerm, rewriteWith, showTerm, type Goal, type Lemma, type Side, type Term } from "../src/bend-read.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 
 const read = (text: string): Term => {

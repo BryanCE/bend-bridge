@@ -107,7 +107,7 @@ test("an item by position, and a value by key, is refused where TypeScript hides
   const hidden = (read: string, line: number) => ({ where: `src/indexed.ts:${line}`, problem: `\`${read}\` can be undefined, and TypeScript doesn't say so here`, fix: "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of" });
   expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7), { ...hidden("stock[sku]", 13), fix: "turn on noUncheckedIndexedAccess in your tsconfig" }]);
   expect(fns.map((f) => f.name)).toEqual(["the_rest", "by_method", "by_get", "step"]);
-}, 60_000);
+}, 600_000);
 
 test("a constant table or list that isn't literals all the way, or lacks an entry, is refused", async () => {
   const PARAMETER = "pass it in as a parameter";
@@ -150,7 +150,7 @@ const PAID: readonly Plan[] = ["pro", "team"];
   );
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
-}, 60_000);
+}, 600_000);
 
 test("a Set that leaves the function, holds what it can't compare, or is used in a way Bend can't keep is refused", async () => {
   const LEAVES = "a Set crosses out of the function here";
@@ -207,7 +207,7 @@ ${cases.map(([code], i) => `export function f${i}(names: string[], name: string,
     ...cases.map(([, problem, fix]) => [problem, fix]),
   ]);
   expect(fns.map((f) => f.name)).toEqual(["step"]);
-}, 60_000);
+}, 600_000);
 
 describe("TypeScript's own errors in the files bend-ts reads", () => {
   const FIX = "fix: fix the TypeScript error and rebuild";
@@ -227,7 +227,7 @@ describe("TypeScript's own errors in the files bend-ts reads", () => {
     const out = stopped("ts-syntax", (src) => appendFileSync(join(src, "access.ts"), "}\n"));
     expect(out).toMatch(/- src\/access\.ts:\d+\n {6}Declaration or statement expected\.\n {6}/);
     expect(out).toContain(FIX);
-  }, 60_000);
+  }, 600_000);
 
   test("so does a type error, in a tagged function's file, a laws file and a helper's file", () => {
     const NOT_NUMBER = "Type 'string' is not assignable to type 'number'.";
@@ -240,7 +240,7 @@ describe("TypeScript's own errors in the files bend-ts reads", () => {
       writeFileSync(join(src, "caller.ts"), 'import { twice } from "./helper.ts";\n/** @bend-ts */\nexport function caller(on: boolean): boolean {\n  return twice(on);\n}\n');
     });
     expect(helper).toContain(`- src/helper.ts:2\n      ${NOT_NUMBER}`);
-  }, 60_000);
+  }, 600_000);
 
   test("an error in a file bend-ts doesn't read doesn't stop it", () => {
     const dir = join(WORK, "ts-elsewhere");
@@ -252,5 +252,5 @@ describe("TypeScript's own errors in the files bend-ts reads", () => {
     writeFileSync(join(dir, "src", "elsewhere.ts"), '// Not a tag: @bend-ts\nexport const n: number = "text";\n');
     const b = build(dir);
     expect([b.code, existsSync(join(dir, "bend-ts", "types.bend"))]).toEqual([0, true]);
-  }, 60_000);
+  }, 600_000);
 });

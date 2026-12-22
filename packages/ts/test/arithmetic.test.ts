@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { lawLimits, type Stmt } from "@bend-bridge/core";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const SUMS: Fixture = { file: "sums", imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\n' };
 

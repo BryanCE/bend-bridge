@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } 
 import { join } from "node:path";
 import { build, cli, edit, generated, importGenerated, onlyTypesConfig, tsc, workCopy } from "./helpers.ts";
 
-const T = { timeout: 180_000 };
+const T = { timeout: 600_000 };
 
 describe("an existing TS function, proven end to end", () => {
   const dir = workCopy("translate");

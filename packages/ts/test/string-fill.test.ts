@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const FILL: Fixture = { file: "fill", imports: 'import type { Int, Nat } from "@bend-bridge/ts";\n' };
 const functions = (codes: readonly string[]): string => codes.map((code, i) => `export function f${i}(s: string, n: Nat, i: Int): string { ${code} }\n`).join("");

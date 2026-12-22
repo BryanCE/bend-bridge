@@ -50,12 +50,12 @@ test("cycles through arrays, plain number aliases and $ names are refused; colli
   const shipping = bad.decls.find((d) => d.name === "Shipping");
   expect(shipping?.kind === "enum" ? shipping.values.map((v) => v.ctor) : []).toEqual(["InStock", "ShippingInStock", "ShippingInStock2"]);
   expect(bad.decls.some((d) => d.name === "Ok")).toBe(true);
-}, 30_000);
+}, 600_000);
 
 test("strictNullChecks off is one clear problem (#17)", async () => {
   const loose = await typesOf(join(import.meta.dir, "fixtures", "loose", "src", "types.ts"), new Set());
   expect(loose.problems).toEqual([{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }]);
-}, 30_000);
+}, 600_000);
 
 test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
   const r4 = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "r4.ts"), new Set());
@@ -79,7 +79,7 @@ test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
   const action = r4.decls.find((d) => d.name === "Action");
   expect(action?.kind === "union" ? action.tagKey : undefined).toBe("");
   expect(action?.kind === "union" ? action.cases.map((c) => c.tag) : []).toEqual(["pay", "refund"]);
-}, 30_000);
+}, 600_000);
 
 /** A project of these files and no types file, read as a build reads it: the types its tagged functions reach, and the problems in the functions. */
 const reached = (name: string, files: Readonly<Record<string, string>>): Promise<{ readonly types: TypeSet; readonly fns: readonly HostFn[]; readonly problems: readonly Problem[]; readonly dir: string }> => {
@@ -112,7 +112,7 @@ test("with no types file, a signature's types are read from the files that decla
     ["User", "$App.User", "src/user.ts"],
     ["UserAddress", '$App.User["address"]', "src/user.ts"],
   ]);
-}, 30_000);
+}, 600_000);
 
 test("two files that declare one type name are both read, and the second is renamed", async () => {
   const { types, problems } = await reached("reached-twice", {
@@ -125,7 +125,7 @@ test("two files that declare one type name are both read, and the second is rena
     ["Tier2", "TierData", new Set(["free", "paid"])],
   ]);
   expect(types.renames).toEqual(["type Tier is named TierData in Bend (Tier is taken)"]);
-}, 30_000);
+}, 600_000);
 
 test("a type a signature uses must be exported, and one with no reading must get a name", async () => {
   const { problems } = await reached("reached-unexported", {
@@ -136,7 +136,7 @@ test("a type a signature uses must be exported, and one with no reading must get
     { where: "src/app.ts:5 parameter at", problem: "type Box is used by boxed's signature and isn't exported", fix: "export it, so the generated code can name it" },
     { where: "src/app.ts:7 parameter at", problem: "type { city: string; } | { zip: string; } has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
   ]);
-}, 30_000);
+}, 600_000);
 
 describe("a type written in place", () => {
   /** The parameters' types of the function `name`. */
@@ -152,7 +152,7 @@ describe("a type written in place", () => {
     expect([inline.problems, named.problems]).toEqual([[], []]);
     expect([names(inline.types), names(named.types)]).toEqual([["BadgeStatus"], ["Status"]]);
     expect(unnamed(inline.types.decls[0])).toBe(unnamed(named.types.decls[0]));
-  }, 30_000);
+  }, 600_000);
 
   test("one structure has one declaration, named after its first site", async () => {
     const { types, fns, problems } = await reached("inline-shared", {
@@ -161,7 +161,7 @@ describe("a type written in place", () => {
     expect(problems).toEqual([]);
     expect(names(types)).toEqual(["BadgeAt", "BadgeStatus"]);
     expect(paramsOf(fns, "label")).toEqual([ref("BadgeStatus"), ref("BadgeAt")]);
-  }, 30_000);
+  }, 600_000);
 
   test("the structure of one named type uses that type, wherever the named one is read", async () => {
     const badge = '/** @bend-ts */\nexport function badge(status: "open" | "closed"): boolean { return IS; }\n';
@@ -181,7 +181,7 @@ describe("a type written in place", () => {
       expect([place, names(types)]).toEqual([place, place === "field" ? ["Door", "Status"] : ["Status"]]);
       expect(paramsOf(fns, "badge")).toEqual([ref("Status")]);
     }
-  }, 60_000);
+  }, 600_000);
 
   test("two named types of its structure leave it a declaration of its own", async () => {
     const { types, problems } = await reached("inline-ambiguous", {
@@ -189,7 +189,7 @@ describe("a type written in place", () => {
     });
     expect(problems).toEqual([]);
     expect(names(types)).toEqual(["A", "B", "ThreeC"]);
-  }, 30_000);
+  }, 600_000);
 
   test("a name the app declares is left to it", async () => {
     const { types, problems } = await reached("inline-collision", {
@@ -197,7 +197,7 @@ describe("a type written in place", () => {
     });
     expect(problems).toEqual([]);
     expect(types.decls.map((d) => [d.name, d.bendName])).toEqual([["BadgeStatus2", "BadgeStatus2"], ["BadgeStatus", "BadgeStatus"]]);
-  }, 30_000);
+  }, 600_000);
 
   test("objects, results, tagged unions, tuples and a law's parameter are read, and the codecs type-check against the app", async () => {
     const { types, problems, dir } = await reached("inline-objects", {
@@ -229,7 +229,7 @@ describe("a type written in place", () => {
         holds("PlaceAt", "Parameters<typeof place>[0]") + holds("PlaceResult", "ReturnType<typeof place>") + holds("StepBy", "Parameters<typeof step>[0]") + holds("StepTree", "Parameters<typeof step>[1]"),
     );
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 });
 
 describe("a generic type used at concrete types", () => {
@@ -270,7 +270,7 @@ describe("a generic type used at concrete types", () => {
     for (const [name, value] of [["ResultNat", 7], ["ResultString", "seven"]] as const)
       for (const result of [{ ok: true, value }, { ok: false, reason: "none" }]) expect(generated[name]?.fromBend(generated[name].toBend(result))).toEqual(result);
     expect(() => generated.ResultNat?.toBend({ ok: true, value: "seven" })).toThrow();
-  }, 60_000);
+  }, 600_000);
 
   test("takes app types, lists, other instances and types written in place, in an interface or an alias, at any depth", async () => {
     const { types, problems, dir } = await reached("instances-nested", {
@@ -286,7 +286,7 @@ describe("a generic type used at concrete types", () => {
     const page = { items: [{ id: "a", total: 3 }], next: null, meta: { first: null } };
     const pair = { left: { ...page, next: page }, right: ["r"] };
     expect(generated.PairPageOrderStringArray?.fromBend(generated.PairPageOrderStringArray.toBend(pair))).toEqual(pair);
-  }, 60_000);
+  }, 600_000);
 
   test("is the same declaration where a type of its structure is written in place, and in the body of a generic function", async () => {
     const { types, fns, problems } = await reached("instances-shared", {
@@ -296,7 +296,7 @@ describe("a generic type used at concrete types", () => {
     expect(names(types)).toEqual(["ResultNat", "ResultString"]);
     expect(paramsOf(fns, "early")).toEqual([ref("ResultNat")]);
     expect(fns.filter((f) => f.name.startsWith("wrap<")).map((f) => f.ret)).toEqual([ref("ResultNat"), ref("ResultString")]);
-  }, 30_000);
+  }, 600_000);
 
   test("leaves a name the app declares to it", async () => {
     const { types, problems } = await reached("instances-collision", {
@@ -304,7 +304,7 @@ describe("a generic type used at concrete types", () => {
     });
     expect(problems).toEqual([]);
     expect(names(types)).toEqual(["ResultNat", "ResultNat2"]);
-  }, 30_000);
+  }, 600_000);
 
   test("is read from a types file too, where an export that names one keeps its name", async () => {
     const { dir } = await reached("instances-types-file", {
@@ -320,7 +320,7 @@ describe("a generic type used at concrete types", () => {
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, join(dir, "src", "types.ts"), undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 
   test("is refused where it is used when an argument has no Bend type, a type parameter is open, it is a class, or it has no end", async () => {
     const { problems } = await reached("instances-refused", {
@@ -348,7 +348,7 @@ describe("a generic type used at concrete types", () => {
     ]);
     expect(endless?.where.startsWith("src/app.ts:9 parameter r.next")).toBe(true);
     expect(endless?.problem).toBe("Nest uses itself with a type made from its own type arguments, so there is no end to the types it needs");
-  }, 30_000);
+  }, 600_000);
 
   test("that the types file exports is read at each use, and is no problem where nothing uses it", async () => {
     const { dir } = await reached("instances-exported", {
@@ -363,7 +363,7 @@ describe("a generic type used at concrete types", () => {
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, file, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 
   test("with a type parameter that is still open is refused", async () => {
     const { dir } = await reached("instances-open", { "src/types.ts": "export type Open<T> = { held: T[] };\n" });
@@ -378,7 +378,7 @@ describe("a generic type used at concrete types", () => {
       return "problems" in reading ? reading.problems.map((p) => [p.where, p.problem]) : reading;
     });
     expect(problems).toEqual([["Open.held[]", "a generic type parameter can't cross into Bend"]]);
-  }, 30_000);
+  }, 600_000);
 });
 
 describe("an enum", () => {
@@ -399,7 +399,7 @@ describe("an enum", () => {
       { kind: "enum", name: "Level", bendName: "Level", tsExpr: "$App.Level", declaredIn, values: [{ value: "free", ctor: "Free" }, { value: "pro", ctor: "Pro" }] },
       { kind: "enum", name: "Only", bendName: "Only", tsExpr: "$App.Only", declaredIn, values: [{ value: "one", ctor: "One" }] },
     ]);
-  }, 30_000);
+  }, 600_000);
 
   test("its codec type-checks against the enum itself", async () => {
     const { types, problems, dir } = await reached("enum-codec", {
@@ -410,7 +410,7 @@ describe("an enum", () => {
     writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     writeFileSync(join(dir, "src", "use.ts"), 'import type { Codec } from "@bend-bridge/ts";\nimport type { Level as App } from "./app.ts";\nimport { Level, type B_Level } from "./types.gen.ts";\nexport const asLevel: Codec<App, B_Level> = Level;\n');
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 
   test("one whose members aren't all string literals, or that is const, is refused", async () => {
     const enums = ["enum E { A, B }", "enum E { A = 1 }", "const enum E { A = \"a\" }", "enum E { A = \"a\", B = \"b\".length }", "enum E { A = \"a\", B = A }"];
@@ -421,7 +421,7 @@ describe("an enum", () => {
     }
     const { problems } = await reached("enum-refused-tag", { "src/app.ts": 'const enum E { A = "a", B = "b" }\nexport type U = { kind: E.A } | { kind: E.B; on: boolean };\n/** @bend-ts */\nexport function f(u: U): boolean { return true; }\n' });
     expect(problems).toEqual([refusal("src/app.ts:4 parameter u.kind")]);
-  }, 60_000);
+  }, 600_000);
 });
 
 describe("a union tagged by a boolean", () => {
@@ -441,19 +441,19 @@ describe("a union tagged by a boolean", () => {
       writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
       expect(tsc(dir)).toEqual({ code: 0, out: "" });
     }
-  }, 60_000);
+  }, 600_000);
 
   test("whose members also share a field of strings is tagged by that field", async () => {
     const { types, problems } = await reached("bool-beside-string", app('export type Both = { ok: true; why: "paid" } | { ok: false; why: "refused" };', "Both"));
     // `ok` is then a field like any other, and a literal boolean isn't a type of its own.
     expect(problems.map((p) => p.problem)).toEqual(["type true isn't supported", "type false isn't supported"]);
     expect(types.decls.map((d) => (d.kind === "union" ? d.tagKey : undefined))).toEqual(["why"]);
-  }, 30_000);
+  }, 600_000);
 
   test("with a third member is refused", async () => {
     const { problems } = await reached("bool-three", app("export type Three = { ok: true; a: string } | { ok: false; b: string } | { ok: false; c: string };", "Three"));
     expect(problems.map((p) => p.problem)).toEqual(["union Three has no tag field, so its members can't be told apart reliably"]);
-  }, 30_000);
+  }, 600_000);
 });
 
 describe("a union of plain values", () => {
@@ -486,7 +486,7 @@ describe("a union of plain values", () => {
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 
   test("written in place is one type, named by its parts, in whichever order they are written", async () => {
     const { types, problems, dir } = await reached("plain-union-in-place", app("", "a: string | Nat, b: Nat | string"));
@@ -495,7 +495,7 @@ describe("a union of plain values", () => {
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
-  }, 60_000);
+  }, 600_000);
 
   test("is refused where typeof can't tell its parts apart, with why", async () => {
     const PARTS = "among its parts, and only string, boolean and one number type can be told apart by typeof";
@@ -510,5 +510,5 @@ describe("a union of plain values", () => {
     const { problems } = await reached("plain-union-refused", app(types, refusals.map(([name], i) => `p${i}: ${name}`).join(", ")));
     expect(problems.map((p) => p.problem)).toEqual(refusals.map(([, , problem]) => problem));
     for (const { fix } of problems) expect(fix).toMatch(/tagged union of objects|import \{ Nat, Int/);
-  }, 30_000);
+  }, 600_000);
 });

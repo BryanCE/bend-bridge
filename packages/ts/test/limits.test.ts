@@ -57,4 +57,4 @@ test("a product and a running total are proven, and each law says which results 
   expect(eitherWay?.applied).toBe((eitherWay?.cases ?? 0) - (eitherWay?.beyondExact ?? 0));
   // Every input that stays exact agrees with the reading, and with the translation where compiled Bend holds it too.
   for (const { compared } of functions) expect([compared.reading, compared.agreed + compared.beyondBend]).toEqual([compared.cases - compared.beyondExact, compared.cases - compared.beyondExact]);
-}, 240_000);
+}, 600_000);

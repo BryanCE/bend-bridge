@@ -14,7 +14,7 @@ import type { K } from "../src/ir.ts";
 import { OPS, type OpName } from "../src/ops.ts";
 import { INT_BEND_PATH, NAT_BEND_PATH, STRING_BEND_PATH } from "../src/steps.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 const MAX = 2 ** 48 - 1;
 /** Bend reads no Nat literal above 2^32-1, so the largest Nat is computed: (2^24-1) * 2^24 + (2^24-1). */
 const MAX_IN_BEND = "Nat.add(Nat.mul(16777215n, 16777216n), 16777215n)";

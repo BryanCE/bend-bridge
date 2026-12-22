@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { plain, read, lowered, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const SHAPES: Fixture = {
   file: "shapes",

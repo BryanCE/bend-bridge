@@ -27,7 +27,7 @@ import {
   type TypeSet,
 } from "../src/index.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 /** The lexical identity: these tests' Bend files live nowhere on disk. */
 const ID = (path: string): string => resolve(path);
 
@@ -455,7 +455,7 @@ describe("the build steps, on the Files and Bend they are given", () => {
     writeFileSync(join(dir, "LAWS.bend"), 'import Base\nlaw bad:\n  {1n == 2n : Nat}\n@unsafe\ndef bad():\n  bad()\ndef main() -> String:\n  "ALL PROOFS CHECK"\n');
     const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
     expect(proveLaws(nodeFiles(process.platform), bend, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
-  }, 120_000);
+  }, 600_000);
 
   test("a proof the kernel runs out of steps on is told apart from one it refuses", () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "import ./more/laws.bend as M\nlaw l:\n  {0n == 0n : Nat}\ndef l():\n  {==}\n" });

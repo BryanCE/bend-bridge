@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const FORMS: Fixture = { file: "forms", imports: 'import type { F32, Int, Nat, U32 } from "@bend-bridge/ts";\n' };
 

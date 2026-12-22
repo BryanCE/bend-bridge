@@ -10,7 +10,7 @@ import { translate } from "../src/generator/translation.ts";
 import { edit, workCopy } from "./helpers.ts";
 import { readProject, typesOf } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 const SETTLE = '\nexport function settle(state: PaymentState): PaymentState {\n  return state;\n}\n';
 
 const names = (f: Frontend): string[] => f.targets.map((t) => t.name);

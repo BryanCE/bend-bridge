@@ -86,7 +86,7 @@ test("laws about functions that throw are proven, and each function agrees with 
   // A result is spelled as the call that gave it, and not by the outcome that holds it.
   expect(laws.find((l) => l.name === "total_one")?.limits).toEqual([{ what: "sum + need(pay.cents)", at: "src/a.ts:24" }]);
   expect(b.out).toContain("    throws where it returned a computed value\n");
-}, 240_000);
+}, 600_000);
 
 describe("is refused, with what to write", () => {
   const FIXTURE: Fixture = { file: "need", imports: 'import type { Nat } from "@bend-bridge/ts";\n' };

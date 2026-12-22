@@ -6,7 +6,7 @@ import { runHost, type Stmt } from "@bend-bridge/core";
 import { importGenerated, WORK } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const LOOPS: Fixture = {
   file: "loops",

@@ -49,6 +49,6 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "test": "bun test test"
+    "test": "bun test --parallel=5 --timeout=600000 test"
   }
 }

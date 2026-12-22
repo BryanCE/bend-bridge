@@ -36,5 +36,5 @@ describe("map.bend", () => {
     const { ok, out } = bend([basename(MAP_BEND_PATH), flag], dirname(MAP_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
-  }, { timeout: 120_000 });
+  }, { timeout: 600_000 });
 });

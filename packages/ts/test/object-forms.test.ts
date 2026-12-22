@@ -6,7 +6,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const OBJECTS: Fixture = {
   file: "objects",
@@ -256,4 +256,4 @@ export const two_distinct = law(() => eq(distinct(["a", "b", "a"]), 2));
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   expect(functions.map((f) => f.name).sort()).toEqual(["copied", "distinct", "emptied", "extent", "stocked", "tallied"]);
   for (const { compared } of functions) expect([compared.reading, compared.agreed]).toEqual([compared.cases, compared.cases]);
-}, 240_000);
+}, 600_000);

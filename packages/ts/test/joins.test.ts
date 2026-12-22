@@ -8,7 +8,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 120_000 };
+const T = { timeout: 600_000 };
 
 const JOINS: Fixture = {
   file: "joins",

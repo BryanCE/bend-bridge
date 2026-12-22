@@ -77,6 +77,13 @@ const run = (args: string[], cwd: string, env = process.env): Run => {
 /** `bend-ts build` (the built CLI), in `dir`. */
 export const build = (dir: string): Run => run([CLI, "build"], dir);
 
+/** The same build without blocking, so that others can run beside it. */
+export const buildBeside = async (dir: string): Promise<Run> => {
+  const p = Bun.spawn([process.execPath, CLI, "build"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+  return { code, out: out + err };
+};
+
 /** The built CLI with any arguments, and with only the programs in the folder `path` on PATH when it is given. */
 export const cli = (args: string[], dir: string, path?: string): Run => run([CLI, ...args], dir, path === undefined ? process.env : { ...process.env, PATH: path });
 

@@ -1,1 +1,1 @@
-{ "prove": ["src/a.ts"] }
+{ "prove": ["src/loops.ts"] }

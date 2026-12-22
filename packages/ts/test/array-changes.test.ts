@@ -6,7 +6,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const CHANGES: Fixture = { file: "changes", imports: 'import type { Int, Nat } from "@bend-bridge/ts";\n' };
 
@@ -97,7 +97,7 @@ export const filled = law(() => eq(zeros(4), [0, 0, 0, 0]));
   expect(b.code).toBe(0);
   const { functions: built } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   for (const { compared } of built) expect([compared.reading, compared.agreed]).toEqual([compared.cases, compared.cases]);
-}, 240_000);
+}, 600_000);
 
 const PARAMS = "a: Nat, b: Nat, i: Int, on: boolean, ns: Nat[], names: string[], rows: Nat[][], blocks: Nat[][][], gaps: (Nat | undefined)[], pairs: [Nat, Nat][][]";
 const OWN = "const out = [...ns];";

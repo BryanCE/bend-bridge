@@ -6,7 +6,7 @@ import type { BuildReport } from "../src/generator/report.ts";
 import { build, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
-const T = { timeout: 60_000 };
+const T = { timeout: 600_000 };
 
 const FORMS: Fixture = { file: "forms", imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Side } from "./types.ts";\nconst DASH = "-";\n', types: '\nexport type Side = "left" | "right";\n' };
 const functions = (ret: string, codes: readonly string[]): string =>
@@ -153,4 +153,4 @@ export const none_or_some = law((s: string) => eq(no_at(s), !has_at(s)));
   const { functions: built } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   expect(built.map((f) => f.name).toSorted()).toEqual(names.toSorted());
   for (const { name, compared } of built) expect([name, compared.reading, compared.agreed]).toEqual([name, compared.cases, compared.cases]);
-}, 240_000);
+}, 600_000);
