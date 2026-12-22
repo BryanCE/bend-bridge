@@ -149,6 +149,7 @@ You trust these parts, and nothing proves them:
 | a top-level constant set to a literal | `const LIMIT = 100;` |
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
+| a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
 | array literals, with spreads | `[a, b]`, `[first, ...rest]` |
 | `for...of` over an array | `for (const x of xs) last = x;` |
 | a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
@@ -182,7 +183,8 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
-| `while`, a `for` that doesn't count up by one, `as`, changing a field in place, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
+| `user.name = x` on a parameter, or on a local that still shares the caller's object | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;` |
+| `while`, a `for` that doesn't count up by one, `as`, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 

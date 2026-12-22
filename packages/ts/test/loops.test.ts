@@ -187,7 +187,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["a = 1;", "`a` is a parameter, and it is assigned here", COPY],
     ["const x = a; x = 1;", "`x` is a const, and it is assigned here", COPY],
     ["for (const e of events) e = other;", "`e` is a const, and it is assigned here", COPY],
-    ["order.expedited = true;", "`order.expedited` is a field, and it is assigned here", "build a new object: { ...order, expedited: ... }"],
+    ["order.expedited = true;", "`order.expedited` is assigned here, and the caller would see the change", "build a new object: { ...order, expedited: ... }"],
     ["events[0] = other;", "`events[0]` is an item of an array or object, and it is assigned here", "build a new array with the changed item"],
     ["let x = a; [x] = [1];", "destructuring isn't translated yet", "assign one local at a time"],
     ["let x = 0; x = small;", "`x` is a Nat, and it is assigned a U32", "declare it with its type, e.g. `let x: U32 = ...`"],

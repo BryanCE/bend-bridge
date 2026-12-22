@@ -28,12 +28,16 @@ export type Value =
   | { readonly v: "var"; readonly name: string; readonly at: Where }
   /** A field of a value: `of.field`, by the field's host name. */
   | { readonly v: "field"; readonly of: Value; readonly field: string; readonly at: Where }
+  /** The element of the tuple `of` at the fixed position `index`, from 0. */
+  | { readonly v: "item"; readonly of: Value; readonly index: number; readonly at: Where }
   /** `yes` when `cond` (a bool) is true, else `no`. Only the chosen side is evaluated. */
   | { readonly v: "pick"; readonly cond: Value; readonly yes: Value; readonly no: Value; readonly at: Where }
   /** Whether `of`, a value of the union, string-literal or optional type `type`, is one of `tags` (`"none"` and `"some"` for an optional). */
   | { readonly v: "is"; readonly of: Value; readonly type: K; readonly tags: readonly string[]; readonly at: Where }
-  /** A constructed value of declared type `type`: a union case by its `tag` (no tag for a record), fields by host name. */
+  /** A constructed value of declared type `type`: a union case by its `tag` (no tag for a record), fields by host name. A tuple is a `tuple`. */
   | { readonly v: "make"; readonly type: K; readonly tag: string | undefined; readonly fields: ReadonlyMap<string, Value>; readonly at: Where }
+  /** A tuple of the declared tuple type `k`, one item for each of its elements, in order. */
+  | { readonly v: "tuple"; readonly items: readonly Value[]; readonly k: K; readonly at: Where }
   /** A call of another translated function, by its id. */
   | { readonly v: "call"; readonly fn: string; readonly args: readonly Value[]; readonly at: Where }
   /** An operation from the `OPS` table (ops.ts), on its arguments in order. */
@@ -102,6 +106,12 @@ export type Stmt =
 /** A statement that runs its body in rounds. */
 export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
 
+/** A read of one part of a value, from the case it is: a field, or a tuple's element. */
+export type PartRead = Extract<Value, { v: "field" | "item" }>;
+
+/** What `read`'s part goes by among the fields of its case: a field's host name, or an element's position. */
+export const partName = (read: PartRead): string => (read.v === "item" ? String(read.index) : read.field);
+
 /** A value computed from every item of a list. */
 type Over = Extract<Value, { v: "over" }>;
 
@@ -154,6 +164,7 @@ export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, k: v.
 export const partsOf = (v: Value): readonly Value[] => {
   switch (v.v) {
     case "field":
+    case "item":
     case "is": return [v.of];
     case "some": return [v.value];
     case "when": return [v.of, v.some, v.none];
@@ -161,7 +172,8 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "make": return [...v.fields.values()];
     case "call":
     case "op": return v.args;
-    case "list": return v.items;
+    case "list":
+    case "tuple": return v.items;
     case "join": return v.parts;
     case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
     case "at": return [v.list, v.index];
@@ -190,6 +202,7 @@ const mapOver = (v: Over, to: (part: Value, place: number) => Value): Value => {
 export const mapParts = (v: Value, to: (part: Value, place: number) => Value): Value => {
   switch (v.v) {
     case "field":
+    case "item":
     case "is": return { ...v, of: to(v.of, 0) };
     case "some": return { ...v, value: to(v.value, 0) };
     case "when": return { ...v, of: to(v.of, 0), some: to(v.some, 1), none: to(v.none, 2) };
@@ -197,7 +210,8 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "make": return { ...v, fields: new Map([...v.fields].map(([name, x], i) => [name, to(x, i)])) };
     case "call":
     case "op": return { ...v, args: v.args.map(to) };
-    case "list": return { ...v, items: v.items.map(to) };
+    case "list":
+    case "tuple": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return mapOver(v, to);
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
@@ -232,7 +246,7 @@ export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 /** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, a key a map lacks, and where it finds none. */
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
-/** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field. Each is undefined for a name it doesn't know. */
+/** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field, or a tuple's element by its {@link partName}. Each is undefined for a name it doesn't know. */
 export type Kinds = {
   readonly variable: (name: string) => K | undefined;
   readonly result: (fn: string) => K | undefined;
@@ -243,7 +257,8 @@ export type Kinds = {
 export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
   switch (v.v) {
     case "var": return kinds.variable(v.name);
-    case "field": return kinds.field(v.of, v.field);
+    case "field":
+    case "item": return kinds.field(v.of, partName(v));
     case "pick": return kindOf(v.yes, kinds) ?? kindOf(v.no, kinds);
     case "is": return { k: "bool" };
     case "make": return v.type;
@@ -261,6 +276,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
       const map = kindOf(v.map, kinds);
       return map?.k === "map" ? optionalOf(map.value) : undefined;
     }
+    case "tuple":
     case "entries":
     case "none":
     case "some":
@@ -337,10 +353,10 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
-/** What `v` reads of its variables, in order: all of one, or only its `field`. The {@link bodyVariables} of an `over` and a `when`'s inner value are their own, so they are left out. */
+/** What `v` reads of its variables, in order: all of one, or only its `field`, by {@link partName}. The {@link bodyVariables} of an `over` and a `when`'s inner value are their own, so they are left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
-  if (v.v === "field" && v.of.v === "var") return [{ name: v.of.name, field: v.field }];
+  if ((v.v === "field" || v.v === "item") && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
   if (v.v === "over" && v.how !== "count") {
     const own = bodyVariables(v).map((x) => x.name);
     return [...beforeItems(v).flatMap(readsIn), ...readsIn(v.body).filter((r) => !own.includes(r.name))];

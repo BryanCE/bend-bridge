@@ -17,7 +17,7 @@ export type OpName =
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
   | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
-  | "string.eq" | "string.concat"
+  | "string.eq" | "string.concat" | "string.join"
   | "string.starts_with" | "string.ends_with" | "string.includes";
 
 export type Op = {
@@ -25,7 +25,7 @@ export type Op = {
   readonly ret: K;
   /** The def that computes it, as generated Bend names it: one of Base's, or one of int.bend's under {@link INT_ALIAS}. */
   readonly bend: string;
-  /** The same operation on host values: booleans, strings, and whole numbers for `Nat`, `U32` and `Int`. */
+  /** The same operation on host values: booleans, strings, whole numbers for `Nat`, `U32` and `Int`, and arrays. */
   readonly js: (...args: readonly unknown[]) => unknown;
 };
 
@@ -91,6 +91,7 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.ge": comparison(INT, `${INT_ALIAS}.Int.is_ge`, ge),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
   "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
+  "string.join": { args: [{ k: "array", item: STRING }, STRING], ret: STRING, bend: "String.join", js: (items, between) => (Array.isArray(items) ? items : []).join(String(between)) },
   "string.starts_with": stringTest("String.starts_with", (s, sought) => s.startsWith(sought)),
   "string.ends_with": stringTest("String.ends_with", (s, sought) => s.endsWith(sought)),
   "string.includes": stringTest("String.contains", (s, sought) => s.includes(sought)),
