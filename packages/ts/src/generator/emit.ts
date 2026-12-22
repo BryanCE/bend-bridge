@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { declsByName, type Binding, type Decl, type Field, type K, type TypeSet } from "@bend-bridge/core";
+import { declsByName, tagName, type Binding, type Decl, type Field, type K, type TypeSet } from "@bend-bridge/core";
 import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, inPlaceText, MAP_BUILDERS, RT } from "./names.ts";
 import { docComment, identifier, importsUsed, lineComment, relativeSpecifier } from "./ts-text.ts";
 
@@ -145,7 +145,7 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string | unde
     if (d.kind === "union") {
       out.push(`export type B_${d.name} = ${d.cases.map((c) => `{ $: ${JSON.stringify(c.ctor)}${shapeFields(c.fields)} }`).join(" | ")};`);
       out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.union<${T}, B_${d.name}>()(${JSON.stringify(d.tagKey)}, {`);
-      for (const c of d.cases) out.push(`  [${JSON.stringify(c.tag)}]: { ctor: ${JSON.stringify(c.ctor)}${fieldObj(c.fields)} },`);
+      for (const c of d.cases) out.push(`  [${JSON.stringify(tagName(c))}]: { ${typeof c.tag === "boolean" ? `tag: ${c.tag}, ` : ""}ctor: ${JSON.stringify(c.ctor)}${fieldObj(c.fields)} },`);
       out.push(`});`);
     }
     if (d.kind === "tuple") {

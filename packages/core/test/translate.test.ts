@@ -306,7 +306,7 @@ describe("host IR -> Bend", () => {
     const WAY: K = { k: "ref", name: "Way" };
     const ways: TypeSet = {
       ...types,
-      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }],
+      decls: [...types.decls, { kind: "enum", name: "Way", bendName: "Way", tsExpr: "App.Way", values: [{ value: "a", ctor: "Aa" }, { value: "b", ctor: "Bb" }, { value: "c", ctor: "Cc" }] }, { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "one", ctor: "CountOne" }, { value: "many", ctor: "CountMany" }] }, { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] }, { kind: "record", name: "Customer", bendName: "Customer", tsExpr: "App.Customer", ctor: "Customer", fields: [{ ts: "points", bend: "points", type: NAT }] }, { kind: "record", name: "Order", bendName: "Order", tsExpr: "App.Order", ctor: "Order", fields: [{ ts: "customer", bend: "customer", type: { k: "ref", name: "Customer" } }, { ts: "total", bend: "total", type: NAT }] }, { kind: "enum", name: "Action", bendName: "Action", tsExpr: "App.Action", values: [{ value: "read", ctor: "Read" }, { value: "edit", ctor: "Edit" }, { value: "delete", ctor: "Delete" }] }, { kind: "union", name: "Shipment", bendName: "Shipment", tsExpr: "App.Shipment", tagKey: "status", cases: [{ tag: "placed", ctor: "Placed", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "shipped", ctor: "Shipped", fields: [{ ts: "total", bend: "total", type: NAT }] }, { tag: "cancelled", ctor: "Cancelled", fields: [] }] }, { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: { k: "string" } }, { ts: "qty", bend: "qty", type: NAT }, { ts: "priceCents", bend: "priceCents", type: NAT }] }, { kind: "record", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", ctor: "Coupon", fields: [{ ts: "percent", bend: "percent", type: NAT }] }, { kind: "record", name: "Basket", bendName: "Basket", tsExpr: "App.Basket", ctor: "Basket", fields: [{ ts: "total", bend: "total", type: NAT }, { ts: "coupon", bend: "coupon", type: { k: "maybe", inner: { k: "ref", name: "Coupon" }, style: "undefined" }, optional: true }] }, { kind: "tuple", name: "Split", bendName: "Split", tsExpr: "App.Split", ctor: "Split", items: [{ k: "array", item: { k: "ref", name: "Item" } }, { k: "array", item: { k: "ref", name: "Item" } }] }, { kind: "tuple", name: "Ranked", bendName: "Ranked", tsExpr: "App.Ranked", ctor: "Ranked", items: [NAT, { k: "ref", name: "Item" }] }],
     };
     const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
     /** `if (on === tag) ...body` */
@@ -352,12 +352,13 @@ describe("host IR -> Bend", () => {
     };
 
     const hostDecls = declsByName(ways);
-    /** The constructor and fields of the record type `name`. */
+    /** The constructor and fields of the record or tuple type `name`; a tuple's go by their positions. */
     const fieldsOf = (name: string) => {
       const decl = hostDecls.get(name);
-      return decl?.kind === "record" ? { ctor: decl.ctor, fields: decl.fields } : undefined;
+      if (decl?.kind === "tuple") return { kind: decl.kind, ctor: decl.ctor, fields: decl.items.map((type, i) => ({ ts: String(i), bend: `v${i}`, type })) };
+      return decl?.kind === "record" ? { kind: decl.kind, ctor: decl.ctor, fields: decl.fields } : undefined;
     };
-    /** A host value as compiled Bend takes it, and back: Ints, lists, records, optional values, and what is the same in both. */
+    /** A host value as compiled Bend takes it, and back: Ints, lists, records, tuples, optional values, and what is the same in both. */
     const toBend = (k: K, x: unknown): unknown => {
       if (k.k === "num" && k.bend === "Int") return Number(x) < 0 ? { $: "IntNeg", n: -Number(x) - 1 } : { $: "IntPos", n: x };
       if (k.k === "array" && Array.isArray(x)) return x.reduceRight<unknown>((tail, head) => ({ $: "Con", head: toBend(k.item, head), tail }), { $: "Nil" });
@@ -383,7 +384,9 @@ describe("host IR -> Bend", () => {
         return k.style === "map" ? new Map(entriesIn(x)) : Object.fromEntries(entriesIn(x));
       }
       const record = k.k === "ref" ? fieldsOf(k.name) : undefined;
-      return record ? Object.fromEntries(record.fields.map((f) => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))])) : x;
+      if (!record) return x;
+      const held = record.fields.map((f): [string, unknown] => [f.ts, fromBend(f.type, Reflect.get(x, f.bend))]);
+      return record.kind === "tuple" ? held.map(([, item]) => item) : Object.fromEntries(held);
     };
 
     /** `fns` compiled, and `run` on host values: the compiled Bend's result, once `runHost` gives the same. */
@@ -1196,6 +1199,74 @@ describe("host IR -> Bend", () => {
         expect(problems(NAT)).toEqual(["the value read by position here isn't a list"]);
         expect(problems(NATS, v("ys"))).toEqual(["`ys` isn't a parameter or local of this function"]);
         expect(problems({ k: "array", item: orUndefined(NAT) })).toEqual(["an item that may be absent is read by position, so an absent item and a position past the end look the same"]);
+      });
+    });
+
+    describe("tuples, and strings joined together", () => {
+      const ITEM: K = { k: "ref", name: "Item" };
+      const ITEMS: K = { k: "array", item: ITEM };
+      const SPLIT: K = { k: "ref", name: "Split" };
+      const RANKED: K = { k: "ref", name: "Ranked" };
+      const STRING: K = { k: "string" };
+      const tuple = (k: K, ...items: Value[]): Value => ({ v: "tuple", items, k, at });
+      const item = (of: Value, index: number): Value => ({ v: "item", of, index, at });
+      const field = (of: Value, name: string): Value => ({ v: "field", of, field: name, at });
+      const keep = (test: OpName): Value => ({ v: "over", how: "filter", list: v("items"), item: "x", k: ITEM, body: op(test, field(v("x"), "qty"), v("least")), at });
+      const split = fn("split", { items: ITEMS, least: NAT }, SPLIT, ret(tuple(SPLIT, keep("nat.ge"), keep("nat.lt"))));
+      const few = { sku: "a", qty: 1, priceCents: 2 };
+      const many = { sku: "b", qty: 9, priceCents: 3 };
+
+      test("a function returns a tuple of two lists, and others read each element of one", async () => {
+        const { module, run } = await agreed(split, fn("kept", { both: SPLIT }, ITEMS, ret(item(v("both"), 0))), fn("dropped", { both: SPLIT }, ITEMS, ret(item(v("both"), 1))));
+        expect(module).toContain("def split(+items: List<&2, T.Item>, +least: Nat) -> T.Split:\n  T.Split{split.filter_x(items, least), split.filter_x2(items, least)}");
+        expect(module).toContain("def kept(both: T.Split) -> List<&2, T.Item>:\n  match both:\n    case T.Split{both_v0, both_v1}: both_v0");
+        expect(module).toContain("def dropped(both: T.Split) -> List<&2, T.Item>:\n  match both:\n    case T.Split{both_v0, both_v1}: both_v1");
+        expect([run("split", [few, many, few], 5), run("split", [], 5)]).toEqual([[[many], [few, few]], [[], []]]);
+        expect([run("kept", [[many], [few]]), run("dropped", [[many], [few]])]).toEqual([[many], [few]]);
+      }, T);
+
+      test("an element is read as a record's field is: of a call's result, inside a chain, and of a variable a helper has to open", async () => {
+        const { module, run } = await agreed(
+          split,
+          fn("keptOf", { items: ITEMS, least: NAT }, ITEMS, ret(item({ v: "call", fn: "split", args: [v("items"), v("least")], at }, 0))),
+          fn("worth", { ranked: RANKED }, NAT, ret(op("nat.mul", item(v("ranked"), 0), field(item(v("ranked"), 1), "priceCents")))),
+          fn("late", { ranked: RANKED, none: BOOL }, NAT, when("none", "true", ret(nat(0))), ret(item(v("ranked"), 0))),
+          fn("raised", { ranked: RANKED }, RANKED, ret(tuple(RANKED, op("nat.add", item(v("ranked"), 0), nat(1)), item(v("ranked"), 1)))),
+        );
+        expect(module).toContain("def keptOf.let_of_0(of_0: T.Split) -> List<&2, T.Item>:");
+        expect(module).toContain("def worth.let_item1(");
+        expect(module).toContain("def late.on_ranked(ranked: T.Ranked) -> Nat:");
+        expect(run("keptOf", [few, many], 5)).toEqual([many]);
+        expect(run("worth", [4, many])).toBe(12);
+        expect([run("late", [4, few], true), run("late", [4, few], false)]).toEqual([0, 4]);
+        expect(run("raised", [4, few])).toEqual([5, few]);
+      }, T);
+
+      test("a law about an element is a call of its side's def, and one about a whole tuple is written in the law", () => {
+        const law = (name: string, lhs: Value, k: K): HostLaw => ({ name, doc: [], at, k, params: [{ name: "n", k: NAT }, { name: "x", k: ITEM }], given: [], lhs, rhs: lhs });
+        const pair = tuple(RANKED, v("n"), v("x"));
+        const { laws, defs, problems } = lowerLaws([law("whole", pair, RANKED), law("first", item(pair, 0), NAT)], new Map(), hostDecls, () => undefined);
+        expect(problems).toEqual([]);
+        expect(printLaw(laws[0]!).at(-1)).toBe("  {T.Ranked{n, x} == T.Ranked{n, x} : T.Ranked}");
+        expect(printLaw(laws[1]!).at(-1)).toBe("  {P.law.first.left(n, x) == P.law.first.right(n, x) : Nat}");
+        expect(defs.map((d) => d.name)).toEqual(["law.first.left.let_of_0", "law.first.left", "law.first.right.let_of_0", "law.first.right"]);
+      });
+
+      test("a mapped list of strings is joined", async () => {
+        const skus: Value = { v: "over", how: "map", list: v("items"), item: "x", k: ITEM, to: STRING, body: field(v("x"), "sku"), at };
+        const { module, run } = await agreed(fn("skus", { items: ITEMS }, STRING, ret(op("string.join", skus, { v: "lit", k: STRING, value: ", ", at }))));
+        expect(module).toContain('  String.join(skus.map_x(items), ", ")');
+        expect([[], [few], [few, many, few]].map((items) => run("skus", items))).toEqual(["", "a", "a, b, a"]);
+      }, T);
+
+      test("a type that isn't a tuple, a wrong count, an element that isn't there and a tuple built by field names are refused", () => {
+        const problems = (r: K, value: Value) => lower(fn("f", { n: NAT, x: ITEM, ranked: RANKED }, r, ret(value))).problems.map((p) => p.problem);
+        expect(problems(ITEM, tuple(ITEM, v("n")))).toEqual(["this value's type isn't one of your declared tuple types"]);
+        expect(problems(RANKED, tuple(RANKED, v("n")))).toEqual(["Ranked has 2 element(s), given 1"]);
+        expect(problems(NAT, item(v("ranked"), 2))).toEqual(["element 2 is read from a value that has none there"]);
+        expect(problems(NAT, item(v("x"), 0))).toEqual(["element 0 is read from a value that has none there"]);
+        expect(problems(NAT, item(tuple(RANKED, v("n"), v("x")), 2))).toEqual(["element 2 is read from a value that has none there"]);
+        expect(problems(RANKED, make(RANKED, undefined, { 0: v("n"), 1: v("x") }))).toEqual(["this value's type isn't one of your declared types with named fields or tags"]);
       });
     });
 

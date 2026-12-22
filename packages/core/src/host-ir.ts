@@ -109,6 +109,8 @@ export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
 /** A read of one part of a value, from the case it is: a field, or a tuple's element. */
 export type PartRead = Extract<Value, { v: "field" | "item" }>;
 
+export const isPartRead = (v: Value): v is PartRead => v.v === "field" || v.v === "item";
+
 /** What `read`'s part goes by among the fields of its case: a field's host name, or an element's position. */
 export const partName = (read: PartRead): string => (read.v === "item" ? String(read.index) : read.field);
 
@@ -356,7 +358,7 @@ const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmt
 /** What `v` reads of its variables, in order: all of one, or only its `field`, by {@link partName}. The {@link bodyVariables} of an `over` and a `when`'s inner value are their own, so they are left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
-  if ((v.v === "field" || v.v === "item") && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
+  if (isPartRead(v) && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
   if (v.v === "over" && v.how !== "count") {
     const own = bodyVariables(v).map((x) => x.name);
     return [...beforeItems(v).flatMap(readsIn), ...readsIn(v.body).filter((r) => !own.includes(r.name))];

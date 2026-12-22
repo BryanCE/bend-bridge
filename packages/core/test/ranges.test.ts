@@ -165,6 +165,8 @@ describe("subtraction needs a >= b", () => {
     const less = (test: Value) => check(fn("f", { s: { k: "string" }, p: { k: "string" }, a: NAT }, [ret(op("nat.sub", pick(test, "a", 1), 1))]));
     const tests = [op("string.starts_with", "s", "p"), op("string.ends_with", "s", "p"), op("string.includes", op("string.concat", "s", "p"), "p")];
     expect(tests.flatMap(less).map((x) => (x.kind === "needs-guard" ? x.left : x.kind))).toEqual(["(s.startsWith(p)) ? a : 1", "(s.endsWith(p)) ? a : 1", "((s + p).includes(p)) ? a : 1"]);
+    const joined = op("string.join", { v: "list", k: { k: "string" }, items: [v("s"), v("p")], at }, "p");
+    expect(less(op("string.eq", joined, "s")).map((x) => (x.kind === "needs-guard" ? x.left : x.kind))).toEqual(["(([s, p].join(p)) === s) ? a : 1"]);
   });
 
   test("the second part of && and || runs where the first doesn't settle it", () => {
@@ -536,6 +538,35 @@ describe("a list read by position", () => {
     const size = (list: Value): Value => ({ v: "over", how: "count", list, k: NAT, at });
     expect(g(ret(op("nat.sub", size(part("xs", 1, 2)), 1)))).toEqual([guard("nat.sub", "xs.slice(1, 2).length", "1")]);
     expect(g(ret(op("nat.sub", size(part("xs", 1)), 1)))).toEqual([guard("nat.sub", "xs.slice(1).length", "1")]);
+  });
+});
+
+describe("a tuple", () => {
+  const SPAN: K = { k: "ref", name: "Span" };
+  const withSpan = new Map(decls).set("Span", { kind: "tuple", name: "Span", bendName: "Span", tsExpr: "App.Span", ctor: "Span", items: [NAT, U32] });
+  const span = (...items: Operand[]): Value => ({ v: "tuple", items: items.map(v), k: SPAN, at });
+  const item = (of: Operand, index: number): Value => ({ v: "item", of: v(of), index, at });
+  const g = (...body: Stmt[]) => checkRanges([fn("f", { s: SPAN, a: NAT, b: NAT }, body)], withSpan);
+
+  test("each of its items is checked", () => {
+    const less = op("nat.sub", "a", "b");
+    for (const value of [span(less, 1), span(1, less), item(span(less, 1), 1)]) expect(g(ret(value))).toEqual([guard("nat.sub", "a", "b")]);
+  });
+
+  test("an element has the range of its own type, and one made past it keeps its range", () => {
+    expect(g(ret(op("nat.mul", item("s", 1), 2 ** 21)))).toEqual([]);
+    expect(g(ret(op("nat.mul", item("s", 0), 2 ** 21)))).toEqual([exceeds("f", "nat.mul", NAT_TOP * 2n ** 21n)]);
+    const wide = local("w", span(op("nat.mul", "a", 32), 1), SPAN);
+    expect(g(wide, ret(op("nat.mul", item("w", 0), 2)))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(wide, ret(op("nat.mul", item("w", 1), 2 ** 21)))).toEqual([]);
+  });
+
+  test("an element is spelled as the host does, and is one value only for the same tuple and position", () => {
+    const less = op("nat.sub", item("s", 0), item("s", 1));
+    expect(g(ret(less))).toEqual([guard("nat.sub", "s[0]", "s[1]")]);
+    expect(g(iff(op("nat.ge", item("s", 0), item("s", 1)), [ret(less)]), ret(0))).toEqual([]);
+    expect(g(iff(op("nat.ge", item("s", 1), item("s", 0)), [ret(less)]), ret(0))).toHaveLength(1);
+    expect(g(ret(op("nat.sub", item(span("a", "b"), 0), 1)))).toEqual([guard("nat.sub", "[a, b][0]", "1")]);
   });
 });
 

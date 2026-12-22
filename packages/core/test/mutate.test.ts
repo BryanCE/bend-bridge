@@ -34,6 +34,7 @@ const types: TypeSet = {
       ],
     },
     { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] },
+    { kind: "tuple", name: "Span", bendName: "Span", tsExpr: "App.Span", ctor: "Span", items: [NAT, NAT] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -270,6 +271,25 @@ describe("mutants of loops", () => {
     const [swapped] = mutantsOf(put, decls);
     expect(swapped?.fn.body).toEqual([ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key: { ...key, yes: v("b"), no: v("a") }, value: v("event") }], at })]);
   });
+
+  test("a tuple and a tuple's item are changed only in their parts, and one a parameter already is gets no change", () => {
+    const SPAN: K = { k: "ref", name: "Span" };
+    const span = (...items: Value[]): Value => ({ v: "tuple", items, k: SPAN, at });
+    const item = (of: Value, index: number): Value => ({ v: "item", of, index, at });
+    const swap = "picks the other side of the condition";
+    const picked: Value = { v: "pick", cond: bool(true), yes: v("n"), no: v("m"), at };
+    const params = { span: SPAN, n: NAT, m: NAT };
+    const built = fn("built", params, SPAN, ret(span(picked, v("m"))));
+    const read = fn("read", params, NAT, ret(item(span(picked, v("m")), 0)));
+    const turned = fn("turned", params, SPAN, ret(span(item(v("span"), 1), item(v("span"), 0))));
+    const reset = fn("reset", params, SPAN, { s: "let", name: "end", k: SPAN, value: v("span"), at }, set("end", span(v("n"), v("m"))), ret(v("end")));
+    expect(changes(built)).toEqual([swap, "returns span where it returned a tuple"]);
+    expect(changes(read)).toEqual([swap, "returns n where it returned a tuple's item", "returns m where it returned a tuple's item"]);
+    expect(changes(turned)).toEqual(["returns span where it returned a tuple"]);
+    expect(changes(fn("same", params, SPAN, ret(span(item(v("span"), 0), item(v("span"), 1)))))).toEqual([]);
+    expect(changes(reset)[0]).toBe("leaves end unchanged where it was set");
+    expect(refused([built, read, turned, reset].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
 
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
   const oneMore: Value = { v: "op", op: "nat.add", args: [v("c"), nat(1)], at };

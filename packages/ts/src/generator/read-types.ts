@@ -13,7 +13,7 @@ import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier
 import { APP, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
-import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
+import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
 const has = (t: Type, f: number) => (t.flags & f) !== 0;
@@ -21,6 +21,9 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 /** A union or intersection, by its flags (the only types with parts). */
 const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
 const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
+
+/** The literal a tag field of type `t` holds, a string or a boolean; undefined for any other type. */
+export const tagOfType = (t: Type): string | boolean | undefined => (t.isStringLiteralType() || t.isBooleanLiteralType() ? t.value : undefined);
 
 /** A declaration that gives a type its name: an alias, an interface or an enum. */
 const NAMES_A_TYPE = SymbolFlags.TypeAlias | SymbolFlags.Interface | SymbolFlags.Enum;
@@ -367,20 +370,22 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const literalsOf = (members: readonly Type[]): readonly string[] | undefined =>
     members.every((m) => has(m, TypeFlags.StringLiteral) && !has(m, TypeFlags.EnumLiteral)) ? members.map((m) => (m as StrLit).value) : undefined;
 
-  /** The field that tells a union's objects apart, a distinct string literal in each, and its value and type in each; undefined when there is none. */
-  const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly string[]; readonly types: readonly Type[] } | undefined> => {
+  /** The field that tells a union's objects apart, a distinct literal in each, and its value and type in each; undefined when there is none. A field of strings comes before one of booleans. */
+  const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly (string | boolean)[]; readonly types: readonly Type[] } | undefined> => {
     const first = (await checker.getPropertiesOfType(members[0]!)).map((p) => p.name);
     const common: string[] = [];
     for (const n of first) if ((await Promise.all(members.map((m) => checker.getPropertyOfType(m, n)))).every(Boolean)) common.push(n);
+    const fields: { readonly key: string; readonly types: readonly Type[] }[] = [];
     for (const key of [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common]) {
-      const types: StrLit[] = [];
-      for (const m of members) {
-        const vt = await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!);
-        if (has(vt, TypeFlags.StringLiteral)) types.push(vt as StrLit);
-      }
-      const tags = types.map((x) => x.value);
-      if (new Set(tags).size === members.length) return { key, tags, types };
+      const types: Type[] = [];
+      for (const m of members) types.push(await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!));
+      fields.push({ key, types });
     }
+    for (const kind of ["string", "boolean"])
+      for (const { key, types } of fields) {
+        const tags = types.flatMap((t) => { const tag = tagOfType(t); return tag !== undefined && typeof tag === kind ? [tag] : []; });
+        if (new Set(tags).size === members.length) return { key, tags, types };
+      }
     return undefined;
   };
 
@@ -402,6 +407,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       return rest.id === t.id || has(rest, TypeFlags.Never) ? opaque : { head: `maybe ${absent.join()}`, parts: [rest] };
     }
     if (await isBoolean(t)) return { head: "boolean", parts: [] };
+    if (t.isBooleanLiteralType()) return { head: String(t.value), parts: [] };
     const kind = await numberKind(t);
     if (kind) return { head: kind, parts: [] };
     if (has(t, TypeFlags.String)) return { head: "string", parts: [] };
@@ -426,7 +432,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (index) return others.length || props.length || !has(index.keyType, TypeFlags.String) ? opaque : { head: "record", parts: [index.valueType] };
     const parts = await Promise.all(props.map((p) => checker.getTypeOfSymbol(p)));
     // A literal field's value is in the head, so a union's cases sort by their tags.
-    const fields = await Promise.all(parts.map(async (part, i) => [props[i]!.name, (props[i]!.flags & SymbolFlags.Optional) !== 0, literalsOf(await membersOf(part)) && (await shapeOf(part)).head]));
+    const fields = await Promise.all(parts.map(async (part, i) => [props[i]!.name, (props[i]!.flags & SymbolFlags.Optional) !== 0, (part.isBooleanLiteralType() || literalsOf(await membersOf(part))) && (await shapeOf(part)).head]));
     return { head: `object ${JSON.stringify(fields)}`, parts };
   };
   /** Whether two types have one structure. `assumed` holds the pairs being compared, so a type that contains itself ends. */
@@ -645,8 +651,9 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       const cases = [];
       for (const [i, m] of members.entries()) {
         const tag = tags[i]!;
+        const called = tagName({ tag });
         const memberExpr = within(through, (e) => `Extract<${e}, { ${JSON.stringify(tagKey)}: ${JSON.stringify(tag)} }>`);
-        cases.push({ tag, ctor: ctorName(bendName, tag), fields: await fieldsOf(m, memberExpr, `${name}${pascal(tag)}`, `${where}(${tag})`, tagKey) });
+        cases.push({ tag, ctor: ctorName(bendName, called), fields: await fieldsOf(m, memberExpr, `${name}${pascal(called)}`, `${where}(${called})`, tagKey) });
       }
       add({ kind: "union", name, bendName, ...expr, tagKey, cases });
       return;

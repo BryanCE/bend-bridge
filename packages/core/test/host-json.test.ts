@@ -27,6 +27,8 @@ const values: readonly Value[] = [
   { v: "op", op: "nat.add", args: [n, lit(NAT, 2 ** 53 - 1)], at },
   { v: "list", k: { k: "array", item: NAT, readonly: true }, items: [n], at },
   { v: "list", k: NAT, items: [], at },
+  { v: "tuple", items: [n, { v: "make", type: STATE, tag: undefined, fields: new Map([["cents", n]]), at }], k: { k: "ref", name: "Pair" }, at },
+  { v: "item", of: { v: "var", name: "pair", at }, index: 1, at },
   { v: "join", k: NAT, parts: [{ v: "list", k: NAT, items: [n], at }, { v: "var", name: "ns", at }], at },
   { v: "over", how: "some", list: { v: "var", name: "ns", at }, item: "x", k: NAT, body: lit(BOOL, true), at },
   { v: "over", how: "map", list: { v: "var", name: "ns", at }, item: "x", k: NAT, to: BOOL, body: lit(BOOL, true), at },

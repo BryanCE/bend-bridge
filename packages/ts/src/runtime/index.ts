@@ -384,10 +384,15 @@ type CaseFor<TC, B extends Ctor, K extends PropertyKey> = {
   [N in B["$"]]: { readonly ctor: N } & FieldsFor<TC, CtorOf<B, N>, K>;
 }[B["$"]];
 
-type Variant<T, K extends keyof T, V> = Extract<T, Record<K, V>>;
+/** The literals a tag field K holds, as a spec's keys spell them: `"true"` for `true`. */
+type TagNames<T, K extends keyof T> = `${T[K] & (string | boolean)}`;
+/** The member of T whose tag is spelled N. */
+type Variant<T, K extends keyof T, N> = T extends Record<K, infer V extends string | boolean> ? (`${V}` extends N ? T : never) : never;
+/** A case whose tag is a boolean says so, since its key can't. */
+type TagFor<V> = V extends boolean ? { readonly tag: V } : { readonly tag?: never };
 
 type UnionSpec<T, B extends Ctor, K extends keyof T> = {
-  readonly [V in T[K] & string]: CaseFor<Variant<T, K, V>, B, K>;
+  readonly [N in TagNames<T, K>]: TagFor<Variant<T, K, N>[K]> & CaseFor<Variant<T, K, N>, B, K>;
 };
 
 // Coverage the type system can check on the inferred spec:
@@ -404,7 +409,7 @@ type Covered<B extends Ctor, S> = ([Exclude<B["$"], CtorsUsed<S>>] extends [neve
   ([FieldGaps<B, S>] extends [never] ? unknown : { "ERROR: these Bend fields are never filled": FieldGaps<B, S> });
 
 type RuntimeField = readonly [string, StoredCodec] | readonly [string, StoredCodec, "optional"];
-type RuntimeCase = { ctor: string; fields?: Record<string, RuntimeField> };
+type RuntimeCase = { tag?: boolean; ctor: string; fields?: Record<string, RuntimeField> };
 
 /** Set an own property, so a key like "__proto__" is ordinary data, never the prototype. */
 const setOwn = (o: object, k: string, v: unknown): void => {
@@ -439,26 +444,29 @@ const fieldsOf = (v: unknown, at: At): object => (typeof v !== "object" || v ===
  *     ...
  *   })
  *
+ * A boolean tag's case is keyed by its name and holds the boolean: `true: { tag: true, ctor: "Paid" }`.
+ *
  * tsc requires: every TS tag has a case, every Bend constructor is used,
  * every Bend field is filled, and each field codec matches both field types.
  */
 export const union =
   <T, B extends Ctor>() =>
-  <K extends keyof T & string, const S extends UnionSpec<T, B, K>>(tagKey: K, spec: S & Covered<B, S> & Stale<Exclude<keyof S, `${T[K] & string}`>, "these tags are"> & Stale<{ [V in keyof S]: Exclude<FieldKeys<S[V]>, keyof Variant<T, K, V>> }[keyof S], "these fields are">): Codec<T, B> => {
-    const cases = spec as unknown as Record<string, RuntimeCase>;
-    const byCtor = new Map<string, [string, RuntimeCase]>();
-    for (const [tag, c] of Object.entries(cases)) {
-      if (byCtor.has(c.ctor)) throw new Error(`bridge: TS tags "${byCtor.get(c.ctor)![0]}" and "${tag}" both map to Bend ${c.ctor}`);
+  <K extends keyof T & string, const S extends UnionSpec<T, B, K>>(tagKey: K, spec: S & Covered<B, S> & Stale<Exclude<keyof S, TagNames<T, K>>, "these tags are"> & Stale<{ [V in keyof S]: Exclude<FieldKeys<S[V]>, keyof Variant<T, K, V>> }[keyof S], "these fields are">): Codec<T, B> => {
+    const byTag = new Map<unknown, RuntimeCase>(Object.entries(spec as unknown as Record<string, RuntimeCase>).map(([name, c]) => [c.tag ?? name, c]));
+    const byCtor = new Map<string, [unknown, RuntimeCase]>();
+    for (const [tag, c] of byTag) {
+      const other = byCtor.get(c.ctor);
+      if (other) throw new Error(`bridge: TS tags ${JSON.stringify(other[0])} and ${JSON.stringify(tag)} both map to Bend ${c.ctor}`);
       byCtor.set(c.ctor, [tag, c]);
     }
-    const tags = Object.keys(cases);
+    const tags = [...byTag.keys()].map((tag) => JSON.stringify(tag)).join(", ");
     return codec(
       (v, at) => {
         const o = fieldsOf(v, at);
         const tagAt = step(at, `.${tagKey}`);
         const tag = ownValue(o, tagKey, tagAt);
-        const c = typeof tag === "string" && Object.hasOwn(cases, tag) ? cases[tag] : undefined;
-        if (!c) return fail(tagAt.path, `expected one of ${tags.map((t) => JSON.stringify(t)).join(", ")}, got ${describe(tag)}`, tag);
+        const c = byTag.get(tag);
+        if (!c) return fail(tagAt.path, `expected one of ${tags}, got ${describe(tag)}`, tag);
         return inside(at, o, (at) => {
           const out: Record<string, unknown> = { $: c.ctor };
           encodeFields(o, c, at, out);

@@ -16,8 +16,8 @@
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
-import type { Decl, K, NumKind } from "./ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariable, setIn, sourceName, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
 
@@ -94,13 +94,13 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
-type StringTest = "string.starts_with" | "string.ends_with" | "string.includes";
+type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join";
 /** The method a guard spells each of these by, called on its first operand with its second. */
-const STRING_TESTS: Readonly<Record<StringTest, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes" };
-const isStringTest = (op: OpName): op is StringTest => op in STRING_TESTS;
+const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join" };
+const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat" | StringTest>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat" | MethodOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -109,7 +109,7 @@ const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg
   "int.eq": "===", "int.ne": "!==", "int.lt": "<", "int.le": "<=", "int.gt": ">", "int.ge": ">=",
 };
 
-/** Fields, and the items of lists and values of maps, that can hold more than their type does, as `Type.field` and `Nat[]`, with all each can reach (its type's own range included). */
+/** Fields, tuple elements, and the items of lists and values of maps, that can hold more than their type does, as `Type.field`, `Type.0` and `Nat[]`, with all each can reach (its type's own range included). */
 type PastType = ReadonlyMap<string, Range>;
 
 /** How far a value reaches: its range when it is a number, and the fields and items anywhere inside it that go past their type. */
@@ -304,7 +304,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const inner = (): string => partsOf(v).map((x) => keyOf(path, x)).join(",");
     switch (v.v) {
       case "var": return path.names.get(v.name)?.key ?? keyFor(`var ${v.name}`);
-      case "field": return keyFor(`field ${inner()} ${v.field}`);
+      case "field":
+      case "item": return keyFor(`field ${inner()} ${partName(v)}`);
       case "pick": return keyFor(`pick ${inner()}`);
       case "is": return keyFor(`is ${JSON.stringify([v.type, v.tags])} ${inner()}`);
       case "lit": return keyFor(`lit ${JSON.stringify(v.value)}`);
@@ -319,6 +320,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "when": return keyFor(`when ${keyOf(path, v.of)},${keyOf({ ...path, names: namesInside(path, v, NOTHING_OVER) }, v.some)},${keyOf(path, v.none)}`);
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
       case "list":
+      case "tuple":
       case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
       case "over": {
         if (v.how === "count") return keyFor(`count ${inner()}`);
@@ -334,6 +336,18 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "entries": return keyFor(`${v.base ? "entries onto" : "entries"} ${inner()}`);
       case "make": return keyFor(`make ${JSON.stringify([v.type, v.tag, ...v.fields.keys()])} ${inner()}`);
     }
+  };
+
+  /** How far a value of declared type `k` reaches that is built from `parts`, each by the name its type has for it. */
+  const builtReach = (path: Path, k: K, parts: Iterable<readonly [string, Value]>): Reach => {
+    const decl = declOf(k);
+    let over = NOTHING_OVER;
+    for (const [name, x] of parts) {
+      const held = reachOf(path, x);
+      over = bothOver(over, held.over);
+      if (decl) over = bothOver(over, pastType(`${decl.name}.${name}`, fieldRange(decl, name), held.range));
+    }
+    return { range: undefined, over };
   };
 
   /** How far `v` reaches by how it is computed, before what the path's conditions say of it. */
@@ -352,26 +366,19 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return a && b && isArithmetic(v.op) ? { range: ARITHMETIC[v.op](numberOf(path, a), numberOf(path, b)), over: NOTHING_OVER } : UNKNOWN;
       }
       case "call": return call(v.fn, v.args.map((x) => reachOf(path, x)));
-      case "field": {
+      case "field":
+      case "item": {
         const decl = declOf(typeOf(path, v.of));
-        const own = decl && fieldRange(decl, v.field);
+        const own = decl && fieldRange(decl, partName(v));
         const { over } = reachOf(path, v.of);
-        return { range: own && (over.get(`${decl.name}.${v.field}`) ?? own), over };
+        return { range: own && (over.get(`${decl.name}.${partName(v)}`) ?? own), over };
       }
       case "pick": {
         const [first = UNKNOWN, ...others] = sidesOf(path, v).map((side) => reachOf(side.path, side.value));
         return others.reduce(either, first);
       }
-      case "make": {
-        const decl = declOf(v.type);
-        let over = NOTHING_OVER;
-        for (const [name, x] of v.fields) {
-          const held = reachOf(path, x);
-          over = bothOver(over, held.over);
-          if (decl) over = bothOver(over, pastType(`${decl.name}.${name}`, fieldRange(decl, name), held.range));
-        }
-        return { range: undefined, over };
-      }
+      case "make": return builtReach(path, v.type, v.fields);
+      case "tuple": return builtReach(path, v.k, v.items.map((x, i) => [String(i), x]));
       case "list": return listReach(v.k, v.items.map((x) => reachOf(path, x)).reduce(either, UNKNOWN));
       case "join": return v.parts.map((x) => reachOf(path, x)).reduce(either, UNKNOWN);
       case "over":
@@ -502,7 +509,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
     const decl = declOf(v.type);
     const tag = decl?.kind === "union" ? `${of}.${decl.tagKey}` : of;
-    return v.tags.map((t) => `${tag} === ${v.type.k === "bool" ? t : JSON.stringify(t)}`).join(" || ");
+    return v.tags.map((t) => `${tag} === ${v.type.k === "bool" ? t : JSON.stringify(decl?.kind === "union" ? tagLiteral(decl, t) : t)}`).join(" || ");
   };
 
   /** `v` as the host spells it. */
@@ -525,12 +532,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       // `== null` is true of both spellings of absent.
       case "when": return fallsBack(v) ? `${operand(v.of)} ?? ${operand(v.none)}` : `${operand(v.of)} == null ? ${operand(v.none)} : ${operand(v.some)}`;
       case "field": return `${operand(v.of)}.${v.field}`;
+      case "item": return `${operand(v.of)}[${v.index}]`;
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
       case "is": return spelledTest(v, operand(v.of));
       case "lit": return JSON.stringify(v.value);
       case "call": return `${nameOf(v.fn)}(${v.args.map(each).join(", ")})`;
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
-      case "list": return `[${v.items.map(each).join(", ")}]`;
+      case "list":
+      case "tuple": return `[${v.items.map(each).join(", ")}]`;
       case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(each) : [`...${spelled(path, part)}`])).join(", ")}]`;
       case "over":
         if (v.how === "count") return `${operand(v.list)}.length`;
@@ -551,7 +560,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
-        if (isStringTest(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${STRING_TESTS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
+        if (isMethodOp(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${METHODS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
   };

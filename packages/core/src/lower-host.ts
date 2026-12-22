@@ -35,7 +35,8 @@
  *   counted as the rounds of a counted loop are.
  * - A `lookup` is map.bend's `Map.lookup`, however it is written, so both sides of a law read a key by one def. An `entries` is Base's
  *   `Map.set` for each entry, in order, over its base or an empty map.
- * - A field of a value that isn't a variable is read from a local: the value is bound to one first,
+ * - A `tuple` is its declared type's one constructor, and an `item` is read as a record's field is.
+ * - A field or tuple element of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
  * - A `set` gives the local a new binding on its path. A local copied from a variable takes the
  *   binding the variable has there, so a later `set` of one leaves the other alone.
@@ -57,10 +58,10 @@
  * - Bend reads a file top down, so a function is written after those it calls.
  * - Inside an arm the variable is known: its fields are the arm's binders, and the variable
  *   itself is rebuilt from them (Bend's `match` consumes what it opens).
- * - A side or condition of a law that holds a `pick`, an `is`, a field or a `when` with a helper is a call of a def of its own,
+ * - A side or condition of a law that holds a `pick`, an `is`, a field, a tuple's element or a `when` with a helper is a call of a def of its own,
  *   `law.<law>.left`, `law.<law>.right` or `law.<law>.given1`: the function of the law's parameters
  *   that returns it, lowered as any other. Every other side is written in the law itself.
- * - A field read of a record variable opens it with a `match` first, where the read is returned.
+ * - A field read of a record variable, or an element read of a tuple variable, opens it with a `match` first, where the read is returned.
  * - Bend picks every name; a name one path uses twice is marked `+` by the printer.
  *
  * Each problem names where, why and the fix; lowering goes on past a problem so all are reported.
@@ -70,8 +71,8 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, beforeItems, callsOf, direct, fallsBack, foldLoop, innerOf, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, NAT, opened, optionalOf, overKind, ownValues, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
-import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
+import { armOf, beforeItems, callsOf, direct, fallsBack, foldLoop, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, NAT, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type Fold, type HostFn, type HostLaw, type LoopStmt, type OverItems, type PartRead, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
 /** The Bend def name of a translated function, from its id; undefined when it isn't translated. */
@@ -140,7 +141,6 @@ type Is = Extract<Value, { v: "is" }>;
 /** An `over` whose def is a form of its own, which {@link FORMS} describes. A `fold` is a loop. */
 type OwnForm = Exclude<OverItems, Fold>;
 type When = Extract<Value, { v: "when" }>;
-type FieldRead = Extract<Value, { v: "field" }>;
 /** A value read from a list by position. */
 type ByPosition = Extract<Value, { v: "at" | "slice" }>;
 type Lookup = Extract<Value, { v: "lookup" }>;
@@ -253,10 +253,13 @@ const straightTo = ({ stmts: [first], onward }: Route, loop: Loop | undefined): 
 
 /** The cases a declared type is matched by, in declared order; a record is its one case. */
 export const casesOf = (d: Decl): readonly Case[] =>
-  d.kind === "union" ? d.cases.map((c) => ({ ctor: c.ctor, tag: c.tag, fields: c.fields }))
+  d.kind === "union" ? d.cases.map((c) => ({ ctor: c.ctor, tag: tagName(c), fields: c.fields }))
   : d.kind === "enum" ? d.values.map((v) => ({ ctor: v.ctor, tag: v.value, fields: [] }))
   : d.kind === "record" ? [{ ctor: d.ctor, tag: undefined, fields: d.fields }]
   : [{ ctor: d.ctor, tag: undefined, fields: d.items.map((k, i) => ({ ts: String(i), bend: `v${i}`, type: k })) }];
+
+/** Whether a `match` with no tag to know opens a value of type `d` for `read`: a record for a field, a tuple for an element. */
+const opensFor = (read: PartRead, d: Decl | undefined): boolean => d?.kind === (read.v === "item" ? "tuple" : "record");
 
 /** The cases a value of type `k` can be, in declared order; none for one that isn't a bool, an optional or a declared type. */
 export const casesOfType = (k: K | undefined, decls: ReadonlyMap<string, Decl>): readonly Case[] => {
@@ -319,6 +322,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
   };
   /** A value that needs a def, where none can be written. */
   const undefinable = (where: Where): Expr => problem(where, "Bend needs a function of its own for this value", "return it from a function, and call that here");
+  /** A read of a tuple's element that isn't there. */
+  const noElement = (read: Extract<Value, { v: "item" }>): Expr => problem(read.at, `element ${read.index} is read from a value that has none there`, "read an element of a tuple, at a position its type has");
   /** A Bend name for `hint` that no def and no variable visible in `scope` has (arms are separate paths, so they may share names). */
   const fresh = (hint: string, scope: Scope, also: readonly string[] = []): string => {
     return freshName(hint, new Set([...taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => (b.kind === "plain" ? [b.bend] : b.binds))]));
@@ -393,15 +398,17 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         if (!b) return problem(v.at, `\`${sourceName(v.name)}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
         return b.kind === "plain" ? { t: "var", name: b.bend } : rebuild(b);
       }
-      case "field": {
+      case "field":
+      case "item": {
         // A function binds the value to a local before it gets here.
         if (v.of.v !== "var") return undefinable(v.at);
         const of = sourceName(v.of.name);
         const b = scope.vars.get(v.of.name);
         if (!b) return problem(v.at, `\`${of}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
-        if (b.kind === "plain") return problem(v.at, `\`${of}.${v.field}\` is read where ${of}'s case isn't known`, `branch on ${of}'s tag first, and read the field inside the branch`);
-        const i = b.c.fields.findIndex((f) => f.ts === v.field);
-        if (i < 0) return problem(v.at, `\`${of}.${v.field}\` reads the tag (or a field the case doesn't have) as a value`, "return a value built from the case's own fields");
+        const i = b.kind === "case" ? b.c.fields.findIndex((f) => f.ts === partName(v)) : -1;
+        if (v.v === "item" && i < 0) return noElement(v);
+        if (b.kind === "plain") return problem(v.at, `\`${of}.${partName(v)}\` is read where ${of}'s case isn't known`, `branch on ${of}'s tag first, and read the field inside the branch`);
+        if (i < 0) return problem(v.at, `\`${of}.${partName(v)}\` reads the tag (or a field the case doesn't have) as a value`, "return a value built from the case's own fields");
         return { t: "var", name: b.binds[i]! };
       }
       case "pick":
@@ -420,7 +427,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return entries(v, scope);
       case "make": {
         const decl = declOf(v.type);
-        if (!decl) return problem(v.at, "this value's type isn't one of your declared types", "give the value a declared record or union type");
+        if (!decl || decl.kind === "tuple") return problem(v.at, "this value's type isn't one of your declared types with named fields or tags", "give the value a declared record or union type");
         const c = casesOf(decl).find((x) => x.tag === v.tag);
         if (!c) return problem(v.at, `${decl.name} has no case ${JSON.stringify(v.tag)}`, `use one of ${casesOf(decl).map((x) => JSON.stringify(x.tag)).join(", ")}`);
         for (const name of v.fields.keys()) if (!c.fields.some((f) => f.ts === name)) problem(v.at, `${decl.name} ${c.tag === undefined ? "" : `case ${JSON.stringify(c.tag)} `}has no field ${name}`, "remove the field: only declared fields cross into Bend");
@@ -429,6 +436,12 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
           return given ? value(given, f.type, scope) : problem(v.at, `field ${f.ts} isn't given`, `write ${f.ts} in the object`);
         });
         return { t: "ctor", ctor: ctor(c), args };
+      }
+      case "tuple": {
+        const decl = declOf(v.k);
+        if (decl?.kind !== "tuple") return problem(v.at, "this value's type isn't one of your declared tuple types", "give the value a declared tuple type");
+        if (decl.items.length !== v.items.length) return problem(v.at, `${decl.name} has ${decl.items.length} element(s), given ${v.items.length}`, "write each element of the tuple");
+        return { t: "ctor", ctor: `${names.types}${decl.ctor}`, args: decl.items.map((k, i) => value(v.items[i]!, k, scope)) };
       }
       case "call": {
         const name = names.fn(v.fn);
@@ -489,7 +502,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       field: (of, field) => {
         const b = of.v === "var" ? scope.vars.get(of.name) : undefined;
         const decl = b?.kind === "case" ? undefined : declOf(typed(of, scope));
-        const fields = b?.kind === "case" ? b.c.fields : decl?.kind === "record" ? decl.fields : [];
+        const fields = b?.kind === "case" ? b.c.fields : decl?.kind === "record" || decl?.kind === "tuple" ? casesOf(decl).flatMap((c) => c.fields) : [];
         return fields.find((f) => f.ts === field)?.type;
       },
     });
@@ -507,7 +520,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made }, params: bound };
   };
 
-  return { problems, problem, value, span, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
+  return { problems, problem, noElement, value, span, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
 }
 
 /** Whether computing `v` costs nothing, so it can be computed where it might not be needed: a variable or a literal (an enum's is a `make`). */
@@ -519,26 +532,26 @@ const isInBase = (v: When): boolean => fallsBack(v) && isCheap(v.none);
 /** The values inside `v` that are computed where `v` is: a `pick`'s sides, a `when`'s sides and an `over`'s body are computed in its helper. */
 const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? beforeItems(v) : v.v === "when" ? [v.of] : partsOf(v));
 
-/** The first read of a field of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
-const unnamed = (v: Value): FieldRead | undefined => {
+/** The first read of a field or element of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
+const unnamed = (v: Value): PartRead | undefined => {
   for (const x of computedWith(v)) {
     const found = unnamed(x);
     if (found) return found;
   }
-  return v.v === "field" && v.of.v !== "var" ? v : undefined;
+  return isPartRead(v) && v.of.v !== "var" ? v : undefined;
 };
 
-/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field, to open an optional and to go through a list, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || (v.v === "over" && v.how !== "count") || (v.v === "when" && !isInBase(v)) || partsOf(v).some(needsDef);
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field or element, to open an optional and to go through a list, and only a def's body holds a `match`. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || isPartRead(v) || (v.v === "over" && v.how !== "count") || (v.v === "when" && !isInBase(v)) || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]).map(bendName))].join("_") || "literal";
 
-/** The first record variable whose field `v` reads before it is opened. */
+/** The first record or tuple variable `v` reads a part of before it is opened. */
 const unopened = (v: Value, scope: Scope, declOf: (k: K) => Decl | undefined): string | undefined => {
-  if (v.v === "field" && v.of.v === "var") {
+  if (isPartRead(v) && v.of.v === "var") {
     const b = scope.vars.get(v.of.name);
-    return b?.kind === "plain" && declOf(b.k)?.kind === "record" ? v.of.name : undefined;
+    return b?.kind === "plain" && opensFor(v, declOf(b.k)) ? v.of.name : undefined;
   }
   for (const x of computedWith(v)) {
     const found = unopened(x, scope, declOf);
@@ -650,7 +663,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }),
   });
 
-  /** Open each record whose field `v` reads by a `match`, and go on with `use`; or with `closed`, at the first one (Bend variable `bend`) no `match` here can open. */
+  /** Open each record or tuple `v` reads a part of by a `match`, and go on with `use`; or with `closed`, at the first one (Bend variable `bend`) no `match` here can open. */
   const opening = (v: Value, scope: Scope, closed: (bend: string, scope: Scope) => Tail, use: (scope: Scope) => Tail): Tail => {
     const on = unopened(v, scope, l.declOf);
     const b = on === undefined ? undefined : scope.vars.get(on);
@@ -662,7 +675,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return { t: "match", on: b.bend, arms: [{ ctor: l.ctor(c!), binds: opened.binds, body: opening(v, opened.scope, closed, use) }] };
   };
 
-  /** Go on with `use` where `v`, which the first of `stmts` computes, can be lowered: a record whose field it reads is opened by a `match` first. */
+  /** Go on with `use` where `v`, which the first of `stmts` computes, can be lowered: a record or tuple it reads a part of is opened by a `match` first. */
   const readable = (v: Value, stmts: readonly Stmt[], scope: Scope, then: Then, use: (scope: Scope) => Tail): Tail =>
     opening(v, scope, (bend, at) => call(lift("on", bend, stmts, at, then, bend), at), use);
 
@@ -705,17 +718,17 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     });
   };
 
-  /** Bind the value `read` reads its field from to a local, and run `stmts`, whose first statement needs `read`, with the field read from that local. */
-  const named = (read: FieldRead, stmts: readonly [Stmt, ...Stmt[]], scope: Scope, then: Then): Tail => {
-    const { of, field } = read;
+  /** Bind the value `read` reads its part from to a local, and run `stmts`, whose first statement needs `read`, with the part read from that local. */
+  const named = (read: PartRead, stmts: readonly [Stmt, ...Stmt[]], scope: Scope, then: Then): Tail => {
+    const { of } = read;
     const k = l.typed(of, scope);
     // A value with no type has a problem, which lowering it reports.
     if (!k) return computed(of, returns, stmts, scope, then, (x) => x());
-    if (l.declOf(k)?.kind !== "record") return l.problem(read.at, `\`${field}\` is read from a value whose case isn't known`, "give the value a name, branch on its tag, and read the field inside the branch");
+    if (!opensFor(read, l.declOf(k))) return read.v === "item" ? l.noElement(read) : l.problem(read.at, `\`${read.field}\` is read from a value whose case isn't known`, "give the value a name, branch on its tag, and read the field inside the branch");
     return computed(of, k, stmts, scope, then, (x, at) => {
       // No host variable has a space in its name, so this local's can't clash with one.
       const host = `of ${at.made.size}`;
-      const bend = l.fresh(of.v === "field" ? of.field : `of_${field}`, at);
+      const bend = l.fresh(of.v === "field" ? of.field : of.v === "item" ? `item${of.index}` : `of_${partName(read)}`, at);
       const inLocal = (v: Value): Value => (v === read ? { ...read, of: { v: "var", name: host, at: of.at } } : mapParts(v, inLocal));
       const [first, ...rest] = stmts;
       const inner: Scope = { ...withLocal(at, host, bend, k), made: new Map(at.made).set(host, readsOf(of).flatMap((n) => at.made.get(n) ?? [n])) };

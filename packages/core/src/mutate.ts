@@ -9,8 +9,8 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, mapOwnValues, mapParts, opened, ownValues, partsOf, presentOf, roundVariable, sourceName, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
-import type { Decl, Field, K } from "./ir.ts";
+import { fallsBack, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariable, sourceName, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
 
@@ -78,7 +78,9 @@ const ownChanges = (v: Value): readonly Change<Value>[] => {
     case "when": return alwaysAbsent(v);
     case "var":
     case "field":
+    case "item":
     case "make":
+    case "tuple":
     case "call":
     case "op":
     case "list":
@@ -136,11 +138,13 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "slice": return "part of a list";
     case "lookup": return "a value read by key";
     case "entries": return "a map";
+    case "tuple": return "a tuple";
+    case "item": return "a tuple's item";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
       if (decl?.kind === "enum") return JSON.stringify(value.tag);
-      if (decl?.kind === "union") return `{ ${decl.tagKey}: ${JSON.stringify(value.tag)}${value.fields.size ? ", ..." : ""} }`;
-      return decl?.kind === "tuple" ? "[ ... ]" : "{ ... }";
+      if (decl?.kind === "union") return `{ ${decl.tagKey}: ${JSON.stringify(tagLiteral(decl, value.tag))}${value.fields.size ? ", ..." : ""} }`;
+      return "{ ... }";
     }
   }
 }
@@ -172,6 +176,8 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "some": return v.v;
       case "var": return onlyOf(path, v.name)?.tag;
       case "field":
+      case "item":
+      case "tuple":
       case "pick":
       case "is":
       case "call":
@@ -281,10 +287,9 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     if (!only) return false;
     if (was.v === "lit" || was.v === "none") return tagOf(was, path) === only.tag;
     if (was.v === "var") return !only.fields.length && onlyOf(path, was.name)?.tag === only.tag;
-    return was.v === "make" && was.tag === only.tag && only.fields.every((f) => {
-      const x = was.fields.get(f.ts);
-      return x?.v === "field" && x.of.v === "var" && nameOf(path, x.of.name) === name && x.field === f.ts;
-    });
+    const isOwnPart = (x: Value | undefined, part: string): boolean => x !== undefined && isPartRead(x) && x.of.v === "var" && nameOf(path, x.of.name) === name && partName(x) === part;
+    if (was.v === "tuple") return was.items.every((x, i) => isOwnPart(x, String(i)));
+    return was.v === "make" && was.tag === only.tag && only.fields.every((f) => isOwnPart(was.fields.get(f.ts), f.ts));
   };
 
   /** Whether `reading`, one of {@link readings}, gives what `was` does. */
@@ -337,7 +342,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     const { v } = s.value;
     const k = path.kinds.get(s.name);
     const [was] = k ? readings(path, s.name, k, s.value.at) : [];
-    const computed = v === "call" || v === "list" || ((v === "make" || v === "some" || v === "none") && !givesSame(nameOf(path, s.name), s.value, path));
+    const computed = v === "call" || v === "list" || ((v === "make" || v === "tuple" || v === "some" || v === "none") && !givesSame(nameOf(path, s.name), s.value, path));
     return {
       changes: computed && was && !isSame(was.value, s.value, path) ? [{ to: { ...s, value: was.value }, at: s.at, change: `leaves ${s.name} unchanged where it was set` }] : [],
       after: assigned(path, s.name, s.value),

@@ -48,6 +48,7 @@ const at = "payments.ts";
 const v = (name: string): Value => ({ v: "var", name, at });
 const make = (type: K, tag: string | undefined, fields: Record<string, Value> = {}): Value => ({ v: "make", type, tag, fields: new Map(Object.entries(fields)), at });
 const lit = (k: K, value: string | number | boolean): Value => ({ v: "lit", k, value, at });
+const pair = (...items: Value[]): Value => ({ v: "tuple", items, k: PAIR, at });
 const ret = (value: Value): Stmt => ({ s: "return", value, at });
 const iff = (cond: Value, yes: Stmt[], no: Stmt[] = []): Stmt => ({ s: "if", cond, yes, no, at });
 const call = (fn: string, ...args: Value[]): Value => ({ v: "call", fn, args, at });
@@ -104,9 +105,17 @@ describe("host IR, run in TypeScript", () => {
   });
 
   test("enums and tuples are spelled as the app spells them, and a bool is branched on", () => {
-    const pick = fn("pick", { up: BOOL }, PAIR, { s: "branch", on: "up", at, arms: [{ tags: ["true"], body: [ret(make(PAIR, undefined, { "0": make(WAY, "a"), "1": lit(NAT, 1) }))] }], otherwise: [ret(make(PAIR, undefined, { "0": make(WAY, "b"), "1": lit(NAT, 2) }))] });
+    const pick = fn("pick", { up: BOOL }, PAIR, { s: "branch", on: "up", at, arms: [{ tags: ["true"], body: [ret(pair(make(WAY, "a"), lit(NAT, 1)))] }], otherwise: [ret(pair(make(WAY, "b"), lit(NAT, 2)))] });
     expect(runHost(fns(pick), decls, "pick", [true])).toEqual({ kind: "value", value: ["a", 1] });
     expect(runHost(fns(pick), decls, "pick", [false])).toEqual({ kind: "value", value: ["b", 2] });
+  });
+
+  test("an element of a tuple is read by its position, and of anything else it is stuck", () => {
+    const item = (of: Value, index: number): Value => ({ v: "item", of, index, at });
+    const run = (value: Value) => evalHost(fns(), decls, value, new Map<string, unknown>([["pair", ["a", 7]], ["n", 7]]));
+    expect([run(item(v("pair"), 0)), run(item(v("pair"), 1)), run(item(pair(make(WAY, "b"), v("n")), 0))]).toEqual(["a", 7, "b"].map((value) => ({ kind: "value", value })));
+    expect(run(item(v("n"), 0))).toEqual({ kind: "stuck", why: "the tuple isn't an array (payments.ts)" });
+    expect(run(make(PAIR, undefined, { 0: make(WAY, "a"), 1: v("n") }))).toEqual({ kind: "stuck", why: "Pair is a tuple, and it is built by field names" });
   });
 
   test("a call between two functions", () => {

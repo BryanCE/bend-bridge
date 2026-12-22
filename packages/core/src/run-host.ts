@@ -7,7 +7,7 @@
  * @module
  */
 import { armOf, foldLoop, opened, presentOf, roundVariable, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
-import type { Decl, K } from "./ir.ts";
+import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
 
@@ -40,15 +40,15 @@ const read = (vars: ReadonlyMap<string, unknown>, name: string, at: string): unk
 
 const fieldOf = (of: unknown, field: string): unknown => (typeof of === "object" && of !== null ? Reflect.get(of, field) : stuck(`\`${field}\` is read from a value that isn't an object`));
 
-/** A value of declared type `decl`, as the app spells it. */
+/** A value of declared type `decl`, as the app spells it. A tuple has no field names, so no `make` builds one. */
 function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, unknown>): unknown {
   switch (decl.kind) {
     case "union":
-      return { [decl.tagKey]: tag, ...Object.fromEntries(fields) };
+      return { [decl.tagKey]: tagLiteral(decl, tag), ...Object.fromEntries(fields) };
     case "record":
       return Object.fromEntries(fields);
     case "tuple":
-      return decl.items.map((_, i) => fields.get(String(i)));
+      return stuck(`${decl.name} is a tuple, and it is built by field names`);
     case "enum":
       return tag;
   }
@@ -148,7 +148,10 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     }
     case "call":
       return yield { fn: value.fn, args: yield* evaluateAll(value.args, vars, decls) };
+    case "item":
+      return itemsOf(yield* evaluate(value.of, vars, decls), "the tuple", value.at)[value.index];
     case "list":
+    case "tuple":
       return yield* evaluateAll(value.items, vars, decls);
     case "join":
       return (yield* evaluateAll(value.parts, vars, decls)).flatMap((part) => itemsOf(part, "a list joined to others", value.at));

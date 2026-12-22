@@ -47,7 +47,8 @@ export type Decl =
       readonly declaredIn?: string;
       /** The host field that tells the cases apart, e.g. `type` or `status`. */
       readonly tagKey: string;
-      readonly cases: readonly { readonly tag: string; readonly ctor: string; readonly fields: readonly Field[] }[];
+      /** `tag` is the literal the host's field holds: a string, or a boolean such as the `true` of `{ ok: true }`. */
+      readonly cases: readonly { readonly tag: string | boolean; readonly ctor: string; readonly fields: readonly Field[] }[];
     }
   | {
       readonly kind: "enum";
@@ -76,6 +77,12 @@ export type Decl =
       readonly ctor: string;
       readonly items: readonly K[];
     };
+
+/** What the host IR calls a union's case: its tag as a string. */
+export const tagName = ({ tag }: { readonly tag: string | boolean }): string => String(tag);
+
+/** The literal the host writes for the case of `d` that the host IR calls `name` ({@link tagName}); undefined when `d` has no such case. */
+export const tagLiteral = (d: Extract<Decl, { kind: "union" }>, name: string | undefined): string | boolean | undefined => d.cases.find((c) => tagName(c) === name)?.tag;
 
 /** A host's two shapes of a string-keyed map. */
 export type MapStyle = "record" | "map";

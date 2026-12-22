@@ -45,7 +45,9 @@ const samples = (k: K): readonly Sample[] => {
       ...[-2, -1, 0, 1, 2].map((host) => ({ host, bend: intInBend(host) })),
       { host: MAX, bend: `${INT_ALIAS}.IntPos{${MAX_IN_BEND}}` },
     ];
-    case "F32": case "array": case "date": case "map": case "maybe": case "ref":
+    // No item, one, three, an empty one among others, and one past 16 bits.
+    case "array": return [[], ["a"], ["a", "bb", "c"], ["a", "", "b"], ["", ""], ["😀", "é"]].map((host) => ({ host, bend: JSON.stringify(host) }));
+    case "F32": case "date": case "map": case "maybe": case "ref":
       throw new Error(`no op takes ${JSON.stringify(k)} yet: add samples for it`);
   }
 };
