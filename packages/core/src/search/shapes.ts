@@ -6,7 +6,7 @@
 import type { BendLaw } from "../bend-term.ts";
 import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
-import type { Decl, K } from "../ir.ts";
+import type { Decl, Field, K } from "../ir.ts";
 import { casesOf, ctorOf } from "../lower-host.ts";
 
 /** The most arms a candidate may have; a larger one is skipped. */
@@ -15,7 +15,7 @@ export const MAX_ARMS = 64;
 /** One field a constructor binds: its Bend name, how the developer writes it after the value it is read from (`.suspended`), and what the proof does with it. */
 type Slot = { readonly name: string; readonly read: string } & (
   | { readonly use: "bound" }
-  /** A smaller value of the type being matched: the law is called on it. */
+  /** A smaller value of the type being matched, which the law may be called on. A constructor may have several. */
   | { readonly use: "smaller" }
   /** Matched in turn, right inside the arm. */
   | { readonly use: "opened"; readonly patterns: readonly Pattern[] }
@@ -38,16 +38,28 @@ export type Shape = readonly Split[];
 
 const NAT: K = { k: "num", bend: "Nat" };
 
-/** How a parameter of each type can be split, over the types in `decls`. */
+/**
+ * How a parameter of each type can be split, over the types in `decls`.
+ *
+ * Induction on a declared type is for one that has a field of that very type, such as a tree's `left` and `right`: each such field is a
+ * smaller value. A type that refers to itself only through a list or an optional field, or through another declared type, has none: a
+ * law about the type says nothing of a list of them, an optional one, or the other type.
+ */
 export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const types = `${TRANSLATION_ALIASES.types}.`;
   const bool = bendTypeOf({ k: "bool" }, decls);
   const byType = new Map<string, readonly Pattern[]>([[bool, [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
+  const recursive = new Map<string, readonly Pattern[]>();
   const choices = new Set([bool]);
   for (const [name, decl] of decls) {
     const type = bendTypeOf({ k: "ref", name }, decls, types);
     const read = (field: string): string => (decl.kind === "tuple" ? `[${field}]` : `.${field}`);
-    byType.set(type, casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, read: read(f.ts), use: "bound" })) })));
+    const isSmaller = ({ type: k }: Field): boolean => k.k === "ref" && k.name === name;
+    /** The type's constructors, with `use` for each field. */
+    const patterns = (use: (field: Field) => "bound" | "smaller"): readonly Pattern[] =>
+      casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, read: read(f.ts), use: use(f) })) }));
+    byType.set(type, patterns(() => "bound"));
+    if (casesOf(decl).some((c) => c.fields.some(isSmaller))) recursive.set(type, patterns((f) => (isSmaller(f) ? "smaller" : "bound")));
     if (decl.kind === "union" || decl.kind === "enum") choices.add(type);
   }
   const nat = bendTypeOf(NAT, decls);
@@ -64,6 +76,7 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
         const patterns = byType.get(itemOf(type) ?? "");
         return patterns && list({ name: "head", read: "[0]", use: "opened", patterns });
       },
+      (type) => recursive.get(type),
     ],
   };
 }

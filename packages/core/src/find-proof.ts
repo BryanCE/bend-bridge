@@ -15,7 +15,7 @@ import { shapesOf } from "./search/shapes.ts";
 import { help, helpersFor, lastAnswer, lastHelpersFor, prove, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
 
 /**
- * How a proof goes. `method` is induction when an arm calls the law on a smaller value, cases when it splits and no arm does, else
+ * How a proof goes. `method` is induction when an arm uses the law on a smaller value, cases when it splits and no arm does, else
  * computation. `on` has the law's parameters it splits, in the order the law declares them, each before the fields of it that are
  * split because a goal or a condition waited on them (`account`, `account.suspended`). `uses` has the lemmas and laws it rewrites with, as the proof
  * names them (`N.<lemma>`, `L.<law>`), in the order it first does.
@@ -79,14 +79,18 @@ export type SearchInput = {
  * Candidates, in order, at most `limit` per law and turn:
  * 1. `{==}`
  * 2. a split on one parameter, then on two, every arm `{==}`
- * 3. induction on a `Nat` parameter, then on a list, then on a list with its head split into its cases
+ * 3. induction on a `Nat` parameter, then on a list, then on a list with its head split into its cases, then on a declared type that has
+ *    fields of its own type, such as a tree
  * 4. each of those inductions with one other parameter split too
  * 5. all of these again, where an arm whose `{==}` is refused rewrites its goal's left side with a lemma first, up to three times
  * 6. all of these again, where the rewrite is with a law found before this one, else a lemma, on either side
  *
  * Where several lemmas or laws apply to a goal, each is tried on it before a rewrite is added after the first.
  *
- * An induction arm calls the law on the smaller value, passing the law's hypotheses on, or is `{==}` when Bend refuses that.
+ * An induction arm calls the law on its first smaller value, passing the law's hypotheses on. When Bend refuses that, its goal is rewritten
+ * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm
+ * like any other: `{==}`, then the rewrites below. A type that refers to itself only through a list, an optional field or another
+ * declared type gets no induction.
  * Where its goal is the loop the law is about, it also calls the law on the values the next round has, such as a counted loop's next index.
  * An arm whose `{==}` is refused where one of the law's conditions is false is closed by refuting that hypothesis. Where Bend can't
  * compute a condition, the arm's goal is rewritten with what the hypothesis says of it, at every place the goal has that condition; in

@@ -22,14 +22,17 @@ export type Opening = Split & Origin & { readonly under: ReadonlyMap<string, Ter
 /** Every match a proof makes. */
 export type Matches = { readonly shape: Shape; readonly openings: readonly Opening[] };
 
-/** A `%` line that rewrites a goal, and what it rewrites with: a lemma or a law, by the name a proof has for it, or one of the law's own hypotheses. */
-export type Step = { readonly line: string } & ({ readonly fact: string } | { readonly hypothesis: string });
+/**
+ * A `%` line that rewrites a goal, and what it rewrites with: a lemma or a law, by the name a proof has for it, one of the law's own
+ * hypotheses, or the law itself on a smaller value.
+ */
+export type Step = { readonly line: string } & ({ readonly fact: string } | { readonly hypothesis: string } | { readonly smaller: string });
 
 /**
- * How one arm is proven: by the law on the smaller value, or by computation, after rewriting its goal with each of `steps`. `given` has
- * what the law is called with for its other parameters; one it lacks is what the arm knows of it.
+ * How one arm is proven: by the law on the smaller value `value`, or by computation, after rewriting its goal with each of `steps`.
+ * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it.
  */
-export type Ending = { readonly by: "smaller"; readonly given: ReadonlyMap<string, Term> } | { readonly by: "computation"; readonly steps: readonly Step[] };
+export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | { readonly by: "computation"; readonly steps: readonly Step[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
 type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
@@ -42,12 +45,13 @@ export const COMPUTE = { t: "lit", text: "{==}" } satisfies Expr;
 
 /**
  * Where an arm is. `matched` has the constructor each matched variable is there, over the names the arm binds, in the order they are
- * matched. `smaller` is the parameter under induction and its smaller value, which the law may be called on. `scope` has the variables
+ * matched. `smaller` is the parameter under induction and its smaller values, which the law may be called on: a list's tail, a `Nat`'s
+ * predecessor, or each field of a declared type that is of that type, less those the arm splits further. `scope` has the variables
  * Bend still lets the arm match, in binder order, and `origins` every variable bound so far. `openings` counts the splits below the shape's.
  */
 export type Arm = {
   readonly matched: ReadonlyMap<string, Term>;
-  readonly smaller: { readonly param: string; readonly value: string } | undefined;
+  readonly smaller: { readonly param: string; readonly values: readonly string[] } | undefined;
   readonly scope: readonly string[];
   readonly origins: ReadonlyMap<string, Origin>;
   readonly openings: number;
@@ -114,10 +118,11 @@ function matchOn(law: BendLaw, { shape, openings }: Matches, reused: ReadonlySet
       });
       const binds = slots.map((s) => s.bind);
       const opened = slots.flatMap(({ field, bind }): Split[] => (field.use === "opened" ? [{ on: bind, patterns: field.patterns }] : []));
-      const smaller = slots.find((s) => s.field.use === "smaller")?.bind;
+      const smaller = slots.flatMap((s) => (s.field.use === "smaller" ? [s.bind] : []));
       const arm: Arm = {
         matched: new Map([...at.matched, [on, printedForm(p.ctor, binds)]]),
-        smaller: smaller === undefined ? at.smaller : { param: on, value: smaller },
+        // A match uses up the variable it opens, so the law can't be called on it below.
+        smaller: smaller.length ? { param: on, values: smaller } : at.smaller && { ...at.smaller, values: at.smaller.values.filter((name) => name !== on) },
         scope: [...binds, ...at.scope.slice(at.scope.indexOf(on) + 1)],
         origins: new Map([...at.origins, ...slots.map(({ field, bind }) => [bind, { param, written: written + field.read }] as const)]),
         openings: at.openings + (next.opening ? 1 : 0),
@@ -143,11 +148,14 @@ export function armsIn(law: BendLaw, matches: Matches): readonly Arm[] {
 /** The rewrites of an arm. */
 const stepsOf = (ending: Ending | undefined): readonly Step[] => (ending?.by === "computation" ? ending.steps : []);
 
+/** Whether an arm rewrites its goal with the law on a smaller value. */
+export const usesSmaller = (ending: Ending): boolean => stepsOf(ending).some((step) => "smaller" in step);
+
 /** How the proof of `law` with these matches and endings goes. */
 function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly Ending[]): How {
   const split = [...shape.map(({ on }): Origin => ({ param: on, written: on })), ...openings];
   return {
-    method: endings.some((e) => e.by === "smaller") ? "induction" : split.length ? "cases" : "computation",
+    method: endings.some((e) => e.by === "smaller" || usesSmaller(e)) ? "induction" : split.length ? "cases" : "computation",
     on: [...new Set(law.params.flatMap((p) => split.filter((s) => s.param === p.name).map((s) => s.written)))],
     uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => ("fact" in step ? [step.fact] : [])))],
   };
@@ -156,25 +164,25 @@ function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly End
 /** The Bend text an ending writes for the names its arm binds. */
 const writtenIn = (ending: Ending): readonly string[] => (ending.by === "smaller" ? [...ending.given.values()].map(showTerm) : ending.steps.map((step) => step.line));
 
+/** `law` in `arm` on the smaller value `value`, and on `given`, else what the arm knows, for the other parameters. It is passed the law's hypotheses on. */
+export function onSmaller(law: BendLaw, arm: Arm, value: string, given: ReadonlyMap<string, Term>): Expr {
+  const values = new Map([...valuesIn(arm), ...given]);
+  const args = law.params.map(({ name }): Expr => {
+    if (name === arm.smaller?.param) return { t: "var", name: value };
+    const known = values.get(name);
+    return known ? { t: "lit", text: showTerm(known) } : { t: "var", name };
+  });
+  return { t: "call", fn: provenName(law), args: [...args, ...hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }))] };
+}
+
 /** The body of the proof with these matches, each arm ending as `endings` says. */
 function bodyWith(law: BendLaw, matches: Matches, endings: readonly Ending[]): Body {
   // A rewrite, or what the law is called with, may name a variable several times, and Bend wants such a binder marked.
   const reused = new Set(endings.flatMap(writtenIn).flatMap((text) => text.match(/[A-Za-z_]\w*/g) ?? []));
-  const hypotheses = hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }));
-  /** The law on the smaller value, and on `given`, else what the arm knows, for the other parameters. */
-  const onSmaller = (arm: Arm, given: ReadonlyMap<string, Term>): Expr => {
-    const values = new Map([...valuesIn(arm), ...given]);
-    const args = law.params.map(({ name }): Expr => {
-      if (name === arm.smaller?.param) return { t: "var", name: arm.smaller.value };
-      const value = values.get(name);
-      return value ? { t: "lit", text: showTerm(value) } : { t: "var", name };
-    });
-    return { t: "call", fn: provenName(law), args: [...args, ...hypotheses] };
-  };
   let leaf = 0;
   const tail = matchOn(law, matches, reused, (arm) => {
     const ending = endings[leaf++];
-    return ending?.by === "smaller" ? onSmaller(arm, ending.given) : COMPUTE;
+    return ending?.by === "smaller" ? onSmaller(law, arm, ending.value, ending.given) : COMPUTE;
   });
   const lines: string[] = [];
   const arms: (number | undefined)[] = [];

@@ -123,7 +123,7 @@ describe("runChecks on a parameter that bounds a loop", () => {
 
   test("every whole number inside it is small: in fields, items and optionals, an Int on both sides of 0", () => {
     const U32: K = { k: "num", bend: "U32" };
-    const nested: Decl = { kind: "record", name: "R", bendName: "R", tsExpr: "App.R", fields: [
+    const nested: Decl = { kind: "record", name: "R", bendName: "R", tsExpr: "App.R", ctor: "R", fields: [
       { ts: "tries", bend: "tries", type: { k: "maybe", inner: U32, style: "undefined" } },
       { ts: "deltas", bend: "deltas", type: { k: "array", item: INT } },
       { ts: "state", bend: "state", type: STATE },

@@ -10,7 +10,7 @@ import { isShorthandPropertyAssignment } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Problem, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
-import type { KindOf } from "../read-types.ts";
+import type { KindReader, Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. */
@@ -24,8 +24,9 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
  * `present` holds each optional variable that is its inner value here. Core says which those are (`presentAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
+ * `opened` holds each optional value that a `?:` or `?.` around this shows is present, a variable or a field path, with the name of its inner value.
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string }[]; readonly law: string | undefined };
 
 /** A variable just bound: its name in the IR, and the scope that holds it. */
 type Named = { readonly name: string; readonly scope: Scope };
@@ -103,10 +104,10 @@ export type Context = Given & {
   readonly where: (n: Node) => Where;
   /** Report a problem at `n`. */
   readonly refuse: (n: Node, problem: string, fix: string) => undefined;
-  /** What `type` is in the type IR. `label` says where it is, and `mentionedBy` what uses it. */
-  readonly kindOfType: (type: Type, label: string, mentionedBy: string) => Promise<K | undefined>;
-  /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself. */
-  readonly kindAt: (n: Node, label: string, mentionedBy?: string) => Promise<K | undefined>;
+  /** What `type` is in the type IR. `label` says where it is, and `mentionedBy` what uses it; `site` names one written in place. */
+  readonly kindOfType: (type: Type, label: string, mentionedBy: string, site?: Site) => Promise<K | undefined>;
+  /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself; `site` names one written in place. */
+  readonly kindAt: (n: Node, label: string, mentionedBy?: string, site?: Site) => Promise<K | undefined>;
   /** The functions the app selected, by their symbols' ids, in the order they are found. */
   readonly selected: Map<number, Found>;
   /** The app functions a selected one calls, at any depth, by id, in the order they are first called. */
@@ -118,7 +119,7 @@ export type Context = Given & {
 };
 
 /** A new run's context, with nothing read yet. */
-export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindOf, given: Given): Context => {
+export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, given: Given): Context => {
   const { show } = given;
   const problems: Problem[] = [];
   const names = new Set<string>(appFiles.map((f) => f.fileName));
@@ -126,8 +127,8 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindOf, given:
     const sf = n.getSourceFile();
     return `${show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
   };
-  const kindOfType: Context["kindOfType"] = async (type, label, mentionedBy) => {
-    const r = await kOf(type, label, mentionedBy);
+  const kindOfType: Context["kindOfType"] = async (type, label, mentionedBy, site) => {
+    const r = await kOf.read(type, label, mentionedBy, site);
     if ("k" in r) return r.k;
     problems.push(...r.problems);
     return undefined;
@@ -145,7 +146,7 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindOf, given:
       return undefined;
     },
     kindOfType,
-    kindAt: async (n, label, mentionedBy = label) => kindOfType(await checker.getTypeAtLocation(n), `${where(n)} ${label}`, mentionedBy),
+    kindAt: async (n, label, mentionedBy = label, site) => kindOfType(await checker.getTypeAtLocation(n), `${where(n)} ${label}`, mentionedBy, site),
     selected: new Map(),
     helpers: new Map(),
     signatures: new Map(),
@@ -168,7 +169,7 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), present: new Set(), law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), present: new Set(), opened: [], law });
 
 /** The type variable `name` has here: an optional one that is known to be present has its inner type. */
 export const heldKind = (scope: Scope, name: string): K | undefined => {

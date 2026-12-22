@@ -7,7 +7,7 @@ import { readBendOutcome, type BendOutcome, type Refusal } from "../bend-failure
 import { showTerm } from "../bend-read.ts";
 import type { BendLaw } from "../bend-term.ts";
 import type { Disproof } from "../find-proof.ts";
-import { armsIn, proofWith, type Arm, type Ending, type Matches, type Proof } from "./candidate.ts";
+import { armsIn, proofWith, usesSmaller, type Arm, type Ending, type Matches, type Proof } from "./candidate.ts";
 import { disproofOf } from "./disproofs.ts";
 import { endingsOf, type Rewrites } from "./endings.ts";
 import { openingFor } from "./openings.ts";
@@ -63,7 +63,8 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
       const { outcome, arm: at } = answers.get(proof.body.lines.join("\n")) ?? answered(proof, yield proof, nth);
       const refused = at === undefined ? undefined : arms[at];
       if (!refused) return undefined;
-      const disproof = disproofOf(law, refused.arm, outcome);
+      // The law on a smaller value isn't proven yet, so a goal rewritten with it says nothing of the values where that is false.
+      const disproof = usesSmaller(refused.ending) ? undefined : disproofOf(law, refused.arm, outcome);
       if (disproof) return disproof;
       if (outcome.kind === "mismatch") refused.goal ??= outcome;
       const next = refused.left.next(outcome);

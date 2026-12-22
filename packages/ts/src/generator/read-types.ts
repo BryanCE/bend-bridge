@@ -10,7 +10,7 @@ import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, Typ
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import type { Expression, Identifier, Node } from "typescript/ast";
 import { isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral } from "typescript/ast/is";
-import { APP, RT } from "./names.ts";
+import { APP, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
 
@@ -21,15 +21,23 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
 const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
 
-/**
- * Read a type that a signature, a law or a local mentions, and every type it reaches, into the IR; or why it can't cross.
- * `mentionedBy` names what mentions it, as a message says it (`tier's signature`). No problems and no `k`: the reason was already given.
- */
-export type KindOf = (t: Type, where: string, mentionedBy: string) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
+/** The part of a signature or law a type is written at, which names a type written in place there: `badge` and `status` give `BadgeStatus`. */
+export type Site = { readonly owner: string; readonly part: string };
+
+/** Reads the types that signatures, laws and locals mention. */
+export type KindReader = {
+  /** Find every named type these functions and laws reach, so a type written in place with the structure of one uses it, whichever is read first. Ask before the first `read`. */
+  readonly expect: (exports: readonly Exported[]) => Promise<void>;
+  /**
+   * Read a type and every type it reaches into the IR; or why it can't cross. `mentionedBy` names what mentions it, as a message
+   * says it (`tier's signature`). Without a `site`, a type written in place needs a declared type of its structure. No problems and no `k`: the reason was already given.
+   */
+  readonly read: (t: Type, where: string, mentionedBy: string, site: Site | undefined) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
+};
 
 /** The app's types as they are read: the types file's first, then each one `kOf` is asked about. */
 export type TypeReading = {
-  readonly kOf: KindOf;
+  readonly kOf: KindReader;
   /** The declarations read so far, by name. It grows as `kOf` reaches more types. */
   readonly decls: ReadonlyMap<string, Decl>;
   /** Every type read. Ask once the last `kOf` is done. */
@@ -40,6 +48,9 @@ export type TypeReading = {
    */
   readonly filesBehind: (exports: readonly Exported[]) => Promise<readonly string[]>;
 };
+
+/** One level of a type's structure: what it is, with the types inside it in an order that doesn't depend on how it was written. */
+type Shape = { readonly head: string; readonly parts: readonly Type[] };
 
 /** Something a file exports, by the name it exports it under. */
 export type Exported = { readonly file: string; readonly name: string };
@@ -77,7 +88,7 @@ export async function readTypes(project: TsProject, typesFile: string | undefine
   // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
   if ((o.strictNullChecks ?? o.strict) === false)
     return {
-      kOf: () => Promise.resolve({ problems: [] }),
+      kOf: { expect: () => Promise.resolve(), read: () => Promise.resolve({ problems: [] }) },
       decls: new Map(),
       finish: () => ({ decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] }),
       filesBehind: () => Promise.resolve([]),
@@ -95,6 +106,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   let problems: Problem[] = [];
   /** What mentions the types being read; undefined while the types file is. */
   let mentionedBy: string | undefined;
+  /** Where the type being read is written, when that can name one written in place. */
+  let site: Site | undefined;
   const renames: string[] = [];
   const decls = new Map<string, Decl>();
   const add = (d: Decl) => decls.set(d.name, d);
@@ -114,6 +127,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const refused = new Set<number>();
   let mentionsRefused = false;
   const exportNames = new Map<number, string>(); // TS type id -> the name the types file exports it by
+  /** The named types that are read, or will be, by id; and the names they keep, which no type written in place takes. */
+  const expected = new Map<number, Type>();
+  const expectedNames = new Set<string>();
+  /** The first type of each structure that has a declaration and no name of its own. */
+  const unnamed: Type[] = [];
   const usedTypeNames = new Set<string>();
   const usedCtors = new Set<string>();
   const usedDeclNames = new Set<string>();
@@ -149,9 +167,9 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     used.add(n);
     return n;
   };
-  const uniqueDeclName = (hint: string): string => {
+  const uniqueDeclName = (hint: string, kept: ReadonlySet<string> = new Set()): string => {
     let n = hint;
-    for (let i = 2; usedDeclNames.has(n); i++) n = `${hint}${i}`;
+    for (let i = 2; usedDeclNames.has(n) || kept.has(n); i++) n = `${hint}${i}`;
     usedDeclNames.add(n);
     return n;
   };
@@ -214,6 +232,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       if (existing) { aliases.push({ name: s.name, of: existing }); continue; }
       exportNames.set(t.id, s.name);
       usedDeclNames.add(s.name);
+      expected.set(t.id, t);
       pending.push({ name: s.name, type: t });
     }
   };
@@ -249,17 +268,20 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const ownedByApp = async (file: SourceFile): Promise<boolean> =>
     appFileNames.has(file.fileName) || !(/[\\/]node_modules[\\/]/.test(file.fileName) || (await isLib(file)) || (await program.isSourceFileFromExternalLibrary(file)));
 
-  const filesBehind: TypeReading["filesBehind"] = async (exports) => {
-    const files = new Set<string>();
-    const seen = new Set<number>();
-    const queue: Symbol[] = [...typeExports];
+  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; and the app's aliases and interfaces. */
+  const seen = new Set<number>();
+  const passed = new Set<string>();
+  const files = new Set<string>();
+  const typesReached: Symbol[] = [];
+  /** Follow every name that these exports and symbols use, at any depth. */
+  const follow = async (exports: readonly Exported[], symbols: readonly Symbol[]): Promise<void> => {
+    const queue: Symbol[] = [...symbols];
     for (const { file, name } of exports) {
       const module = await checker.getSymbolOfSourceFile(file);
       const symbol = module && (await checker.getMemberInModuleExports(module, name));
       if (symbol) queue.push(symbol);
     }
     // TypeScript resolves a name straight through `export *`, so the files it passes are followed here.
-    const passed = new Set<string>();
     const passThrough = async ({ module, name }: ModuleUse): Promise<void> => {
       const symbol = await checker.getSymbolAtLocation(module);
       if (!symbol || (name !== undefined && !(await checker.getMemberInModuleExports(symbol, name)))) return;
@@ -276,6 +298,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
       if (seen.has(symbol.id)) continue;
       seen.add(symbol.id);
+      if (symbol.flags & (SymbolFlags.TypeAlias | SymbolFlags.Interface)) typesReached.push(symbol);
       const isAlias = (symbol.flags & SymbolFlags.Alias) !== 0;
       const target = isAlias ? await checker.getImmediateAliasedSymbol(symbol) : undefined;
       if (target) queue.push(target);
@@ -293,34 +316,148 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
         for (const s of [...(await checker.getSymbolAtLocation(names)), ...(await Promise.all(read))]) if (s) queue.push(s);
       }
     }
+  };
+  const filesBehind: TypeReading["filesBehind"] = async (exports) => {
+    await follow(exports, typeExports);
     return [...files];
+  };
+
+  const expect: KindReader["expect"] = async (exports) => {
+    await follow(exports, []);
+    for (const symbol of typesReached) {
+      const t = await checker.getDeclaredTypeOfSymbol(symbol);
+      const own = await declarationOf(t);
+      if (!own || own.name === "default" || own.name.startsWith("$") || !(await importNamesOf(own.file)).has(t.id)) continue;
+      expected.set(t.id, t);
+      expectedNames.add(own.name);
+    }
+  };
+
+  /** The strings a union of string literals, or one literal, allows; undefined for any other type, an `enum` included (its members equal no plain string). */
+  const literalsOf = (members: readonly Type[]): readonly string[] | undefined =>
+    members.every((m) => has(m, TypeFlags.StringLiteral) && !has(m, TypeFlags.EnumLiteral)) ? members.map((m) => (m as StrLit).value) : undefined;
+
+  /** The field that tells a union's objects apart, a distinct string literal in each, and its value in each; undefined when there is none. */
+  const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly string[] } | undefined> => {
+    const first = (await checker.getPropertiesOfType(members[0]!)).map((p) => p.name);
+    const common: string[] = [];
+    for (const n of first) if ((await Promise.all(members.map((m) => checker.getPropertyOfType(m, n)))).every(Boolean)) common.push(n);
+    for (const key of [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common]) {
+      const tags: string[] = [];
+      for (const m of members) {
+        const vt = await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!);
+        if (has(vt, TypeFlags.StringLiteral)) tags.push((vt as StrLit).value);
+      }
+      if (new Set(tags).size === members.length) return { key, tags };
+    }
+    return undefined;
+  };
+
+  const shapes = new Map<number, Shape>();
+  const shapeOf = async (t: Type): Promise<Shape> => {
+    const known = shapes.get(t.id);
+    if (known) return known;
+    const shape = await readShape(t);
+    shapes.set(t.id, shape);
+    return shape;
+  };
+  const readShape = async (t: Type): Promise<Shape> => {
+    // Equal only to itself: nothing below reads its structure.
+    const opaque: Shape = { head: `#${t.id}`, parts: [] };
+    const members = await membersOf(t);
+    if (members.some(isNullish)) {
+      const rest = await checker.getNonNullableType(t);
+      const absent = [TypeFlags.Null, TypeFlags.Undefined | TypeFlags.Void].map((f) => members.some((m) => has(m, f)));
+      return rest.id === t.id || has(rest, TypeFlags.Never) ? opaque : { head: `maybe ${absent.join()}`, parts: [rest] };
+    }
+    if (await isBoolean(t)) return { head: "boolean", parts: [] };
+    const kind = await numberKind(t);
+    if (kind) return { head: kind, parts: [] };
+    if (has(t, TypeFlags.String)) return { head: "string", parts: [] };
+    const literals = literalsOf(members);
+    if (literals) return { head: JSON.stringify([...literals].sort()), parts: [] };
+    if (!members.every((m) => has(m, TypeFlags.Object))) return opaque;
+    if (members.length > 1) {
+      const cases = await Promise.all(members.map(async (m) => ({ m, head: (await shapeOf(m)).head })));
+      cases.sort((a, b) => (a.head < b.head ? -1 : 1));
+      return { head: `union ${JSON.stringify(cases.map((c) => c.head))}`, parts: cases.map((c) => c.m) };
+    }
+    if (await checker.isTupleType(t)) {
+      const target = await (t as TupleTypeReference).getTarget();
+      return { head: `tuple ${target.readonly} ${target.elementFlags.join()}`, parts: await checker.getTypeArguments(t as never) };
+    }
+    const sym = await t.getSymbol();
+    const lib = await builtin(sym);
+    if (lib) return { head: lib, parts: (t as Type & { objectFlags: number }).objectFlags & ObjectFlags.Reference ? await checker.getTypeArguments(t as never) : [] };
+    if ((sym && sym.flags & SymbolFlags.Class) || (await checker.getSignaturesOfType(t, SignatureKind.Call)).length) return opaque;
+    const props = [...(await checker.getPropertiesOfType(t))].sort((a, b) => (a.name < b.name ? -1 : 1));
+    const [index, ...others] = await checker.getIndexInfosOfType(t);
+    if (index) return others.length || props.length || !has(index.keyType, TypeFlags.String) ? opaque : { head: "record", parts: [index.valueType] };
+    const parts = await Promise.all(props.map((p) => checker.getTypeOfSymbol(p)));
+    // A literal field's value is in the head, so a union's cases sort by their tags.
+    const fields = await Promise.all(parts.map(async (part, i) => [props[i]!.name, (props[i]!.flags & SymbolFlags.Optional) !== 0, literalsOf(await membersOf(part)) && (await shapeOf(part)).head]));
+    return { head: `object ${JSON.stringify(fields)}`, parts };
+  };
+  /** Whether two types have one structure. `assumed` holds the pairs being compared, so a type that contains itself ends. */
+  const sameStructure = async (a: Type, b: Type, assumed = new Set<string>()): Promise<boolean> => {
+    const pair = `${a.id} ${b.id}`;
+    if (a.id === b.id || assumed.has(pair)) return true;
+    assumed.add(pair);
+    const [x, y] = [await shapeOf(a), await shapeOf(b)];
+    if (x.head !== y.head || x.parts.length !== y.parts.length) return false;
+    for (const [i, part] of x.parts.entries()) if (!(await sameStructure(part, y.parts[i]!, assumed))) return false;
+    return true;
+  };
+  /** The type whose declaration `t`, which has no name of its own, uses: the only named type of its structure, or the first unnamed one. */
+  const twinOf = async (t: Type): Promise<Type | undefined> => {
+    const twins: Type[] = [];
+    for (const other of expected.values()) if (await sameStructure(t, other)) twins.push(other);
+    if (twins.length === 1) return twins[0];
+    for (const other of unnamed) if (await sameStructure(t, other)) return other;
+    return undefined;
+  };
+
+  /** Whether `t` is written in place and its structure can be read: string literals, an object, a fixed-length tuple, or objects with a tag. */
+  const readableInPlace = async (t: Type): Promise<boolean> => {
+    if (await t.getAliasSymbol()) return false;
+    const members = await membersOf(t);
+    if (literalsOf(members)) return true;
+    if (!members.every((m) => has(m, TypeFlags.Object))) return false;
+    if (members.length > 1) return (await tagOf(members)) !== undefined;
+    if (await checker.isTupleType(t)) {
+      const target = await (t as TupleTypeReference).getTarget();
+      return !target.readonly && target.elementFlags.every((f) => f === ElementFlags.Required);
+    }
+    const symbol = await t.getSymbol();
+    return symbol !== undefined && (symbol.flags & (SymbolFlags.TypeLiteral | SymbolFlags.ObjectLiteral)) !== 0;
   };
 
   /** What a new declaration is called: its name in the IR, the name its Bend type is made from, and how generated code refers to it. */
   type Naming = { readonly name: string; readonly bendFrom: string; readonly expr: HostExpr };
 
-  /**
-   * A type the types file doesn't export. One a function or law mentions goes by the name the app declares it under.
-   * Any other goes by `hint`, and generated code reaches it through the type it is written in (`expr`).
-   */
-  const namingOf = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<Naming | { readonly refused: K }> => {
-    const own = mentionedBy === undefined ? undefined : await declarationOf(t);
-    if (own) {
-      if (own.name === "default") return { refused: unnamedDefault(where) };
-      if (own.name.startsWith("$")) return { refused: reserved(own.name) };
-      const importName = (await importNamesOf(own.file)).get(t.id);
-      if (importName === undefined) return { refused: problem(where, `type ${own.name} is used by ${mentionedBy} and isn't exported`, "export it, so the generated code can name it") };
-      return { name: uniqueDeclName(own.name), bendFrom: own.name, expr: { tsExpr: `${APP}.${importName}`, declaredIn: own.file } };
-    }
-    if (!expr) return { refused: problem(where, `type ${await checker.typeToString(t)} has no name in your source, so the generated code can't refer to it`, "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here") };
-    const name = uniqueDeclName(hint);
-    return { name, bendFrom: name, expr };
+  /** A type a function or law mentions, by the name the app declares it under. */
+  const namingFrom = async (t: Type, own: Exported, where: string): Promise<Naming | { readonly refused: K }> => {
+    if (own.name === "default") return { refused: unnamedDefault(where) };
+    if (own.name.startsWith("$")) return { refused: reserved(own.name) };
+    const importName = (await importNamesOf(own.file)).get(t.id);
+    if (importName === undefined) return { refused: problem(where, `type ${own.name} is used by ${mentionedBy} and isn't exported`, "export it, so the generated code can name it") };
+    return { name: uniqueDeclName(own.name), bendFrom: own.name, expr: { tsExpr: `${APP}.${importName}`, declaredIn: own.file } };
+  };
+  /** A type with no name to import, by `hint`. Generated code reaches it through the type it is written in (`expr`), or writes it out. */
+  const namingAt = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<Naming | { readonly refused: K }> => {
+    if (!expr && !(site && (await readableInPlace(t)))) return { refused: problem(where, `type ${await checker.typeToString(t)} has no name in your source, so the generated code can't refer to it`, "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here") };
+    const name = uniqueDeclName(hint, expectedNames);
+    unnamed.push(t);
+    return { name, bendFrom: name, expr: expr ?? { tsExpr: inPlaceExpr(await checker.typeToString(t)) } };
   };
 
   // Give `t` its own Bend type. One the types file exports keeps its own name and App.<name>, whichever field reaches it first.
   const declare = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
     const exported = exportNames.get(t.id);
-    const naming: Naming | { readonly refused: K } = exported ? { name: exported, bendFrom: exported, expr: { tsExpr: `${APP}.${exported}` } } : await namingOf(t, expr, where, hint);
+    const own = exported || mentionedBy === undefined ? undefined : await declarationOf(t);
+    const twin = exported || own ? undefined : await twinOf(t);
+    if (twin) return convert(twin, undefined, where, hint);
+    const naming: Naming | { readonly refused: K } = exported ? { name: exported, bendFrom: exported, expr: { tsExpr: `${APP}.${exported}` } } : own ? await namingFrom(t, own, where) : await namingAt(t, expr, where, hint);
     if ("refused" in naming) return naming.refused;
     named.set(t.id, naming.name);
     const outer = [...inlineActive]; inlineActive.clear();
@@ -329,7 +466,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return { k: "ref", name: naming.name };
   };
 
-  // Convert a type. `expr` is a TS type expression equal to `t` in the app's terms; undefined for the whole type of a parameter or result.
+  // Convert a type. `expr` is a TS type expression equal to `t` in the app's terms; undefined for the whole type of a parameter or result, and inside a type written in place.
   const inlineActive = new Set<number>();
   const convert = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
     if (isErrorType(t)) return problem(where, "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)", "run tsc on your project and fix that error first");
@@ -415,7 +552,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return problem(where, `type ${await checker.typeToString(t)} isn't supported`, "use objects, unions, string literals, arrays, string, boolean, Date or Nat/U32/F32");
   };
 
-  const fieldsOf = async (t: Type, ownerExpr: HostExpr, ownerHint: string, where: string, skip?: string): Promise<Field[]> => {
+  const fieldsOf = async (t: Type, ownerExpr: HostExpr | undefined, ownerHint: string, where: string, skip?: string): Promise<Field[]> => {
     const used = new Set<string>();
     const out: Field[] = [];
     for (const p of await checker.getPropertiesOfType(t)) {
@@ -432,6 +569,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
 
   const define = async ({ name, bendFrom, expr }: Naming, t: Type, where: string): Promise<void> => {
     const members = await membersOf(t);
+    // Generated code writes a type in place from its parts, so they have no expression through it.
+    const through = inPlaceText(expr.tsExpr) === undefined ? expr : undefined;
     if (members.some(isNullish)) {
       problem(where, `type ${name} includes null/undefined, so it can't be one Bend type`, "remove null from the type and write `| null` (or `?:`) on the fields that use it");
       return;
@@ -450,41 +589,27 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       const elems = (await checker.getTypeArguments(t as never)).slice(0, target.fixedLength);
       const bendName = bendTypeName(bendFrom);
       const items: K[] = [];
-      for (const [i, e] of elems.entries()) items.push(await convert(e, within(expr, (x) => `${x}[${i}]`), `${where}[${i}]`, `${name}${i}`));
+      for (const [i, e] of elems.entries()) items.push(await convert(e, within(through, (x) => `${x}[${i}]`), `${where}[${i}]`, `${name}${i}`));
       add({ kind: "tuple", name, bendName, ...expr, ctor: ctorName(bendName, bendName, true), items });
       return;
     }
     if (members.length === 1 && has(t, TypeFlags.Object)) {
       const bendName = bendTypeName(bendFrom);
-      add({ kind: "record", name, bendName, ...expr, ctor: ctorName(bendName, bendName, true), fields: await fieldsOf(t, expr, name, where) });
+      add({ kind: "record", name, bendName, ...expr, ctor: ctorName(bendName, bendName, true), fields: await fieldsOf(t, through, name, where) });
       return;
     }
     if (members.every((m) => has(m, TypeFlags.Object))) {
-      // The tag: a property every member has, each a distinct string literal.
-      const first = (await checker.getPropertiesOfType(members[0]!)).map((p) => p.name);
-      const common: string[] = [];
-      for (const n of first) if ((await Promise.all(members.map((m) => checker.getPropertyOfType(m, n)))).every(Boolean)) common.push(n);
-      const tagValues = async (key: string): Promise<string[] | undefined> => {
-        const vals: string[] = [];
-        for (const m of members) {
-          const vt = await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!);
-          if (!has(vt, TypeFlags.StringLiteral)) return undefined;
-          vals.push((vt as StrLit).value);
-        }
-        return new Set(vals).size === vals.length ? vals : undefined;
-      };
-      const order = [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common];
-      let tagKey: string | undefined, tags: string[] | undefined;
-      for (const k of order) if ((tags = await tagValues(k))) { tagKey = k; break; }
-      if (tagKey === undefined || !tags) {
+      const tagged = await tagOf(members);
+      if (!tagged) {
         problem(where, `union ${name} has no tag field, so its members can't be told apart reliably`, 'add the same literal field to every member, e.g. `type: "pay"` and `type: "refund"`');
         return;
       }
+      const { key: tagKey, tags } = tagged;
       const bendName = bendTypeName(bendFrom);
       const cases = [];
       for (const [i, m] of members.entries()) {
         const tag = tags[i]!;
-        const memberExpr = { ...expr, tsExpr: `Extract<${expr.tsExpr}, { ${JSON.stringify(tagKey)}: ${JSON.stringify(tag)} }>` };
+        const memberExpr = within(through, (e) => `Extract<${e}, { ${JSON.stringify(tagKey)}: ${JSON.stringify(tag)} }>`);
         cases.push({ tag, ctor: ctorName(bendName, tag), fields: await fieldsOf(m, memberExpr, `${name}${pascal(tag)}`, `${where}(${tag})`, tagKey) });
       }
       add({ kind: "union", name, bendName, ...expr, tagKey, cases });
@@ -496,17 +621,18 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   if (typesFile !== undefined) await registerExports(typesFile);
   for (const { name, type } of pending) { const k = await convert(type, { tsExpr: `${APP}.${name}` }, name, name); if (k.k !== "ref") inline.push(k); }
   const typesFileProblems = problems;
-  const kOf: KindOf = async (t, where, by) => {
+  const read: KindReader["read"] = async (t, where, by, at) => {
     const own: Problem[] = [];
     const namedBefore = named.size;
     problems = own;
     mentionedBy = by;
+    site = at;
     mentionsRefused = false;
-    const k = await convert(t, undefined, where, "");
+    const k = await convert(t, undefined, where, at ? pascal(at.owner) + pascal(at.part) : "");
     if (own.length) for (const id of [...named.keys()].slice(namedBefore)) refused.add(id);
     if (own.length || mentionsRefused) return { problems: own };
     if (k.k !== "ref") inline.push(k);
     return { k };
   };
-  return { kOf, decls, finish: () => ({ decls: [...decls.values()], problems: typesFileProblems, renames, maps, inline, aliases }), filesBehind };
+  return { kOf: { expect, read }, decls, finish: () => ({ decls: [...decls.values()], problems: typesFileProblems, renames, maps, inline, aliases }), filesBehind };
 }

@@ -51,6 +51,10 @@ export type Value =
   | { readonly v: "over"; readonly how: "some" | "every" | "filter"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
+  /** The item of `list` at position `index` (a `Nat`), from 0, as an optional value: absent where the list has no such position. */
+  | { readonly v: "at"; readonly list: Value; readonly index: Value; readonly at: Where }
+  /** The items of `list` from position `from` up to but not including `to`, or up to the end with no `to`. Both are `Nat`; a position past the end is the end. */
+  | { readonly v: "slice"; readonly list: Value; readonly from: Value; readonly to?: Value; readonly at: Where }
   /** The absent value of the optional type `k` (`undefined` or `null` in the host). */
   | { readonly v: "none"; readonly k: K; readonly at: Where }
   /** `value`, present, as a value of the optional type `k`. A frontend writes it wherever a plain value goes where an optional one is expected. */
@@ -91,7 +95,8 @@ export type Stmt =
 /** A statement that runs its body in rounds. */
 export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
 
-const NAT: K = { k: "num", bend: "Nat" };
+/** The type of a position in a list, and of a loop's count. */
+export const NAT: K = { k: "num", bend: "Nat" };
 
 /** The variable loop `s` binds anew in each round, and its type. Only the body sees it. */
 export const roundVariable = (s: LoopStmt): { readonly name: string; readonly k: K } => (s.s === "each" ? { name: s.item, k: s.k } : { name: s.index, k: NAT });
@@ -134,6 +139,8 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "list": return v.items;
     case "join": return v.parts;
     case "over": return v.how === "count" ? [v.list] : [v.list, v.body];
+    case "at": return [v.list, v.index];
+    case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
     case "var":
     case "none":
     case "lit": return [];
@@ -154,6 +161,8 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "list": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return v.how === "count" ? { ...v, list: to(v.list, 0) } : { ...v, list: to(v.list, 0), body: to(v.body, 1) };
+    case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
+    case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
     case "var":
     case "none":
     case "lit": return v;
@@ -173,6 +182,9 @@ export const overKind = (v: Extract<Value, { v: "over" }>): K => {
 
 /** The type a present value of type `k` has: the inner type of an optional one, else `k`. */
 export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
+
+/** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item. */
+export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
 /** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field. Each is undefined for a name it doesn't know. */
 export type Kinds = {
@@ -194,6 +206,11 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "list":
     case "join": return { k: "array", item: v.k };
     case "over": return overKind(v);
+    case "at": {
+      const list = kindOf(v.list, kinds);
+      return list?.k === "array" ? optionalOf(list.item) : undefined;
+    }
+    case "slice": return kindOf(v.list, kinds);
     case "none":
     case "some":
     case "lit": return v.k;

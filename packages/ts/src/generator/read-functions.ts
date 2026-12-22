@@ -10,10 +10,10 @@
  */
 import type { Symbol as TsSymbol } from "typescript/async";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
-import type { Exported, KindOf } from "./read-types.ts";
+import type { Exported, KindReader } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
 import { contextFor, type Found } from "./read/context.ts";
-import { readLaws } from "./read/laws.ts";
+import { lawCalls, readLaws } from "./read/laws.ts";
 import { calculated, extreme, joinedText, operation } from "./read/operators.ts";
 import { reportRanges } from "./read/ranges.ts";
 import { selectTargets, signatureOf } from "./read/select.ts";
@@ -51,7 +51,7 @@ export type Frontend = {
  * @param show a file's path as messages show it
  * @param prove the files and folders whose every exported function is selected
  */
-export async function readFunctions(project: TsProject, kOf: KindOf, decls: ReadonlyMap<string, Decl>, runtime: string, show: (file: string) => string, prove: readonly ProveEntry[]): Promise<Frontend> {
+export async function readFunctions(project: TsProject, kOf: KindReader, decls: ReadonlyMap<string, Decl>, runtime: string, show: (file: string) => string, prove: readonly ProveEntry[]): Promise<Frontend> {
   const cx = contextFor(project, kOf, {
     decls,
     tag: TARGET_TAG,
@@ -60,6 +60,12 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
     read: { value, operand, condition, both, withOther, kindOf, operation, calculated, extreme, joinedText, overArray },
   });
   await selectTargets(cx, prove);
+  const targetsOf = (list: Iterable<Found>): Target[] => [...list].map((f) => f.target);
+  const targets = targetsOf(cx.selected.values());
+  const calls = await lawCalls(cx);
+  const lawExports = calls.flatMap(({ exported }) => exported ?? []);
+  // Every named type is known before a type written in place is named, so one of the same structure uses it.
+  await kOf.expect([...targets, ...lawExports]);
   for (const f of cx.selected.values()) await signatureOf(cx, f);
   const fns: HostFn[] = [];
   // A helper's body can add helpers, and a Map's iteration reaches those too.
@@ -68,8 +74,7 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
       const fn = await readFunction(cx, f);
       if (fn) fns.push(fn);
     }
-  const { laws, lawExports } = await readLaws(cx);
+  const laws = await readLaws(cx, calls);
   reportRanges(cx, fns, laws);
-  const targetsOf = (list: Iterable<Found>): Target[] => [...list].map((f) => f.target);
-  return { targets: targetsOf(cx.selected.values()), helpers: targetsOf(cx.helpers.values()), fns, laws, lawExports, problems: cx.problems };
+  return { targets, helpers: targetsOf(cx.helpers.values()), fns, laws, lawExports, problems: cx.problems };
 }

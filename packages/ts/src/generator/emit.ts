@@ -5,7 +5,7 @@
  * @module
  */
 import { declsByName, type Binding, type Decl, type Field, type K, type TypeSet } from "@bend-bridge/core";
-import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, MAP_BUILDERS, RT } from "./names.ts";
+import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, inPlaceText, MAP_BUILDERS, RT } from "./names.ts";
 import { docComment, identifier, importsUsed, lineComment, relativeSpecifier } from "./ts-text.ts";
 
 /** How generated files import things. */
@@ -58,8 +58,36 @@ const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
     case "map": return k.style === "map" ? `Map<string, ${tsTypeOf(k.value, decls)}>` : `Record<string, ${tsTypeOf(k.value, decls)}>`;
     case "ref": {
       const expr = decls.get(k.name)?.tsExpr ?? k.name;
-      return expr.startsWith(`${APP}.`) ? expr.slice(APP.length + 1) : expr;
+      return inPlaceText(expr) ?? (expr.startsWith(`${APP}.`) ? expr.slice(APP.length + 1) : expr);
     }
+  }
+};
+
+/** The name the codecs file gives a type written in place, which has none in the app's source. */
+const inPlaceName = (d: Decl): string => `H_${d.name}`;
+
+/** The app's type `k`, as the codecs file writes it. `named` gives a declared type's. */
+const hostTypeOf = (k: K, named: (name: string) => string): string => {
+  switch (k.k) {
+    case "bool": return "boolean";
+    case "string": return "string";
+    case "num": return `${RT}.${k.bend}`;
+    case "date": return "Date";
+    case "array": return `${k.readonly ? "Readonly" : ""}Array<${hostTypeOf(k.item, named)}>`;
+    case "maybe": return `${hostTypeOf(k.inner, named)}${k.style === "undefined" ? "" : " | null"}${k.style === "null" ? "" : " | undefined"}`;
+    case "map": return `${k.style === "map" ? "Map" : "Record"}<string, ${hostTypeOf(k.value, named)}>`;
+    case "ref": return named(k.name);
+  }
+};
+
+/** A type written in place, from its declaration: its text in the app may use names the codecs file doesn't have. */
+const writtenOut = (d: Decl, named: (name: string) => string): string => {
+  const fields = (fs: readonly Field[]): readonly string[] => fs.map((f) => `${JSON.stringify(f.ts)}${f.optional ? "?" : ""}: ${hostTypeOf(f.type, named)}`);
+  switch (d.kind) {
+    case "enum": return d.values.map((v) => JSON.stringify(v.value)).join(" | ");
+    case "record": return `{ ${fields(d.fields).join("; ")} }`;
+    case "tuple": return `[${d.items.map((k) => hostTypeOf(k, named)).join(", ")}]`;
+    case "union": return d.cases.map((c) => `{ ${[`${JSON.stringify(d.tagKey)}: ${JSON.stringify(c.tag)}`, ...fields(c.fields)].join("; ")} }`).join(" | ");
   }
 };
 
@@ -88,7 +116,8 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string | unde
   ];
   if (typesFile !== undefined) imports.push([APP, `import type * as ${APP} from ${JSON.stringify(rel(outFile, typesFile, o.importExtension))};`]);
   // The module is the expression's first name, so only that one is replaced: a tag or field name after it may spell the same.
-  const hostType = ({ tsExpr, declaredIn }: Decl): string =>
+  const hostType = (d: Decl): string => (inPlaceText(d.tsExpr) === undefined ? importedType(d) : inPlaceName(d));
+  const importedType = ({ tsExpr, declaredIn }: Decl): string =>
     declaredIn === undefined ? tsExpr : tsExpr.replace(APP, () => `import(${JSON.stringify(rel(outFile, declaredIn, o.importExtension))})`);
   if (builders) imports.push([BUILDERS_MODULE, `import ${BUILDERS_MODULE} from ${JSON.stringify(rel(outFile, builders))};`]);
   const bodyLines: string[] = [];
@@ -100,8 +129,11 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string | unde
   const fieldObj = (fs: readonly Field[]) =>
     fs.length ? `, fields: { ${fs.map((f) => `[${JSON.stringify(f.ts)}]: [${JSON.stringify(f.bend)}, ${codecOf(f.type)}${f.optional ? ', "optional"' : ""}]`).join(", ")} }` : "";
   const shapeFields = (fs: readonly Field[]) => fs.map((f) => `; ${JSON.stringify(f.bend)}: ${shapeOf(f.type)}`).join("");
+  const byName = declsByName(t);
+  const hostNamed = (name: string): string => hostType(byName.get(name)!);
   for (const d of t.decls) {
     const T = hostType(d);
+    if (inPlaceText(d.tsExpr) !== undefined) out.push(`export type ${inPlaceName(d)} = ${writtenOut(d, hostNamed)};`);
     if (d.kind === "enum") {
       out.push(`export type B_${d.name} = ${d.values.map((v) => `{ $: ${JSON.stringify(v.ctor)} }`).join(" | ")};`);
       out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.enumOf<${T}, B_${d.name}>()({ ${d.values.map((v) => `[${JSON.stringify(v.value)}]: ${JSON.stringify(v.ctor)}`).join(", ")} });`);

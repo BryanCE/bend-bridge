@@ -4,7 +4,8 @@
  * {@link SAFE_MAX}, goes negative, and gives `NaN` or `Infinity` on a zero divisor. A law proved in
  * Bend holds of the host function only where the two agree, so {@link checkRanges} finds every
  * operation in a function where they might not, and {@link checkLawRanges} every one in a law. An
- * `Int` goes below 0 in both, so it only has to stay inside plus or minus {@link SAFE_MAX}.
+ * `Int` goes below 0 in both, so it only has to stay inside plus or minus {@link SAFE_MAX}. A `slice`
+ * with an end takes `to - from` items, so it is checked as that subtraction.
  *
  * Each function is walked with its parameters over their types' whole ranges, following what the
  * conditions on each path say. What is known is about values, not names: two expressions that
@@ -33,11 +34,15 @@ export type RangeFinding =
   /**
    * A subtraction not shown to stay at zero or above, or a division or remainder whose divisor is not shown non-zero.
    * `guard` is the condition to write, in the host's variable names, e.g. `a >= b` or `b !== 0`; `left` and `right`
-   * are the operation's operands spelled the same way, e.g. `a` and `b` for `a - b`.
+   * are the operation's operands spelled the same way, e.g. `a` and `b` for `a - b`. `xs.slice(a, b)` is found as its
+   * subtraction, `nat.sub` of `b` and `a`.
    */
   | { readonly kind: "needs-guard"; readonly fn: string; readonly at: Where; readonly op: string; readonly guard: string; readonly left: string; readonly right: string };
 
 type OpValue = Extract<Value, { v: "op" }>;
+type Slice = Extract<Value, { v: "slice" }>;
+/** A value the check can have a finding about. */
+type Checked = OpValue | Slice;
 type Pick = Extract<Value, { v: "pick" }>;
 type Over = Extract<Value, { v: "over" }>;
 type When = Extract<Value, { v: "when" }>;
@@ -197,11 +202,11 @@ const fact = (big: string, small: string): string => `${big} >= ${small}`;
 /** The value inside `v` that is the same number in another type: a present optional's, or the `Nat` an `Int` is made from. Undefined for any other value. */
 const sameNumber = (v: Value): Value | undefined => (v.v === "some" ? v.value : v.v === "op" && v.op === "int.from_nat" ? v.args[0] : undefined);
 
-/** The operations in `v`, in the order they run. */
-const opsIn = (v: Value): readonly OpValue[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" ? [v] : [])];
+/** The operations and slices in `v`, in the order they run. */
+const opsIn = (v: Value): readonly Checked[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" || v.v === "slice" ? [v] : [])];
 
-/** The operations in `stmts`, in source order. */
-const opsOf = (stmts: readonly Stmt[]): readonly OpValue[] =>
+/** The operations and slices in `stmts`, in source order. */
+const opsOf = (stmts: readonly Stmt[]): readonly Checked[] =>
   stmts.flatMap((s) => {
     switch (s.s) {
       case "return":
@@ -224,7 +229,7 @@ type Around = {
   /** The type a function returns, by its id. */
   readonly resultOf: (id: string) => K | undefined;
   readonly call: (id: string, args: readonly Reach[]) => Reach;
-  readonly report: (op: OpValue, finding: RangeFinding) => void;
+  readonly report: (op: Checked, finding: RangeFinding) => void;
 };
 
 /** Walk `fn` with parameters reaching `params`, reporting each operation that might differ; gives how far what it returns reaches. */
@@ -317,6 +322,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const names = new Map(path.names).set(v.item, { key: keyFor(`item ${v.item}`), k: v.k, from: undefined, over: NOTHING_OVER });
         return keyFor(`${v.how} ${v.item} ${JSON.stringify(overKind(v))} ${keyOf(path, v.list)},${keyOf({ ...path, names }, v.body)}`);
       }
+      case "at":
+      case "slice": return keyFor(`${v.v} ${inner()}`);
       case "make": return keyFor(`make ${JSON.stringify([v.type, v.tag, ...v.fields.keys()])} ${inner()}`);
     }
   };
@@ -367,6 +374,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
           case "map": return listReach(v.to, reachOf(withItem(path, v), v.body));
           case "count": return { range: COUNT, over: NOTHING_OVER };
         }
+      case "at": {
+        const k = typeOf(path, v);
+        return k ? itemReach(reachOf(path, v.list), innerOf(k)) : UNKNOWN;
+      }
+      case "slice": return reachOf(path, v.list);
     }
   };
 
@@ -499,6 +511,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "list": return `[${v.items.map(spelled).join(", ")}]`;
       case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(spelled) : [`...${spelled(part)}`])).join(", ")}]`;
       case "over": return v.how === "count" ? `${operand(v.list)}.length` : `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
+      case "at": return `${operand(v.list)}[${spelled(v.index)}]`;
+      case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(spelled).join(", ")})`;
       case "op":
         if (v.op === "int.from_nat") return v.args.map(spelled).join("");
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
@@ -518,6 +532,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return v.v === "pick" || v.v === "when" ? `(${spelled(v)})` : spelled(v);
   };
 
+  /** The condition that `a - b` stays at zero or above still needs here; undefined when it is shown. */
+  const guardAtLeast = (path: Path, a: Value, b: Value): string | undefined => {
+    const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
+    return shown ? undefined : `${compared(a)} >= ${compared(b)}`;
+  };
+
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
   const guardFor = (path: Path, op: Arithmetic, a: Value, b: Value): string | undefined => {
     switch (op) {
@@ -529,10 +549,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "int.sub":
       case "int.mul":
       case "int.neg": return undefined;
-      case "nat.sub": {
-        const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
-        return shown ? undefined : `${compared(a)} >= ${compared(b)}`;
-      }
+      case "nat.sub": return guardAtLeast(path, a, b);
       case "nat.div":
       case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(b)} !== 0`;
     }
@@ -567,6 +584,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     for (const x of partsOf(v)) check(path, x);
     // The callee's own operations are checked with these arguments.
     if (v.v === "call") reachOf(path, v);
+    if (v.v === "slice" && v.to) {
+      const guard = guardAtLeast(path, v.to, v.from);
+      if (guard !== undefined) report(v, { kind: "needs-guard", fn: fn.id, at: v.at, op: "nat.sub", guard, left: spelled(v.to), right: spelled(v.from) });
+      return;
+    }
     if (v.v !== "op" || !a || !b || !isArithmetic(v.op)) return;
     const about = { fn: fn.id, at: v.at, op: v.op };
     const guard = guardFor(path, v.op, a, b);
@@ -758,7 +780,7 @@ const callKey = (fn: HostFn, params: readonly Reach[]): string =>
 
 /** One check over `fns`: what its walks have found so far, by operation, and how to walk more. */
 type Check = {
-  readonly found: ReadonlyMap<OpValue, RangeFinding>;
+  readonly found: ReadonlyMap<Checked, RangeFinding>;
   /** Walk a function of `fns` for every input that fits its types. */
   readonly walkFn: (fn: HostFn) => void;
   /** Walk a law for every input that fits its types and meets its conditions, and what it calls with the arguments it gives. */
@@ -771,12 +793,12 @@ const lawBody = ({ given, lhs, rhs, k, at }: HostLaw): readonly Stmt[] =>
 
 function startCheck(fns: readonly HostFn[], decls: ReadonlyMap<string, Decl>): Check {
   const byId = new Map(fns.map((f) => [f.id, f]));
-  const found = new Map<OpValue, RangeFinding>();
+  const found = new Map<Checked, RangeFinding>();
   const walked = new Map<string, Reach>();
   const running = new Map<string, Running>();
 
   /** An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
-  const report = (op: OpValue, finding: RangeFinding): void => {
+  const report = (op: Checked, finding: RangeFinding): void => {
     const was = found.get(op);
     if (was?.kind === "needs-guard") return;
     found.set(op, was && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);

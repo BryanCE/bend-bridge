@@ -10,6 +10,11 @@
 export const RT = "$rt";
 /** The module that exports an app type, as the type reader writes it: the app's types file, imported by the codecs file, or the source file the emitter puts in its place. */
 export const APP = "$App";
+/** Starts the `tsExpr` of a type written in place, with no name to import; the type's text follows. */
+const IN_PLACE = "$inPlace ";
+export const inPlaceExpr = (text: string): string => IN_PLACE + text;
+/** The text of a type written in place; undefined when `tsExpr` starts from a named type. */
+export const inPlaceText = (tsExpr: string): string | undefined => (tsExpr.startsWith(IN_PLACE) ? tsExpr.slice(IN_PLACE.length) : undefined);
 /** The codecs file, in a bindings file. */
 export const CODECS = "$T";
 /** The compiled Bend types module (its Map builders), in the codecs file. */

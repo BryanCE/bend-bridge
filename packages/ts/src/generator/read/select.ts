@@ -132,11 +132,11 @@ const readSignature = async (cx: Context, { written: { fn, st }, target: { name,
   const params: Signature["params"][number][] = [];
   for (const p of fn.parameters) {
     if (p.dotDotDotToken || p.questionToken || p.initializer) { cx.refuse(p, "only required parameters are translated (no rest, optional or default)", "take the value as a plain parameter"); continue; }
-    const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`);
+    const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() });
     if (k) params.push({ name: p.name, k });
   }
   const [signature] = await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call);
-  const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`));
+  const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
   return ret && params.length === fn.parameters.length ? { params, ret } : undefined;
 };
 

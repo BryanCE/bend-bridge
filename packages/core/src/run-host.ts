@@ -124,6 +124,15 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return (yield* evaluateAll(value.parts, vars, decls)).flatMap((part) => itemsOf(part, "a list joined to others", value.at));
     case "over":
       return yield* over(value, vars, decls);
+    case "at": {
+      const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
+      return items[Number(yield* evaluate(value.index, vars, decls))];
+    }
+    case "slice": {
+      const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
+      const from = Number(yield* evaluate(value.from, vars, decls));
+      return items.slice(from, value.to && Number(yield* evaluate(value.to, vars, decls)));
+    }
     case "none":
       return value.k.k === "maybe" && value.k.style === "null" ? null : undefined;
     case "some":

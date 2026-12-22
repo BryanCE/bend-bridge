@@ -34,7 +34,7 @@ compares the translation with the original. `examples/access` is the test bed, a
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, `Nat`
   induction and list induction. Then it rewrites the goal Bend prints with the proven lemmas in
   `packages/core/bend/nat.bend` and `int.bend`, with the project's own laws it has already proved, and
-  with a law's own conditions. For a loop it states and proves the helper law itself. When a goal is stuck
+  with a law's own conditions. For a `for...of` loop or a counted loop it states and proves the helper law itself. When a goal is stuck
   on a condition it can't compute, it states the helper law that makes the condition a variable and keeps
   the condition as a fact. When a goal is stuck on a variable or a field, it splits on that. It closes a
   case a law's condition rules out by refuting the condition. A law Bend shows false in one case is
@@ -269,11 +269,16 @@ units or locale, so they are refused; the fix is to normalize outside the proven
 7. Done: the reader for array methods, `Math.min`, `Math.max`, template literals, `Int`, optional
    values, `[first, ...rest]`, `break`, `continue` and counted loops; the reader split by concern
    (`read/`); the condition split, the field split and proof reuse in the search.
-8. In progress: array methods lower to plain recursion, so a law about one method applied to another
-   (`allDone(completeAll(tasks))`) proves by induction.
-9. In progress: the search and its test file split by step (`packages/core/src/search/`), and optional
-   chaining (`a?.b`) in the reader.
-10. Next: helper laws for counted loops in the search.
+8. Done: array methods lower to plain recursion, so a law about one method applied to another
+   (`allDone(completeAll(tasks))`) proves by induction; the search is one file per step under
+   `packages/core/src/search/`; helper laws for counted loops; a value in core that opens an optional
+   inside an expression.
+9. In progress: optional chaining (`a?.b`) and inline types in a signature in the reader; induction on
+   the developer's own recursive types in the search; inputs that bound a counted loop drawn small in
+   the comparison; the item at a position in a list in core.
+10. Next: `xs[i]`, array patterns and `slice` in the reader; string `startsWith`, `endsWith` and
+    `includes`; `find` and `reduce`; record lookups and record literals; sums with their terms
+    reordered in the search.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every counter and running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.

@@ -54,6 +54,7 @@ const PLAN = ref("Plan");
 export const ACCOUNT = ref("Account");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
+export const TREE = ref("Tree");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -70,6 +71,7 @@ const types: TypeSet = {
     { kind: "record", name: "Account", bendName: "Account", tsExpr: "App.Account", ctor: "Account", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "suspended", bend: "suspended", type: BOOL }] },
     { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
     { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
+    { kind: "union", name: "Tree", bendName: "Tree", tsExpr: "App.Tree", tagKey: "kind", cases: [{ tag: "leaf", ctor: "Leaf", fields: [] }, { tag: "node", ctor: "Node", fields: [{ ts: "left", bend: "left", type: TREE }, { ts: "right", bend: "right", type: TREE }, { ts: "label", bend: "label", type: STRING }] }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -174,7 +176,19 @@ export const reduce = fnOf("reduce", { account: ACCOUNT, action: ACTION }, ACCOU
 }));
 // `return !account.suspended && account.seats < seatLimit(account.plan);`
 export const canInvite = fnOf("canInvite", { account: ACCOUNT }, BOOL, ret(op("bool.and", op("bool.not", field("account", "suspended")), op("nat.lt", field("account", "seats"), of(seatLimit, field("account", "plan"))))));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite];
+/** A call of `payments.ts`'s function `name`, for one that calls itself. */
+const again = (name: string, ...args: Value[]): Value => ({ v: "call", fn: `payments.ts#${name}`, args, at });
+// `if (tree.kind === "leaf") return tree; return { kind: "node", left: mirror(tree.right), right: mirror(tree.left), label: tree.label };`
+export const mirror = fnOf("mirror", { tree: TREE }, TREE, on("tree", {
+  leaf: [ret(v("tree"))],
+  node: [ret(make(TREE, "node", { left: again("mirror", field("tree", "right")), right: again("mirror", field("tree", "left")), label: field("tree", "label") }))],
+}));
+// `if (tree.kind === "leaf") return false; return tree.label === label || hasLabel(tree.left, label) || hasLabel(tree.right, label);`
+export const hasLabel = fnOf("hasLabel", { tree: TREE, label: STRING }, BOOL, on("tree", {
+  leaf: [ret(lit(BOOL, false))],
+  node: [ret(op("bool.or", op("bool.or", op("string.eq", field("tree", "label"), v("label")), again("hasLabel", field("tree", "left"), v("label"))), again("hasLabel", field("tree", "right"), v("label"))))],
+}));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite, mirror, hasLabel];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

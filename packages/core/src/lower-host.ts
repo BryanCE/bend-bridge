@@ -30,6 +30,8 @@
  *   what the rest gives, so none is tail-recursive: a proof by induction needs that plain shape (with the items so far in a
  *   parameter, its hypothesis says nothing about the goal), and compiled Bend only meets small lists, those the build compares on.
  *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
+ * - An `at` is Base's `List.get`, and a `slice` is `List.drop`, inside a `List.take` when it has an end. How many items that takes is
+ *   counted as the rounds of a counted loop are.
  * - A field of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
  * - A `set` gives the local a new binding on its path. A local copied from a variable takes the
@@ -65,7 +67,7 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, callsOf, direct, fallsBack, innerOf, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, overKind, ownValues, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsOf, direct, fallsBack, innerOf, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, NAT, opened, optionalOf, overKind, ownValues, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
@@ -136,6 +138,8 @@ type Is = Extract<Value, { v: "is" }>;
 type Over = Exclude<Extract<Value, { v: "over" }>, { how: "count" }>;
 type When = Extract<Value, { v: "when" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
+/** A value read from a list by position. */
+type ByPosition = Extract<Value, { v: "at" | "slice" }>;
 
 /** Lowers the values that need a helper def to a call of it: a `pick` or a `when` of type `want`, an `is`, and an `over`. */
 type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
@@ -330,6 +334,31 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return { binds, scope: { ...scope, vars, matchable: [...binds, ...after(scope, b.bend)] } };
   };
 
+  /** A call of Base's `fn`, a function over any type, for type `k`. */
+  const baseCall = (fn: string, k: K, ...args: readonly Expr[]): Expr => calling(fn, text("&2"), text(bendTypeOf(k, decls, names.types)), ...args);
+
+  /** `from`, and how many whole numbers there are from it up to but not including `to`. From 0 that is `to` itself, since Bend doesn't compute `Nat.sub(n, 0n)` for a variable `n`. */
+  const span = (from: Value, to: Value, scope: Scope): { readonly from: Expr; readonly count: Expr } => {
+    const end = value(to, NAT, scope);
+    const start = value(from, NAT, scope);
+    return { from: start, count: from.v === "lit" && from.value === 0 ? end : calling(OPS["nat.sub"].bend, end, start) };
+  };
+
+  const byPosition = (v: ByPosition, want: K, scope: Scope): Expr => {
+    const k = typed(v.list, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return value(v.list, want, scope);
+    if (k.k !== "array") return problem(v.at, "the value read by position here isn't a list", "read a position of an array");
+    const list = value(v.list, k, scope);
+    if (v.v === "at") {
+      if (k.item.k === "maybe") return problem(v.at, "an item that may be absent is read by position, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those");
+      return baseCall("List.get", k.item, list, value(v.index, NAT, scope));
+    }
+    if (!v.to) return baseCall("List.drop", k.item, list, value(v.from, NAT, scope));
+    const { from, count } = span(v.from, v.to, scope);
+    return baseCall("List.take", k.item, baseCall("List.drop", k.item, list, from), count);
+  };
+
   const value = (v: Value, want: K, scope: Scope): Expr => {
     switch (v.v) {
       case "var": {
@@ -353,8 +382,11 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "is":
         return lifted ? lifted.is(v, scope) : undefinable(v.at);
       case "over":
-        if (v.how === "count") return calling("List.length", text("&2"), text(bendTypeOf(v.k, decls, names.types)), value(v.list, { k: "array", item: v.k }, scope));
+        if (v.how === "count") return baseCall("List.length", v.k, value(v.list, { k: "array", item: v.k }, scope));
         return lifted ? lifted.over(v, scope) : undefinable(v.at);
+      case "at":
+      case "slice":
+        return byPosition(v, want, scope);
       case "make": {
         const decl = declOf(v.type);
         if (!decl) return problem(v.at, "this value's type isn't one of your declared types", "give the value a declared record or union type");
@@ -386,7 +418,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return v.parts.reduceRight<Expr | undefined>((rest, part) => {
           if (!rest) return value(part, list, scope);
           const [only, ...others] = part.v === "list" ? part.items : [];
-          return only && !others.length ? itemBefore(value(only, v.k, scope), rest) : calling("List.append", text("&2"), text(bendTypeOf(v.k, decls, names.types)), value(part, list, scope), rest);
+          return only && !others.length ? itemBefore(value(only, v.k, scope), rest) : baseCall("List.append", v.k, value(part, list, scope), rest);
         }, undefined) ?? NO_ITEMS;
       }
       case "none":
@@ -396,7 +428,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "when": {
         if (!isInBase(v)) return lifted ? lifted.when(v, want, scope) : undefinable(v.at);
         const inner = innerOf(want);
-        return calling(want.k === "maybe" ? "Maybe.or" : "Maybe.default", text("&2"), text(bendTypeOf(inner, decls, names.types)), value(v.of, optionalOf(inner), scope), value(v.none, want, scope));
+        return baseCall(want.k === "maybe" ? "Maybe.or" : "Maybe.default", inner, value(v.of, optionalOf(inner), scope), value(v.none, want, scope));
       }
       case "lit":
         return literal(v, want);
@@ -444,11 +476,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made }, params: bound };
   };
 
-  return { problems, problem, value, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
+  return { problems, problem, value, span, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
 }
-
-/** The type of an optional `inner`. Bend has one Maybe, so the host's spelling of absent doesn't matter here. */
-const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
 /** Whether computing `v` costs nothing, so it can be computed where it might not be needed: a variable or a literal (an enum's is a `make`). */
 const isCheap = (v: Value): boolean => v.v === "var" || v.v === "lit" || v.v === "none" || (v.v === "make" && v.fields.size === 0);
@@ -679,9 +708,8 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       binds: (_, rest) => [rest], counter: (name) => [{ name, type: typeOf(k) }], step: (name) => [{ t: "ctor", ctor: COUNTING.next, args: [{ t: "var", name }] }],
       reads: { v: "op", op: "nat.sub", args: [s.to, s.from], at: s.at },
       start: (at) => {
-        const to = l.value(s.to, k, at);
-        const from = l.value(s.from, k, at);
-        return [s.from.v === "lit" && s.from.value === 0 ? to : calling(OPS["nat.sub"].bend, to, from), from];
+        const { from, count } = l.span(s.from, s.to, at);
+        return [count, from];
       },
     };
   };

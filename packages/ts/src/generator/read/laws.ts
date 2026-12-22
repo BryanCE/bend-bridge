@@ -6,7 +6,7 @@
 import { basename } from "node:path";
 import { SymbolFlags } from "typescript/async";
 import type { Symbol as TsSymbol } from "typescript/async";
-import type { ArrowFunction, CallExpression, Expression, VariableStatement } from "typescript/ast";
+import type { ArrowFunction, CallExpression, Expression, VariableDeclaration, VariableStatement } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isVariableStatement } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { HostLaw, K, Value } from "@bend-bridge/core";
@@ -45,7 +45,7 @@ const claimIn = async (cx: Context, e: Expression | undefined): Promise<ClaimNod
 const openingOf = async (cx: Context, arrow: ArrowFunction, law: string): Promise<{ readonly params: HostLaw["params"]; readonly scope: Scope } | undefined> => {
   const params: { name: string; k: K; symbol: TsSymbol }[] = [];
   for (const p of arrow.parameters) {
-    const k = isIdentifier(p.name) ? await cx.kindAt(p.name, `law ${law} parameter ${p.name.text}`) : cx.refuse(p, "a law parameter must be a plain name", "name it, e.g. `(a: Nat)`");
+    const k = isIdentifier(p.name) ? await cx.kindAt(p.name, `law ${law} parameter ${p.name.text}`, undefined, { owner: law, part: p.name.text }) : cx.refuse(p, "a law parameter must be a plain name", "name it, e.g. `(a: Nat)`");
     const symbol = isIdentifier(p.name) ? await cx.checker.getSymbolAtLocation(p.name) : undefined;
     if (k && symbol && isIdentifier(p.name)) params.push({ name: p.name.text, k, symbol });
   }
@@ -87,28 +87,37 @@ const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement,
   return claim && { name, doc: docOf(st), params: opening.params, ...claim, at: cx.where(st), file };
 };
 
-/**
- * Every law of the app's, and the export each law it declares is, a refused one's too. A law is `export const name = law((params) => eq(lhs, rhs))`,
- * or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file.
- */
-export const readLaws = async (cx: Context): Promise<{ readonly laws: readonly DeclaredLaw[]; readonly lawExports: readonly Exported[] }> => {
-  const laws: DeclaredLaw[] = [];
-  const lawExports: Exported[] = [];
+/** A call of `law` in the app's sources, and the export it declares; undefined when it isn't exported under its own name. */
+type LawCall = { readonly declared: VariableDeclaration; readonly init: CallExpression; readonly st: VariableStatement; readonly exported: Exported | undefined };
+
+/** Every call of the runtime's `law` that declares a constant, in source order. */
+export const lawCalls = async (cx: Context): Promise<readonly LawCall[]> => {
+  const calls: LawCall[] = [];
   for (const file of cx.appFiles)
     for (const st of file.statements) {
       if (!isVariableStatement(st)) continue;
-      for (const d of st.declarationList.declarations) {
-        const init = d.initializer;
+      for (const declared of st.declarationList.declarations) {
+        const init = declared.initializer;
         if (!init || !isCallExpression(init) || !(await fromRuntime(cx, init.expression, "law"))) continue;
-        if (!isIdentifier(d.name) || !isExported(st)) {
-          cx.refuse(d, "a law must be exported under its own name", "write `export const law_name = law(...)`");
-          continue;
-        }
-        const exported: Exported = { file: file.fileName, name: d.name.text };
-        lawExports.push(exported);
-        const law = await lawFrom(cx, init, st, exported);
-        if (law) laws.push(law);
+        calls.push({ declared, init, st, exported: isIdentifier(declared.name) && isExported(st) ? { file: file.fileName, name: declared.name.text } : undefined });
       }
     }
-  return { laws, lawExports };
+  return calls;
+};
+
+/**
+ * Every law these calls declare. A law is `export const name = law((params) => eq(lhs, rhs))`, or the `eq` inside
+ * `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file.
+ */
+export const readLaws = async (cx: Context, calls: readonly LawCall[]): Promise<readonly DeclaredLaw[]> => {
+  const laws: DeclaredLaw[] = [];
+  for (const { declared, init, st, exported } of calls) {
+    if (!exported) {
+      cx.refuse(declared, "a law must be exported under its own name", "write `export const law_name = law(...)`");
+      continue;
+    }
+    const law = await lawFrom(cx, init, st, exported);
+    if (law) laws.push(law);
+  }
+  return laws;
 };
