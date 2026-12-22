@@ -797,6 +797,37 @@ describe("host IR -> Bend", () => {
         expect([run("largest", list(2, 7, 3)), run("largest", list())].map(Number)).toEqual([7, 0]);
       }, T);
 
+      test("a value named inside an expression is a parameter of a helper, and one that is a variable is that variable", async () => {
+        const plus = (a: Value, b: Value) => op("nat.add", a, b);
+        const bind = (name: string, k: K, value: Value, body: Value): Value => ({ v: "bind", name, k, value, body, at });
+        const { module, run } = await compiled(
+          fn("squared", TWO, NAT, ret(bind("n", NAT, plus(v("amount"), v("limit")), op("nat.mul", v("n"), v("n"))))),
+          fn("same", { amount: NAT }, NAT, ret(bind("n", NAT, v("amount"), plus(v("n"), v("n"))))),
+          fn("inSide", TWO, NAT, ret(pick(over, bind("n", NAT, plus(v("amount"), nat(1)), bind("m", NAT, plus(v("n"), v("n")), plus(v("m"), v("n")))), nat(0)))),
+          fn("ofRecord", { order: ORDER }, NAT, ret(bind("o", ORDER, callOf("capped", v("order"), nat(5)), plus(field(v("o"), "total"), field(field(v("o"), "customer"), "points"))))),
+          fn("inLoop", { xs: { k: "array", item: NAT } }, NAT, local("sum", NAT, nat(0)), { s: "each", item: "x", k: NAT, list: v("xs"), body: [{ s: "set", name: "sum", value: bind("n", NAT, plus(v("sum"), v("x")), plus(v("n"), v("n"))), at }], at }, ret(v("sum"))),
+          capped,
+        );
+        expect(module).toContain([
+          "# squared, after its local n.",
+          "def squared.let_n(+n: Nat) -> Nat:",
+          "  Nat.mul(n, n)",
+          "",
+          "def squared(amount: Nat, limit: Nat) -> Nat:",
+          "  squared.let_n(Nat.add(amount, limit))",
+        ].join("\n"));
+        expect(module).toContain("def same(+amount: Nat) -> Nat:\n  Nat.add(amount, amount)");
+        const list = (...items: number[]): unknown => items.reduceRight<unknown>((tail, head) => ({ $: "Con", head, tail }), { $: "Nil" });
+        expect([run("squared", 2, 3), run("same", 4), run("inSide", 5, 3), run("inSide", 3, 5), run("ofRecord", order(4, 9)), run("inLoop", list(1, 2))].map(Number)).toEqual([25, 8, 18, 0, 9, 8]);
+      }, T);
+
+      test("a law's side that names a value is a def of its own, and a name already visible is refused", () => {
+        const bind = (name: string): Value => ({ v: "bind", name, k: NAT, value: op("nat.add", v("amount"), v("limit")), body: op("nat.mul", v(name), v(name)), at });
+        const f = fn("f", TWO, NAT, ret(bind("n")));
+        expect(lowerLaws([{ name: "square", doc: [], at, k: NAT, given: [], params: [...f.params], lhs: bind("n"), rhs: { v: "call", fn: "f", args: [v("amount"), v("limit")], at } }], new Map([["f", { params: [NAT, NAT], ret: NAT }]]), declsByName(ways), (id) => id)).toMatchObject({ problems: [], laws: [{ lhs: { t: "call", fn: "P.law.square.left" } }] });
+        expect(lower(fn("f", TWO, NAT, ret(bind("limit")))).problems.map((p) => p.problem)).toEqual(["`limit` is bound again where it already has a value"]);
+      });
+
       test("an unrelated `pick` above another leaves its helper's name alone, even one on the same variables", async () => {
         const last = ret(pick(over, v("amount"), v("limit")));
         const above = (cond: Value) => local("extra", NAT, pick(cond, nat(1), nat(2)));
@@ -2387,6 +2418,36 @@ describe("host IR -> Bend", () => {
           expect(threaded).toEqual([{ where: at, problem: "f calls itself with an argument that isn't computed from its own parameters alone", fix: "pass it only its parameters and what is computed from them, and combine what it returns in the loop: `total += f(child)`, not `total = f(child, total)`" }]);
           expect(problems(ret(sum(needs, PART, callOf("f", v("c"), needs, v("by"))))).map((p) => p.problem)).toEqual(["f calls itself with an argument computed from the list whose items it calls itself on"]);
         });
+      });
+
+      describe("a list made from a count", () => {
+        const NATS: K = { k: "array", item: NAT };
+        const series = (count: Value, index: string | undefined, to: K, body: Value): Value => ({ v: "series", count, ...(index !== undefined && { index }), to, body, at });
+
+        test("is one def that recurses on the items left, with the index beside it", async () => {
+          const { module, run } = await agreed(
+            fn("range", { n: NAT }, NATS, ret(series(v("n"), "i", NAT, v("i")))),
+            fn("filled", { n: NAT, x: NAT }, NATS, ret(series(v("n"), undefined, NAT, v("x")))),
+            fn("lines", { n: NAT, item: { k: "ref", name: "Item" } }, NATS, ret(series(v("n"), "i", NAT, op("nat.mul", v("i"), { v: "field", of: v("item"), field: "qty", at })))),
+            fn("grid", { n: NAT }, { k: "array", item: NATS }, ret(series(v("n"), "i", NATS, series(v("i"), "j", NAT, op("nat.add", v("i"), v("j")))))),
+            fn("evens", { n: NAT }, NAT, ret({ v: "over", how: "count", k: NAT, list: { v: "over", how: "filter", list: series(v("n"), "i", NAT, v("i")), item: "x", k: NAT, body: op("nat.eq", op("nat.mod", v("x"), nat(2)), nat(0)), at }, at })),
+          );
+          expect(module).toContain([
+            "# range, the list it makes from each i below a count.",
+            "def range.series_i(left: Nat, +i: Nat) -> List<&2, Nat>:",
+            "  match left:",
+            "    case Zero{}: Nil{}",
+            "    case Succ{rest}: Con{i, range.series_i(rest, Succ{i})}",
+            "",
+            "def range(n: Nat) -> List<&2, Nat>:",
+            "  range.series_i(n, 0n)",
+          ].join("\n"));
+          expect(module).toContain("  filled.series_item(n, x)");
+          expect([0, 1, 4].map((n) => run("range", n))).toEqual([[], [0], [0, 1, 2, 3]]);
+          expect([run("filled", 0, 7), run("filled", 3, 7)]).toEqual([[], [7, 7, 7]]);
+          expect(run("lines", 3, { sku: "a", qty: 5, priceCents: 1 })).toEqual([0, 5, 10]);
+          expect([run("grid", 3), run("evens", 5)]).toEqual([[[], [1], [2, 3]], 3]);
+        }, T);
       });
 
       describe("a function that calls itself with one less than a number", () => {

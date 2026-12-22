@@ -11,16 +11,18 @@ import { innerOf, kindOf as typeOf, tagsOf } from "@bend-bridge/core";
 import type { K, Kinds, PlainType, Value } from "@bend-bridge/core";
 import { indexed } from "./arrays.ts";
 import { functionAmong, functionValue, heldBy } from "./callbacks.ts";
-import { called, calledByName } from "./calls.ts";
+import { called, calledByName, functionOf } from "./calls.ts";
 import { constantIn, constantValue, memberIn, memberValue, sidesOf, tableIn } from "./constants.ts";
 import { type Context, declOf, eitherIn, heldAs, heldKind, isAll, kindName, type Left, nameIn, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides } from "./context.ts";
 import { asserted, NON_NULL } from "./emptiness.ts";
 import { chained, fieldOf } from "./fields.ts";
-import { listOf, made } from "./literals.ts";
+import { listOf, made, merged } from "./literals.ts";
 import { newMap } from "./maps.ts";
+import { membership, membershipIn } from "./membership.ts";
 import { casesKnown, toldBy, usedIn } from "./narrowing.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, settled, STRING } from "./operators.ts";
 import { absentIn, forPlace, lifted, misplaced, noneOf, OPTIONAL_INDEX, refuseTruthiness, widened } from "./optional.ts";
+import { unfilled } from "./series.ts";
 import { newSetIn, setLeaves, setUnheld } from "./sets.ts";
 import { bare, booleanIn, chainIn, partsWritten, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
@@ -112,16 +114,22 @@ const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined
     const tuple = tupleIn(cx, want);
     return want && tuple ? tupleMade(cx, e, want, tuple, scope) : listOf(cx, e, want, scope);
   }
-  if (isCallExpression(e)) return called(cx, e, want, scope);
+  if (isCallExpression(e)) return (await functionOf(cx, "Object", e)) === "assign" ? merged(cx, e, want, scope) : called(cx, e, want, scope);
   if (isArrowFunction(e)) return refuseForm(cx, e, functionValue(e));
   if (isNonNullExpression(e)) return asserted(cx, e, want, scope);
-  if (isNewExpression(e)) return (await newSetIn(cx, e)) ? cx.refuse(e, ...setUnheld(e)) : newMap(cx, e, want);
+  if (isNewExpression(e)) {
+    const unmade = await unfilled(cx, e);
+    if (unmade) return unmade();
+    return (await newSetIn(cx, e)) ? cx.refuse(e, ...setUnheld(e)) : newMap(cx, e, want);
+  }
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
   if (isNumericLiteral(e)) return { v: "lit", k: want?.k === "num" ? want : NAT, value: Number(e.text), at };
   const text = textIn(e);
   if (text !== undefined) return want && declOf(cx, want)?.kind === "enum" ? { v: "make", type: want, tag: text, fields: new Map(), at } : { v: "lit", k: STRING, value: text, at };
   const answer = booleanIn(e);
   if (answer !== undefined) return { v: "lit", k: BOOL, value: answer, at };
+  const test = membershipIn(e);
+  if (test) return membership(cx, test, scope);
   const operation = cx.read.operation(cx, e, want, scope);
   if (operation) return operation;
   return refuseForm(cx, e, refusalOf(e) ?? { what: "this expression", fix: "use parameters, locals, their fields, object and array literals, literals and calls of translated functions" });

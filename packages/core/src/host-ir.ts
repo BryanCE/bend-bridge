@@ -69,6 +69,8 @@ export type Value =
    * `first` goes no later than `second`, two items it names as an `over` names its item. Items it holds for both ways round keep their order.
    */
   | { readonly v: "sort"; readonly list: Value; readonly first: string; readonly second: string; readonly k: K; readonly body: Value; readonly at: Where }
+  /** The list of `body`, an item of type `to`, for each whole number from 0 up to but not including `count`, a `Nat`, in order. `index`, where it is given, names that number inside `body`, as an `over` names a position. */
+  | { readonly v: "series"; readonly count: Value; readonly index?: string; readonly to: K; readonly body: Value; readonly at: Where }
   /** The items of `list`, last first, as a list of their own: `list` stays as it is. */
   | { readonly v: "reverse"; readonly list: Value; readonly at: Where }
   /** The items of each list in `list`, a list of lists, in order, as one list. */
@@ -162,10 +164,13 @@ export type OverItems = Exclude<Over, { how: "count" }>;
 /** A list put in order. */
 export type Sort = Extract<Value, { v: "sort" }>;
 
-/** A value with a body, which is computed for the items of a list and sees names of its own ({@link bodyVariables}). */
-export type WithBody = OverItems | Sort;
+/** A list made from a count. */
+export type Series = Extract<Value, { v: "series" }>;
 
-export const hasBody = (v: Value): v is WithBody => v.v === "sort" || (v.v === "over" && v.how !== "count");
+/** A value with a body, which is computed for the items of a list, or for each number below a count, and sees names of its own ({@link bodyVariables}). */
+export type WithBody = OverItems | Sort | Series;
+
+export const hasBody = (v: Value): v is WithBody => v.v === "sort" || v.v === "series" || (v.v === "over" && v.how !== "count");
 
 /** An {@link Over} that builds one value up. */
 export type Fold = Extract<Over, { how: "fold" }>;
@@ -209,11 +214,12 @@ export type HostLaw = {
 /** The variables only the body of `v` sees, and their types. */
 export const bodyVariables = (v: WithBody): readonly Variable[] => {
   if (v.v === "sort") return [{ name: v.first, k: v.k }, { name: v.second, k: v.k }];
+  if (v.v === "series") return v.index === undefined ? [] : [{ name: v.index, k: NAT }];
   return [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), ...itemVariables(v)];
 };
 
 /** The values directly inside `v` that are computed once, before its first item. */
-export const beforeItems = (v: Over | Sort): readonly Value[] => (v.v === "over" && v.how === "fold" ? [v.list, v.init] : [v.list]);
+export const beforeItems = (v: Over | Sort | Series): readonly Value[] => (v.v === "series" ? [v.count] : v.v === "over" && v.how === "fold" ? [v.list, v.init] : [v.list]);
 
 /** The loop that computes `v`: a local `acc` that holds `init` before it holds the value of `v` after it. */
 export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, ...(v.index !== undefined && { index: v.index }), k: v.k, list: v.list, body: [{ s: "set", name: v.acc, value: v.body, at: v.at }], at: v.at });
@@ -237,6 +243,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "tuple": return v.items;
     case "join": return v.parts;
     case "sort":
+    case "series":
     case "over": return hasBody(v) ? [...beforeItems(v), v.body] : beforeItems(v);
     case "reverse":
     case "flat": return [v.list];
@@ -284,6 +291,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return mapOver(v, to);
     case "sort": return { ...v, list: to(v.list, 0), body: to(v.body, 1) };
+    case "series": return { ...v, count: to(v.count, 0), body: to(v.body, 1) };
     case "reverse":
     case "flat": return { ...v, list: to(v.list, 0) };
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
@@ -353,6 +361,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "sort":
     case "listing": return { k: "array", item: v.k };
     case "over": return overKind(v);
+    case "series": return { k: "array", item: v.to };
     case "at": {
       const list = kindOf(v.list, kinds);
       return list?.k === "array" ? optionalOf(list.item) : undefined;

@@ -87,6 +87,8 @@ const inputsOf = (name: string, args: readonly K[]): readonly (readonly Sample[]
   return args.reduce<readonly (readonly Sample[])[]>((rows, k) => rows.flatMap((row) => samples(k).map((x) => [...row, x])), [[]])
     // A frontend refuses to split by "".
     .filter((row) => name !== "string.split" || row[1]?.host !== "")
+    // Nor does one replace every "".
+    .filter((row) => name !== "string.replace_all" || row[1]?.host !== "")
     // The largest Nat makes a string no engine holds.
     .filter((row) => name !== "string.repeat" || Number(row[1]?.host) <= 10);
 };
@@ -210,6 +212,41 @@ describe("the ops table agrees with Bend", () => {
     expect(parts.map(([s, by]) => js(s, by))).toEqual(parts.map(([, , split]) => [...split]));
     expect(printed("List<&2, String>", parts.map(([s, by]) => `${def}(${JSON.stringify(s)}, ${JSON.stringify(by)})`)))
       .toBe(`[${parts.map(([, , split]) => `[${split.map((x) => JSON.stringify(x)).join(", ")}]`).join(", ")}]`);
+  }, T);
+
+  test("a string with one text in place of another: the first, or each from the left with no two overlapping", () => {
+    // Each string, what is replaced and by what, with the first replaced and with all of them: one there twice, none, overlapping ones, one at each end, the whole string, an empty string, `$` as it is, and one past U+FFFF.
+    const replaced = [
+      ["a-b-c", "-", "_", "a_b-c", "a_b_c"], ["abc", "-", "_", "abc", "abc"], ["aaa", "aa", "b", "ba", "ba"], ["ababa", "aba", "x", "xba", "xba"], ["-a-", "-", "", "a-", "a"],
+      ["ab", "ab", "", "", ""], ["ab", "abc", "x", "ab", "ab"], ["", "a", "b", "", ""], ["aa", "a", "aa", "aaa", "aaaa"], ["a.b", ".", "$&$$", "a$&$$b", "a$&$$b"], ["😀a😀", "😀", "😁", "😁a😀", "😁a😁"], ["😀", "😁", "a", "😀", "😀"],
+    ] as const;
+    for (const [name, at] of [["string.replace_first", 3], ["string.replace_all", 4]] as const) {
+      const { bend: def, js } = OPS[name];
+      expect(replaced.map(([s, from, to]) => js(s, from, to))).toEqual(replaced.map((row) => row[at]));
+      expect(printed("String", replaced.map(([s, from, to]) => `${def}(${[s, from, to].map((x) => JSON.stringify(x)).join(", ")})`))).toBe(`[${replaced.map((row) => JSON.stringify(row[at])).join(", ")}]`);
+    }
+    // JavaScript finds an empty text at the start, and beside each UTF-16 unit, so inside a character too.
+    expect(OPS["string.replace_first"].js("ab", "", "-")).toBe("-ab");
+    expect([OPS["string.replace_all"].js("ab", "", "-"), OPS["string.replace_all"].js("😀", "", "-")]).toEqual(["-a-b-", "-\ud83d-\ude00-"]);
+    expect(printed("String", [`${OPS["string.replace_all"].bend}("ab", "", "-")`])).toBe('["ab"]');
+  }, T);
+
+  test("a string is before another by UTF-16 units, where one past U+FFFF is before those from U+E000 to U+FFFF", () => {
+    const { bend: def, js } = OPS["string.lt"];
+    const least = ["", "A", "a", "a\uD7FF", "aa", "ab", "b", "\uD7FF", "\u{10000}", "\u{10000}a", "😀", "😁", "\u{10FFFF}", "\uE000", "\uE000a", "\uFFFD", "\uFFFF"];
+    // They are in JavaScript's order, which isn't that of their characters.
+    expect(least.toSorted()).toEqual(["", "A", "a", "aa", "ab", "a\uD7FF", ...least.slice(6)]);
+    expect("\u{10000}".codePointAt(0)).toBeGreaterThan("\uE000".codePointAt(0) ?? 0);
+    expect([js("\u{10000}", "\uE000"), js("\uFFFF", "😀"), js("a", "a")]).toEqual([true, false, false]);
+    const pairs = least.flatMap((a) => least.map((b) => [a, b] as const));
+    expect(printed("Bool", pairs.map(([a, b]) => `${def}(${JSON.stringify(a)}, ${JSON.stringify(b)})`))).toBe(`[${pairs.map(([a, b]) => boolInBend(js(a, b))).join(", ")}]`);
+  }, T);
+
+  test("a string's characters, one past U+FFFF as one", () => {
+    const { bend: def, js } = OPS["string.chars"];
+    const chars = [["", []], ["a", ["a"]], ["abb", ["a", "b", "b"]], ["a😀é", ["a", "😀", "é"]], ["\uFFFF\u{10000}", ["\uFFFF", "\u{10000}"]]] as const;
+    expect(chars.map(([s]) => js(s))).toEqual(chars.map(([, each]) => [...each]));
+    expect(printed("List<&2, String>", chars.map(([s]) => `${def}(${JSON.stringify(s)})`))).toBe(`[${chars.map(([, each]) => `[${each.map((x) => JSON.stringify(x)).join(", ")}]`).join(", ")}]`);
   }, T);
 
   test("a string's length counts a character past U+FFFF as two, and any other as one", () => {

@@ -126,14 +126,14 @@ const identifiersIn = (n: Node, picks: (n: Node) => Identifier | undefined): rea
 };
 
 /** The names that `to` binds. */
-const namesIn = (to: BindingName): readonly Identifier[] => (isIdentifier(to) ? [to] : [...to.elements].flatMap((element) => (isBindingElement(element) ? namesIn(element.name) : [])));
+const namesIn = (to: BindingName): readonly Identifier[] => (isIdentifier(to) ? [to] : [...to.elements].flatMap((element) => (isBindingElement(element) && element.name ? namesIn(element.name) : [])));
 
-/** How many times the body of `arrow` reads the names that its parameter `to` binds. */
-export const timesRead = async (cx: Context, arrow: ArrowFunction, to: BindingName): Promise<number> => {
+/** How many times `body`, that of a function, reads the names that its parameter `to` binds. */
+export const timesRead = async (cx: Context, body: Node, to: BindingName): Promise<number> => {
   const names = new Map<string, number | undefined>();
   for (const id of namesIn(to)) names.set(id.text, (await cx.checker.getSymbolAtLocation(id))?.id);
   let times = 0;
-  for (const id of identifiersIn(arrow.body, (n) => (isIdentifier(n) && names.has(n.text) ? n : undefined))) if ((await symbolRead(cx, id))?.id === names.get(id.text)) times++;
+  for (const id of identifiersIn(body, (n) => (isIdentifier(n) && names.has(n.text) ? n : undefined))) if ((await symbolRead(cx, id))?.id === names.get(id.text)) times++;
   return times;
 };
 

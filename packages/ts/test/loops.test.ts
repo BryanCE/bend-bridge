@@ -372,10 +372,8 @@ describe("items added to a local's own array", () => {
     const shared = (text: string) => `\`${text}\` isn't a copy, so whatever else holds the array would see the change`;
     const whole = (text: string, where = "above") => `\`${text}\` is already used as a whole value ${where}`;
     const changes = (array: string, why: string, method = "push") => `\`${method}\` changes \`${array}\` here, and ${why}`;
-    const inPlace = (method: string) => `\`${method}\`, which changes an array in place, isn't translated yet`;
     const ANEW = "build a new array: [...out, x]";
     const OWN = "const out: Nat[] = [];";
-    const FIRST = "read the last item with `xs.at(-1)`";
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
       ["ns.push(a); return ns;", changes("ns", CALLER), "copy it first: const out = [...ns]"],
       ["ns.unshift(a); return ns;", changes("ns", CALLER, "unshift"), "copy it first: const out = [...ns]"],
@@ -394,10 +392,6 @@ describe("items added to a local's own array", () => {
       [`${OWN} for (let i = 0; i < out.length; i++) out.push(i); return out;`, "the loop's bound reads `out`, and the loop assigns to it", "copy the bound into a const before the loop"],
       [`${OWN} const size = out.push(a); return out;`, "`push` used as a value isn't translated yet", "put the `push` on a line of its own, and read the array's `length` after it"],
       [`${OWN} const size = out.unshift(a); return out;`, "`unshift` used as a value isn't translated yet", "put the `unshift` on a line of its own, and read the array's `length` after it"],
-      [`${OWN} out.pop(); return out;`, inPlace("pop"), FIRST],
-      ["const last = ns.pop(); return ns;", inPlace("pop"), FIRST],
-      [`${OWN} out.shift(); return out;`, inPlace("shift"), "take the array apart: `const [first, ...rest] = xs`"],
-      [`${OWN} out.splice(0, 1); return out;`, inPlace("splice"), "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`"],
       [`${OWN} out.sort(); return out;`, "`sort` with no comparator orders by text, where 10 goes before 9", "say how two items compare, e.g. `(a, b) => a - b`"],
     ];
     const refused = await read(LOOPS, "push-refused", listing(cases.map(([code]) => code)));

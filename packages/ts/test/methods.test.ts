@@ -590,7 +590,7 @@ describe("trim and split", () => {
     const notLiteral = ["`split` by a separator that isn't a string literal isn't translated yet", 'write the separator out, e.g. `s.split(",")`'] as const;
     const byLocale = (name: string) => [`${name} follows Unicode and locale rules Bend has no copy of`, OUTSIDE] as const;
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-      ['s.split("")', '`split("")` splits a string into UTF-16 units in JavaScript, and Bend counts characters', OUTSIDE],
+      ['s.split("")', '`split("")` splits a string into UTF-16 units in JavaScript, and Bend counts characters', "write `[...s]`, which gives whole characters"],
       ["s.split()", "`split` is given no separator, so it splits nothing", 'write the separator, e.g. `s.split(",")`, or `[s]` for the whole string'],
       ["s.split(by)", ...notLiteral],
       ["s.split(/,/)", ...notLiteral],
@@ -919,7 +919,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const INDEX_ARRAY = "index an array, or compute it outside the proven function and pass the result in";
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
   const OF_STRINGS = ["join on an array that isn't of strings isn't translated yet", "map each item to a string first"] as const;
-  const DEEPER = ["`flat` with a depth other than 1 isn't translated yet", "flatten one level at a time, e.g. `xs.flat().flat()`"] as const;
   const TAKES_ARRAY = ["a callback that takes the array itself isn't translated yet", "read the array by its own name"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
   const asText = (value: string, k: string) => `\`${value}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`;
@@ -947,13 +946,10 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.findIndex((n, i, all) => i > 1) === 0;", ...TAKES_ARRAY],
     ["return ns.findIndex((n) => n > 1, on) === 0;", "`findIndex` is translated only with one argument, and it is given 2", WRITE],
     ["return ns.indexOf(1, 2) === 0;", "`indexOf` is translated only with one argument, and it is given 2", "write `xs.indexOf(x)`"],
-    ["return lines.indexOf(lines[0] ?? { sku: name, priceCents: a, qty: b }) === 0;", "`indexOf` on LineItem isn't translated yet (only Nat, U32 and Int are, and string and boolean with === and !==)", "compare Nat, U32 or Int values, or branch on a tag"],
+    ["return lines.indexOf(lines[0] ?? { sku: name, priceCents: a, qty: b }) === 0;", "`indexOf` on LineItem isn't translated yet (only Nat, U32, Int and string are, and boolean with === and !==)", "compare Nat, U32, Int or string values, or branch on a tag"],
     ["return ns.indexOf(small) === 0;", "`indexOf` compares a Nat with a U32", SAME],
     ["const at: Nat = ns.indexOf(1); return on;", "`ns.indexOf(1)` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
     ["const last = ns.reduceRight((acc, n) => n, 0); return on;", "`reduceRight` on an array isn't translated yet", OUTSIDE],
-    ["const all = rows.flat(2); return on;", ...DEEPER],
-    ["const all = rows.flat(0); return on;", ...DEEPER],
-    ["const all = rows.flat(a); return on;", ...DEEPER],
     ["const all = ns.flat(); return on;", "`flat` on a Nat[] isn't translated yet", "call it on an array of arrays"],
     ["const all = ns.flatMap((n) => n); return on;", "a `flatMap` callback that gives a Nat isn't translated yet", "give an array from it, e.g. `(x) => [x]`, or use `map`"],
     ["const all = rows.flatMap((row, i, all) => row); return on;", ...TAKES_ARRAY],
@@ -964,7 +960,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns[-1]; return on;", "`-1` is a negative position", POSITIONS],
-    ["const one = ns.filter((n) => n > 1).at(-1); return on;", "`at` counts back from the end only of an array that a variable or a field holds", "hold the array in a const first, and write `xs.at(-1)` on that"],
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
     ["const some = ns.slice(a, small); return on;", "`small` is a U32, and a position in an array is a Nat", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],

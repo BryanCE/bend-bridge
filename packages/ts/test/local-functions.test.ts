@@ -25,6 +25,7 @@ const size = (n: Nat): Nat => n;
 const same = <T>(x: T): T => x;
 const byN = (a: Nat, b: Nat): number => a - b;
 const takes = (f: (n: Nat) => Nat): Nat => 1;
+const lead = (n: Nat): Item => ({ name: "lead", qty: n });
 `;
 
 type Case = readonly [ret: string, code: string];
@@ -61,6 +62,26 @@ describe("a function that a local holds", () => {
       return pairs.map(([, code], i) => [code, plain(fns.find((f) => f.name === `f${i}`)?.body)]);
     };
     expect(await bodiesOf(1)).toEqual(await bodiesOf(2));
+  }, T);
+
+  test("computes an argument once where its body reads that more than once, and leaves any other in its place", async () => {
+    const v = (name: string) => ({ v: "var", name });
+    const NAT = { k: "num", bend: "Nat" };
+    const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
+    const sum = op("nat.add", v("a"), v("b"));
+    const ITEM = { k: "ref", name: "Item" };
+    const first = { v: "call", fn: "src/local.ts#lead", args: [v("a")] };
+    const qty = (of: string) => ({ v: "field", of: v(of), field: "qty" });
+    const cases: readonly (readonly [...Case, value: unknown])[] = [
+      ["Nat", "const twice = (k: Nat): Nat => k + k; return twice(a + b);", { v: "bind", name: "k", k: NAT, value: sum, body: op("nat.add", v("k"), v("k")) }],
+      ["Nat", "const twice = (k: Nat): Nat => k + k; return twice(a);", op("nat.add", v("a"), v("a"))],
+      ["Nat", "const next = (k: Nat): Nat => k + 1; return next(a + b);", op("nat.add", sum, { v: "lit", k: NAT, value: 1 })],
+      ["Nat", "const both = ({ qty }: Item): Nat => qty + qty; return both(lead(a));", { v: "bind", name: "item", k: ITEM, value: first, body: op("nat.add", qty("item"), qty("item")) }],
+      ["Nat", "const all = (k: Nat, m: Nat): Nat => k + k + m; return all(a + b, a + b);", { v: "bind", name: "k", k: NAT, value: sum, body: op("nat.add", op("nat.add", v("k"), v("k")), sum) }],
+    ];
+    const { fns, problems } = await readAll("local-once", cases.map(([ret, code]) => [ret, code]));
+    expect(problems).toEqual([]);
+    for (const [i, [, code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [{ s: "return", value }]]);
   }, T);
 
   test("computes what JavaScript does where a call is inside another, whose variables keep names of their own", async () => {

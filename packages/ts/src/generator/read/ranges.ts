@@ -33,6 +33,7 @@ const rangeProblem = (found: RangeFinding, under: (condition: string) => string)
       return [`this can reach ${reached}, where JavaScript stops being exact`, `bound an operand first, e.g. ${under(lo < 0n ? "x >= -1000000 && x <= 1000000" : "x <= 1000000")}`];
     }
     case "too-long": return ["this can make a string longer than JavaScript holds (2^29 - 24 characters)", `bound the count first, e.g. ${under("n <= 1000")}`];
+    case "too-many": return ["this can make an array longer than JavaScript holds (2^32 - 1 items)", `bound the count first, e.g. ${under("n <= 1000")}`];
     case "needs-guard": {
       const { guard } = found;
       const problem = found.op === "nat.sub" ? `${subtractionIn(guard)} can go below zero, where JavaScript gives a negative number and Bend stops at 0` : `${guard.replace(/ !== 0$/, "")} can be zero here`;

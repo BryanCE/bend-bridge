@@ -3,25 +3,28 @@
  *
  * @module
  */
+import { TypeFlags } from "typescript/async";
 import type { CallExpression, Expression, Identifier, ParameterDeclaration } from "typescript/ast";
 import { isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
 import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld, timesRead } from "./callbacks.ts";
-import { type Context, type Found, type Held, heldKind, isGlobal, kindName, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Context, type Found, type Held, heldKind, isAll, isGlobal, kindName, type Operand, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
 import { isOnMap, listed, listingNamed, mapCall } from "./maps.ts";
+import { readOnce } from "./narrowing.ts";
 import { isInteger, isOnNumber, mathCall, numberCall, PARSERS } from "./numbers.ts";
 import { notTranslated, textRead } from "./operators.ts";
 import { absentIn, forPlace, lifted, misplaced, OPTIONAL_CALL, refuseOptional } from "./optional.ts";
 import { givenInPlace } from "./patterns.ts";
 import { calleeOf, signatureOf } from "./select.ts";
-import { isOnSet, newSetIn, setCall, setNamed, setUnheld } from "./sets.ts";
-import { textMethodOf } from "./strings.ts";
+import { filledIn, fromLength, unfilled } from "./series.ts";
+import { isOnSet, newSetIn, setCall, setItems, setNamed } from "./sets.ts";
+import { charactersOf, textMethodOf } from "./strings.ts";
 import { methodIn } from "./syntax.ts";
 
 /** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
-const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
+export const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
   isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
 
 /** Whether a call calls JavaScript's own function `name`, and not one the app declares. */
@@ -45,13 +48,28 @@ const stringOf = async (cx: Context, e: CallExpression, scope: Scope): Promise<V
   return only && textRead(cx, only, scope);
 };
 
-/** `Array.from(seen)`: the items of a local `Set`, as `[...seen]` gives them. */
-const arrayFrom = async (cx: Context, e: CallExpression, scope: Scope): Promise<Value | undefined> => {
+/** `Array.from(seen)` or `Array.from(name)`: the items of a local `Set` or of a new one, or the characters of a string, as `[...seen]` and `[...name]` give them; or an array made {@link fromLength}. */
+const arrayFrom = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const counted = fromLength(cx, e, want, scope);
+  if (counted) return counted;
   const [from, ...more] = e.arguments;
+  const made = from && (await newSetIn(cx, from));
   const set = from && (await setNamed(cx, from, scope));
+  const isText = from !== undefined && !set && !made && (await isAll(cx, from, TypeFlags.StringLike));
   if (set && !more.length) return set.list;
-  if (set) return refuseForm(cx, e, { what: "`Array.from` with a callback", fix: `write \`[...${from.getText()}].map((x) => ...)\`` });
-  return from && (await newSetIn(cx, from)) ? cx.refuse(from, ...setUnheld(from)) : refuseCall(cx, e);
+  if (made && !more.length) return (await setItems(cx, made, scope))?.list;
+  if (isText && !more.length) {
+    const text = await textRead(cx, from, scope);
+    return text && charactersOf(cx, e, text);
+  }
+  if (set || made || isText) return refuseForm(cx, e, { what: "`Array.from` with a callback", fix: `write \`[...${from.getText()}].map((x) => ...)\`` });
+  return refuseCall(cx, e);
+};
+
+/** `structuredClone(x)`: `x` itself, since nothing tells a value from a copy of it but a change in place, which is refused where anything else holds the value. */
+const cloned = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const only = onlyArgument(cx, e, "write `structuredClone(x)`");
+  return only && (await cx.read.operand(cx, only, want, scope))?.value;
 };
 
 /** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
@@ -162,7 +180,7 @@ const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | 
       const next = await givenInPlace(cx, p.name, of, here);
       return next && from(i + 1, next);
     };
-    return (await timesRead(cx, arrow, p.name)) > 1 ? readOnce(cx.where(a), { value, k }, inside, then, isIdentifier(p.name) ? part : undefined) : then({ value, k }, inside);
+    return (await timesRead(cx, arrow.body, p.name)) > 1 ? readOnce(cx.where(a), { value, k }, inside, then, isIdentifier(p.name) ? part : undefined) : then({ value, k }, inside);
   };
   return from(0, within);
 };
@@ -171,6 +189,10 @@ const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | 
 export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
+  const filled = await filledIn(cx, e);
+  if (filled) return filled(want, scope);
+  const unmade = await unfilled(cx, e);
+  if (unmade) return unmade();
   const method = methodIn(e);
   if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
   const onText = method && (await textMethodOf(cx, method));
@@ -179,10 +201,11 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   if (method && (await isOnSet(cx, method))) return setCall(cx, e, method, scope);
   if (method && (await isOnNumber(cx, method))) return numberCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (await callsGlobal(cx, e, "String")) return stringOf(cx, e, scope);
+  if (await callsGlobal(cx, e, "structuredClone")) return cloned(cx, e, want, scope);
   const math = await functionOf(cx, "Math", e);
   if (math !== undefined) return mathCall(cx, e, math, want, scope);
   if ((await functionOf(cx, "Number", e)) === "isInteger") return isInteger(cx, e, scope);
-  if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, scope);
+  if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, want, scope);
   const listing = listingNamed(await functionOf(cx, "Object", e));
   if (listing) return listed(cx, e, listing, scope);
   const held = await heldBy(cx, e.expression, scope);

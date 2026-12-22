@@ -15,6 +15,11 @@ const int = (value: number) => lit(INT, value);
 const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
 const pick = (cond: unknown, yes: unknown, no: unknown) => ({ v: "pick", cond, yes, no });
 const TRUE = lit({ k: "bool" }, true);
+/** `body`, where `name` holds `value`: how a computed operand that is read more than once is computed once. */
+const once = (k: { readonly bend: string }, value: unknown, body: (held: unknown) => unknown) => {
+  const name = k.bend.toLowerCase();
+  return { v: "bind", name, k, value, body: body(v(name)) };
+};
 
 /** What each of `cases`, the `return` of a function of `signature`, gives in the host IR. */
 const returned = async (name: string, signature: string, cases: readonly string[]): Promise<readonly unknown[]> => {
@@ -45,7 +50,7 @@ test("a power is its base that many times over, on a Nat and on an Int, and 1 fo
     op("nat.mul", op("nat.mul", n, n), n),
     n,
     nat(1),
-    op("nat.mul", op("nat.add", n, m), op("nat.add", n, m)),
+    once(NAT, op("nat.add", n, m), (held) => op("nat.mul", held, held)),
   ]);
   expect(await returned("number-powers-int", "(a: Int): Int", ["if (a > 9 || a < -9) return 0; return a ** 2;", "return a ** 0;", "return Math.pow(-2, 3);"])).toEqual([
     op("int.mul", v("a"), v("a")),
@@ -77,7 +82,7 @@ test("any other exponent is refused, saying which are taken", async () => {
 
 test("Math.sign is -1, 0 or 1 by comparisons on an Int, and 0 or 1 on a Nat", async () => {
   const signed = (of: unknown) => pick(op("int.gt", of, int(0)), int(1), pick(op("int.lt", of, int(0)), int(-1), int(0)));
-  expect(await returned("number-signs", "(a: Int, b: Int): Int", ["return Math.sign(a);", "return Math.sign(a - b);"])).toEqual([signed(v("a")), signed(op("int.sub", v("a"), v("b")))]);
+  expect(await returned("number-signs", "(a: Int, b: Int): Int", ["return Math.sign(a);", "return Math.sign(a - b);"])).toEqual([signed(v("a")), once(INT, op("int.sub", v("a"), v("b")), signed)]);
   expect(await returned("number-signs-nat", "(n: Nat): Nat", ["return Math.sign(n);"])).toEqual([pick(op("nat.gt", v("n"), nat(0)), nat(1), nat(0))]);
 }, T);
 
@@ -95,7 +100,7 @@ test("Number.isInteger is true of a whole number, and still checks what computes
     "return Number.isInteger(s);",
     "return Number.isInteger(a);",
     "if (b === 0) return false; return Number.isInteger(a % b);",
-  ])).toEqual([TRUE, TRUE, TRUE, op("int.eq", rest, rest)]);
+  ])).toEqual([TRUE, TRUE, TRUE, once(INT, rest, (held) => op("int.eq", held, held))]);
   // JavaScript gives NaN for a remainder by 0, which is no integer.
   expect(await refused("number-integers-refused", "(a: Int, b: Int): boolean", ["return Number.isInteger(a % b);"])).toEqual([["b can be zero here", "guard it: if (b !== 0) { ... }"]]);
 }, T);

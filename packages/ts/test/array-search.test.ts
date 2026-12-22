@@ -30,10 +30,16 @@ const isOwner = { v: "is", of: v("role2"), type: ROLE, tags: ["owner"] };
 
 /** The position from the start of `list` that `found`, one in its items last first, is. */
 const fromStart = (list: unknown, k: unknown, found: unknown) => ({
-  v: "pick",
-  cond: op("int.eq", found, lit(INT, -1)),
-  yes: lit(INT, -1),
-  no: op("int.sub", op("int.sub", op("int.from_nat", { v: "over", how: "count", list, k }), lit(INT, 1)), found),
+  v: "bind",
+  name: "place",
+  k: INT,
+  value: found,
+  body: {
+    v: "pick",
+    cond: op("int.eq", v("place"), lit(INT, -1)),
+    yes: lit(INT, -1),
+    no: op("int.sub", op("int.sub", op("int.from_nat", { v: "over", how: "count", list, k }), lit(INT, 1)), v("place")),
+  },
 });
 
 /** Each of `cases` reads as its value. */
@@ -90,7 +96,7 @@ test("a search by position, by an index from the end, or for what === doesn't co
   const INDEX = ["the index here counts from the start, and this reads the list from the end", "use findIndex on a reversed copy, or a loop"] as const;
   const WRITE = "write the callback as (x) => <expression>";
   const one = (method: string) => [`\`${method}\` is translated only with one argument, and it is given 2`, `write \`xs.${method}(x)\``] as const;
-  const noLines = (method: string) => [`\`${method}\` on LineItem isn't translated yet (only Nat, U32 and Int are, and string and boolean with === and !==)`, "compare Nat, U32 or Int values, or branch on a tag"] as const;
+  const noLines = (method: string) => [`\`${method}\` on LineItem isn't translated yet (only Nat, U32, Int and string are, and boolean with === and !==)`, "compare Nat, U32, Int or string values, or branch on a tag"] as const;
   const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
     ["Nat | undefined", "ns.findLast((x, i) => x > i)", ...INDEX],
     ["Int", "ns.findLastIndex((x, i) => x > i)", ...INDEX],
@@ -122,12 +128,24 @@ describe("slice by a position from the end", () => {
     ]);
   }, T);
 
-  test("one that isn't a literal is refused, and so is one on an array nothing holds, and one of a string", async () => {
+  test("an array that nothing holds is named inside the expression, and computed once", async () => {
+    const some = { v: "over", how: "filter", list: v("ns"), item: "n", k: NAT, body: op("nat.gt", v("n"), lit(NAT, 1)) };
+    const NATS = { k: "array", item: NAT };
+    const held = { v: "over", how: "count", list: v("array"), k: NAT };
+    const once = (value: unknown, body: unknown) => ({ v: "bind", name: "array", k: NATS, value, body });
+    const fromEnd = (places: number, none: unknown) => ({ v: "pick", cond: op("nat.ge", held, lit(NAT, places)), yes: op("nat.sub", held, lit(NAT, places)), no: none });
+    await readsAs("search-slice-once", [
+      ["Nat[]", "ns.filter((n) => n > 1).slice(0, -1)", once(some, { v: "slice", list: v("array"), from: lit(NAT, 0), to: fromEnd(1, lit(NAT, 0)) })],
+      ["Nat | undefined", "ns.filter((n) => n > 1).at(-2)", once(some, { ...fromEnd(2, { v: "none", k: { k: "maybe", inner: NAT, style: "undefined" } }), yes: { v: "at", list: v("array"), index: op("nat.sub", held, lit(NAT, 2)) } })],
+      ["Nat[]", "ns.filter((n) => n > 1).slice(1)", { v: "slice", list: some, from: lit(NAT, 1) }],
+    ]);
+  }, T);
+
+  test("one that isn't a literal is refused, and so is one of a string", async () => {
     const written = (places: string) => [`\`-${places}\` counts back from the end by a number that isn't written out`, `write a literal, e.g. \`xs.slice(0, -1)\`, or a guarded subtraction: \`xs.length >= ${places} ? xs.length - ${places} : 0\``] as const;
     const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
       ["Nat[]", "ns.slice(0, -a)", ...written("a")],
       ["Nat[]", "ns.slice(-ns.length)", ...written("ns.length")],
-      ["Nat[]", "ns.filter((n) => n > 1).slice(0, -1)", "`slice` counts back from the end only of an array that a variable or a field holds", "hold the array in a const first, and write `xs.slice(0, -1)` on that"],
       ["string", "name.slice(0, -1)", "`name.slice(0, -1)` reads a string by UTF-16 position, and Bend has characters", 'test s.startsWith("...") first and slice by that length, or compute it outside'],
     ];
     const refused = await read(SEARCH, "search-slice-refused", functions(cases));

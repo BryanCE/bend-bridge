@@ -1,18 +1,19 @@
 /**
- * What gives a local a new value, or stands for the one it has yet to be given (`let x: T;`): `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)`, `xs.reverse()` and `xs.sort(by)` on a local's own array, and `seen.add(value)` on a local `Set`. Any other target is refused, with why.
+ * What gives a local a new value, or stands for the one it has yet to be given (`let x: T;`): `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.pop()`, `xs.splice(i, 1)`, `xs.length = 0` and their like on a local's own array, `stock.set(key, value)` on its own `Map`, and `seen.add(value)` on a local `Set`. Any other target is refused, with why.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isNumericLiteral, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf, tagName } from "@bend-bridge/core";
 import type { Field, K, Stmt, Value, Where } from "@bend-bridge/core";
-import { itemsOf } from "./arrays.ts";
+import { type End, filledBy, isOnArray, itemsOf, itemTaken, splicedBy, withoutEnd } from "./arrays.ts";
 import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, type Run, type Scope, symbolRead } from "./context.ts";
-import { arrayChanged, arrayReordered, type Change, fieldSet, refused, type Reordering, seenElsewhere } from "./fresh.ts";
+import { arrayChanged, arrayReordered, type Change, changesInPlace, fieldSet, type InPlace, lengthSet, mapChanged, refused, type Reordering, seenElsewhere } from "./fresh.ts";
 import type { Items } from "./items.ts";
-import { withField, withItems } from "./literals.ts";
+import { spreadOf, withField, withItems } from "./literals.ts";
+import { mapAfterSet } from "./maps.ts";
 import { ARITHMETIC, calculating, COMPOUND, negatedIf, noArithmetic, orElse } from "./operators.ts";
 import { belowNat, forPlace, isOpenable, lifted, type Openable, refuseOptional, whereKnown } from "./optional.ts";
 import { setAfterAdd, type SetLocal } from "./sets.ts";
@@ -59,37 +60,61 @@ export const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignme
   return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** How an array method changes an array in place: the change that the call `whole` makes to `array`, and the array that `items` are after it. */
+/** How a method changes what it is called on in place: the change that the call `whole` makes to `held`, and what is there after it. */
 type Rearranging = {
-  readonly change: (whole: Expression, array: Expression) => Change;
-  readonly after: (cx: Context, items: Items, whole: CallExpression, scope: Scope) => Promise<Value | undefined>;
+  readonly change: (whole: Expression, held: Expression) => Change;
+  readonly after: (cx: Context, whole: CallExpression, method: PropertyAccessExpression, scope: Scope) => Promise<Operand | undefined>;
+};
+
+/** What an array's method leaves, where `items` gives the array that its items are after it. */
+const ofItems = (items: (cx: Context, before: Items, whole: CallExpression, scope: Scope) => Promise<Value | undefined>): Rearranging["after"] => async (cx, whole, method, scope) => {
+  const before = await itemsOf(cx, bare(method.expression), scope);
+  const value = before && (await items(cx, before, whole, scope));
+  return value && { value, k: { k: "array", item: before.item } };
 };
 
 /** `method`, which adds items at one `end` of an array. `anew` writes the array with an item `x` added instead. */
-const adding = (method: string, end: "first" | "last", anew: (array: string) => string): Rearranging => ({
+const adding = (method: InPlace, end: End, anew: (array: string) => string): Rearranging => ({
   change: (whole, array) => arrayChanged(whole, method, array, anew(array.getText())),
-  after: (cx, items, whole, scope) => withItems(cx, items, [...whole.arguments], end, cx.where(whole), scope),
+  after: ofItems((cx, items, whole, scope) => withItems(cx, items, [...whole.arguments], end, cx.where(whole), scope)),
 });
 
-/** The method `how`, which puts an array's items in another order. */
-const reordering = (how: Reordering["how"], after: Rearranging["after"]): Rearranging => ({ change: (whole, array) => arrayReordered(whole, how, array), after });
+/** `method`, which takes out the item at one `end` of an array. `anew` writes the array without it instead. */
+const taking = (method: InPlace, end: End, anew: (array: string) => string): Rearranging => ({
+  change: (whole, array) => arrayChanged(whole, method, array, anew(array.getText())),
+  after: ofItems((cx, items, whole) => Promise.resolve(withoutEnd(cx, whole, items, end))),
+});
 
-/** Each array method that is translated as a change in place, by its name. */
-const REARRANGES: ReadonlyMap<string, Rearranging> = new Map([
-  ["push", adding("push", "last", (array) => `[...${array}, x]`)],
-  ["unshift", adding("unshift", "first", (array) => `[x, ...${array}]`)],
-  ["reverse", reordering("reverse", (cx, { list }, whole) => Promise.resolve({ v: "reverse", list, at: cx.where(whole) }))],
-  ["sort", reordering("sort", (cx, items, whole, scope) => ordered(cx, whole, items, scope))],
-]);
+/** The method `how`, which puts an array's items in another order, or others in their stead. */
+const reordering = (how: Reordering["how"], items: Parameters<typeof ofItems>[0]): Rearranging => ({ change: (whole, array) => arrayReordered(whole, how, array), after: ofItems(items) });
 
-/** A change to an array in place: the call that makes it, the array, and how its method changes it. */
-type Rearrangement = { readonly whole: CallExpression; readonly array: Expression; readonly how: Rearranging };
+/** Each method of an array or a `Map` that is translated as a change in place, by its name. */
+const REARRANGES: Readonly<Record<InPlace, Rearranging>> = {
+  push: adding("push", "last", (array) => `[...${array}, x]`),
+  unshift: adding("unshift", "first", (array) => `[x, ...${array}]`),
+  pop: taking("pop", "last", (array) => `${array}.slice(0, -1)`),
+  shift: taking("shift", "first", (array) => `${array}.slice(1)`),
+  splice: {
+    change: (whole, array) => arrayChanged(whole, "splice", array, `${array.getText()}.toSpliced(...)`),
+    after: ofItems((cx, items, whole, scope) => splicedBy(cx, whole, items, scope, spreadOf)),
+  },
+  fill: reordering("fill", (cx, items, whole, scope) => filledBy(cx, whole, items, scope)),
+  reverse: reordering("reverse", (cx, { list }, whole) => Promise.resolve({ v: "reverse", list, at: cx.where(whole) })),
+  sort: reordering("sort", (cx, items, whole, scope) => ordered(cx, whole, items, scope)),
+  set: { change: (whole, map) => mapChanged(whole, "set", map), after: mapAfterSet },
+};
 
-/** The change that the call `e` makes to an array in place; undefined when it is no call of a method that is translated as one. */
+/** A change to an array or a `Map` in place, what it changes, and what is there `after` it. */
+type Rearrangement = { readonly change: Change; readonly held: Expression; readonly after: (cx: Context, scope: Scope) => Promise<Operand | undefined> };
+
+/** The change that the call `e` makes to an array or a `Map` in place; undefined when it is no call of a method that is translated as one. */
 export const rearrangementIn = (e: Expression): Rearrangement | undefined => {
-  const access = methodIn(e);
-  const how = access && REARRANGES.get(access.name.text);
-  return how && isCallExpression(e) ? { whole: e, array: bare(access.expression), how } : undefined;
+  const method = methodIn(e);
+  const name = method?.name.text;
+  if (!method || name === undefined || !isCallExpression(e) || !changesInPlace(name)) return undefined;
+  const held = bare(method.expression);
+  const how = REARRANGES[name];
+  return { change: how.change(e, held), held, after: (cx, scope) => how.after(cx, e, method, scope) };
 };
 
 /** What the call `e` of `add` adds to; undefined for any other expression. */
@@ -122,11 +147,11 @@ export const pairsIn = (e: Expression): readonly Pair[] | undefined => {
   return pairs.length === names.elements.length ? pairs : undefined;
 };
 
-/** What `e` gives a new value, by an assignment, by changing an array in place or by adding to a `Set`; none when it does none of those. */
+/** What `e` gives a new value, by an assignment, by changing an array or a `Map` in place or by adding to a `Set`; none when it does none of those. */
 export const changedBy = (cx: Context, e: Expression, scope: Scope): readonly Expression[] => {
   const pairs = pairsIn(e);
   if (pairs) return pairs.map(({ to }) => to);
-  const changed = conditionalIn(e)?.left ?? assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.array ?? addedTo(e);
+  const changed = conditionalIn(e)?.left ?? assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.held ?? addedTo(e);
   return changed ? [changed] : [];
 };
 
@@ -159,19 +184,18 @@ export const addToSet = async (cx: Context, e: CallExpression, on: Expression, s
   return value && setTo(cx, e, set.name, value, scope);
 };
 
-/** What a call does that changes an array in place. Nothing but its local holds the array, so the local is given the array it is after that, `const` or not. */
-export const rearrange = async (cx: Context, { whole: e, array, how }: Rearrangement, scope: Scope): Promise<Run | undefined> => {
-  const { root } = fieldPathIn(array);
+/** What a change to an array or a `Map` in place does. Nothing but its local holds that, so the local is given what it is after the change, `const` or not. */
+export const rearrange = async (cx: Context, { change, held, after }: Rearrangement, scope: Scope): Promise<Run | undefined> => {
+  const { whole: e } = change;
+  const { root } = fieldPathIn(held);
   const name = isIdentifier(root) ? await nameIn(cx, root, scope) : undefined;
   if (isIdentifier(root) && name === undefined) return unknownName(cx, root);
   const local = name === undefined ? undefined : scope.locals.get(name);
-  const change = how.change(e, array);
-  if (!isIdentifier(array) && local?.by !== "parameter") return cx.refuse(e, ...refused(change, "only an array that a local holds can be changed", change.caller));
-  const why = await seenElsewhere(cx, change, array, [], local?.by);
+  if (!isIdentifier(held) && local?.by !== "parameter") return cx.refuse(e, ...refused(change, `only ${change.of === "Map" ? "a" : "an"} ${change.of} that a local holds can be changed`, change.caller));
+  const why = await seenElsewhere(cx, change, held, [], local?.by);
   if (why) return cx.refuse(e, ...why);
-  const items = await itemsOf(cx, array, scope);
-  const value = items && (await how.after(cx, items, e, scope));
-  return local && name !== undefined && value ? setTo(cx, e, name, lifted(cx, { value, k: { k: "array", item: items.item } }, local.k).value, scope) : undefined;
+  const left = await after(cx, scope);
+  return local && name !== undefined && left ? setTo(cx, e, name, lifted(cx, left, local.k).value, scope) : undefined;
 };
 
 /** What `e` does, which sets the field `target` by `assignment`. Nothing but its local holds the object, so the local is given a new one with the field in it, `const` or not. */
@@ -191,10 +215,23 @@ const setField = async (cx: Context, e: Expression, target: PropertyAccessExpres
   return name !== undefined && value ? setTo(cx, e, name, value, scope) : undefined;
 };
 
-/** What `e` does, which makes `assignment`: it sets a `let` local or a field of a local's own object, or is refused. */
+/** What `e` does, which sets the `length` that `target` reads of an array by `assignment`: 0 takes every item out, and any other is refused. */
+const setLength = async (cx: Context, e: Expression, target: PropertyAccessExpression, { from }: Assignment, scope: Scope): Promise<Run | undefined> => {
+  const held = bare(target.expression);
+  const length = bare(from);
+  const text = held.getText();
+  if (!isNumericLiteral(length) || Number(length.text) !== 0) return cx.refuse(e, `\`${target.getText()}\` is assigned here, and only \`${text}.length = 0\` is translated`, `build a new array of its first items: \`${text}.slice(0, n)\``);
+  const after: Rearrangement["after"] = async (inside, here) => {
+    const items = await itemsOf(inside, held, here);
+    return items && { value: { v: "list", k: items.item, items: [], at: inside.where(e) }, k: { k: "array", item: items.item } };
+  };
+  return rearrange(cx, { change: lengthSet(e, held), held, after }, scope);
+};
+
+/** What `e` does, which makes `assignment`: it sets a `let` local, a field of a local's own object or the length of its own array, or is refused. */
 export const setBy = async (cx: Context, e: Expression, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
   const target = bare(assignment.to);
-  if (isPropertyAccessExpression(target)) return setField(cx, e, target, assignment, scope);
+  if (isPropertyAccessExpression(target)) return (await isOnArray(cx, target)) ? setLength(cx, e, target, assignment, scope) : setField(cx, e, target, assignment, scope);
   if (!isIdentifier(target)) return unassignable(cx, target, scope);
   const name = await nameIn(cx, target, scope);
   const local = name === undefined ? undefined : scope.locals.get(name);
@@ -283,20 +320,34 @@ export const setTogether = async (cx: Context, pairs: readonly Pair[], scope: Sc
   return { stmts: out, scope: here };
 };
 
-// --- a step whose value is used --------------------------------------------------
+// --- a change whose value is used ------------------------------------------------
 
-/** The steps, `x++` and its like, that are all of `e` or a whole argument of the call it is, at any depth of calls: each of those is computed once wherever `e` is. */
-export const stepsIn = (e: Expression): readonly Expression[] => {
-  const written = bare(e);
-  if (stepIn(written)) return [written];
-  return isCallExpression(written) && !written.questionDotToken && !(isPropertyAccessExpression(written.expression) && written.expression.questionDotToken) ? written.arguments.flatMap(stepsIn) : [];
+/** The end of an array that each method takes an item out at, and gives it. */
+const TAKES: ReadonlyMap<string, End> = new Map([["pop", "last"], ["shift", "first"]]);
+
+/** The method that `e` calls to take an item out of what may be an array, and the end it is at: `xs.pop()` or `xs.shift()`; undefined for any other expression. */
+const takingIn = (e: Expression): { readonly method: PropertyAccessExpression; readonly end: End } | undefined => {
+  const method = isOptionalChain(e) ? undefined : methodIn(e);
+  const end = method && isCallExpression(e) && !e.arguments.length ? TAKES.get(method.name.text) : undefined;
+  return method && end && { method, end };
 };
 
-/** The steps whose value `e`, an expression run for what it does, uses: in the right side of a plain assignment, or in an argument. */
-export const stepsRun = (e: Expression): readonly Expression[] => {
+/** Those of {@link changesIn} in an argument of the call `e`. */
+const changesPassed = (e: CallExpression): readonly Expression[] => (e.questionDotToken || (isPropertyAccessExpression(e.expression) && e.expression.questionDotToken) ? [] : e.arguments.flatMap(changesIn));
+
+/** The changes whose value is used, `x++`, `xs.pop()` and their like, that are all of `e`, the value before its `??`, or a whole argument of the call it is, at any depth of those: each is computed once wherever `e` is. */
+export const changesIn = (e: Expression): readonly Expression[] => {
   const written = bare(e);
-  if (isBinaryExpression(written)) return written.operatorToken.kind === SyntaxKind.EqualsToken ? stepsIn(written.right) : [];
-  return isCallExpression(written) ? stepsIn(written) : [];
+  if (stepIn(written) || takingIn(written)) return [written];
+  if (isBinaryExpression(written)) return written.operatorToken.kind === SyntaxKind.QuestionQuestionToken ? changesIn(written.left) : [];
+  return isCallExpression(written) ? changesPassed(written) : [];
+};
+
+/** The changes whose value `e`, an expression run for what it does, uses: in the right side of a plain assignment, or in an argument. */
+export const changesUsed = (e: Expression): readonly Expression[] => {
+  const written = bare(e);
+  if (isBinaryExpression(written)) return written.operatorToken.kind === SyntaxKind.EqualsToken ? changesIn(written.right) : [];
+  return isCallExpression(written) ? changesPassed(written) : [];
 };
 
 /** How often `n` has the name `name` in it. */
@@ -306,47 +357,86 @@ const timesNamed = (n: Node, name: string): number => {
   return times;
 };
 
+/** A change made in a statement of its own, before or after the one that uses its value. `mustRun` is whether it is refused where it can't be made, even if nothing reads what it changes again. */
+type Apart = { readonly isBefore: boolean; readonly mustRun: boolean; readonly run: (cx: Context, scope: Scope) => Promise<Run | undefined> };
+
+/** The step `e`, in a statement of its own. */
+const stepApart = (e: Expression): Apart => ({
+  isBefore: e.kind !== SyntaxKind.PostfixUnaryExpression,
+  mustRun: false,
+  run: async (cx, scope) => {
+    const assignment = assignmentIn(cx, e, scope);
+    return assignment && setBy(cx, e, assignment, scope);
+  },
+});
+
+/** The item that `e` takes out of an array, in a statement of its own: the item is read first. The array can be the caller's, who sees it change whatever runs next. */
+const takingApart = (e: Expression): Apart => ({
+  isBefore: false,
+  mustRun: true,
+  run: async (cx, scope) => {
+    const rearrangement = rearrangementIn(e);
+    return rearrangement && rearrange(cx, rearrangement, scope);
+  },
+});
+
 /**
- * What `read` reads of `whole`, where each of `steps` in it is a statement of its own: `++x` before it, and `x++` after it, where nothing `leaves` the function first. Each step then reads as its target.
- * A step whose variable `whole` names anywhere else stays in its place, and is refused there: JavaScript reads the two in turn.
+ * What `read` reads of `whole`, where each of `changes` in it is a statement of its own: `++x` before it, and `x++` and `xs.pop()` after it, where nothing `leaves` the function first. Each step then
+ * reads as its target, and each item taken out of an array as the one at that end.
+ * A change to a variable that `whole` names anywhere else stays in its place, and is refused there: JavaScript reads the two in turn.
  */
-export const withSteps = async (cx: Context, whole: Node, steps: readonly Expression[], scope: Scope, read: (cx: Context, scope: Scope) => Promise<Run | undefined>, leaves = false): Promise<Run | undefined> => {
-  const targets = new Map(steps.flatMap((e): [Expression, Expression][] => {
-    const target = stepIn(e)?.target;
+export const withChanges = async (cx: Context, whole: Node, changes: readonly Expression[], scope: Scope, read: (cx: Context, scope: Scope) => Promise<Run | undefined>, leaves = false): Promise<Run | undefined> => {
+  const targets = new Map<Expression, Expression>();
+  const taken = new Map<Expression, End>();
+  const apart: Apart[] = [];
+  for (const e of changes) {
+    const taking = takingIn(e);
+    const target = taking?.method.expression ?? stepIn(e)?.target;
     const root = target && fieldPathIn(target).root;
-    return target && root && isIdentifier(root) && timesNamed(whole, root.text) === 1 ? [[e, target]] : [];
-  }));
-  if (!targets.size) return read(cx, scope);
+    if (!target || !root || !isIdentifier(root) || timesNamed(whole, root.text) !== 1) continue;
+    if (!taking) targets.set(e, target);
+    else if (await isOnArray(cx, taking.method)) taken.set(e, taking.end);
+    else continue;
+    apart.push(taking ? takingApart(e) : stepApart(e));
+  }
+  if (!apart.length) return read(cx, scope);
   const out: Stmt[] = [];
   let here = scope;
-  const step = async (isPostfix: boolean): Promise<boolean> => {
-    for (const e of targets.keys()) {
-      if ((e.kind === SyntaxKind.PostfixUnaryExpression) !== isPostfix) continue;
-      const assignment = assignmentIn(cx, e, here);
-      const run = assignment && (await setBy(cx, e, assignment, here));
-      if (!run) return false;
-      out.push(...run.stmts);
-      here = run.scope;
-    }
-    return true;
-  };
-  if (!(await step(false))) return undefined;
   const readAs = (e: Expression): Expression => targets.get(bare(e)) ?? e;
   const { read: readers } = cx;
-  const stepped: Context = {
+  const changed: Context = {
     ...cx,
     read: {
       ...readers,
       value: (inside, e, want, at) => readers.value(inside, readAs(e), want, at),
       operand: (inside, e, want, at) => readers.operand(inside, readAs(e), want, at),
       kindOf: (inside, v, e, at) => readers.kindOf(inside, v, readAs(e), at),
+      overArray: async (inside, e, method, want, at) => {
+        const end = taken.get(e);
+        if (!end) return readers.overArray(inside, e, method, want, at);
+        const items = await itemsOf(inside, method.expression, at);
+        return items && itemTaken(inside, e, items, end)?.value;
+      },
     },
   };
-  const run = await read(stepped, here);
-  if (!run) return undefined;
-  out.push(...run.stmts);
-  here = run.scope;
-  return leaves || (await step(true)) ? { stmts: out, scope: here } : undefined;
+  for (const { run } of apart.filter(({ isBefore }) => isBefore)) {
+    const made = await run(cx, here);
+    if (!made) return undefined;
+    out.push(...made.stmts);
+    here = made.scope;
+  }
+  const made = await read(changed, here);
+  if (!made) return undefined;
+  out.push(...made.stmts);
+  here = made.scope;
+  for (const { run } of apart.filter(({ isBefore, mustRun }) => !isBefore && (mustRun || !leaves))) {
+    const after = await run(cx, here);
+    if (!after) return undefined;
+    // Nothing runs after what leaves the function.
+    if (!leaves) out.push(...after.stmts);
+    here = after.scope;
+  }
+  return { stmts: out, scope: here };
 };
 
 // --- a local with no value yet -----------------------------------------------------

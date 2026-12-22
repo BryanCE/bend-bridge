@@ -1,4 +1,4 @@
-# bend-bridge String: JavaScript's trim, split and length, a string without another at one end, and lemmas about Base's String, each proven.
+# bend-bridge String: JavaScript's trim, split, replace, order and length, a string without another at one end, its characters, and lemmas about Base's String, each proven.
 #
 # Bend only evaluates: it doesn't know that a string it can't see equals itself.
 # Each String.lemma.* law is one such fact, stated left to right as a rewrite.
@@ -101,6 +101,65 @@ def String.split_by.go(s: String, +by: String, left: Nat) -> List<&2, String>:
 
 def String.split_by(s: String, by: String) -> List<&2, String>:
   String.split_by.go(s, by, 0n)
+
+# --- a string with one text in place of another --------------------------------
+
+# Every `from` in `s`, left to right with no two overlapping, as `to`. An empty
+# `from` is never found, where JavaScript finds one beside every UTF-16 unit.
+def String.replace_all(s: String, from: String, +to: String) -> String:
+  String.join(String.split_by(s, from), to)
+
+# `h` and then `t`, with the first `from` as `to`; `here` is whether it starts with that.
+def String.replace_first.go(+t: String, +h: Char, +from: String, to: String, here: Bool) -> String:
+  match t here:
+    case _ True{}: String.append(to, String.drop(SCon{h, t}, String.length(from)))
+    case SNil{} False{}: SCon{h, SNil{}}
+    case SCon{+next, +rest} False{}:
+      SCon{h, String.replace_first.go(rest, next, from, to, String.starts_with(SCon{next, rest}, from))}
+
+# Nothing is in an empty string but an empty `from`; `here` is whether it is one.
+def String.replace_first.empty(to: String, here: Bool) -> String:
+  match here:
+    case False{}: SNil{}
+    case True{}: to
+
+def String.replace_first(s: String, +from: String, to: String) -> String:
+  match s:
+    case SNil{}: String.replace_first.empty(to, String.is_empty(from))
+    case SCon{+h, +t}: String.replace_first.go(t, h, from, to, String.starts_with(SCon{h, t}, from))
+
+# --- the characters of a string ------------------------------------------------
+
+# Each as a string of its own, as JavaScript's `[...s]` gives them.
+def String.chars(s: String) -> List<&2, String>:
+  match s:
+    case SNil{}: []
+    case SCon{h, t}: SCon{h, SNil{}} <> String.chars(t)
+
+# --- the order JavaScript gives ------------------------------------------------
+
+# JavaScript compares UTF-16 units, and Base's String.order compares characters.
+# A character past U+FFFF starts with a unit from U+D800 to U+DBFF, so it comes
+# before those from U+E000 to U+FFFF: they are moved past the last character,
+# U+10FFFF, and `high` is whether `x` is one.
+def Char.unit_rank.if(x: U32, high: Bool) -> U32:
+  match high:
+    case False{}: x
+    case True{}: U32.add(x, 1114112)
+
+def Char.unit_rank(+x: U32) -> U32:
+  Char.unit_rank.if(x, Bool.and(U32.is_ge(x, 57344), U32.is_le(x, 65535)))
+
+# How `a` is to `b`, where `c` is how what came before them is.
+def String.unit_order.go(a: String, b: String, c: Cmp) -> Cmp:
+  match a b c:
+    case SNil{} SCon{h, t} EQ{}: LT{}
+    case SCon{h, t} SNil{} EQ{}: GT{}
+    case SCon{Chr{x}, t1} SCon{Chr{y}, t2} EQ{}: String.unit_order.go(t1, t2, U32.cmp(Char.unit_rank(x), Char.unit_rank(y)))
+    case _ _ o: o
+
+def String.unit_lt(a: String, b: String) -> Bool:
+  Cmp.is_lt(String.unit_order.go(a, b, EQ{}))
 
 # --- the length JavaScript gives -----------------------------------------------
 

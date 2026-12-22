@@ -143,7 +143,7 @@ function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"]
       const inside: Known = { ...known, compared: new Set([...known.compared, v.first, v.second]) };
       return { ...v, list: value(v.list, known), body: value(v.body, inside) };
     }
-    if (hasBody(v)) return over(v, known);
+    if (hasBody(v) && v.v !== "series") return over(v, known);
     if (v.v === "bind") return { ...v, value: value(v.value, known), body: value(v.body, { ...known, lets: new Map(known.lets).set(v.name, resolved(v.value, known)) }) };
     return mapParts(v, (part) => value(part, known));
   };

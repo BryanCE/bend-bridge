@@ -6,16 +6,16 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isNumericLiteral, isPrefixUnaryExpression } from "typescript/ast/is";
+import { isBinaryExpression, isCallExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { COMPARISONS, type Comparison, emptinessIn, filledTest } from "./emptiness.ts";
-import { type Advice, type Arithmetic, type Context, declOf, eitherIn, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagIs } from "./context.ts";
-import { tagWritten, toldBy, whenPresent } from "./narrowing.ts";
+import { type Advice, type Arithmetic, type Context, declOf, eitherIn, hold, isAll, kindName, membersAt, nameFor, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides, tagIs } from "./context.ts";
+import { readOnce, tagWritten, toldBy, whenPresent } from "./narrowing.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, refuseSeveral, widened } from "./optional.ts";
 import { plainTest } from "./plains.ts";
-import { bare, joinedBy, negativeIn, objectIn, typeofIn } from "./syntax.ts";
+import { bare, joinedBy, methodIn, negativeIn, objectIn, typeofIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -46,10 +46,23 @@ const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
 /** The numbers with operations of their own, and how the names of those begin. */
 const FAMILIES = { Nat: "nat", U32: "u32", Int: "int" } as const;
 
-/** How two values of type `k` are compared: the operation, and whether its answer is negated. Undefined when bend-ts has none. */
-export const comparing = (k: K, by: Comparison): { readonly op: OpName; readonly negated: boolean } | undefined => {
-  if (k.k === "string") return by === "eq" || by === "ne" ? { op: "string.eq", negated: by === "ne" } : undefined;
-  return k.k === "num" && k.bend !== "F32" ? { op: `${FAMILIES[k.bend]}.${by}`, negated: false } : undefined;
+/** An operation that compares two values, whether it takes them the other way round, and whether its answer is negated. */
+type Comparing = { readonly op: OpName; readonly swapped: boolean; readonly negated: boolean };
+
+/** How two strings are compared, by whether they are equal or by whether one is before the other: `a > b` is `b < a`, and `a >= b` is `!(a < b)`. */
+const TEXT_COMPARISONS: Readonly<Record<Comparison, Comparing>> = {
+  eq: { op: "string.eq", swapped: false, negated: false },
+  ne: { op: "string.eq", swapped: false, negated: true },
+  lt: { op: "string.lt", swapped: false, negated: false },
+  le: { op: "string.lt", swapped: true, negated: true },
+  gt: { op: "string.lt", swapped: true, negated: false },
+  ge: { op: "string.lt", swapped: false, negated: true },
+};
+
+/** How two values of type `k` are compared; undefined when bend-ts has no operation for it. */
+export const comparing = (k: K, by: Comparison): Comparing | undefined => {
+  if (k.k === "string") return TEXT_COMPARISONS[by];
+  return k.k === "num" && k.bend !== "F32" ? { op: `${FAMILIES[k.bend]}.${by}`, swapped: false, negated: false } : undefined;
 };
 
 /** The arithmetic each operator does, by its token. Its operands' type picks the operation ({@link calculating}). `/` has one only inside a function of `Math`'s that makes it whole, and `**` is a product ({@link powered}). */
@@ -94,7 +107,6 @@ export const REFUSED_OPERATORS: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.AmpersandAmpersandEqualsToken, conditionalAssignment("&&=")],
   [SyntaxKind.BarBarEqualsToken, conditionalAssignment("||=")],
   [SyntaxKind.QuestionQuestionEqualsToken, conditionalAssignment("??=")],
-  [SyntaxKind.InKeyword, { what: "this operator (`in`)", fix: "read the value and test it, e.g. `stock[key] !== undefined`" }],
 ]);
 
 export const STRING: K = { k: "string" };
@@ -104,6 +116,8 @@ export const BOOL: K = { k: "bool" };
 export const INT: K = { k: "num", bend: "Int" };
 
 const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
+
+const isNat = (k: K): boolean => k.k === "num" && k.bend === "Nat";
 
 /** Why the two sides of `form`, which gives one or the other, are refused: they are of types `first` and `second`. Undefined when those are one type, apart from being optional. */
 export const unlikeSides = (form: string, first: K, second: K): Advice | undefined =>
@@ -133,11 +147,11 @@ export const mixing = (token: string, left: K, right: K): Advice | undefined =>
 export const unlike = (token: string, left: K, right: K): Advice | undefined =>
   kindName(left) === kindName(right) ? undefined : (mixing(token, left, right) ?? [`${token} compares a ${kindName(left)} with a ${kindName(right)}`, "compare two values of the same type"]);
 
-/** The numbers with operations of their own, joined by `word`, as a message lists them. */
-const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(", ").replace(/, (?=\w+$)/, ` ${word} `);
+/** The numbers with operations of their own, and then `others`, joined by `word`, as a message lists them. */
+const familiesBy = (word: "and" | "or", ...others: readonly string[]): string => [...Object.keys(FAMILIES), ...others].join(", ").replace(/, (?=\w+$)/, ` ${word} `);
 
 /** Why comparing two values of type `k` by `token` is refused, when no operation does it. */
-export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string and boolean with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
+export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and", "string")} are, and boolean with === and !==)`, `compare ${familiesBy("or", "string")} values, or branch on a tag`];
 
 /** Why comparing two values of union type `k` by `token` is refused, when neither is a literal and the two aren't tags of one set. */
 const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
@@ -228,11 +242,15 @@ export const orElse = (cx: Context, e: Node, form: string, of: Openable, fallbac
     return why ? cx.refuse(e, ...why) : { some: lifted(cx, inner, none.k).value, none: none.value };
   });
 
+/** Whether TypeScript says that `e` can be absent there. */
+const maybeAbsent = async (cx: Context, e: Expression): Promise<boolean> => (await membersAt(cx, e)).some(({ flags }) => (flags & (TypeFlags.Undefined | TypeFlags.Null)) !== 0);
+
 /** `x ?? fallback`. */
 const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promise<Value | undefined> => {
   const of = await cx.read.operand(cx, e.left, undefined, scope);
   if (!of) return undefined;
-  if (!isOpenable(of)) return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
+  // A test such as `sku in stock` says that `stock[sku]` is present, and TypeScript doesn't take that from it.
+  if (!isOpenable(of)) return (await maybeAbsent(cx, e.left)) ? of.value : cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
   return orElse(cx, e, "??", of, e.right, scope);
 };
 
@@ -268,16 +286,17 @@ const booleansCompared = (left: Value, right: Value, by: "eq" | "ne", at: Where)
   return negatedIf(by === "ne", { v: "op", op: "bool.or", args: [both(left, right), both(opposite(left), opposite(right))], at }, at);
 };
 
-/** Two plain values that `e` compares by `by`, which it writes as `token`. */
+/** Two plain values that `e` compares by `by`, which it writes as `token`: a comparison, or the `-` of a comparator, which only numbers have. */
 export const related = (cx: Context, e: Expression, token: string, by: Comparison, operands: readonly [Operand, Operand]): Value | undefined => {
   const at = cx.where(e);
   const [left, right] = alike(cx, operands);
   if ((by === "eq" || by === "ne") && left.k.k === "bool" && right.k.k === "bool") return booleansCompared(left.value, right.value, by, at);
+  if (token === "-" && left.k.k === "string") return cx.refuse(e, ...noArithmetic(token, left.k));
   const how = comparing(left.k, by);
   if (!how) return cx.refuse(e, ...noComparison(token, operands[0].k));
   const why = unlike(token, left.k, right.k);
   if (why) return cx.refuse(e, ...why);
-  return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at }, at);
+  return negatedIf(how.negated, { v: "op", op: how.op, args: how.swapped ? [right.value, left.value] : [left.value, right.value], at }, at);
 };
 
 /** Whether `e` is a string there, and not one of a set of literals. */
@@ -301,6 +320,33 @@ const textsAdded = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   const left = await textRead(cx, e.left, scope);
   const right = left && (await textRead(cx, e.right, scope));
   return right && { v: "op", op: "string.concat", args: [left, right], at: cx.where(e) };
+};
+
+/** The string methods that give the position of a text, which is -1 where it isn't there. */
+const PLACES: ReadonlySet<string> = new Set(["indexOf", "lastIndexOf"]);
+
+/** The comparisons of a position that ask only whether there is one, as they are written on either side of it, and whether each is true where there is. */
+const FOUND: ReadonlyMap<string, boolean> = new Map([
+  ["!== -1", true], [">= 0", true], ["> -1", true], ["=== -1", false], ["< 0", false], ["<= -1", false],
+  ["-1 !==", true], ["0 <=", true], ["-1 <", true], ["-1 ===", false], ["0 >", false], ["-1 >=", false],
+]);
+
+/** The whole number `e` writes out, of either sign; undefined for any other expression. */
+const wholeIn = (e: Expression): number | undefined => {
+  const written = bare(e);
+  return isNumericLiteral(written) ? Number(written.text) : negativeIn(written);
+};
+
+/** The string that `e` asks of whether it holds the text `sought`, by the position of that, and whether `e` is true where it does: `s.indexOf("@") !== -1`. Undefined for any other comparison. */
+const soughtIn = async (cx: Context, e: BinaryExpression): Promise<{ readonly of: Expression; readonly sought: Expression; readonly isFound: boolean } | undefined> => {
+  const token = e.operatorToken.getText();
+  const [first, last] = [wholeIn(e.left), wholeIn(e.right)];
+  const [place, asked] = last === undefined ? [bare(e.right), `${first} ${token}`] : [bare(e.left), `${token} ${last}`];
+  const isFound = FOUND.get(asked);
+  const method = methodIn(place);
+  const [sought, ...more] = isCallExpression(place) ? place.arguments : [];
+  if (isFound === undefined || !method || !PLACES.has(method.name.text) || !sought || more.length || isOptionalChain(place)) return undefined;
+  return (await isAll(cx, method.expression, TypeFlags.StringLike)) ? { of: method.expression, sought, isFound } : undefined;
 };
 
 /** Whether `a` and `b` are the tags of one set of string literals, whichever types they are the tags of. */
@@ -372,6 +418,12 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   }
   const filled = await filledTest(cx, e, scope);
   if (filled) return filled.is;
+  const place = await soughtIn(cx, e);
+  if (place) {
+    const text = await textRead(cx, place.of, scope);
+    const part = text && (await textRead(cx, place.sought, scope));
+    return part && negatedIf(!place.isFound, { v: "op", op: "string.includes", args: [text, part], at }, at);
+  }
   const equality = by === "eq" || by === "ne" ? by : undefined;
   const sides = await sidesOf(cx, e.left, e.right);
   const asked = equality && typeofIn(sides.typed);
@@ -449,15 +501,30 @@ const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefine
   return isInt(read.k) ? { v: "op", op: "int.neg", args: [read.value], at } : cx.refuse(e, ...noArithmetic("-", read.k));
 };
 
-/** `Math.min(a, b)` or `Math.max(a, b)`, on two Nats. */
+/** `Math.min(a, ...xs)` or `Math.max(a, ...xs)`, on a Nat and an array of them, which `from` writes: the last value of a running one that starts as `a`. */
+const extremeOf = async (cx: Context, e: CallExpression, name: "min" | "max", first: Expression, from: Expression, scope: Scope): Promise<Value | undefined> => {
+  const start = plainOnly(cx, first, await cx.read.operand(cx, first, NAT, scope), scope);
+  const list = start && plainOnly(cx, from, await cx.read.operand(cx, from, undefined, scope), scope);
+  if (!list) return undefined;
+  if (!isNat(start.k) || list.k.k !== "array" || !isNat(list.k.item)) return refuseForm(cx, e, { what: `Math.${name} on a ${kindName(start.k)} and the items of a ${kindName(list.k)}`, fix: `write Math.${name}(a, ...xs) with a Nat and a Nat[]` });
+  const at = cx.where(e);
+  const acc = hold(scope, name === "max" ? "most" : "least", { k: NAT, by: "const" });
+  const item = hold(acc.scope, nameFor(NAT), { k: NAT, by: "const" });
+  const body: Value = { v: "op", op: `nat.${name}`, args: [{ v: "var", name: acc.name, at }, { v: "var", name: item.name, at }], at };
+  return { v: "over", how: "fold", list: list.value, item: item.name, k: NAT, acc: acc.name, init: start.value, to: NAT, body, at };
+};
+
+/** `Math.min(a, b)` or `Math.max(a, b)`, on two Nats, or on one and the items of an array ({@link extremeOf}). */
 export const extreme = async (cx: Context, e: CallExpression, name: "min" | "max", scope: Scope): Promise<Value | undefined> => {
   const form = `Math.${name}`;
   const USE_IT = `write ${form}(a, b) on two Nat values, one inside another for more`;
   const [first, second, ...more] = e.arguments;
+  if (first && isSpreadElement(first)) return cx.refuse(e, `${form} of nothing but a spread gives ${name === "max" ? "-Infinity" : "Infinity"} on an empty array`, `give it a first value: ${form}(${name === "max" ? "0" : "a"}, ${first.getText()})`);
+  if (first && second && isSpreadElement(second) && !more.length) return extremeOf(cx, e, name, first, second.expression, scope);
   if (!first || !second || more.length) return cx.refuse(e, `${form} is translated only as ${form}(a, b), and it is given ${e.arguments.length} argument(s)`, USE_IT);
   const operands = bothPlain(cx, first, second, await cx.read.both(cx, first, second, undefined, scope), scope);
   if (!operands) return undefined;
-  const other = operands.find(({ k }) => k.k !== "num" || k.bend !== "Nat");
+  const other = operands.find(({ k }) => !isNat(k));
   if (other) return cx.refuse(e, `${form} on ${kindName(other.k)} isn't translated yet (only ${form}(a, b) on two Nat values is)`, USE_IT);
   return { v: "op", op: `nat.${name}`, args: operands.map((o) => o.value), at: cx.where(e) };
 };

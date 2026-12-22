@@ -38,6 +38,8 @@
  *   One that names the item's position takes that after the list: 0 at the first call, and one more for the rest of the list.
  *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
  *   A `fold` is the exception: it is the loop that sets one local ({@link foldLoop}), and lowers as that loop does, to `f.for_x`.
+ * - A `series` is a call of a helper def `f.series_i`, named after its index, which takes how many items are left first and recurses on that, then
+ *   the index where that has a name, 0 at the first call, then the variables its body reads. Like a `map`'s it builds on what the rest gives.
  * - A `sort` is an insertion sort in two helper defs named after its first item: `f.sort_x` takes the list, then the variables its body
  *   reads, sorts the rest of the list and puts the first item into that with `f.insert_x`. That takes the item, the sorted list and the
  *   same variables, and puts the item before the first one it goes no later than. The item in front goes in last, so items the body doesn't
@@ -98,7 +100,7 @@ import { answersHint, childCalls, COUNTED_RULE, countedCalls, isAnswerFor, type 
 import { hypothesesOf, stringInBend, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, around, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, around, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Series, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { NAT, OPS } from "./ops.ts";
 
@@ -182,11 +184,11 @@ type Lookup = Extract<Value, { v: "lookup" }>;
 type Listing = Extract<Value, { v: "listing" }>;
 type Entries = Extract<Value, { v: "entries" }>;
 
-/** Lowers the values that need a helper def to a call of it: a `pick`, a `when`, a `bind` or a `cases` of type `want`, an `is`, an `over`, and a `sort`. */
-type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly bind: (v: Bind, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr; readonly sort: (v: Sort, scope: Scope) => Expr };
+/** Lowers the values that need a helper def to a call of it: a `pick`, a `when`, a `bind` or a `cases` of type `want`, an `is`, an `over`, a `series` and a `sort`. */
+type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly bind: (v: Bind, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr; readonly series: (v: Series, scope: Scope) => Expr; readonly sort: (v: Sort, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.forIndex_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.sort_x`, `f.insert_x`, `f.each_x`, `f.of_x`, `f.pass_x`, `f.down_x`, `f.step_x`, `f.zero_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "forIndex" | "times" | "body" | "end" | OwnForm["how"] | "sort" | "insert" | "each" | "of" | "pass" | "down" | "step" | "zero";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.forIndex_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.series_x`, `f.sort_x`, `f.insert_x`, `f.each_x`, `f.of_x`, `f.pass_x`, `f.down_x`, `f.step_x`, `f.zero_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "forIndex" | "times" | "body" | "end" | OwnForm["how"] | "series" | "sort" | "insert" | "each" | "of" | "pass" | "down" | "step" | "zero";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
 const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
@@ -209,6 +211,7 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   find: { doc: (on) => `the first ${on} that passes its test`, needs: "loop" },
   findIndex: { doc: (on) => `the position of the first ${on} that passes its test`, needs: "loop" },
   map: { doc: (on) => `the list it makes from each ${on}`, needs: "loop" },
+  series: { doc: (on) => `the list it makes from each ${on} below a count`, needs: "loop" },
   sort: { doc: (on) => `its list with each ${on} in order`, needs: "sort" },
   insert: { doc: (on) => `one ${on} put in its place in a sorted list`, needs: "sort" },
   each: { doc: (on) => `what it computes from each ${on}`, needs: "loop" },
@@ -502,6 +505,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return lifted ? lifted.over(v, scope) : undefinable(v.at);
       case "sort":
         return lifted ? lifted.sort(v, scope) : undefinable(v.at);
+      case "series":
+        return lifted ? lifted.series(v, scope) : undefinable(v.at);
       case "at":
       case "slice":
         return byPosition(v, want, scope);
@@ -646,8 +651,8 @@ const isCheap = (v: Value): boolean => v.v === "var" || v.v === "lit" || v.v ===
 /** Whether Base has a def for `v`: it only falls back to a value that costs nothing. */
 const isInBase = (v: When): boolean => fallsBack(v) && isCheap(v.none);
 
-/** The values inside `v` that are computed where `v` is: the sides of a `pick`, a `when` and a `cases` and the body of a `bind`, an `over` or a `sort` are computed in its helper. */
-const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" || v.v === "sort" ? beforeItems(v) : v.v === "when" ? [v.of] : v.v === "bind" ? [v.value] : v.v === "cases" ? [v.on] : partsOf(v));
+/** The values inside `v` that are computed where `v` is: the sides of a `pick`, a `when` and a `cases` and the body of a `bind`, an `over`, a `series` or a `sort` are computed in its helper. */
+const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" || v.v === "sort" || v.v === "series" ? beforeItems(v) : v.v === "when" ? [v.of] : v.v === "bind" ? [v.value] : v.v === "cases" ? [v.on] : partsOf(v));
 
 /** The first read of a field or element of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
 const unnamed = (v: Value): PartRead | undefined => {
@@ -737,7 +742,7 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick`, `when`, `bind`, `cases`, `is`, `over` or `sort` as a call of its helper; `once`, one value in a def of its own, and the call of that; `walk`, a function read as {@link ChildCalls}; and `countDown`, one read as {@link CountedCalls}. */
+/** Lowers what a def returns: a statement list, or one `pick`, `when`, `bind`, `cases`, `is`, `over`, `series` or `sort` as a call of its helper; `once`, one value in a def of its own, and the call of that; `walk`, a function read as {@link ChildCalls}; and `countDown`, one read as {@link CountedCalls}. */
 type Paths = {
   readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
   readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
@@ -747,6 +752,7 @@ type Paths = {
   readonly cases: (v: Cases, scope: Scope) => Expr;
   readonly is: (v: Is, scope: Scope) => Expr;
   readonly over: (v: OverItems, scope: Scope) => Expr;
+  readonly series: (v: Series, scope: Scope) => Expr;
   readonly sort: (v: Sort, scope: Scope) => Expr;
   readonly walk: (calls: Extract<ChildCalls<Case>, { ok: true }>, scope: Scope) => Tail;
   readonly countDown: (calls: Extract<CountedCalls, { ok: true }>, scope: Scope) => Tail;
@@ -1101,6 +1107,35 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return running(s, roundsOf(s), [last], withLocal(outside, v.acc, l.fresh(v.acc, outside), v.to), { go: "nowhere", at: v.at }, { host: v.acc, value: () => l.value(v.init, v.to, scope) });
   };
 
+  /** What `step` makes of `body`, of type `k`, for the item or number `on` at `scope`: `body` is computed there once what it reads is open, and in a def of its own where a `match` there can't open that. */
+  const eachStep = (body: Value, k: K, on: string, scope: Scope, step: (body: Expr, at: Scope) => Expr): Tail => {
+    const inDef = (at: Scope): Tail => step(pathsTo(k, fn, name, l, typeOf, helpers).once("each", on, body, at), at);
+    return unnamed(body) ? inDef(scope) : opening(body, scope, (_, at) => inDef(at), (at) => step(l.value(body, k, at), at));
+  };
+
+  /** Make the list of `v` in a helper that takes how many items are left first, then the index, then the variables the body reads; and the call of it. */
+  const series = (v: Series, scope: Scope): Expr => {
+    refuseSelfCall("series", [{ s: "return", value: v.body, at: v.at }]);
+    const reads = new Set(readsOf(v.body));
+    const inner: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
+    const left = l.fresh("left", inner);
+    const on = l.fresh(v.index ?? "item", inner, [left]);
+    const rest = l.fresh("rest", inner, [left, on]);
+    const index = v.index === undefined ? [] : [{ host: v.index, name: on, type: typeOf(NAT) }];
+    const params = unique(carriable(inner));
+    const inBody: Scope = { ...index.reduce((at, p) => withLocal(at, p.host, p.name, NAT), inner), matchable: [...index.map((p) => p.name), ...params.map((p) => p.name)] };
+    // The body is lowered before the def is named, so `rest` stands there for what the def gives for the numbers left.
+    const steps = eachStep(v.body, v.to, on, inBody, (body) => itemBefore(body, { t: "var", name: rest }));
+    const carried = params.filter((p) => takes(steps, p.name));
+    const own = define("series", on, [{ name: left, type: typeOf(NAT) }, ...index, ...carried], (self) => ({
+      t: "match", on: left, arms: [
+        { ctor: COUNTING.zero, binds: [], body: NO_ITEMS },
+        { ctor: COUNTING.next, binds: [rest], body: mapResults(steps, (step) => putFor(step, rest, calling(self, { t: "var", name: rest }, ...index.map((p) => nextIndex(p.name)), ...carried.map((p): Expr => ({ t: "var", name: p.name }))))) },
+      ],
+    }));
+    return calling(own, l.value(v.count, NAT, scope), ...index.map(() => natural(0)), ...call({ name: own, params: carried }, scope).args);
+  };
+
   /** Go through the list of `v` in a helper that takes the list first, then the variables the body reads; and the call of it. */
   const over = (v: OverItems, scope: Scope): Expr => {
     if (v.how === "fold") return fold(v, scope);
@@ -1122,10 +1157,9 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     refuseSelfCall(v.how, [{ s: "return", value: v.body, at: v.at }]);
     const bodyKind: K = v.how === "map" ? v.to : { k: "bool" };
     const step = (body: Expr, at: Scope): Expr => stepOf(v.how, type, l.value({ v: "var", name: v.item, at: v.at }, v.k, at), body, rest);
-    const inDef = (at: Scope): Tail => step(pathsTo(bodyKind, fn, name, l, typeOf, helpers).once("each", item, v.body, at), at);
     const inBody: Scope = { ...index.reduce((at, p) => withLocal(at, p.host, p.name, NAT), withLocal(beside.bound(inner), v.item, item, v.k)), matchable: [item, ...index.map((p) => p.name), ...params.map((p) => p.name)] };
     // The body is lowered before the def is named, so an `over` inside it takes the earlier name.
-    const steps = unnamed(v.body) ? inDef(inBody) : opening(v.body, inBody, (_, at) => inDef(at), (at) => step(l.value(v.body, bodyKind, at), at));
+    const steps = eachStep(v.body, bodyKind, item, inBody, step);
     const carried = params.filter((p) => takes(steps, p.name));
     const passed = carried.map((p): Expr => ({ t: "var", name: p.name }));
     const listType = typeOf({ k: "array", item: v.k });
@@ -1387,7 +1421,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return place === 0 && others.length ? stepped(name) : down(stepped);
   };
 
-  return { block, once, pick, when, bind, cases, is, over, sort, walk, countDown };
+  return { block, once, pick, when, bind, cases, is, over, series, sort, walk, countDown };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
@@ -1402,6 +1436,7 @@ function lowerFunction(fn: HostFn, name: string, decls: ReadonlyMap<string, Decl
     cases: (v, want, scope) => pathsOf(want).cases(v, scope),
     is: (v, scope) => pathsOf({ k: "bool" }).is(v, scope),
     over: (v, scope) => pathsOf(overKind(v)).over(v, scope),
+    series: (v, scope) => pathsOf({ k: "array", item: v.to }).series(v, scope),
     sort: (v, scope) => pathsOf({ k: "array", item: v.k }).sort(v, scope),
   });
 

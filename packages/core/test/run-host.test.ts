@@ -125,6 +125,36 @@ describe("host IR, run in TypeScript", () => {
     expect(runHost(fns(small, large), decls, "large", [12])).toEqual({ kind: "value", value: true });
   });
 
+  test("a value named inside an expression is computed once, and only the expression sees it", () => {
+    const op = (name: "nat.add" | "nat.mul", ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const bind = (name: string, value: Value, body: Value): Value => ({ v: "bind", name, k: NAT, value, body, at });
+    const run = (value: Value) => evalHost(fns(half), decls, value, new Map([["n", 3]]));
+    // It takes a call of this for each place that reads it, so 40 doublings end only where each is computed once.
+    const half = fn("half", { n: NAT }, NAT, ret(v("n")));
+    const doubled = Array.from({ length: 40 }).reduce<Value>((x) => bind("x", call("half", x), op("nat.add", v("x"), v("x"))), v("n"));
+    expect(run(doubled)).toEqual({ kind: "value", value: 3 * 2 ** 40 });
+    expect(run(bind("a", op("nat.add", v("n"), lit(NAT, 1)), bind("b", op("nat.mul", v("a"), v("a")), op("nat.add", v("a"), v("b")))))).toEqual({ kind: "value", value: 20 });
+    expect(run(op("nat.add", bind("a", v("n"), v("a")), v("a")))).toEqual({ kind: "stuck", why: "`a` isn't bound (payments.ts)" });
+    expect(run(bind("a", v("a"), v("a")))).toEqual({ kind: "stuck", why: "`a` isn't bound (payments.ts)" });
+  });
+
+  test("`and` and `or` stop at the first part that settles them, as the host does", () => {
+    const op = (name: "bool.and" | "bool.or" | "nat.gt" | "nat.sub", ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const above = op("nat.gt", v("n"), lit(NAT, 0));
+    const again = (name: string) => call(name, op("nat.sub", v("n"), lit(NAT, 1)));
+    const all = fn("all", { n: NAT }, BOOL, ret(op("bool.and", above, again("all"))));
+    const some = fn("some", { n: NAT }, BOOL, ret(op("bool.or", { v: "op", op: "bool.not", args: [above], at }, again("some"))));
+    expect(runHost(fns(all), decls, "all", [5])).toEqual({ kind: "value", value: false });
+    expect(runHost(fns(some), decls, "some", [5])).toEqual({ kind: "value", value: true });
+  });
+
+  test("a list made from a count has its body for each number from 0, and none for 0", () => {
+    const of = (count: number, body: Value, index?: string) => evalHost(fns(), decls, { v: "series", count: v("n"), ...(index !== undefined && { index }), to: NAT, body, at }, new Map([["n", count]]));
+    const twice: Value = { v: "op", op: "nat.mul", args: [v("i"), lit(NAT, 2)], at };
+    expect([of(3, twice, "i"), of(0, twice, "i"), of(2, v("n"))]).toEqual([[0, 2, 4], [], [2, 2]].map((value) => ({ kind: "value", value })));
+    expect(of(1, v("i"))).toEqual({ kind: "stuck", why: "`i` isn't bound (payments.ts)" });
+  });
+
   test("a path with no return is stuck", () => {
     const some = fn("some", { x: WAY }, NAT, { s: "branch", on: "x", at, otherwise: [], arms: [{ tags: ["a"], body: [ret(lit(NAT, 1))] }] });
     expect(runHost(fns(some), decls, "some", ["b"])).toEqual({ kind: "stuck", why: "some reaches its end without returning (payments.ts)" });

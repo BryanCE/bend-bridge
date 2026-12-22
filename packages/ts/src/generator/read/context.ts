@@ -334,13 +334,16 @@ export const caseWhenTrue = (cx: Context, k: K | undefined, field: string): stri
   return held && tagName(held);
 };
 
-/** Whether `of`, which `written` writes, is its type's case `tag`, as a value. A union variable's cases there go in `scope.tested`. */
-export const tagIs = async (cx: Context, written: Expression, { value: of, k }: Operand, tag: string, at: Where, scope: Scope): Promise<Value> => {
+/** Whether `of`, which `written` writes, is one of its type's cases `tags`, as a value. A union variable's cases there go in `scope.tested`. */
+export const tagAmong = async (cx: Context, written: Expression, { value: of, k }: Operand, tags: readonly string[], at: Where, scope: Scope): Promise<Value> => {
   const d = declOf(cx, k);
   // A law has no `if` to put the test in, so core says how to write it instead.
   if (of.v === "var" && d?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsOf(cx, written, d.tagKey));
-  return { v: "is", of, type: k, tags: [tag], at };
+  return { v: "is", of, type: k, tags, at };
 };
+
+/** {@link tagAmong}, of the one case `tag`. */
+export const tagIs = (cx: Context, written: Expression, of: Operand, tag: string, at: Where, scope: Scope): Promise<Value> => tagAmong(cx, written, of, [tag], at, scope);
 
 /** Whether two types are one type in Bend. */
 export const sameKind = (cx: Context, a: K, b: K): boolean => bendTypeOf(a, cx.decls) === bendTypeOf(b, cx.decls);

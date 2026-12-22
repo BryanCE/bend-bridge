@@ -114,6 +114,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "join": return "[ ... ]";
     case "over": return GIVEN[value.how];
     case "sort": return "a list sorted";
+    case "series": return "a list made from a count";
     case "reverse": return "a list reversed";
     case "flat": return "a list of lists flattened";
     case "at": return "an item read by position";
@@ -174,6 +175,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "wrap":
       case "tuple":
       case "bind":
+      case "series":
       case "call":
       case "op":
       case "list":
@@ -233,6 +235,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "join":
       case "over":
       case "sort":
+      case "series":
       case "reverse":
       case "flat":
       case "at":

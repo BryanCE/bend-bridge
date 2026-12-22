@@ -1,13 +1,14 @@
 /**
- * Which parameters decide how many rounds a counted loop runs. A caller that makes up values for a
- * function or a law draws those small, or one run could take 2^48 rounds.
+ * Which parameters decide how many rounds a counted loop runs, how many items a list made from a count has, or how many times over a
+ * function calls itself. A caller that makes up values for a function or a law draws those small, or one run could take 2^48 rounds.
  *
  * The answer may name a parameter that bounds no loop, never miss one that does: a local counts as
  * computed from everything any path assigns it, and a call's result from every argument.
  *
  * @module
  */
-import { ownValues, partsOf, readsOf, roundVariables, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
+import { countedCalls } from "./child-calls.ts";
+import { callsOf, direct, ownValues, partsOf, readsOf, roundVariables, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
 
 /** The parameters that can reach a loop's `from` or `to`, by name: of each function by its id, and of each law by its name. */
 export type LoopBounds = {
@@ -42,7 +43,7 @@ const boundInside = (v: Value): readonly Flow[] => {
 
 const factsOfValues = (values: readonly Value[]): Facts => {
   const all = values.flatMap(within);
-  return { flows: all.flatMap(boundInside), calls: all.filter((v) => v.v === "call"), bounds: [] };
+  return { flows: all.flatMap(boundInside), calls: all.filter((v) => v.v === "call"), bounds: all.flatMap((v) => (v.v === "series" ? [v.count] : [])) };
 };
 
 const merged = (facts: readonly Facts[]): Facts => ({ flows: facts.flatMap((f) => f.flows), calls: facts.flatMap((f) => f.calls), bounds: facts.flatMap((f) => f.bounds) });
@@ -65,6 +66,18 @@ const factsOfStep = (s: Stmt): Facts => {
 
 const factsOf = (stmts: readonly Stmt[]): Facts => merged(stmts.flatMap((s) => [factsOfValues(ownValues(s)), factsOfStep(s)]));
 
+/** The parameters that decide how many times over `fn` calls itself on a number: the one it counts down, or, where that isn't seen, each number it passes changed. */
+const countedDown = (fn: HostFn): readonly Value[] => {
+  if (!callsOf(fn.body).includes(fn.id)) return [];
+  const counted = countedCalls({ ...fn, body: direct(fn.body) }, () => []);
+  const own = factsOf(fn.body).calls.filter((call) => call.fn === fn.id);
+  const isPassed = (v: Value | undefined, name: string): boolean => v?.v === "var" && v.name === name;
+  return fn.params.flatMap(({ name, k }, i): readonly Value[] => {
+    const bounds = counted.ok ? i === counted.place : k.k === "num" && own.some((call) => !isPassed(call.args[i], name));
+    return bounds ? [{ v: "var", name, at: fn.at }] : [];
+  });
+};
+
 /** `names` and every variable that can reach one of them. */
 const sourcesOf = (names: readonly string[], flows: readonly Flow[]): ReadonlySet<string> => {
   const sources = new Set(names);
@@ -73,9 +86,9 @@ const sourcesOf = (names: readonly string[], flows: readonly Flow[]): ReadonlySe
   return sources;
 };
 
-/** See {@link LoopBounds}. A law bounds a loop only through the functions it calls. */
+/** See {@link LoopBounds}. A law has no loop: it bounds those of the functions it calls, and the lists it makes from a count. */
 export function loopBounds(fns: readonly HostFn[], laws: readonly HostLaw[]): LoopBounds {
-  const bodies = fns.map((fn) => ({ fn, facts: factsOf(fn.body) }));
+  const bodies = fns.map((fn) => ({ fn, facts: merged([factsOf(fn.body), { flows: [], calls: [], bounds: countedDown(fn) }]) }));
   const paramsOf = new Map(fns.map((fn) => [fn.id, fn.params]));
 
   type Known = LoopBounds["fns"];

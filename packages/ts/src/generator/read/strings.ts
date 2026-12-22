@@ -1,5 +1,5 @@
 /**
- * A string's length and methods: whether it starts with, ends with or holds another, the string without the white space around it or without what it is known to start or end with, and the parts it splits into. And the string an array of them joins to.
+ * A string's length, characters and methods: whether it starts with, ends with or holds another, the string without the white space around it or without what it is known to start or end with, with others after it or with one text in place of another, and the parts it splits into. And the string an array of them joins to.
  *
  * @module
  */
@@ -11,7 +11,7 @@ import type { K, OpName, Value } from "@bend-bridge/core";
 import { constantIn, textOf } from "./constants.ts";
 import { type Affix, type Context, isAll, kindName, nameIn, NAT, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
 import { openedIn, sameRead } from "./narrowing.ts";
-import { pickedBy, related, STRING } from "./operators.ts";
+import { pickedBy, related, STRING, textRead } from "./operators.ts";
 import { natIn, plainOnly } from "./optional.ts";
 import { bare, textIn } from "./syntax.ts";
 
@@ -86,13 +86,52 @@ const splitting: TextReader = (cx, { e, method, of, scope }) => {
     if (!by) return cx.refuse(e, "`split` is given no separator, so it splits nothing", "write the separator, e.g. `s.split(\",\")`, or `[s]` for the whole string");
     if (limit) return refuseForm(cx, e, { what: "`split` with a limit", fix: "take the first parts after it, e.g. `s.split(\",\").slice(0, 2)`" });
     if (written === undefined) return refuseForm(cx, e, { what: "`split` by a separator that isn't a string literal", fix: "write the separator out, e.g. `s.split(\",\")`" });
-    if (!written) return cx.refuse(e, "`split(\"\")` splits a string into UTF-16 units in JavaScript, and Bend counts characters", PASS_RESULT);
+    if (!written) return cx.refuse(e, "`split(\"\")` splits a string into UTF-16 units in JavaScript, and Bend counts characters", `write \`[...${bare(method.expression).getText()}]\`, which gives whole characters`);
     const text = textOnly(cx, method.expression, "split", of, TAKE_TEXT, scope);
     const at = cx.where(e);
     return text && { v: "op", op: "string.split", args: [text, { v: "lit", k: STRING, value: written, at }], at };
   };
   return Promise.resolve(parts());
 };
+
+/** `a.concat(b, c)`: what `a + b + c` joins. */
+const appending: TextReader = async (cx, { e, method, of, scope }) => {
+  const at = cx.where(e);
+  let joined = textOnly(cx, method.expression, "concat", of, TAKE_TEXT, scope);
+  for (const argument of e.arguments) {
+    const part = joined && (await textRead(cx, argument, scope));
+    if (!joined || !part) return undefined;
+    joined = { v: "op", op: "string.concat", args: [joined, part], at };
+  }
+  return joined;
+};
+
+/** `s.replaceAll("-", "_")` or `s.replace("-", "_")`, which do `op`. JavaScript finds an empty text inside a character too, and reads `$&` and its like in what it puts in, so it has to be seen that there is neither. */
+const replacing = (op: OpName): TextReader => async (cx, { e, method: { expression, name: { text: method } }, of, scope }) => {
+  const [from, to, ...more] = e.arguments;
+  const example = `\`s.${method}("-", "_")\``;
+  if (!from || !to || more.length) return cx.refuse(e, `\`${method}\` is translated only with two arguments, and it is given ${e.arguments.length}`, `write ${example}`);
+  const sought = await textOf(cx, from);
+  if (sought === undefined) return refuseForm(cx, from, { what: `\`${method}\` of what isn't a string literal`, fix: `write the text to replace out, e.g. ${example}: JavaScript finds an empty one inside a character too` });
+  if (!sought) return cx.refuse(from, `\`${method}\` finds an empty text by UTF-16 position, and Bend has characters`, `write the text to replace, e.g. ${example}`);
+  const put = await textOf(cx, to);
+  if (put === undefined || put.includes("$")) {
+    const WHY = `JavaScript reads \`$&\` and its like in what \`${method}\` puts in`;
+    const parts = `${expression.getText()}.split(${from.getText()}).join(${to.getText()})`;
+    const what = `\`${method}\` by ${put === undefined ? "what isn't a string literal" : "a text with a `$` in it"}`;
+    return refuseForm(cx, to, { what, fix: op === "string.replace_all" ? `write \`${parts}\`: ${WHY}` : `write a string literal with no \`$\` in it: ${WHY}` });
+  }
+  const text = textOnly(cx, expression, method, of, TAKE_TEXT, scope);
+  const at = cx.where(e);
+  return text && { v: "op", op, args: [text, { v: "lit", k: STRING, value: sought, at }, { v: "lit", k: STRING, value: put, at }], at };
+};
+
+/** `s.indexOf(x)` or `s.lastIndexOf(x)`, as a number. A comparison that asks only whether there is one is read before it. */
+const placing: TextReader = (cx, { e, method, of }) =>
+  Promise.resolve(of && cx.refuse(e, `\`${bare(e).getText()}\` gives a position in UTF-16 units, and Bend has characters`, `ask only whether it is there, with \`${method.expression.getText()}.includes(...)\`, or ${PASS_RESULT}`));
+
+/** The characters of the string `text`, which `e` writes, each as a string: what `[...s]` and `Array.from(s)` give. */
+export const charactersOf = (cx: Context, e: Expression, text: Value): Value => ({ v: "op", op: "string.chars", args: [text], at: cx.where(e) });
 
 /** Refuse `e`, which reads part of a string by position. JavaScript counts those in UTF-16 units, and one can be half a character. */
 export const refuseByUnits = (cx: Context, e: Expression, fix = PASS_RESULT): undefined => cx.refuse(e, `\`${bare(e).getText()}\` reads a string by UTF-16 position, and Bend has characters`, fix);
@@ -168,6 +207,11 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map<string, TextReader>([
   ["trimStart", trimming("string.trim_start")],
   ["trimEnd", trimming("string.trim_end")],
   ["split", splitting],
+  ["concat", appending],
+  ["replaceAll", replacing("string.replace_all")],
+  ["replace", replacing("string.replace_first")],
+  ["indexOf", placing],
+  ["lastIndexOf", placing],
   ["repeat", repeating],
   ["padStart", padding("start")],
   ["padEnd", padding("end")],

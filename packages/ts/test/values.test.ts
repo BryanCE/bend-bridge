@@ -515,19 +515,17 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
     const inAnyOrder = (what: string): string => `use it only through .length, .some, .every or .includes, or pass the ${what} in as an array`;
     const AS_KEY = "use a string as the key";
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-      ["return sku in stock;", "this operator (`in`) isn't translated yet", "read the value and test it, e.g. `stock[key] !== undefined`"],
-      ["return limits.has(sku);", "`has` on a Map isn't translated yet", "read the value and test it, e.g. `stock.get(key) !== undefined`"],
       ["delete stock[sku]; return on;", "`delete`, which changes an object in place, isn't translated yet", "build the object without the key in TypeScript, and pass it in"],
       ["const keys = Object.keys(stock); return on;", "the order of a record's keys is not translated", inAnyOrder("keys")],
       ["const values = Object.values(stock); return on;", "the order of a record's keys is not translated", inAnyOrder("values")],
       ["for (const [k, n] of Object.entries(stock)) { if (n > 1) return on; } return on;", "`Object.entries` gives pairs of a key and a value, and bend-ts has no type for a pair your types don't declare", "use `Object.keys` or `Object.values` through .length, .some, .every or .includes, or pass the entries in as an array of records"],
-      ["limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
-      ["const more = limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
+      ["limits.set(sku, 1); return on;", "`set` changes `limits` here, and the caller would see the change", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
+      ["const more = limits.set(sku, 1); return on;", "`set` used as a value isn't translated yet", "put each `set` on a line of its own, and use the Map after it"],
       ["return limits.delete(sku);", "`delete`, which changes a Map in place, isn't translated yet", OUTSIDE],
       ["limits.clear(); return on;", "`clear`, which changes a Map in place, isn't translated yet", "use a new one: `new Map()`"],
       ["const keys = limits.keys(); return on;", "`keys` on a Map isn't translated yet", OUTSIDE],
-      ['const next: Map<string, Nat> = new Map([["a", 1]]); return on;', "`new Map` with entries isn't translated yet", "build the Map in TypeScript and pass it in, or hold the values in a Record: `{ [key]: value }`"],
-      ["const next = new Map<string, Nat>(); return on;", "this `new Map()` isn't where a Map type is expected", "give it a type, e.g. a typed local: `const stock: Map<string, Nat> = new Map()`"],
+      ['const next: Map<string, Nat> = new Map([["a", 1]]); return on;', "`new Map` with entries isn't translated yet", "start an empty one, and put each entry in on a line of its own: `stock.set(key, value)`"],
+      ["const next = new Map(); return on;", "nothing says what this `new Map()` holds", "write its types: `new Map<string, Nat>()`"],
       ["const n = stock[1]; return on;", "`1` is a Nat, and a map's key is a string", AS_KEY],
       ["const next: Stock = { [1]: 1 }; return on;", "`1` is a Nat, and a map's key is a string", AS_KEY],
       ["const n = maybes[sku]; return on;", "`maybes[sku]` reads a value that may itself be absent, so an absent value and a missing key look the same", "put the optional value in a record, and make a map of those"],

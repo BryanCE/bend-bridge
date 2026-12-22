@@ -10,14 +10,15 @@ import { tagsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { affixesAfter, firstsAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
-import { addToSet, assignmentIn, conditionalIn, pairsIn, rearrange, rearrangementIn, setBy, setTogether, setWhere, stepsIn, stepsRun, withSteps } from "./assignments.ts";
+import { addToSet, assignmentIn, changesIn, changesUsed, conditionalIn, pairsIn, rearrange, rearrangementIn, setBy, setTogether, setWhere, withChanges } from "./assignments.ts";
 import { lets } from "./bindings.ts";
 import { caseNamed, constantIn, fixedIn, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, hold, nameFor, nameIn, type Operand, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { firstHeld, testsFilled } from "./emptiness.ts";
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
-import { mapMethodRefusal } from "./maps.ts";
-import { readUntold } from "./narrowing.ts";
+import { isOnMap, mapMethodRefusal } from "./maps.ts";
+import { caseTested, membershipIn } from "./membership.ts";
+import { isRead, readUntold } from "./narrowing.ts";
 import { allOf, comparing, negatedIf, related, settled } from "./operators.ts";
 import { asksWhetherAbsent, leftAfter, plainOnly, presenceTest, whereKnown } from "./optional.ts";
 import { received } from "./patterns.ts";
@@ -25,6 +26,7 @@ import { askedPlain, plainNamed } from "./plains.ts";
 import { signatureOf } from "./select.ts";
 import { setMethodRefusal, setNamed } from "./sets.ts";
 import { type Alternative, alternativesIn, bare, docOf, joinedBy, leftAt, mentions, methodIn, typeofIn } from "./syntax.ts";
+import { isLast } from "./tested.ts";
 import { refusalOf } from "./values.ts";
 
 /** The refusal of each statement that isn't translated. A new form adds a row. */
@@ -59,11 +61,17 @@ const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccess
   return why ? cx.refuse(e, ...why) : refuseForm(cx, e, refusalFor(SyntaxKind.ExpressionStatement));
 };
 
-/** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array or `Set`, or loops over an array. */
-const ranFor = (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> =>
-  withSteps(cx, written, stepsRun(written), scope, (inside, here) => ranOnce(inside, bare(written), ret, here));
+/** What the call of a `Map`'s method `name`, which `e` writes on a line of its own, does: it changes a local's own `Map` in place, or is refused. */
+const ranOnMap = async (cx: Context, e: CallExpression, name: string, scope: Scope): Promise<Run | undefined> => {
+  const change = rearrangementIn(e);
+  return change ? rearrange(cx, change, scope) : refuseForm(cx, e, mapMethodRefusal(name) ?? refusalFor(SyntaxKind.ExpressionStatement));
+};
 
-/** {@link ranFor}, of `e` once the steps in it are statements of their own. */
+/** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array, `Map` or `Set`, or loops over an array. */
+const ranFor = (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> =>
+  withChanges(cx, written, changesUsed(written), scope, (inside, here) => ranOnce(inside, bare(written), ret, here));
+
+/** {@link ranFor}, of `e` once the changes in it whose value it uses are statements of their own. */
 const ranOnce = async (cx: Context, e: Expression, ret: K, scope: Scope): Promise<Run | undefined> => {
   const conditional = conditionalIn(e);
   if (conditional) return setWhere(cx, conditional, scope);
@@ -73,9 +81,10 @@ const ranOnce = async (cx: Context, e: Expression, ret: K, scope: Scope): Promis
   if (assignment) return setBy(cx, e, assignment, scope);
   const method = methodIn(e);
   if (method && isCallExpression(e) && (await isOnArray(cx, method))) return ranOnArray(cx, e, method, ret, scope);
+  if (method && isCallExpression(e) && (await isOnMap(cx, method))) return ranOnMap(cx, e, method.name.text, scope);
   const set = method?.name.text === "add" ? await setNamed(cx, method.expression, scope) : undefined;
   if (method && set && isCallExpression(e)) return addToSet(cx, e, method.expression, set, scope);
-  return refuseForm(cx, e, (method && ((await mapMethodRefusal(cx, method)) ?? (await setMethodRefusal(cx, method)))) ?? refusalOf(e) ?? refusalFor(SyntaxKind.ExpressionStatement));
+  return refuseForm(cx, e, (method && (await setMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(SyntaxKind.ExpressionStatement));
 };
 
 /** The variable whose tag `read` reads: `x.tag` of a union, `x` itself when it is a set of string literals, or `typeof x` when it is one of several plain values. */
@@ -117,7 +126,7 @@ const tagHeld = async (cx: Context, e: Expression, scope: Scope): Promise<TagTes
   return on !== undefined && tag !== undefined ? { on, tags: [tag], when: true } : undefined;
 };
 
-/** The test `x.tag === "a"` (or `!==`, or a boolean tag on its own, or `!`, `||` or `&&` of those on one variable) is; undefined for any other condition. */
+/** The test `x.tag === "a"` (or `!==`, or `"field" in x`, or a boolean tag on its own, or `!`, `||` or `&&` of those on one variable) is; undefined for any other condition. */
 const tagTest = async (cx: Context, condition: Expression, scope: Scope): Promise<TagTest | undefined> => {
   const e = bare(condition);
   if (isPrefixUnaryExpression(e) && e.operator === SyntaxKind.ExclamationToken) {
@@ -125,6 +134,11 @@ const tagTest = async (cx: Context, condition: Expression, scope: Scope): Promis
     return test && { ...test, when: !test.when };
   }
   if (!isBinaryExpression(e)) return tagHeld(cx, e, scope);
+  const membership = membershipIn(e);
+  if (membership) {
+    const told = await caseTested(cx, membership, scope);
+    return told && { ...told, when: true };
+  }
   const op = e.operatorToken.kind;
   if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) return tagTests(cx, joinedBy(e, op), op, scope);
   if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
@@ -230,13 +244,6 @@ const ifAll = async (cx: Context, st: IfStatement, tests: Tests, ret: K, scope: 
   const left = await tagTest(cx, first, scope);
   const k = left && heldKind(scope, left.on);
   return left && k && second ? tagIf(cx, st, left, k, tests, [second, ...more], ret, scope) : plainIf(cx, st, tests, ret, scope, scope);
-};
-
-/** Whether `st` always ends its function's run, its round or its loop, so nothing after it runs. */
-const isLast = (st: Statement | undefined): boolean => {
-  if (!st) return false;
-  if (isBlock(st)) return isLast(st.statements.at(-1));
-  return isReturnStatement(st) || isContinueStatement(st) || isBreakStatement(st) || (isIfStatement(st) && isLast(st.thenStatement) && isLast(st.elseStatement));
 };
 
 /** `st`, with the one `alternative` as its condition. */
@@ -375,7 +382,7 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
 
 /** A `return` of `e`, written at `at`: a statement of its own, or an arrow's whole body. */
 const returned = (cx: Context, e: Expression, at: Node, ret: K, scope: Scope): Promise<Run | undefined> =>
-  withSteps(cx, e, stepsIn(e), scope, async (inside, here) => {
+  withChanges(cx, e, changesIn(e), scope, async (inside, here) => {
     const v = await inside.read.value(inside, e, ret, here);
     return v && { stmts: [{ s: "return", value: v, at: inside.where(at) }], scope: here };
   }, true);
@@ -392,7 +399,7 @@ const returnOf = async (cx: Context, st: ReturnStatement, ret: K, scope: Scope):
 const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return returnOf(cx, st, ret, scope);
-  if (isVariableStatement(st)) return withSteps(cx, st, st.declarationList.declarations.flatMap((d) => (d.initializer ? stepsIn(d.initializer) : [])), scope, (inside, here) => lets(inside, st, here));
+  if (isVariableStatement(st)) return withChanges(cx, st, st.declarationList.declarations.flatMap((d) => (d.initializer ? changesIn(d.initializer) : [])), scope, (inside, here) => lets(inside, st, here));
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));

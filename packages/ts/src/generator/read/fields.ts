@@ -9,9 +9,10 @@ import type { K, Value } from "@bend-bridge/core";
 import { countOf, overRead } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
 import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
-import { mapCall } from "./maps.ts";
+import { keysOf, mapCall } from "./maps.ts";
 import { casesKnown, tagWritten, trialOf, usedIn, whenPresent } from "./narrowing.ts";
 import { isOnNumber, numberCall } from "./numbers.ts";
+import { STRING } from "./operators.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { setNamed } from "./sets.ts";
 import { lengthOfText, textMethodOf } from "./strings.ts";
@@ -45,8 +46,9 @@ const lengthOf = (cx: Context, e: PropertyAccessExpression, read: Operand, scope
   return fieldRead(cx, e, of, "length", bare(e.expression).getText(), scope);
 };
 
-/** The field `e` reads, of the value `of` before it. A union's boolean tag is the test for the case it is true of, and its string tag is text where its place takes a string. */
+/** The field `e` reads, of the value `of` before it. The `size` of a `Map` is how many keys it has. A union's boolean tag is the test for the case it is true of, and its string tag is text where its place takes a string. */
 const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (of.k.k === "map" && of.k.style === "map" && e.name.text === "size") return countOf(cx, e, { list: keysOf(cx, e, of.value), item: STRING });
   const tag = caseWhenTrue(cx, of.k, e.name.text);
   if (tag !== undefined) return tagIs(cx, e.expression, of, tag, cx.where(e), scope);
   const d = declOf(cx, of.k);

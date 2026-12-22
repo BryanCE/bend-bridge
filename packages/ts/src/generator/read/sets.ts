@@ -144,10 +144,11 @@ export const setAfterAdd = async (cx: Context, e: CallExpression, on: Expression
   return added && withAdded(cx, e, set, added, scope);
 };
 
-/** The type of the items of the `Set` that `d` declares, or undefined where bend-ts has no such `Set`. */
-const itemsDeclared = async (cx: Context, d: VariableDeclaration): Promise<K | undefined> => {
-  const type = await cx.checker.getTypeAtLocation(d.name);
-  const written = d.name.getText();
+/** The type of the items of the `Set` that `d` declares, or that is written with no local to hold it, or undefined where bend-ts has no such `Set`. */
+const itemsDeclared = async (cx: Context, d: VariableDeclaration | NewExpression): Promise<K | undefined> => {
+  const named = isNewExpression(d) ? d : d.name;
+  const type = await cx.checker.getTypeAtLocation(named);
+  const written = named.getText();
   const [item] = (await isSetType(cx, type)) && type.isTypeReference() ? await cx.checker.getTypeArguments(type) : [];
   if (!item) return cx.refuse(d, `\`${written}\` is given a new Set, and its type isn't one`, "leave its type out, or write `Set<...>`");
   const k = await cx.kindOfType(item, `${cx.where(d)} items of ${written}`, written);
@@ -165,8 +166,8 @@ const distinct = (cx: Context, made: NewExpression, from: Value, k: K, scope: Sc
   return body && { v: "over", how: "fold", list: from, item: next.name, k, acc: kept.name, init: { v: "list", k, items: [], at }, to, body, at };
 };
 
-/** The items that the `Set` which `d` declares as the `made` one starts with. */
-export const setStarted = async (cx: Context, d: VariableDeclaration, made: NewExpression, scope: Scope): Promise<(Operand & { readonly setOf: K }) | undefined> => {
+/** The items that the `Set` which `d` declares as the `made` one, or which is `made` with no local to hold it, starts with. */
+export const setStarted = async (cx: Context, d: VariableDeclaration | NewExpression, made: NewExpression, scope: Scope): Promise<(Operand & { readonly setOf: K }) | undefined> => {
   const setOf = await itemsDeclared(cx, d);
   if (!setOf) return undefined;
   const k: K = { k: "array", item: setOf };
@@ -178,4 +179,10 @@ export const setStarted = async (cx: Context, d: VariableDeclaration, made: NewE
   if (!sameKind(cx, read.k, k)) return cx.refuse(from, `\`${from.getText()}\` is a ${kindName(read.k)}, and this Set starts from a ${kindName(k)}`, `pass it a ${kindName(k)}`);
   const value = distinct(cx, made, read.value, setOf, scope);
   return value && { k, setOf, value };
+};
+
+/** The items of the `Set` that `made` writes where they are read and the `Set` itself goes: `[...new Set(xs)]` and `Array.from(new Set(xs))`. */
+export const setItems = async (cx: Context, made: NewExpression, scope: Scope): Promise<Items | undefined> => {
+  const started = await setStarted(cx, made, made, scope);
+  return started && { list: started.value, item: started.setOf };
 };

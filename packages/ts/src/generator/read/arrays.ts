@@ -5,7 +5,7 @@
  */
 import type { CallExpression, ElementAccessExpression, Expression, Node, PropertyAccessExpression } from "typescript/ast";
 import { SyntaxKind } from "typescript/ast";
-import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPrefixUnaryExpression } from "typescript/ast/is";
+import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
 import { type CallbackForm, callbackIn, givenAs, NO_ITEM, passing, withIndex } from "./callbacks.ts";
@@ -14,12 +14,13 @@ import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { itemAt, type Items, saidAbsent } from "./items.ts";
 import { valueAt } from "./maps.ts";
-import { BOOL, equality, INT, noComparison, pickedBy, related, unlike } from "./operators.ts";
+import { BOOL, equality, INT, noComparison, pickedBy, related, STRING, unlike } from "./operators.ts";
 import { readOnce, sameRead, usedIn, whenPresent } from "./narrowing.ts";
 import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
-import { refuseByUnits, textsJoined } from "./strings.ts";
+import { charactersOf, refuseByUnits, textsJoined } from "./strings.ts";
 import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
+import { isInside } from "./tested.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
 /** The array methods that read as an `over` of the same name. */
@@ -52,6 +53,53 @@ export type ArrayKind = Extract<K, { k: "array" }>;
 export const sameItems = (cx: Context, e: Expression, { value, k }: Operand, want: ArrayKind, { joins, mark }: { readonly joins: string; readonly mark: string }): Value | undefined => {
   const text = e.getText();
   return sameKind(cx, k, want) ? value : cx.refuse(e, `\`${text}\` is a ${kindName(k)}, and it is ${joins} a ${kindName(want)}`, `make each item a ${kindName(want.item)} first, e.g. \`${mark}${text}.map((x) => x)\``);
+};
+
+/** Reads what `...e` spreads: its items as an array, with the type of that. `hint` is the type of the array it goes into, where that is known. */
+export type SpreadReader = (cx: Context, e: Expression, hint: ArrayKind | undefined, scope: Scope) => Promise<{ readonly value: Value; readonly k: ArrayKind } | undefined>;
+
+/** The array that `...e` spreads, or the characters of the string it does. */
+export const arraySpread: SpreadReader = async (cx, e, hint, scope) => {
+  const read = plainOnly(cx, e, await cx.read.operand(cx, e, hint, scope), scope);
+  if (!read) return undefined;
+  const { value, k } = read;
+  if (k.k === "string") return { value: charactersOf(cx, e, value), k: { k: "array", item: STRING } };
+  return k.k === "array" ? { value, k } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array or a string can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
+};
+
+/** The one item that `e` writes into an array of `k`s. TypeScript takes a union's value for one of its cases where it knows which it is, and Bend doesn't. */
+const itemIn = async (cx: Context, e: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
+  const item = await cx.read.value(cx, e, k, scope);
+  const own = item && (await cx.read.kindOf(cx, item, e, scope));
+  if (!own || sameKind(cx, own, k)) return own && item;
+  return cx.refuse(e, `\`${e.getText()}\` is a ${kindName(own)}, and it is put in a ${kindName({ k: "array", item: k })}`, `give the array the type of its items, e.g. a typed local: \`const held: ${kindName({ k: "array", item: own })} = [...]\``);
+};
+
+/** The lists that `elements` write for an array of type `want`, in order: each spread array, which `spread` reads, and each run of items between them. */
+export const listsIn = async (cx: Context, elements: readonly Expression[], want: ArrayKind, scope: Scope, spread: SpreadReader): Promise<readonly Value[] | undefined> => {
+  const parts: Value[] = [];
+  let run: Value[] = [];
+  const endRun = (): void => {
+    const [first] = run;
+    if (first) parts.push({ v: "list", k: want.item, items: run, at: first.at });
+    run = [];
+  };
+  for (const element of elements) {
+    if (isSpreadElement(element)) {
+      const { expression: from } = element;
+      const read = await spread(cx, from, want, scope);
+      const part = read && sameItems(cx, from, read, want, { joins: "spread into", mark: "..." });
+      if (!part) return undefined;
+      endRun();
+      parts.push(part);
+    } else {
+      const item = await itemIn(cx, element, want.item, scope);
+      if (!item) return undefined;
+      run.push(item);
+    }
+  }
+  endRun();
+  return parts;
 };
 
 /** `read`, which `e` writes, as an array to go over. */
@@ -121,7 +169,14 @@ export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Sc
   return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
-/** `position`, one that `e`, a call of `slice` on `items`, takes. JavaScript counts a negative one back from the end, and stops at the array's start: `xs.length >= back ? xs.length - back : 0`. */
+/** The position `back` places from the end of `items`, or their start where they don't reach that far: `xs.length >= back ? xs.length - back : 0`. */
+const cutBack = (cx: Context, e: CallExpression, items: Items, back: number): Value | undefined => {
+  const { place, reaches } = placeBack(cx, e, items, back);
+  const start: Value = { v: "lit", k: NAT, value: 0, at: cx.where(e) };
+  return reaches && pickedBy(cx, e, reaches, [{ value: place, k: NAT }, { value: start, k: NAT }]);
+};
+
+/** `position`, one that `e`, a call of `slice` on `items`, takes. JavaScript counts a negative one back from the end ({@link cutBack}). */
 const cutAt = (cx: Context, e: CallExpression, items: Items, position: Expression, scope: Scope): Promise<Value | undefined> => {
   const written = bare(position);
   const known = negativeIn(position);
@@ -130,10 +185,7 @@ const cutAt = (cx: Context, e: CallExpression, items: Items, position: Expressio
     return Promise.resolve(cx.refuse(position, `\`${written.getText()}\` counts back from the end by a number that isn't written out`, `write a literal, e.g. \`xs.slice(0, -1)\`, or a guarded subtraction: \`xs.length >= ${places} ? xs.length - ${places} : 0\``));
   }
   const back = placesBack(position);
-  if (!isBack(back)) return positionIn(cx, position, scope);
-  const { place, reaches } = placeBack(cx, e, items, back);
-  const start: Value = { v: "lit", k: NAT, value: 0, at: cx.where(e) };
-  return Promise.resolve(reaches && pickedBy(cx, e, reaches, [{ value: place, k: NAT }, { value: start, k: NAT }]));
+  return isBack(back) ? Promise.resolve(cutBack(cx, e, items, back)) : positionIn(cx, position, scope);
 };
 
 /** How many places back from the end the position `e` is, where it is a negative literal; 0 for any other. */
@@ -166,6 +218,85 @@ export const onlyArgument = (cx: Context, e: CallExpression, fix: string): Expre
   return only && !more.length ? only : cx.refuse(e, `\`${(methodIn(e)?.name ?? e.expression).getText()}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
 };
 
+/** An end of an array. */
+export type End = "first" | "last";
+
+/** The item at one `end` of `items`, which `e` takes out of them, as it is before that; absent where they are empty. */
+export const itemTaken = (cx: Context, e: CallExpression, items: Items, end: End): Operand | undefined =>
+  end === "last" ? fromEnd(cx, e, items, 1) : itemAt(cx, e, items, { v: "lit", k: NAT, value: 0, at: cx.where(e) });
+
+/** `items` without the one at that `end`, which `e` takes out of them. */
+export const withoutEnd = (cx: Context, e: CallExpression, { list, item }: Items, end: End): Value | undefined => {
+  const at = cx.where(e);
+  if (end === "first") return { v: "slice", list, from: { v: "lit", k: NAT, value: 1, at }, at };
+  const to = cutBack(cx, e, { list, item }, 1);
+  return to && { v: "slice", list, from: { v: "lit", k: NAT, value: 0, at }, to, at };
+};
+
+/** What takes the place of a part of an array: that starts at `from` and has `count` items, or all from there on where that isn't given, and `added` goes in there. */
+type Cut = { readonly from: Value; readonly count: Value | undefined; readonly added: readonly Value[] };
+
+/** The number `v` writes out; undefined for any other value. */
+const numberIn = (v: Value): number | undefined => (v.v === "lit" && typeof v.value === "number" ? v.value : undefined);
+
+/** `items` with a part of them replaced, as `e` asks: those before `from`, what is `added`, and those from `from + count` on. */
+const withCut = (cx: Context, e: CallExpression, items: Items, { from, count, added }: Cut, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  const { item: k } = items;
+  return readOnce(at, { value: items.list, k: { k: "array", item: k } }, scope, ({ value: list }, inside) => readOnce(at, { value: from, k: NAT }, inside, ({ value: start }) => {
+    const [first, many] = [numberIn(start), count && numberIn(count)];
+    const next: Value | undefined = count && (first !== undefined && many !== undefined ? { v: "lit", k: NAT, value: first + many, at } : { v: "op", op: "nat.add", args: [start, count], at });
+    const before: readonly Value[] = first === 0 ? [] : [{ v: "slice", list, from: { v: "lit", k: NAT, value: 0, at }, to: start, at }];
+    return { v: "join", k, parts: [...before, ...added, ...(next ? [{ v: "slice", list, from: next, at } as const] : [])], at };
+  }));
+};
+
+/** What `e`, a call of `splice` or `toSpliced`, makes of `items`: `count` of them from a position on taken out, or all from there on where it gives no count, with the items it writes after that in their place. */
+export const splicedBy = async (cx: Context, e: CallExpression, items: Items, scope: Scope, spread: SpreadReader): Promise<Value | undefined> => {
+  const [position, count, ...written] = e.arguments;
+  if (!position) return cx.refuse(e, `\`${methodIn(e)?.name.text}\` is given no position`, "pass the position to start at, and how many items to take out");
+  const from = await positionIn(cx, position, scope);
+  const taken = from && count && (await positionIn(cx, count, scope));
+  if (!from || (count && !taken)) return undefined;
+  const added = await listsIn(cx, written, { k: "array", item: items.item }, scope, spread);
+  return added && withCut(cx, e, items, { from, count: taken, added }, scope);
+};
+
+/** `xs.toSpliced(i, count, a, b)`: {@link splicedBy}, as an array of its own. */
+const spliced: MethodReader = async (cx, { e, of, scope }) => {
+  const items = await of();
+  return items && splicedBy(cx, e, { ...items, list: uncopied(items.list) }, scope, arraySpread);
+};
+
+/** `xs.with(i, x)`: the items with the one at `i` replaced. JavaScript throws where the array has no such position, so a test has to say that it has. */
+const replaced: MethodReader = async (cx, { e, of, scope }) => {
+  const [position, written, ...more] = e.arguments;
+  if (!position || !written || more.length) return cx.refuse(e, `\`with\` takes a position and an item, and it is given ${e.arguments.length} argument(s)`, "write `xs.with(i, x)`");
+  const items = await of();
+  const from = items && (await positionIn(cx, position, scope));
+  const item = from && (await itemIn(cx, written, items.item, scope));
+  if (!item) return undefined;
+  const array = objectIn(e);
+  const test = `${bare(position).getText()} < ${array.getText()}.length`;
+  if (!(await isInside(cx, e, array, position, scope))) return cx.refuse(e, `\`${e.getText()}\` throws where the array has no such position, and no test here says that it has`, scope.law === undefined ? `test it first: \`if (${test}) { ... }\`` : `say it in the law: \`implies(${test}, () => eq(...))\``);
+  const at = cx.where(e);
+  return withCut(cx, e, { ...items, list: uncopied(items.list) }, { from, count: { v: "lit", k: NAT, value: 1, at }, added: [{ v: "list", k: items.item, items: [item], at }] }, scope);
+};
+
+/** `items`, each replaced by the one item that `e`, a call of `fill`, is given. */
+export const filledBy = async (cx: Context, e: CallExpression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
+  const given = onlyArgument(cx, e, "write `xs.fill(x)`, or build the array from its parts to fill only some of it");
+  const read = given && (await itemIn(cx, given, k, scope));
+  const at = cx.where(e);
+  return read && readOnce(at, { value: read, k }, scope, ({ value: body }, inside) => ({ v: "over", how: "map", list, item: itemHeld(k, at, inside).name, k, to: k, body, at }), "filled");
+};
+
+/** `xs.fill(x)` as a value: {@link filledBy}. */
+const filled: MethodReader = async (cx, { e, of, scope }) => {
+  const items = await of();
+  return items && filledBy(cx, e, { ...items, list: uncopied(items.list) }, scope);
+};
+
 /** `xs.some((x) => cond)`, `xs.some((x, i) => cond)` and their like: the callback's expression, with its parameters as the item and its position. */
 const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want, scope }) => {
   const callback = onlyArgument(cx, e, ITEM_CALLBACK.fix);
@@ -194,13 +325,26 @@ const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want
 /** `list`, whose items are of type `k`, as the one list its items make, which `e` gives; undefined when they are no lists. */
 const flattened = (cx: Context, e: CallExpression, list: Value, k: K): Value | undefined => (k.k === "array" ? { v: "flat", list, at: cx.where(e) } : undefined);
 
-/** `xs.flat()` or `xs.flat(1)`: the items of each array in `xs`, in order. */
+/** Whether some value of type `k` is an array in JavaScript that Bend has as no list there: a tuple, or an array that may be absent. */
+const mayBeArray = (cx: Context, k: K): boolean => (k.k === "maybe" ? k.inner.k === "array" || mayBeArray(cx, k.inner) : tupleIn(cx, k) !== undefined);
+
+/** `list`, whose items are of type `k`, flattened that many `levels`, or as many as it has: JavaScript leaves an item that is no array as it is. */
+const flattenedBy = (cx: Context, e: CallExpression, list: Value, k: K, levels: number): Value | undefined => {
+  const once = levels > 0 ? flattened(cx, e, list, k) : undefined;
+  if (once && k.k === "array") return flattenedBy(cx, e, once, k.item, levels - 1);
+  return levels > 0 && mayBeArray(cx, k) ? refuseForm(cx, e, { what: `\`flat\` on a ${kindName({ k: "array", item: k })}`, fix: "call it on an array of arrays" }) : list;
+};
+
+/** `xs.flat()`, or `xs.flat(2)` with any depth that is written out: the items of each array in `xs`, in order, and of each array in those as deep as that says. */
 const flat: MethodReader = async (cx, { e, of }) => {
   const [depth, ...more] = e.arguments;
-  const levels = depth && bare(depth);
-  if (more.length || (levels && !(isNumericLiteral(levels) && Number(levels.text) === 1))) return refuseForm(cx, e, { what: "`flat` with a depth other than 1", fix: "flatten one level at a time, e.g. `xs.flat().flat()`" });
+  const written = depth && bare(depth);
+  const levels = written ? (isNumericLiteral(written) ? Number(written.text) : 0) : 1;
+  if (more.length || !Number.isInteger(levels) || levels < 1) return refuseForm(cx, e, { what: "`flat` with a depth that isn't a whole number from 1 written out", fix: "write the depth as a literal, e.g. `xs.flat(2)`" });
   const items = await of();
-  return items && (flattened(cx, e, items.list, items.item) ?? refuseForm(cx, e, { what: `\`flat\` on a ${kindName({ k: "array", item: items.item })}`, fix: "call it on an array of arrays" }));
+  if (!items) return undefined;
+  const { list, item: k } = items;
+  return k.k === "array" ? flattenedBy(cx, e, list, k, levels) : refuseForm(cx, e, { what: `\`flat\` on a ${kindName({ k: "array", item: k })}`, fix: "call it on an array of arrays" });
 };
 
 /** `xs.flatMap((x) => ys)`: `xs.map((x) => ys).flat()`. Each `ys` goes in a place of the type the whole does. */
@@ -351,13 +495,15 @@ const reversed: MethodReader = async (cx, { e, of }) => {
 };
 
 /** The position in `items` of what is at `found` in them last first, where -1 is nowhere in both: `found === -1 ? -1 : xs.length - 1 - found`. */
-const fromStart = (cx: Context, e: CallExpression, items: Items, found: Value): Value => {
+const fromStart = (cx: Context, e: CallExpression, items: Items, found: Value, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   const int = (value: number): Value => ({ v: "lit", k: INT, value, at });
   const less = (from: Value, by: Value): Value => ({ v: "op", op: "int.sub", args: [from, by], at });
   const length = widened(cx, { value: countOf(cx, e, items), k: NAT }, INT).value;
-  const nowhere: Value = { v: "op", op: "int.eq", args: [found, int(-1)], at };
-  return pickedBy(cx, e, nowhere, [{ value: int(-1), k: INT }, { value: less(less(length, int(1)), found), k: INT }]);
+  return readOnce(at, { value: found, k: INT }, scope, ({ value: place }) => {
+    const nowhere: Value = { v: "op", op: "int.eq", args: [place, int(-1)], at };
+    return pickedBy(cx, e, nowhere, [{ value: int(-1), k: INT }, { value: less(less(length, int(1)), place), k: INT }]);
+  }, "place");
 };
 
 /** A method that looks from an array's end: `look` in its items last first, and `placed`, where it finds a position, turns that into one from the start. */
@@ -367,7 +513,7 @@ const fromLast = (look: MethodReader, placed?: typeof fromStart): MethodReader =
   if (!read) return undefined;
   const items: Items = { ...read, list: uncopied(read.list) };
   const found = await look(cx, { ...call, of: () => Promise.resolve({ ...items, list: lastFirst(cx, e, items.list) }) });
-  return found && placed ? placed(cx, e, items, found) : found;
+  return found && placed ? placed(cx, e, items, found, call.scope) : found;
 };
 
 /** `look`, whose callback can't take the item's position: that counts from the start, and in the items last first it would count from the end. */
@@ -386,8 +532,8 @@ const sorted: MethodReader = async (cx, { e, of, scope }) => {
   return items && ordered(cx, e, { ...items, list: uncopied(items.list) }, scope);
 };
 
-/** The methods whose resulting array nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse` and `sort` give the array they are called on, and are read only where nothing else holds that. */
-const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flat", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse", "sort", "split"]);
+/** The methods whose resulting array nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse`, `sort` and `fill` give the array they are called on, and are read only where nothing else holds that. */
+const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flat", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse", "sort", "fill", "split"]);
 
 /** Whether `e` writes an array that nothing else can hold: a literal, or what a method just built. */
 const isNew = (e: Expression): boolean => {
@@ -396,7 +542,7 @@ const isNew = (e: Expression): boolean => {
   return isArrayLiteralExpression(written) || (method !== undefined && GIVES_NEW.has(method.name.text));
 };
 
-/** `xs.reverse()` or `xs.sort(by)` used as a value, which `anew` reads. It changes `xs` in place, so `xs` is an array just made, or a local's own that isn't read after it. */
+/** `xs.reverse()`, `xs.sort(by)` or `xs.fill(x)` used as a value, which `anew` reads. It changes `xs` in place, so `xs` is an array just made, or a local's own that isn't read after it. */
 const inPlace = (how: Reordering["how"], anew: MethodReader): MethodReader => async (cx, call) => {
   const { e, scope } = call;
   const on = bare(objectIn(e));
@@ -430,6 +576,9 @@ const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>
   ["reverse", inPlace("reverse", reversed)],
   ["toSorted", sorted],
   ["sort", inPlace("sort", sorted)],
+  ["toSpliced", spliced],
+  ["with", replaced],
+  ["fill", inPlace("fill", filled)],
 ]);
 
 /** The refusal of each array method that has a fix of its own, by its name. Those that are translated on a line of their own, or as what a loop goes over, are refused here as values. */
@@ -439,9 +588,9 @@ const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
   ["forEach", { what: "`forEach` used as a value", fix: "put the `forEach` on a line of its own: it gives no result" }],
   ["entries", { what: "`entries` on an array", fix: "write `for (const [i, x] of xs.entries())`" }],
   ["keys", { what: "`keys` on an array", fix: "write `for (const i of xs.keys())`" }],
-  ["pop", { what: "`pop`, which changes an array in place,", fix: "read the last item with `xs.at(-1)`" }],
-  ["shift", { what: "`shift`, which changes an array in place,", fix: "take the array apart: `const [first, ...rest] = xs`" }],
-  ["splice", { what: "`splice`, which changes an array in place,", fix: "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`" }],
+  ["pop", { what: "`pop` inside an expression, or beside another use of its array,", fix: "hold the item in a const of its own first: `const last = xs.pop()`" }],
+  ["shift", { what: "`shift` inside an expression, or beside another use of its array,", fix: "hold the item in a const of its own first: `const first = xs.shift()`" }],
+  ["splice", { what: "`splice`'s result", fix: "read the items with `slice` first, and put the `splice` on a line of its own" }],
 ]);
 
 /** Why array method `name` is refused, when no reader has it. */

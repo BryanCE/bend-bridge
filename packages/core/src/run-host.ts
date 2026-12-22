@@ -205,6 +205,15 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield* over(value, vars, decls);
     case "sort":
       return yield* sorted(value, vars, decls);
+    case "series": {
+      const inner = new Map(vars);
+      const made: unknown[] = [];
+      for (const [place] of upTo(0, Number(yield* evaluate(value.count, vars, decls)))) {
+        if (value.index !== undefined) inner.set(value.index, place);
+        made.push(yield* evaluate(value.body, inner, decls));
+      }
+      return made;
+    }
     case "reverse":
       return itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at).toReversed();
     case "flat":

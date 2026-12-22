@@ -4,8 +4,8 @@
  * @module
  */
 import type { Node } from "typescript/ast";
-import { tagsOf } from "@bend-bridge/core";
-import type { K, Value } from "@bend-bridge/core";
+import { innerOf, tagsOf } from "@bend-bridge/core";
+import type { K, Value, Where } from "@bend-bridge/core";
 import { whereTold } from "./affixes.ts";
 import { type Context, declOf, eitherIn, heldAs, hold, nameFor, type Operand, type Scope, type Trial } from "./context.ts";
 import type { Openable } from "./optional.ts";

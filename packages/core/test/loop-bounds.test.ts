@@ -52,6 +52,26 @@ describe("loopBounds of a function", () => {
     expect(boundsIn("f", byItem)).toEqual(["orders"]);
   });
 
+  test("the count of a list made from one, in a function and in a law", () => {
+    const series = (count: Value): Value => ({ v: "series", count, index: "i", to: NAT, body: plus(v("i"), v("b")), at });
+    const size = (count: Value): Value => ({ v: "over", how: "count", k: NAT, list: series(count), at });
+    expect(boundsIn("f", fn("f", ["a", "b"], ret(size(v("a")))))).toEqual(["a"]);
+    expect([...(loopBounds([], [law(["a", "b"], size(v("a")))]).laws.get("l") ?? [])]).toEqual(["a"]);
+  });
+
+  test("the number a function counts down where it calls itself, by any test, and what a caller passes for it", () => {
+    const less: Value = { v: "op", op: "nat.sub", args: [v("n"), lit(1)], at };
+    const isZero: Value = { v: "op", op: "nat.eq", args: [v("n"), lit(0)], at };
+    const down = fn("down", ["sum", "n"], { s: "if", cond: isZero, yes: [ret(v("sum"))], no: [], at }, ret(call("down", plus(v("sum"), v("n")), less)));
+    expect(boundsIn("down", down)).toEqual(["n"]);
+    const local = fn("local", ["n"], bind("m", less), { s: "if", cond: isZero, yes: [ret(lit(0))], no: [], at }, ret(call("local", v("m"))));
+    expect(boundsIn("local", local)).toEqual(["n"]);
+    expect(boundsIn("f", fn("f", ["a", "b"], ret(call("down", v("a"), v("b")))), down)).toEqual(["b"]);
+    expect([...(loopBounds([down], [law(["a", "b"], call("down", v("a"), v("b")))]).laws.get("l") ?? [])]).toEqual(["b"]);
+    // One that isn't seen to count down may still, so each number it passes changed is one.
+    expect(boundsIn("odd", fn("odd", ["n", "k"], ret(call("odd", { v: "op", op: "nat.div", args: [v("n"), lit(2)], at }, v("k")))))).toEqual(["n"]);
+  });
+
   test("in a loop inside a loop or a branch", () => {
     const nested = fn("f", ["a", "b", "on"], { s: "branch", on: "on", arms: [{ tags: ["x"], body: [rounds(v("a"), [rounds(v("b"))])] }], otherwise: [], at }, ret(lit(0)));
     expect(boundsIn("f", nested)).toEqual(["a", "b"]);

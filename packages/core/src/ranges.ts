@@ -18,7 +18,7 @@
  * @module
  */
 import { countedCalls } from "./child-calls.ts";
-import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
+import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Series, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
@@ -38,6 +38,8 @@ export type RangeFinding =
   | { readonly kind: "may-exceed"; readonly fn: string; readonly at: Where; readonly op: string; readonly range: Range }
   /** A string written so many times over that it is not shown to stay within {@link TEXT_MAX}: only a literal has a known length, and its count needs a top. */
   | { readonly kind: "too-long"; readonly fn: string; readonly at: Where; readonly op: string }
+  /** A list made from a count that is not shown to stay within the items a list can have, 2^32 - 1. */
+  | { readonly kind: "too-many"; readonly fn: string; readonly at: Where }
   /**
    * A subtraction not shown to stay at zero or above, or a division or remainder whose divisor is not shown non-zero.
    * `guard` is the condition to write, in the host's variable names, e.g. `a >= b` or `b !== 0`; `left` and `right`
@@ -46,6 +48,8 @@ export type RangeFinding =
   | { readonly kind: "needs-guard"; readonly fn: string; readonly at: Where; readonly op: string; readonly guard: string; readonly left: string; readonly right: string };
 
 type OpValue = Extract<Value, { v: "op" }>;
+/** A value that a finding can be about. */
+type Checked = OpValue | Series;
 type Pick = Extract<Value, { v: "pick" }>;
 type When = Extract<Value, { v: "when" }>;
 type Bind = Extract<Value, { v: "bind" }>;
@@ -119,9 +123,9 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
-type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join" | "string.repeat" | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
+type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join" | "string.repeat" | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split" | "string.replace_all" | "string.replace_first";
 /** The method a guard spells each of these by, called on its first operand with any other. */
-const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.repeat": "repeat", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split" };
+const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.repeat": "repeat", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split", "string.replace_all": "replaceAll", "string.replace_first": "replace" };
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
 /** The operations that cut one string off an end of another. */
@@ -135,8 +139,8 @@ const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor",
 const isDivision = (op: OpName): op is Division => op in ROUNDINGS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | "string.length" | ShowOp | MethodOp | CutOp>, string>> = {
-  "bool.and": "&&", "bool.or": "||", "string.eq": "===",
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | "string.length" | "string.chars" | ShowOp | MethodOp | CutOp>, string>> = {
+  "bool.and": "&&", "bool.or": "||", "string.eq": "===", "string.lt": "<",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
   "u32.eq": "===", "u32.ne": "!==", "u32.lt": "<", "u32.le": "<=", "u32.gt": ">", "u32.ge": ">=",
@@ -275,11 +279,11 @@ const sameNumber = (v: Value): Value | undefined => (v.v === "some" || v.v === "
 /** Whether `v` is spelled with a `?:` or a `??`, which bind looser than any operator around them. */
 const isChoice = (v: Value): boolean => v.v === "pick" || v.v === "when" || v.v === "cases";
 
-/** The operations in `v`, in the order they run. */
-const opsIn = (v: Value): readonly OpValue[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" ? [v] : [])];
+/** The operations in `v`, and the lists it makes from a count, in the order they run. */
+const opsIn = (v: Value): readonly Checked[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" || v.v === "series" ? [v] : [])];
 
 /** The operations in `stmts`, in source order. */
-const opsOf = (stmts: readonly Stmt[]): readonly OpValue[] =>
+const opsOf = (stmts: readonly Stmt[]): readonly Checked[] =>
   stmts.flatMap((s) => {
     switch (s.s) {
       case "return":
@@ -304,7 +308,7 @@ type Around = {
   /** The number a function counts down when it calls itself ({@link countedCalls}), by the function's id; undefined for one that does not. */
   readonly countedBy: (id: string) => string | undefined;
   readonly call: (id: string, args: readonly Reach[]) => Reach;
-  readonly report: (op: OpValue, finding: RangeFinding) => void;
+  readonly report: (op: Checked, finding: RangeFinding) => void;
 };
 
 /** How far what a function returns reaches, and the ranges it stays in where it adds a step to its own result for each number it counts down: `whole` for every call, and `inside` for the calls it makes itself. */
@@ -445,13 +449,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "tuple":
       case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
       case "sort":
+      case "series":
       case "over": {
         if (!hasBody(v)) return keyFor(`count ${inner()}`);
         // What only its body sees has a key of its own, so that it is no variable of that name.
         const own = bodyVariables(v);
         const names = new Map(path.names);
         for (const { name, k } of own) names.set(name, { key: keyFor(`item ${name}`), k, from: undefined, over: NOTHING_OVER });
-        return keyFor(`${v.v === "sort" ? v.v : v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(v.v === "sort" ? v.k : overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
+        return keyFor(`${v.v === "over" ? v.how : v.v} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(v.v === "sort" ? v.k : v.v === "series" ? v.to : overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
       case "reverse":
       case "flat":
@@ -527,6 +532,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
           }
           case "count": return { range: COUNT, over: NOTHING_OVER };
         }
+      case "series": {
+        const inside = inSeries(path, v);
+        return inside ? listReach(v.to, reachOf(inside, v.body), decls) : UNKNOWN;
+      }
       case "at": {
         const k = typeOf(path, v);
         return k ? itemReach(reachOf(path, v.list), innerOf(k), decls) : UNKNOWN;
@@ -548,10 +557,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   /** `path` inside the body of `v`, where its item, or each of the two a `sort` compares, is any the list can hold, at any position. */
-  const withItem = (path: Path, v: Exclude<WithBody, Fold>): Path => {
+  const withItem = (path: Path, v: Exclude<WithBody, Fold | Series>): Path => {
     const item = itemReach(reachOf(path, v.list), v.k, decls);
     return v.v === "sort" ? bodyVariables(v).reduce((inside, { name, k }) => holding(inside, name, k, item), path) : atItem(path, v, item);
   };
+
+  /** `path` inside the body of `v`, for any number below its count, as in the body of a loop that counts to that; undefined where it makes no item. */
+  const inSeries = (path: Path, { count, index = "number in a series", at }: Series): Path | undefined =>
+    entering(path, { s: "count", index, from: { v: "lit", k: NAT, value: 0, at }, to: count, body: [], at })?.(path);
 
   /** `path` inside the `some` side of `v`, where its inner value is any the optional can hold. */
   const whenPresent = (path: Path, v: When): Path => {
@@ -689,7 +702,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? namedFor(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "bind" || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && x.op !== "string.length" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "bind" || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && x.op !== "string.length" && x.op !== "string.chars" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -721,6 +734,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       }
       // The host compares by a number, and `body` is what that says.
       case "sort": return `[...${spelled(path, v.list)}].sort(...)`;
+      case "series": return `Array.from({ length: ${each(v.count)} }, (${v.index === undefined ? "" : `_, ${v.index}`}) => ${each(v.body)})`;
       case "reverse": return `[...${spelled(path, v.list)}].reverse()`;
       case "flat": return `${operand(v.list)}.flat()`;
       case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
@@ -739,6 +753,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "int.abs") return `Math.abs(${v.args.map(each).join("")})`;
         if (v.op === "string.length") return `${v.args.map(operand).join("")}.length`;
+        if (v.op === "string.chars") return `[...${v.args.map(operand).join("")}]`;
         if (isShow(v.op)) return `String(${v.args.map(each).join("")})`;
         if (isDivision(v.op)) return `${ROUNDINGS[v.op]}(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
@@ -803,7 +818,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
     if (hasBody(v)) {
       for (const x of beforeItems(v)) check(path, x);
-      if (v.v === "over" && v.how === "fold") folded(path, v);
+      if (v.v === "series") {
+        if (numberOf(path, v.count).hi > COUNT.hi) report(v, { kind: "too-many", fn: fn.id, at: v.at });
+        const inside = inSeries(path, v);
+        if (inside) check(inside, v.body);
+      } else if (v.v === "over" && v.how === "fold") folded(path, v);
       else check(withItem(path, v), v.body);
       return;
     }
@@ -1145,7 +1164,7 @@ const callKey = (fn: HostFn, params: readonly Reach[]): string =>
 
 /** One check over `fns`: what its walks have found so far, by operation, and how to walk more. */
 type Check = {
-  readonly found: ReadonlyMap<OpValue, RangeFinding>;
+  readonly found: ReadonlyMap<Checked, RangeFinding>;
   /** Walk a function of `fns` for every input that fits its types. */
   readonly walkFn: (fn: HostFn) => void;
   /** Walk a law for every input that fits its types and meets its conditions, and what it calls with the arguments it gives. */
@@ -1158,7 +1177,7 @@ const lawBody = ({ given, lhs, rhs, k, at }: HostLaw): readonly Stmt[] =>
 
 function startCheck(fns: readonly HostFn[], decls: Decls): Check {
   const byId = new Map(fns.map((f) => [f.id, f]));
-  const found = new Map<OpValue, RangeFinding>();
+  const found = new Map<Checked, RangeFinding>();
   const walked = new Map<string, Reach>();
   const running = new Map<string, Running>();
   const counters = new Map(fns.flatMap((fn) => {
@@ -1169,7 +1188,7 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
   }));
 
   /** An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
-  const report = (op: OpValue, finding: RangeFinding): void => {
+  const report = (op: Checked, finding: RangeFinding): void => {
     const was = found.get(op);
     if (was?.kind === "needs-guard") return;
     found.set(op, was?.kind === "may-exceed" && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);

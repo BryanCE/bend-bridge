@@ -180,7 +180,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let total = 0; total += i; return a;", "`total` is a Nat, and it is assigned a Int", "declare it with its type, e.g. `let total: Int = ...`"],
     ["return m ?? i;", "one side of this `??` is a Nat, and the other is a Int", "give both sides the same type"],
     ["const on = i > small; return a;", "> mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],
-    ["const all: string[] = [...name]; return a;", "`name` is a string, and only an array can be spread into an array", "spread an array, or build one in TypeScript and pass it in"],
+    ["const all: Nat[] = [...a]; return a;", "`a` is a Nat, and only an array or a string can be spread into an array", "spread an array, or build one in TypeScript and pass it in"],
     ["const all: Int[] = [...ns, i]; return a;", "`ns` is a Nat[], and it is spread into a Int[]", "make each item a Int first, e.g. `...ns.map((x) => x)`"],
     ["const all = ns.concat(a); return a;", ...SINGLE],
     ["const all = ns.concat(ns, 1); return a;", ...SINGLE],

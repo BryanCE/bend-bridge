@@ -275,6 +275,54 @@ describe("minimum and maximum", () => {
   });
 });
 
+describe("a list made from a count", () => {
+  const series = (count: Operand, body: Operand, index = "i"): Value => ({ v: "series", count: v(count), index, to: NAT, body: v(body), at });
+  const many: RangeFinding = { kind: "too-many", fn: "f", at };
+  const listed = (...body: Stmt[]) => check(fn("f", { a: NAT, b: NAT, c: NAT }, body, NATS));
+  const none: Value = { v: "list", k: NAT, items: [], at };
+
+  test("has no more items than a list can: its count needs a top", () => {
+    expect(listed(ret(series("a", "i")))).toEqual([many]);
+    expect(listed(ret(series(2 ** 32, 0)))).toEqual([many]);
+    expect(listed(ret(series(2 ** 32 - 1, 0)))).toEqual([]);
+    expect(listed(iff(op("nat.gt", "a", 1000), [ret(none)]), ret(series("a", "i")))).toEqual([]);
+    expect(listed(ret(series(op("nat.min", "a", 1000), "i")))).toEqual([]);
+  });
+
+  test("its index is below its count, its body is checked under that, and its items reach what the body does", () => {
+    const short = (body: Operand) => listed(iff(op("nat.gt", "a", 1000), [ret(none)]), ret(series("a", body)));
+    expect(short(op("nat.sub", op("nat.sub", "a", 1), "i"))).toEqual([guard("nat.sub", "a", "1")]);
+    expect(short(op("nat.sub", "a", op("nat.add", "i", 1)))).toEqual([]);
+    expect(short(op("nat.sub", "i", 1))).toEqual([guard("nat.sub", "i", "1")]);
+    expect(listed(ret(series(0, minus)))).toEqual([]);
+    const wide = (body: Operand) => f(each(series(9, body), ret(op("nat.mul", "x", 2))), ret(0));
+    expect(wide(op("nat.mul", "a", 32))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(wide("a")).toEqual([]);
+  });
+
+  test("its count needs a guard, as any difference does, and a guard spells it", () => {
+    expect(listed(iff(op("nat.gt", "a", 1000), [ret(none)]), ret(series(minus, "i")))).toEqual([guard("nat.sub", "a", "b")]);
+    const size: Value = { v: "over", how: "count", list: series(9, op("nat.add", "i", 1)), k: NAT, at };
+    expect(f(ret(op("nat.sub", size, "b")))).toEqual([guard("nat.sub", "Array.from({ length: 9 }, (_, i) => i + 1).length", "b")]);
+  });
+});
+
+describe("a value named inside an expression", () => {
+  const bind = (value: Operand, body: Operand, name = "x"): Value => ({ v: "bind", name, k: NAT, value: v(value), body: v(body), at });
+
+  test("has the range of what it holds, and what a condition says of either is known of both", () => {
+    expect(f(ret(bind(op("nat.add", "a", "b"), op("nat.mul", "x", "x"))))).toEqual([exceeds("f", "nat.mul", (2n * NAT_TOP) ** 2n)]);
+    expect(f(iff(op("nat.gt", op("nat.add", "a", "b"), 100), [ret(0)]), ret(bind(op("nat.add", "a", "b"), op("nat.mul", "x", "x"))))).toEqual([]);
+    expect(f(ret(bind(op("nat.add", "a", "b"), pick(op("nat.ge", "x", "c"), op("nat.sub", "x", "c"), 0))))).toEqual([]);
+    expect(f(iff(bind("a", op("nat.ge", "x", "b")), [ret(minus)]), ret(0))).toEqual([]);
+  });
+
+  test("is checked where it is computed, once, and a guard spells what it holds", () => {
+    expect(f(ret(bind(minus, op("nat.add", "x", "x"))))).toEqual([guard("nat.sub", "a", "b")]);
+    expect(f(ret(bind(op("nat.add", "a", "b"), op("nat.sub", "x", "c"))))).toEqual([guard("nat.sub", "a + b", "c")]);
+  });
+});
+
 describe("a value chosen by a union's case", () => {
   const SEAT: K = { k: "ref", name: "Seat" };
   const cases = (arm: Operand, otherwise: Operand, name = "it", tag = "held"): Value => ({ v: "cases", on: v("seat"), name, type: SEAT, arms: [{ tags: [tag], value: v(arm) }], otherwise: v(otherwise), at });

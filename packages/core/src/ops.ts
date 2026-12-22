@@ -19,9 +19,10 @@ export type OpName =
   | "int.add" | "int.sub" | "int.mul" | "int.div_trunc" | "int.div_floor" | "int.rem" | "int.neg" | "int.abs" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "nat.show" | "u32.show" | "int.show"
-  | "string.eq" | "string.concat" | "string.join" | "string.repeat"
+  | "string.eq" | "string.lt" | "string.concat" | "string.join" | "string.repeat"
   | "string.starts_with" | "string.ends_with" | "string.includes"
-  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.drop_start" | "string.drop_end" | "string.split" | "string.length";
+  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.drop_start" | "string.drop_end" | "string.split" | "string.length"
+  | "string.replace_all" | "string.replace_first" | "string.chars";
 
 /** An op that writes a number as text. */
 export type ShowOp = Extract<OpName, `${string}.show`>;
@@ -73,6 +74,9 @@ const trimming = (def: string, js: (s: string) => string): Op => ({ args: [STRIN
 /** A string without `affix` at one end, and the string itself where that isn't there. JavaScript cuts UTF-16 units and Bend characters, and what is cut is the whole of `affix`, so both leave the same. */
 const dropping = (def: string, js: (s: string, affix: string) => string): Op => ({ args: [STRING, STRING], ret: STRING, bend: `${TRANSLATION_ALIASES.strings}.${def}`, js: (s, affix) => js(String(s), String(affix)) });
 
+/** A string with `to` in place of the `from` in it. `to` is given as a function, since JavaScript reads `$&` and its kin in a text. */
+const replacing = (def: string, js: (s: string, from: string, to: () => string) => string): Op => ({ args: [STRING, STRING, STRING], ret: STRING, bend: `${TRANSLATION_ALIASES.strings}.${def}`, js: (s, from, to) => js(String(s), String(from), () => String(to)) });
+
 export const OPS: Readonly<Record<OpName, Op>> = {
   "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
   "bool.and": connective("Bool.and", (a, b) => a && b),
@@ -117,6 +121,8 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "u32.show": show(U32, "U32.show"),
   "int.show": show(INT, `${INT_ALIAS}.Int.show`),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
+  // By UTF-16 units in both, where Base's String.is_lt goes by characters: the two orders differ past U+FFFF.
+  "string.lt": { args: [STRING, STRING], ret: BOOL, bend: `${TRANSLATION_ALIASES.strings}.String.unit_lt`, js: (a, b) => String(a) < String(b) },
   "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
   "string.join": { args: [{ k: "array", item: STRING }, STRING], ret: STRING, bend: "String.join", js: (items, between) => (Array.isArray(items) ? items : []).join(String(between)) },
   // A count that makes a string longer than JavaScript holds throws there.
@@ -133,4 +139,9 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "string.split": { args: [STRING, STRING], ret: { k: "array", item: STRING }, bend: `${TRANSLATION_ALIASES.strings}.String.split_by`, js: (s, by) => String(s).split(String(by)) },
   // Both count UTF-16 units, where Base's String.length counts characters.
   "string.length": { args: [STRING], ret: NAT, bend: `${TRANSLATION_ALIASES.strings}.String.units`, js: (s) => String(s).length },
+  // An empty text to replace is the frontend's to refuse: JavaScript finds one beside every UTF-16 unit, and the def none.
+  "string.replace_all": replacing("String.replace_all", (s, from, to) => s.replaceAll(from, to)),
+  "string.replace_first": replacing("String.replace_first", (s, from, to) => s.replace(from, to)),
+  // Both go by characters, and never leave half of one.
+  "string.chars": { args: [STRING], ret: { k: "array", item: STRING }, bend: `${TRANSLATION_ALIASES.strings}.String.chars`, js: (s) => Array.from(String(s)) },
 };

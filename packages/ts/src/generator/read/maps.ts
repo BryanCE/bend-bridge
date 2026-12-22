@@ -1,10 +1,10 @@
 /**
- * A map from strings, a `Record<string, V>` or a `Map<string, V>`: its values by key, its methods, and a new `Map`.
+ * A map from strings, a `Record<string, V>` or a `Map<string, V>`: its values by key, its methods, and a new `Map`. Whether a `Map` can be changed in place is in fresh.ts.
  *
  * @module
  */
 import { SymbolFlags } from "typescript/async";
-import type { CallExpression, Expression, NewExpression, PropertyAccessExpression } from "typescript/ast";
+import type { CallExpression, Expression, NewExpression, Node, PropertyAccessExpression } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isParenthesizedExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
@@ -21,14 +21,20 @@ const OUTSIDE = "work on the Map in TypeScript, outside the proven function, and
 
 /** The refusal of each method of a `Map` that has a fix of its own, by its name. */
 const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
-  ["has", { what: "`has` on a Map", fix: "read the value and test it, e.g. `stock.get(key) !== undefined`" }],
-  ["set", { what: "`set`, which changes a Map in place,", fix: "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`" }],
+  ["set", { what: "`set` used as a value", fix: "put each `set` on a line of its own, and use the Map after it" }],
   ["delete", { what: "`delete`, which changes a Map in place,", fix: OUTSIDE }],
   ["clear", { what: "`clear`, which changes a Map in place,", fix: "use a new one: `new Map()`" }],
 ]);
 
-/** Why method `name` of a `Map` is refused; undefined for `get`, the one that is translated. */
-const noMapMethod = (name: string): Refusal | undefined => (name === "get" ? undefined : (REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a Map`, fix: OUTSIDE }));
+/** The methods of a `Map` that read what it has at a key. */
+const BY_KEY = ["get", "has"] as const;
+type ByKey = (typeof BY_KEY)[number];
+
+/** Why method `name` of a `Map` is refused as a value. */
+const noMapMethod = (name: string): Refusal => REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a Map`, fix: OUTSIDE };
+
+/** Why method `name` of a `Map`, called on a line of its own, is refused; undefined for one that only reads. */
+export const mapMethodRefusal = (name: string): Refusal | undefined => (BY_KEY.some((method) => method === name) ? undefined : noMapMethod(name));
 
 /** The functions of `Object`'s that list what a map holds. */
 const LISTINGS = ["keys", "values", "entries"] as const;
@@ -54,9 +60,6 @@ export const isOnMap = async (cx: Context, method: PropertyAccessExpression): Pr
   return declared !== undefined && declared.id === (await cx.checker.resolveName("Map", SymbolFlags.Type))?.id;
 };
 
-/** Why `method`, called on a line of its own, is refused; undefined when it isn't a method of a `Map`, or is one that is translated. */
-export const mapMethodRefusal = async (cx: Context, method: PropertyAccessExpression): Promise<Refusal | undefined> => ((await isOnMap(cx, method)) ? noMapMethod(method.name.text) : undefined);
-
 /** `e` read as a key of a map. One of a set of string literals is the text of the literal it is. */
 export const keyIn = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {
   const read = plainOnly(cx, e, await cx.read.operand(cx, e, STRING, scope), scope);
@@ -73,25 +76,60 @@ export const valueAt = async (cx: Context, read: Expression, map: Value, k: MapK
   return at && { value: { v: "lookup", map, key: at, at: cx.where(read) }, k: optionalOf(k.value) };
 };
 
-/** A call of a `Map`'s `method`, on `of`, which was read before it. TypeScript always says that `get` can give undefined. */
-export const mapCall = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand | undefined, scope: Scope): Promise<Value | undefined> => {
-  const refused = noMapMethod(method.name.text);
-  if (refused) return refuseForm(cx, e, refused);
-  const map = plainOnly(cx, method.expression, of, scope);
-  if (!map) return undefined;
-  if (map.k.k !== "map") return cx.refuse(e, `\`${method.expression.getText()}\` is a ${kindName(map.k)}, and \`get\` reads a key of a Map`, OUTSIDE);
-  const [key, ...more] = e.arguments;
-  if (!key || more.length) return cx.refuse(e, `\`get\` takes one key, and it is given ${e.arguments.length}`, "write `stock.get(key)`");
-  return (await valueAt(cx, e, map.value, map.k, key, scope))?.value;
+/** Whether `map`, of type `k`, has the key `key`, as `test` asks: whether the value it has there is present. */
+export const hasKey = async (cx: Context, test: Expression, map: Value, k: MapKind, key: Expression, scope: Scope): Promise<Value | undefined> => {
+  const read = await valueAt(cx, test, map, k, key, scope);
+  return read && { v: "is", of: read.value, type: read.k, tags: ["some"], at: cx.where(test) };
 };
 
-/** `new Map()`, an empty map of the type its place expects. */
+/** `of`, which `method` is called on, as a map. */
+const mapUnder = (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand | undefined, scope: Scope): { readonly value: Value; readonly k: MapKind } | undefined => {
+  const map = plainOnly(cx, method.expression, of, scope);
+  if (!map) return undefined;
+  const { value, k } = map;
+  return k.k === "map" ? { value, k } : cx.refuse(e, `\`${method.expression.getText()}\` is a ${kindName(k)}, and \`${method.name.text}\` is called on a Map`, OUTSIDE);
+};
+
+/** What `e`, a call of `get` or `has` on a map, gives. TypeScript always says that `get` can give undefined. */
+const readByKey = async (cx: Context, e: CallExpression, by: ByKey, { value, k }: { readonly value: Value; readonly k: MapKind }, scope: Scope): Promise<Value | undefined> => {
+  const [key, ...more] = e.arguments;
+  if (!key || more.length) return cx.refuse(e, `\`${by}\` takes one key, and it is given ${e.arguments.length}`, `write \`stock.${by}(key)\``);
+  return by === "has" ? hasKey(cx, e, value, k, key, scope) : (await valueAt(cx, e, value, k, key, scope))?.value;
+};
+
+/** A call of a `Map`'s `method` whose result is used, on `of`, which was read before it. */
+export const mapCall = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand | undefined, scope: Scope): Promise<Value | undefined> => {
+  const by = BY_KEY.find((name) => name === method.name.text);
+  if (!by) return refuseForm(cx, e, noMapMethod(method.name.text));
+  const map = mapUnder(cx, e, method, of, scope);
+  return map && readByKey(cx, e, by, map, scope);
+};
+
+/** The map that `e`, a `seen.set(key, value)` on a line of its own, leaves in the place of the one that `method` is called on. */
+export const mapAfterSet = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, scope: Scope): Promise<Operand | undefined> => {
+  const map = mapUnder(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  if (!map) return undefined;
+  const { value: base, k } = map;
+  const [key, given, ...more] = e.arguments;
+  if (!key || !given || more.length) return cx.refuse(e, `\`set\` takes a key and a value, and it is given ${e.arguments.length} argument(s)`, "write `stock.set(key, value)`");
+  const at = await keyIn(cx, key, scope);
+  const value = at && (await cx.read.value(cx, given, k.value, scope));
+  return value && { value: { v: "entries", base, entries: [{ key: at, value }], k, at: cx.where(e) }, k };
+};
+
+/** How many keys the map `map` has, as the list of them that `n` counts. */
+export const keysOf = (cx: Context, n: Node, map: Value): Value => ({ v: "listing", of: "keys", map, k: STRING, at: cx.where(n) });
+
+/** `new Map()`, an empty map of the type its place expects, or else of the one it writes. */
 export const newMap = async (cx: Context, e: NewExpression, want: K | undefined): Promise<Value | undefined> => {
   if (!isIdentifier(e.expression) || !(await isGlobal(cx, e.expression, "Map"))) return refuseForm(cx, e, { what: `\`new ${e.expression.getText()}\``, fix: "build it in TypeScript, and pass what the function needs from it" });
-  if (e.arguments?.length) return refuseForm(cx, e, { what: "`new Map` with entries", fix: "build the Map in TypeScript and pass it in, or hold the values in a Record: `{ [key]: value }`" });
-  return want?.k === "map" && want.style === "map"
-    ? { v: "entries", entries: [], k: want, at: cx.where(e) }
-    : cx.refuse(e, "this `new Map()` isn't where a Map type is expected", "give it a type, e.g. a typed local: `const stock: Map<string, Nat> = new Map()`");
+  if (e.arguments?.length) return refuseForm(cx, e, { what: "`new Map` with entries", fix: "start an empty one, and put each entry in on a line of its own: `stock.set(key, value)`" });
+  const isWritten = want?.k !== "map" && e.typeArguments !== undefined;
+  const k = isWritten ? await cx.kindAt(e, e.getText()) : want;
+  if (isWritten && !k) return undefined;
+  return k?.k === "map" && k.style === "map"
+    ? { v: "entries", entries: [], k, at: cx.where(e) }
+    : cx.refuse(e, "nothing says what this `new Map()` holds", "write its types: `new Map<string, Nat>()`");
 };
 
 /** Whether what is read of `list`, an array, is the same in any order of its items: how many there are, or what a method of {@link IN_ANY_ORDER} says of them, by a callback that takes no position. */

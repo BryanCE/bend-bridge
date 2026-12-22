@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { declsByName, emitBend, emitTranslatedModule, lowerFunctions, compileModule, nodeBend, nodeFiles, type HostFn, type K, type Stmt, type TypeSet, type Value } from "../src/index.ts";
 import { mutantsOf, type Mutant } from "../src/mutate.ts";
+import type { OpName } from "../src/ops.ts";
 import { runHost } from "../src/run-host.ts";
 
 const T = { timeout: 120_000 };
@@ -444,6 +445,19 @@ describe("mutants of a value chosen by a union's case", () => {
     for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
   }, T);
 });
+
+test("a value named inside an expression is changed where it is computed and where it is read, and is shown as what it gives", () => {
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+  const larger: Value = { v: "pick", cond: op("nat.gt", v("a"), v("b")), yes: v("a"), no: v("b"), at };
+  const squared = (value: Value, body: Value): HostFn => fn("squared", { a: NAT, b: NAT }, NAT, ret({ v: "bind", name: "most", k: NAT, value, body, at }));
+  const body: Value = { v: "pick", cond: op("nat.gt", v("most"), nat(9)), yes: nat(9), no: op("nat.mul", v("most"), v("most")), at };
+  const swapped = (x: Value): Value => (x.v === "pick" ? { ...x, yes: x.no, no: x.yes } : x);
+  const found = mutantsOf(squared(larger, body), decls);
+  expect(found.map((m) => m.fn)).toContainEqual(squared(swapped(larger), body));
+  expect(found.map((m) => m.fn)).toContainEqual(squared(larger, swapped(body)));
+  expect(found.map((m) => m.change)).toContain("returns a where it returned a value picked by a condition");
+}, T);
 
 describe("mutants of optional values", () => {
   const MAYBE_NAT: K = { k: "maybe", inner: NAT, style: "undefined" };

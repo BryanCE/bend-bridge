@@ -184,20 +184,20 @@ export const no_eq = law((a: Nat) => implies(a > 0, () => plain_law.holds(a)));
 }, T);
 
 test("every form Bend can't keep is refused, with its fix", async () => {
-  const NOT_COMPARED = "compare Nat, U32 or Int values, or branch on a tag";
-  const only = "isn't translated yet (only Nat, U32 and Int are, and string and boolean with === and !==)";
+  const NOT_COMPARED = "compare Nat, U32, Int or string values, or branch on a tag";
+  const only = "isn't translated yet (only Nat, U32, Int and string are, and boolean with === and !==)";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
     ["let x; x = 1; return a > x;", "`x` has no value and no type", "write its type, e.g. `let x: Nat;`, or give it its value where it is declared"],
     ["return a == b;", "this operator (`==`) isn't translated yet", "use === or !=="],
     ["return a != b;", "this operator (`!=`) isn't translated yet", "use === or !=="],
-    ["return name < other;", `< on string ${only}`, NOT_COMPARED],
+    ["return on < off;", `< on boolean ${only}`, NOT_COMPARED],
     ["return small > a;", "> compares a U32 with a Nat", "compare two values of the same type"],
     ["if (a) return true; return false;", "`a` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return !name;", "`name` is used as a condition, and it is a string, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["const early = late; const late = a; return early > b;", "`late` isn't a parameter or a local of this function", "use only the function's parameters, the locals declared before this line, and top-level constants set to a literal"],
   ];
-  const params = "a: Nat, b: Nat, small: U32, name: string, other: string, flags: Flags, state: PaymentState";
+  const params = "a: Nat, b: Nat, small: U32, name: string, on: boolean, off: boolean, flags: Flags, state: PaymentState";
   const { problems, fns } = await read(LOCALS, "locals-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);

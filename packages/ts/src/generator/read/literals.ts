@@ -1,23 +1,23 @@
 /**
- * Object and array literals to host values: records, union cases, maps and lists, with what each spreads. An object with one field set is the literal that spreads it.
+ * Object and array literals, and `Object.assign`, to host values: records, union cases, maps and lists, with what each spreads. An object with one field set is the literal that spreads it.
  *
  * @module
  */
-import type { ArrayLiteralExpression, Expression, ObjectLiteralElementLike, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
-import { isComputedPropertyName, isIdentifier, isPropertyAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
+import type { ArrayLiteralExpression, CallExpression, Expression, ObjectLiteralElementLike, PropertyAccessExpression } from "typescript/ast";
+import { isCallExpression, isComputedPropertyName, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Value, Where } from "@bend-bridge/core";
-import { type ArrayKind, sameItems } from "./arrays.ts";
+import { type ArrayKind, arraySpread, type End, listsIn, type SpreadReader } from "./arrays.ts";
 import { caseNamed } from "./constants.ts";
 import { type Advice, type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
-import { type Entries, entriesOf, partsIn, spreadFirst } from "./entries.ts";
+import { type Entries, entriesOf, type ObjectWritten, partsIn, spreadFirst } from "./entries.ts";
 import { fieldRead } from "./fields.ts";
 import type { Items } from "./items.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
 import { lifted, plainOnly } from "./optional.ts";
-import { setNamed } from "./sets.ts";
-import { propertyIn } from "./syntax.ts";
+import { newSetIn, setItems, setNamed } from "./sets.ts";
+import { bare, propertyIn } from "./syntax.ts";
 
 /** The key property `p` of a map's literal sets, and the expression its value comes from. */
 const keyedBy = async (cx: Context, p: ObjectLiteralElementLike, scope: Scope): Promise<{ readonly key: Value; readonly from: Expression } | undefined> => {
@@ -44,8 +44,9 @@ const baseIn = async (cx: Context, e: Expression, want: MapKind, scope: Scope): 
   return sameKind(cx, k, want) ? base : cx.refuse(e, `\`${text}\` holds ${kindName(k.value)} values, and it is spread into a Record of ${kindName(want.value)} values`, "give both the same type of value");
 };
 
-/** An object literal where a map is expected: the map it spreads, or an empty one, with each entry it writes set in order. */
-const mapOf = async (cx: Context, e: ObjectLiteralExpression, want: MapKind, scope: Scope): Promise<Value | undefined> => {
+/** An object literal where a map is expected: the map it spreads, or an empty one, with each entry it writes set in order. `Object.assign` sets each key by assignment, and that of `__proto__` adds none. */
+const mapOf = async (cx: Context, e: ObjectWritten, want: MapKind, scope: Scope): Promise<Value | undefined> => {
+  if (isCallExpression(e)) return cx.refuse(e, "`Object.assign` drops the key `__proto__` of a Record, where a spread keeps it", "write the spread: `{ ...stock, [key]: value }`");
   const parts = partsIn(cx, e);
   const base = parts?.spread && (await baseIn(cx, parts.spread, want, scope));
   if (!parts || (parts.spread && !base)) return undefined;
@@ -124,7 +125,7 @@ const assembled = async (cx: Context, e: Expression, type: Declared, entries: En
 const UNTYPED: Advice = ["this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)"];
 
 /** The object of `type` that `e` writes. `read` is the value it spreads, where that is read already. */
-const madeAs = async (cx: Context, e: ObjectLiteralExpression, type: Declared, scope: Scope, read?: Operand): Promise<Value | undefined> => {
+const madeAs = async (cx: Context, e: ObjectWritten, type: Declared, scope: Scope, read?: Operand): Promise<Value | undefined> => {
   const entries = entriesOf(cx, e);
   return entries && assembled(cx, e, type, entries, (written, k) => cx.read.value(cx, written, k, scope), scope, read);
 };
@@ -139,7 +140,7 @@ const hasFields = async (cx: Context, spread: Expression, k: K, names: readonly 
 };
 
 /** The object `e` writes where neither its place nor its structure says which type it is: one of the type of the value it spreads, where it sets only fields that has. */
-const madeFromSpread = async (cx: Context, e: ObjectLiteralExpression, scope: Scope): Promise<Value | undefined> => {
+const madeFromSpread = async (cx: Context, e: ObjectWritten, scope: Scope): Promise<Value | undefined> => {
   const parts = spreadFirst(e);
   if (!parts) return cx.refuse(e, ...UNTYPED);
   const read = await cx.read.operand(cx, parts.spread, undefined, scope);
@@ -147,12 +148,21 @@ const madeFromSpread = async (cx: Context, e: ObjectLiteralExpression, scope: Sc
   return read.k.k === "ref" && (await hasFields(cx, parts.spread, read.k, parts.names)) ? madeAs(cx, e, read.k, scope, read) : cx.refuse(e, ...UNTYPED);
 };
 
-/** An object literal. Where its place expects no type, it is of the declared type its structure equals, or else of the type of the value it spreads. */
-export const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+/** The new object `e` writes. Where its place expects no type, it is of the declared type its structure equals, or else of the type of the value it spreads. */
+export const made = async (cx: Context, e: ObjectWritten, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const type = want ?? (await cx.kindLike(e));
   if (type?.k === "map") return mapOf(cx, e, type, scope);
   if (type?.k === "ref") return madeAs(cx, e, type, scope);
   return type ? cx.refuse(e, ...UNTYPED) : madeFromSpread(cx, e, scope);
+};
+
+/** `Object.assign({}, a, b)`, the object that `{ ...a, ...b }` writes. Any other first argument is an object that the call changes. */
+export const merged = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const [into] = e.arguments;
+  const target = into && bare(into);
+  return target && isObjectLiteralExpression(target) && !target.properties.length
+    ? made(cx, e, want, scope)
+    : cx.refuse(e, `\`Object.assign\` changes ${target ? `\`${target.getText()}\`` : "its first argument"} in place`, "start from a new object, `Object.assign({}, a, { field: value })`, or write the spread: `{ ...a, field: value }`");
 };
 
 /** What `{ ...object, field: from }` makes for a place of type `want`, where `access` is `object.field`. `valueOf` gives the field's value, for the type `k` it is declared as. */
@@ -165,49 +175,12 @@ export const withField = async (cx: Context, access: PropertyAccessExpression, f
   return value && lifted(cx, { value, k: type }, want).value;
 };
 
-/** The array that `...e` spreads, or the items of the local `Set` it does, with its type. `hint` is the type of the array it goes into, where that is known. */
-const arrayIn = async (cx: Context, e: Expression, hint: ArrayKind | undefined, scope: Scope): Promise<{ readonly value: Value; readonly k: ArrayKind } | undefined> => {
-  const set = await setNamed(cx, e, scope);
+/** What `...e` spreads ({@link arraySpread}), or the items of the `Set` it does: one that a local holds, or a new one. */
+export const spreadOf: SpreadReader = async (cx, e, hint, scope) => {
+  const made = await newSetIn(cx, e);
+  const set = made ? await setItems(cx, made, scope) : await setNamed(cx, e, scope);
   if (set) return { value: set.list, k: { k: "array", item: set.item } };
-  const read = plainOnly(cx, e, await cx.read.operand(cx, e, hint, scope), scope);
-  if (!read) return undefined;
-  const { value, k } = read;
-  return k.k === "array" ? { value, k } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
-};
-
-/** The array that `...e` puts the items of into an array of type `want`. */
-const spreadIn = async (cx: Context, e: Expression, want: ArrayKind, scope: Scope): Promise<Value | undefined> => {
-  const read = await arrayIn(cx, e, want, scope);
-  return read && sameItems(cx, e, read, want, { joins: "spread into", mark: "..." });
-};
-
-/** The one item that `e` writes into an array of `k`s. TypeScript takes a union's value for one of its cases where it knows which it is, and Bend doesn't. */
-const itemIn = async (cx: Context, e: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
-  const item = await cx.read.value(cx, e, k, scope);
-  const own = item && (await cx.read.kindOf(cx, item, e, scope));
-  if (!own || sameKind(cx, own, k)) return own && item;
-  return cx.refuse(e, `\`${e.getText()}\` is a ${kindName(own)}, and it is put in a ${kindName({ k: "array", item: k })}`, `give the array the type of its items, e.g. a typed local: \`const held: ${kindName({ k: "array", item: own })} = [...]\``);
-};
-
-/** The lists that `elements` write for an array of type `want`, in order: each spread array, and each run of items between them. */
-const listsIn = async (cx: Context, elements: readonly Expression[], want: ArrayKind, scope: Scope): Promise<readonly Value[] | undefined> => {
-  const parts: Value[] = [];
-  let run: Value[] = [];
-  const endRun = (): void => {
-    const [first] = run;
-    if (first) parts.push({ v: "list", k: want.item, items: run, at: first.at });
-    run = [];
-  };
-  for (const element of elements) {
-    const read = isSpreadElement(element) ? await spreadIn(cx, element.expression, want, scope) : await itemIn(cx, element, want.item, scope);
-    if (!read) return undefined;
-    if (isSpreadElement(element)) {
-      endRun();
-      parts.push(read);
-    } else run.push(read);
-  }
-  endRun();
-  return parts;
+  return made ? undefined : arraySpread(cx, e, hint, scope);
 };
 
 /** The array that `e` copies, where it is `[...xs]` alone; undefined for any other literal. */
@@ -217,7 +190,7 @@ const copiedIn = ({ elements: [only, ...more] }: ArrayLiteralExpression): Expres
 const listAs = async (cx: Context, e: ArrayLiteralExpression, want: ArrayKind, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   const k = want.item;
-  const parts = await listsIn(cx, e.elements, want, scope);
+  const parts = await listsIn(cx, e.elements, want, scope, spreadOf);
   if (!parts) return undefined;
   return e.elements.some(isSpreadElement) ? { v: "join", k, parts, at } : { ...(parts[0] ?? { v: "list", k, items: [] }), at };
 };
@@ -227,7 +200,7 @@ export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | u
   if (want?.k === "array") return listAs(cx, e, want, scope);
   const from = copiedIn(e);
   if (from) {
-    const copied = await arrayIn(cx, from, undefined, scope);
+    const copied = await spreadOf(cx, from, undefined, scope);
     return copied && { v: "join", k: copied.k.item, parts: [copied.value], at: cx.where(e) };
   }
   const type = await cx.kindLike(e);
@@ -235,7 +208,7 @@ export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | u
 };
 
 /** `list`, an array of `item`s, with what `added` writes put in at one of its ends: `[...list, a, b]`, or `[a, b, ...list]`. */
-export const withItems = async (cx: Context, { list, item: k }: Items, added: readonly Expression[], end: "first" | "last", at: Where, scope: Scope): Promise<Value | undefined> => {
-  const lists = await listsIn(cx, added, { k: "array", item: k }, scope);
+export const withItems = async (cx: Context, { list, item: k }: Items, added: readonly Expression[], end: End, at: Where, scope: Scope): Promise<Value | undefined> => {
+  const lists = await listsIn(cx, added, { k: "array", item: k }, scope, spreadOf);
   return lists && { v: "join", k, parts: end === "last" ? [list, ...lists] : [...lists, list], at };
 };
