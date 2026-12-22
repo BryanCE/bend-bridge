@@ -150,7 +150,7 @@ describe("a test for absence in a `?:`", () => {
 });
 
 describe("a test for absence on the left of `&&` or `||`", () => {
-  const signature = "(on: boolean, have: Nat | undefined, want: Nat | undefined, memo: string | null, both: string | null | undefined, basket: Basket)";
+  const signature = "(on: boolean, have: Nat | undefined, want: Nat | undefined, memo: string | null, both: string | null | undefined, basket: Basket, event: PaymentEvent | undefined)";
   // Each with the form it stands for written out.
   const cases: readonly (readonly [code: string, written: string])[] = [
     ["return have !== undefined && have > 0;", "return have !== undefined ? have > 0 : false;"],
@@ -173,6 +173,8 @@ describe("a test for absence on the left of `&&` or `||`", () => {
     ["if (have !== undefined && want !== undefined && on) return have < want; return on;", "if (have !== undefined) { if (want !== undefined) { if (on) return have < want; } } return on;"],
     ["if (have !== undefined && on) { return have > 2; } else { return on; }", "if (have !== undefined) { if (on) { return have > 2; } else { return on; } } else { return on; }"],
     ["if (have !== undefined && on) { return on; } else { return have === undefined; }", "if (have !== undefined ? on : false) { return on; } else { return have === undefined; }"],
+    ['return event !== undefined && event.type === "pay" && event.amountCents > 0;', 'return event !== undefined ? event.type === "pay" ? event.amountCents > 0 : false : false;'],
+    ['if (event !== undefined && event.type === "pay" && on) return event.amountCents > 0; return on;', 'if (event !== undefined) { if (event.type === "pay") { if (on) return event.amountCents > 0; } } return on;'],
     ["if (have === undefined || have > 1) return true; return on;", "if (have === undefined ? true : have > 1) return true; return on;"],
   ];
   const functions = cases.flatMap(([code, written], i) => [`export function f${i}${signature}: boolean { ${code} }\n`, `export function w${i}${signature}: boolean { ${written} }\n`]).join("");

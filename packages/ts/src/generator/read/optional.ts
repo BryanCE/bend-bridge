@@ -1,5 +1,5 @@
 /**
- * Optional values: what writes an absent one, what tests for one, where one is known to be present, and what a place of a type takes for a value of another.
+ * Optional values: what writes an absent one, what tests for one, which variables are present after a statement, and what a place of a type takes for a value of another.
  *
  * @module
  */
@@ -8,7 +8,7 @@ import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
 import { armOf, innerOf, opened, presentOf, readsOf, tagsOf } from "@bend-bridge/core";
 import type { K, Stmt, Value } from "@bend-bridge/core";
-import { type Advice, type Context, heldKind, hold, kindName, nameFor, nameIn, NAT, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, heldKind, kindName, nameIn, NAT, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
 import { bare } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
@@ -17,7 +17,7 @@ type Absent = "undefined" | "null";
 type Optional = Extract<K, { k: "maybe" }>;
 
 /** A value of an optional type. */
-type Openable = Operand & { readonly k: Optional };
+export type Openable = Operand & { readonly k: Optional };
 
 export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: "test for undefined first, then read the field" };
 
@@ -67,31 +67,6 @@ export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
 
 /** `k` without `undefined`: a parameter with a default is never that, whatever its type says. */
 export const neverUndefined = (k: K): K => (k.k !== "maybe" || k.style === "null" ? k : k.style === "undefined" ? k.inner : { ...k, style: "null" });
-
-/** Whether `a` and `b` read the same variable, or the same field, item or value by key of one, by a path of any length. */
-const sameRead = (a: Value, b: Value): boolean => {
-  if (a.v === "field" && b.v === "field") return a.field === b.field && sameRead(a.of, b.of);
-  if (a.v === "item" && b.v === "item") return a.index === b.index && sameRead(a.of, b.of);
-  if (a.v === "at" && b.v === "at") return sameRead(a.list, b.list) && sameRead(a.index, b.index);
-  if (a.v === "lookup" && b.v === "lookup") return sameRead(a.map, b.map) && sameRead(a.key, b.key);
-  if (a.v === "lit" && b.v === "lit") return a.value === b.value;
-  return a.v === "var" && b.v === "var" && a.name === b.name;
-};
-
-/** `read` as it is in `scope`: its inner value, where a `?:`, `?.`, `&&` or `||` around it shows it is present. */
-export const openedIn = (scope: Scope, read: Value): Value => {
-  const known = scope.opened.find(({ of }) => sameRead(of, read));
-  return known ? { v: "var", name: known.name, at: read.at } : read;
-};
-
-/** What `e` gives where `of` is present, and where it is absent. `arms` reads both, given the inner value of `of` and the scope where every read of `of` is that value. */
-export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Scope, arms: (inner: Operand, inside: Scope) => Promise<{ readonly some: Value; readonly none: Value } | undefined>): Promise<Extract<Value, { v: "when" }> | undefined> => {
-  const { inner: k } = of.k;
-  const at = cx.where(e);
-  const { name, scope: held } = hold(scope, nameFor(k), { k, by: "const" });
-  const read = await arms({ value: { v: "var", name, at }, k }, { ...held, opened: [...scope.opened, { of: of.value, name }] });
-  return read && { v: "when", of: of.value, name, ...read, at };
-};
 
 /** What an optional value is where it is absent, as a message says it. */
 const spelled = ({ style }: Optional): string => (style === "nullish" ? "null or undefined" : style);
@@ -144,7 +119,7 @@ const EQUALITIES: ReadonlyMap<SyntaxKind, { readonly absent: boolean; readonly l
 ]);
 
 /** A comparison with `undefined` or `null`: what it tests, the value it `sought`, and which side it is true of ({@link EQUALITIES}). */
-export type AbsenceTest = { readonly of: Expression; readonly sought: Absent; readonly absent: boolean; readonly loose: boolean };
+type AbsenceTest = { readonly of: Expression; readonly sought: Absent; readonly absent: boolean; readonly loose: boolean };
 
 /** The test for absence `e` is, with the absent value on either side; undefined for any other expression. */
 export const absenceTest = async (cx: Context, e: Expression): Promise<AbsenceTest | undefined> => {
@@ -167,7 +142,7 @@ const misses = ({ of, sought, absent, loose }: AbsenceTest, k: Optional): Advice
 const tagSought = ({ absent }: AbsenceTest): "none" | "some" => (absent ? "none" : "some");
 
 /** The optional value that `test`, which `e` writes, tests. */
-export const testedBy = async (cx: Context, e: Expression, test: AbsenceTest, scope: Scope): Promise<Openable | undefined> => {
+const testedBy = async (cx: Context, e: Expression, test: AbsenceTest, scope: Scope): Promise<Openable | undefined> => {
   const read = await cx.read.operand(cx, test.of, undefined, scope);
   if (!read) return undefined;
   if (!isOpenable(read)) return cx.refuse(e, `\`${bare(test.of).getText()}\` is a ${kindName(read.k)}, which is never ${test.sought}`, "remove the test");

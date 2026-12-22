@@ -1,7 +1,10 @@
 // How object spread, destructuring, tuples and top-level constants read into the host IR, in functions and in laws,
 // and which of them are refused.
 import { describe, expect, test } from "bun:test";
-import { plain, read, type Fixture } from "./read.ts";
+import { join } from "node:path";
+import { declsByName, lowerFunctions } from "@bend-bridge/core";
+import { WORK } from "./helpers.ts";
+import { plain, read, typesOf, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
 
@@ -196,7 +199,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const x: Bill = { ...bill, ...bill }; return on;", "a spread after another spread isn't translated yet", ONE_SPREAD],
     ["const x: Shipment = { ...state }; return on;", "`state` doesn't say which case of Shipment this object is", 'write the case, e.g. `status: "placed"`'],
     ['const x: Shipment = { ...state, status: "shipped" }; return on;', "`state` has no field days, and this object needs it", WRITE_IT],
-    ['if (state.status === "placed" && on) { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
+    ['if (on && state.status === "placed") { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
     ['const next = { ...bill, note: "a" }; return on;', ...UNTYPED],
     ["const next = { ...point }; return on;", ...UNTYPED],
     ["const { qty = 0 } = line; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
@@ -286,13 +289,139 @@ describe("a union tagged by a boolean", () => {
   test("is refused where a string tag's union is", async () => {
     const LOOSE = ["`r.seats` is read where r's case isn't known", "test the tag in its own if first, and put the rest inside it"] as const;
     const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
-      ["Nat", "return r.ok ? r.seats : 0;", ...LOOSE],
-      ["boolean", "return r.ok && r.seats > 0;", ...LOOSE],
+      ["Nat", "if (on && r.ok) return r.seats; return 0;", ...LOOSE],
       ["boolean", "const ok = r.ok; return ok ? r.seats > 0 : on;", ...LOOSE],
       ["Result", "const next: Result = { ...r }; return next;", "`r` doesn't say which case of Result this object is", "write the case, e.g. `ok: true`"],
     ];
     const { problems } = await readAll("shapes-bool-refused", cases);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
+  }, T);
+});
+
+describe("a test of a union's tag in a `?:`, `&&` or `||`", () => {
+  const SEATS: Fixture = {
+    file: "seats",
+    imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Result, Row, Seat } from "./types.ts";\n',
+    types: `
+export type Result = { ok: true; seats: Nat } | { ok: false; reason: string };
+export type Seat = { kind: "free"; row: Nat } | { kind: "held"; row: Nat; by: string; days: Nat } | { kind: "sold"; row: Nat; by: string; cents: Nat };
+export interface Row { seat: Seat; other: Seat }
+`,
+  };
+  const PARAMS = "r: Result, q: Result, s: Seat, row: Row, on: boolean, n: Nat";
+  const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
+    read(SEATS, name, bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join(""));
+  const agree = async (name: string, cases: readonly (readonly [ret: string, code: string, body: unknown])[]): Promise<void> => {
+    const { fns, problems } = await readAll(name, cases);
+    expect(problems).toEqual([]);
+    for (const [i, [, code, body]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, body]);
+  };
+  const of = (on: unknown, name: string, type: string, tag: string, value: unknown, otherwise: unknown) => ({ v: "cases", on, name, type: ref(type), arms: [{ tags: [tag], value }], otherwise });
+  const seat = (tag: string, value: unknown, otherwise: unknown) => of(v("s"), "seat", "Seat", tag, value, otherwise);
+  const result = (value: unknown, otherwise: unknown) => of(v("r"), "result", "Result", "true", value, otherwise);
+  const is = (on: unknown, type: string, tag: string) => ({ v: "is", of: on, type: ref(type), tags: [tag] });
+  const pick = (cond: unknown, yes: unknown, no: unknown) => ({ v: "pick", cond, yes, no });
+  const [zero, one, yes, no] = [lit(NAT, 0), lit(NAT, 1), lit({ k: "bool" }, true), lit({ k: "bool" }, false)];
+  const above = (x: unknown, y: unknown = zero) => op("nat.gt", x, y);
+  const [days, seats] = [field("seat", "days"), field("result", "seats")];
+
+  test("gives the side that reads a field only some cases have the value, known to be one of them", async () => {
+    const path = (name: string) => field("row", name);
+    await agree("shapes-tag-conditional", [
+      ["Nat", 'return s.kind === "held" ? s.days : 0;', [ret(seat("held", days, zero))]],
+      ["Nat", 'return "held" === (s).kind ? (s).days : 0;', [ret(seat("held", days, zero))]],
+      ["Nat", 'return s.kind !== "held" ? 0 : s.days;', [ret(seat("held", days, zero))]],
+      ["string", 'return s.kind === "free" ? "" : s.by;', [ret(seat("free", lit(STRING, ""), field("seat", "by")))]],
+      ["Nat", 'return row.seat.kind === "held" ? row.seat.days : 0;', [ret(of(path("seat"), "seat", "Seat", "held", days, zero))]],
+      ["Seat", 'return s.kind === "held" ? { ...s, days: n } : s;', [ret(seat("held", make("Seat", { row: field("seat", "row"), by: field("seat", "by"), days: v("n") }, "held"), v("seat")))]],
+      ["Nat", 'return s.kind === "held" ? s.days : s.kind === "sold" ? s.cents : 0;', [ret(seat("held", days, of(v("seat"), "seat2", "Seat", "sold", field("seat2", "cents"), zero)))]],
+      ["Nat", "return r.ok ? r.seats : 0;", [ret(result(seats, zero))]],
+      ["Nat", "return !r.ok ? 0 : r.seats;", [ret(result(seats, zero))]],
+      ["Nat", "return r.ok === false ? 0 : r.seats;", [ret(result(seats, zero))]],
+      ["Nat", 'return r.ok ? r.seats : r.reason === "" ? 0 : 1;', [ret(result(seats, pick(op("string.eq", field("result", "reason"), lit(STRING, "")), zero, one)))]],
+    ]);
+  }, T);
+
+  test("gives the right side of `&&` and `||` the value, and the other side its answer", async () => {
+    const both = result(of(v("q"), "result2", "Result", "true", above(seats, field("result2", "seats")), no), no);
+    const sold = (answer: unknown) => seat("free", answer, of(v("seat"), "seat2", "Seat", "held", answer, above(field("seat2", "cents"), v("n"))));
+    await agree("shapes-tag-connective", [
+      ["boolean", 'return s.kind === "held" && s.days > 0;', [ret(seat("held", above(days), no))]],
+      ["boolean", 'return s.kind !== "held" || s.days > 0;', [ret(seat("held", above(days), yes))]],
+      ["boolean", "return r.ok && r.seats > 0;", [ret(result(above(seats), no))]],
+      ["boolean", "return !r.ok || r.seats > 0;", [ret(result(above(seats), yes))]],
+      ["boolean", "return r.ok && q.ok && r.seats > q.seats;", [ret(both)]],
+      ["boolean", 'return s.kind !== "free" && s.kind !== "held" && s.cents > n;', [ret(sold(no))]],
+      ["boolean", 'return s.kind === "free" || s.kind === "held" || s.cents > n;', [ret(sold(yes))]],
+      ["boolean", "return on && r.ok && r.seats > 0 && n > 1;", [ret(op("bool.and", v("on"), result(op("bool.and", above(seats), above(v("n"), one)), no)))]],
+    ]);
+  }, T);
+
+  test("on the left of an `if`'s `&&` is a branch, where its body or the rest reads such a field", async () => {
+    const branch = (on: string, tag: string, body: unknown[], otherwise: unknown[] = []) => ({ s: "branch", on, arms: [{ tags: [tag], body }], otherwise });
+    const when = (cond: unknown, body: unknown[], otherwise: unknown[] = []) => ({ s: "if", cond, yes: body, no: otherwise });
+    const rs = field("r", "seats");
+    await agree("shapes-tag-if", [
+      ["Nat", 'if (s.kind === "held" && on) return s.days; return 0;', [branch("s", "held", [when(v("on"), [ret(field("s", "days"))])]), ret(zero)]],
+      ["Nat", 'if (s.kind !== "free" && s.kind !== "held" && on) return s.cents; return 0;', [branch("s", "free", [], [branch("s", "held", [], [when(v("on"), [ret(field("s", "cents"))])])]), ret(zero)]],
+      ["Nat", "if (r.ok && r.seats > 1) return 1; return 0;", [branch("r", "true", [when(above(rs, one), [ret(one)])]), ret(zero)]],
+      ["Nat", "if (r.ok && on) return r.seats; else return n;", [branch("r", "true", [when(v("on"), [ret(rs)], [ret(v("n"))])], [ret(v("n"))])]],
+      ["Nat", "if (r.ok && q.ok && on) return r.seats; return q.ok ? q.seats : 0;", [
+        branch("r", "true", [when(op("bool.and", is(v("q"), "Result", "true"), v("on")), [ret(rs)])]),
+        ret(of(v("q"), "result", "Result", "true", seats, zero)),
+      ]],
+    ]);
+  }, T);
+
+  test("stays the test it is where nothing reads such a field", async () => {
+    const [isHeld, ok] = [is(v("s"), "Seat", "held"), is(v("r"), "Result", "true")];
+    await agree("shapes-tag-plain", [
+      ["Nat", 'return s.kind === "held" ? n : 0;', [ret(pick(isHeld, v("n"), zero))]],
+      ["Seat", 'return s.kind !== "held" ? s : row.other;', [ret(pick(op("bool.not", isHeld), v("s"), field("row", "other")))]],
+      ["Nat", 'return s.kind === "held" ? s.row : 0;', [ret(pick(isHeld, field("s", "row"), zero))]],
+      ["boolean", "return r.ok && on && n > 1;", [ret(op("bool.and", op("bool.and", ok, v("on")), above(v("n"), one)))]],
+      ["Nat", "if (r.ok && on) return 1; return 0;", [{ s: "if", cond: op("bool.and", ok, v("on")), yes: [ret(one)], no: [] }, ret(zero)]],
+      ["Nat", "if (r.ok && on) { if (r.ok) return r.seats; } return 0;", [
+        { s: "if", cond: op("bool.and", ok, v("on")), yes: [{ s: "branch", on: "r", arms: [{ tags: ["true"], body: [ret(field("r", "seats"))] }], otherwise: [] }], no: [] },
+        ret(zero),
+      ]],
+      // The first test takes no name, so the second has the one it would have on its own.
+      ["Nat", 'const a = s.kind === "held" ? 1 : 0; return s.kind === "held" ? s.days : a;', [{ s: "let", name: "a", k: NAT, value: pick(isHeld, one, zero) }, ret(seat("held", days, v("a")))]],
+    ]);
+  }, T);
+
+  test("opens a law's parameter too", async () => {
+    const { laws, problems } = await read(
+      SEATS,
+      "shapes-tag-law",
+      "export function left(r: Result): Nat { return r.ok ? r.seats : 0; }\n",
+      'import { eq, implies, law } from "@bend-bridge/ts";\nimport type { Result } from "./types.ts";\nimport { left } from "./seats.ts";\nexport const same = law((r: Result) => implies(r.ok && r.seats > 0, () => eq(left(r), r.ok ? r.seats : 0)));\n',
+    );
+    expect(problems).toEqual([]);
+    const rhs = of(v("r"), "result2", "Result", "true", field("result2", "seats"), zero);
+    expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ given: [result(above(seats), no)], rhs, k: NAT });
+  }, T);
+
+  test("on the wrong side opens nothing, and the read is refused", async () => {
+    const problem = (name: string, part: string) => `\`${name}.${part}\` is read where ${name}'s case isn't known`;
+    const OWN_IF = "test the tag in its own if first, and put the rest inside it";
+    const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
+      ["boolean", 'return s.kind === "held" || s.days > 0;', problem("s", "days"), OWN_IF],
+      ["boolean", "return !r.ok && r.seats > 0;", problem("r", "seats"), OWN_IF],
+      ["Nat", 'return s.kind === "held" ? 0 : s.days;', problem("s", "days"), OWN_IF],
+      ["Nat", 'const isHeld = s.kind === "held"; return s.kind !== "free" ? (isHeld ? s.days : 0) : 0;', problem("s", "days"), OWN_IF],
+      ["Nat", "if (r.ok || on) return r.seats; return 0;", problem("r", "seats"), OWN_IF],
+    ];
+    const refused = await readAll("shapes-tag-refused", cases);
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , found, fix]) => [found, fix]));
+
+    // A read before any test is core's to refuse.
+    const before = await readAll("shapes-tag-before", [["boolean", 'return s.days > 0 && s.kind === "held";'], ["boolean", "return r.seats > 0 && r.ok;"]]);
+    expect(before.problems).toEqual([]);
+    expect(plain(before.fns.find((f) => f.name === "f1")?.body)).toEqual([ret(op("bool.and", above(field("r", "seats")), is(v("r"), "Result", "true")))]);
+    const types = await typesOf(join(WORK, "shapes-tag-before", "src", "types.ts"), new Set());
+    const { problems } = lowerFunctions(before.fns, declsByName(types), (id) => id.replace(/.*#/, ""));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual([["s", "days"], ["r", "seats"]].map(([name, part]) => [problem(name!, part!), `branch on ${name}'s tag first, and read the field inside the branch`]));
   }, T);
 });
 

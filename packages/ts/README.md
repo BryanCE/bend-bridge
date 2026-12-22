@@ -165,7 +165,7 @@ You trust these parts, and nothing proves them:
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | string enums | `user.level === Level.Pro` |
-| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `const [first, ...rest] = xs`, `xs.slice(1)` |
+| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `xs.slice(1)` |
 
 A function that a selected function calls is translated with it and needs no tag. Export every named
 type your functions use, because the generated code names it. A type written inline in a signature,
@@ -183,7 +183,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
-| `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
+| `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. `s.length === 0` and `s.length > 0` are fine: they only ask whether the string is empty. | Compute it outside, and pass the result in. |
 | `user.name = x` on a parameter, or on a local that still shares the caller's object | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;` |
 | `while`, a `for` that doesn't count up by one, `as`, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
 

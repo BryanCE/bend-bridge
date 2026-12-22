@@ -63,6 +63,14 @@ export function of_field(team: Team): Role | undefined { return team.roles[0]; }
 export function held(lines: LineItem[]): Nat { const first = lines[0]; if (first === undefined) return 0; return first.qty; }
 export function tested(ns: Nat[], i: Nat): Nat { return ns[i] === undefined ? 0 : ns[i] + 1; }
 export function tested_first(lines: LineItem[]): Nat { return lines[0] !== undefined ? lines[0].qty : 0; }
+export function last(ns: Nat[]): Nat | undefined { return ns[ns.length - 1]; }
+export function last_by_method(ns: Nat[]): Nat | undefined { return ns.at(-1); }
+export function last_written_out(ns: Nat[]): Nat | undefined { return ns.length >= 1 ? ns.at(ns.length - 1) : undefined; }
+export function third_last(team: Team): Role | undefined { return team.roles[(team.roles).length - 3]; }
+export function third_last_by_method(team: Team): Role | undefined { return team.roles.at(-3); }
+export function third_last_written_out(team: Team): Role | undefined { return team.roles.length >= 3 ? team.roles.at(team.roles.length - 3) : undefined; }
+export function last_or_zero(ns: Nat[]): Nat { return ns[ns.length - 1] ?? 0; }
+export function last_guarded(ns: Nat[], n: Nat): Nat | undefined { if (ns.length >= n) return ns[ns.length - n]; return undefined; }
 export function after(ns: Nat[], i: Nat): Nat[] { return ns.slice(i); }
 export function between(ns: Nat[], i: Nat): Nat[] { if (i < 1) return []; return ns.slice(1, i); }
 export function rest_count(lines: LineItem[]): Nat { return lines.slice(1).length; }
@@ -84,6 +92,17 @@ export function listed(names: string[], between: string): string { return names.
 export function commas(names: readonly string[]): string { return names.join(); }
 export function skus_listed(lines: LineItem[]): string { return lines.map((line) => line.sku).join(" "); }
 export function nicks(names: string[] | undefined): string | undefined { return names?.join("-"); }
+export function empty(s: string): boolean { return s === ""; }
+export function empty_is_0(s: string): boolean { return s.length === 0; }
+export function empty_below_1(s: string): boolean { return s.length < 1; }
+export function empty_0_is(s: string): boolean { return 0 === s.length; }
+export function filled(s: string): boolean { return s !== ""; }
+export function filled_not_0(s: string): boolean { return s.length !== 0; }
+export function filled_above_0(s: string): boolean { return s.length > 0; }
+export function filled_from_1(s: string): boolean { return s.length >= 1; }
+export function filled_0_below(s: string): boolean { return 0 < s.length; }
+export function filled_sku(line: LineItem): boolean { return (line.sku.length) > 0; }
+export function none_left(lines: LineItem[]): boolean { return lines.length === 0; }
 export function change(a: Int, b: Int): Int { return a - b; }
 export function sums(a: Int, b: Int): Int { return -(a + b); }
 export function product(a: Int, b: Int): Int { if (a < 100 && a > -100 && b < 100 && b > -100) return a * b; return -1; }
@@ -93,15 +112,17 @@ export function moved(a: Int): Int { let at = a; at++; at -= 2; return at; }
 const LOWEST = -500;
 `,
   `import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { above, after, change, full, listed, lower, most } from "./methods.ts";
+import { above, after, change, empty, full, last, listed, lower, most } from "./methods.ts";
 export const counts = law((ns: Nat[]) => eq(ns.length, above(ns, 0).length));
 export const bounded = law((ns: Nat[], most: Nat) => implies(ns.every((n) => n > most), () => eq(ns.map((n) => n + 1), ns.map((n) => n + 1))));
 export const lowest = law((a: Nat, b: Nat) => eq(Math.min(a, b), lower(a, b)));
 export const joins = law((a: string, b: string) => eq(a + " " + b, full(a, b)));
 export const same_listed = law((names: string[]) => eq(names.join(","), listed(names, ",")));
 export const starts_with_first = law((a: string, b: string) => eq((a + b).startsWith(a), true));
+export const empty_has_no_length = law((s: string) => implies(s.length === 0, () => eq(s.length < 1, empty(s))));
 export const signed = law((a: Int) => eq(-a, change(0, a)));
 export const same_item = law((ns: Nat[], i: Nat) => eq(ns[i], ns.at(i)));
+export const same_last = law((ns: Nat[]) => eq(ns[ns.length - 1], last(ns)));
 export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)));
 export const same_most = law((ns: Nat[]) => eq(ns.reduce((acc, n) => Math.max(acc, n), 0), most(ns)));
 export const same_found = law((ns: Nat[]) => eq(ns.find((n) => n > 1), ns.find((n) => n > 1)));
@@ -229,6 +250,28 @@ describe("items by position", () => {
     expect(returned("tested_first")).toEqual({ v: "when", of: itemAt(v("lines"), nat(0)), name: "lineItem", some: field("lineItem", "qty"), none: nat(0) });
   });
 
+  test("a position counted back from the end is the item there when the array reaches that far, as the `?:` that says so reads", () => {
+    const back = (list: unknown, k: unknown, places: number) => ({
+      v: "pick",
+      cond: op("nat.ge", count(list, k), nat(places)),
+      yes: itemAt(list, op("nat.sub", count(list, k), nat(places))),
+      no: { v: "none", k: orUndefined(k) },
+    });
+    expect(returned("last_written_out")).toEqual(back(v("ns"), NAT, 1));
+    expect(returned("third_last_written_out")).toEqual(back(field("team", "roles"), ROLE, 3));
+    for (const name of ["last", "last_by_method"]) expect(returned(name)).toEqual(returned("last_written_out"));
+    for (const name of ["third_last", "third_last_by_method"]) expect(returned(name)).toEqual(returned("third_last_written_out"));
+    expect(returned("last_or_zero")).toEqual({ v: "when", of: back(v("ns"), NAT, 1), name: "nat", some: v("nat"), none: nat(0) });
+    expect(lawOf("same_last")).toMatchObject({ lhs: back(v("ns"), NAT, 1), k: orUndefined(NAT) });
+  });
+
+  test("a position counted back by anything but a literal is the plain subtraction, under its own guard", () => {
+    expect(bodyOf("last_guarded")).toEqual([
+      { s: "if", cond: op("nat.ge", count(v("ns"), NAT), v("n")), yes: [{ s: "return", value: itemAt(v("ns"), op("nat.sub", count(v("ns"), NAT), v("n"))) }], no: [] },
+      { s: "return", value: { v: "none", k: orUndefined(NAT) } },
+    ]);
+  });
+
   test("slice from a position, to the end or to another", () => {
     expect(returned("after")).toEqual(part(v("ns"), v("i")));
     expect(returned("between")).toEqual(part(v("ns"), nat(1), v("i")));
@@ -280,6 +323,17 @@ test("startsWith, endsWith and includes on a string, and includes on an array as
   expect(lawOf("starts_with_first")).toMatchObject({ lhs: op("string.starts_with", op("string.concat", v("a"), v("b")), v("a")), k: BOOL });
 });
 
+test("a string's length against 0 or 1 is the comparison with the empty string, and an array's is a count", () => {
+  const isEmpty = (of: unknown) => op("string.eq", of, text(""));
+  expect(returned("empty")).toEqual(isEmpty(v("s")));
+  expect(returned("filled")).toEqual(op("bool.not", isEmpty(v("s"))));
+  for (const name of ["empty_is_0", "empty_below_1", "empty_0_is"]) expect(returned(name)).toEqual(returned("empty"));
+  for (const name of ["filled_not_0", "filled_above_0", "filled_from_1", "filled_0_below"]) expect(returned(name)).toEqual(returned("filled"));
+  expect(returned("filled_sku")).toEqual(op("bool.not", isEmpty(field("line", "sku"))));
+  expect(returned("none_left")).toEqual(op("nat.eq", count(v("lines"), LINE), nat(0)));
+  expect(lawOf("empty_has_no_length")).toMatchObject({ given: [isEmpty(v("s"))], lhs: isEmpty(v("s")), k: { k: "bool" } });
+});
+
 test("Int arithmetic, comparisons and negative literals", () => {
   expect(returned("change")).toEqual(op("int.sub", v("a"), v("b")));
   expect(returned("sums")).toEqual(op("int.neg", op("int.add", v("a"), v("b"))));
@@ -309,6 +363,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const WRITE = "write the callback as (x) => <expression>";
   const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
   const OUTSIDE = "compute it outside the proven function and pass the result in";
+  const COMPARE_EMPTY = `${OUTSIDE}; to test for an empty string, compare with ""`;
   const CONVERT = "convert it outside the proven function";
   const LOOP = "write a for...of loop";
   const SAME = "compare two values of the same type";
@@ -350,7 +405,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns[0] === 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns[-1]; return on;", "`-1` is a negative position", POSITIONS],
-    ["const one = ns.at(-1); return on;", "`-1` is a negative position", POSITIONS],
+    ["const one = ns.filter((n) => n > 1).at(-1); return on;", "`at` counts back from the end only of an array that a variable or a field holds", "hold the array in a const first, and write `xs.at(-1)` on that"],
     ["const some = ns.slice(-2); return on;", "`-2` is a negative position", POSITIONS],
     ["const some = ns.slice(0, -1); return on;", "`-1` is a negative position", POSITIONS],
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
@@ -378,7 +433,10 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ['return name.includes("a", 1);', "`includes` with a position isn't translated yet", WHOLE],
     ['return role.startsWith("o");', "`role` is a Role, and `startsWith` takes only strings", EACH_LITERAL],
     ["return name.includes(role);", "`role` is a Role, and `includes` takes only strings", EACH_LITERAL],
-    ["return name.length > 1;", units("name.length"), OUTSIDE],
+    ["return name.length > 1;", units("name.length"), COMPARE_EMPTY],
+    ["return name.length === 2;", units("name.length"), COMPARE_EMPTY],
+    ["const size = name.length; return on;", units("name.length"), COMPARE_EMPTY],
+    ["return role.length === 0;", units("role.length"), OUTSIDE],
     ["return role.length > 1;", units("role.length"), OUTSIDE],
     ["return i < small;", "< mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
@@ -387,6 +445,18 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\nconst larger = (a: Nat, b: Nat): Nat => Math.max(a, b);\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
+}, T);
+
+test("any other position whose subtraction can go below zero is refused, with the test that guards it", async () => {
+  const belowZero = (difference: string) => `${difference} can go below zero, where JavaScript gives a negative number and Bend stops at 0`;
+  const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+    ["return ns[i - 1];", belowZero("i - 1"), "guard it: if (i >= 1) { ... }"],
+    ["return ns[ns.length - i];", belowZero("ns.length - i"), "test the length first: ns.length >= i"],
+    ["return ns[others.length - 1];", belowZero("others.length - 1"), "test the length first: others.length >= 1"],
+    ["return ns.at(ns.length - 1);", belowZero("ns.length - 1"), "test the length first: ns.length >= 1"],
+  ];
+  const refused = await read(METHODS, "methods-below-zero", cases.map(([code], at) => `export function f${at}(ns: Nat[], others: Nat[], i: Nat): Nat | undefined { ${code} }\n`).join(""));
+  expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
 }, T);
 
 test("a law that says an Int equals a U32 is refused", async () => {

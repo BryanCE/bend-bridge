@@ -15,8 +15,9 @@ import { type Context, declOf, heldKind, kindName, nameIn, NAT, type Operand, ty
 import { chained, fieldOf } from "./fields.ts";
 import { listOf, made } from "./literals.ts";
 import { newMap } from "./maps.ts";
+import { openedIn, toldBy } from "./narrowing.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, STRING } from "./operators.ts";
-import { absenceTest, absentIn, belowNat, forPlace, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_INDEX, refuseTruthiness, testedBy, whenPresent } from "./optional.ts";
+import { absentIn, belowNat, forPlace, lifted, NON_NULL, noneOf, OPTIONAL_INDEX, refuseTruthiness } from "./optional.ts";
 import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
 import { tupleIn, tupleMade } from "./tuples.ts";
@@ -113,21 +114,12 @@ const bothSides = async (cx: Context, e: ConditionalExpression, want: K | undefi
   return both && oneKind(cx, e, "?:", both);
 };
 
-/** `cond ? yes : no`. A test for absence opens the value it tests in the side where that is present. */
+/** `cond ? yes : no`. What `cond` tests is known in each side ({@link toldBy}). */
 const picked = async (cx: Context, e: ConditionalExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  const test = await absenceTest(cx, e.condition);
-  if (test) {
-    const of = await testedBy(cx, e.condition, test, scope);
-    return of && whenPresent(cx, e, of, scope, async (_, inside) => {
-      const sides = await bothSides(cx, e, want, test.absent ? { yes: scope, no: inside } : { yes: inside, no: scope });
-      if (!sides) return undefined;
-      const [yes, no] = sides;
-      return test.absent ? { some: no.value, none: yes.value } : { some: yes.value, none: no.value };
-    });
-  }
   const cond = await condition(cx, e.condition, scope);
-  const sides = cond && (await bothSides(cx, e, want, { yes: scope, no: scope }));
-  return sides && pickedBy(cx, e, cond, sides);
+  const told = cond && (await toldBy(cx, e, cond, scope, { read: (within) => bothSides(cx, e, want, within), values: ([yes, no]) => ({ yes: yes.value, no: no.value }) }));
+  if (!told) return undefined;
+  return "chosen" in told ? told.chosen : pickedBy(cx, e, cond, told.apart);
 };
 
 /** The types that part `part` has in the cases of a `k`, each once: a field by its name, or a tuple's item by its position. */

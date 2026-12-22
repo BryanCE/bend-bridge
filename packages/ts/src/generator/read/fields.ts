@@ -6,42 +6,47 @@
 import type { Expression, Node, PropertyAccessExpression } from "typescript/ast";
 import { innerOf, optionalOf, tagName } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { overRead, PASS_RESULT } from "./arrays.ts";
+import { countOf, overRead, PASS_RESULT } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
 import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
-import { isOpenable, lifted, openedIn, plainOnly, whenPresent, widened } from "./optional.ts";
+import { casesKnown, openedIn, trialOf, whenPresent } from "./narrowing.ts";
+import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { textTest, textTestOf } from "./strings.ts";
-import type { Link } from "./syntax.ts";
+import { bare, type Link } from "./syntax.ts";
 
-/** Whether only a tag test used as a value says that variable `name` is a case with `field`. */
-const onlyTested = (cx: Context, name: string, field: string, scope: Scope): boolean => {
-  const cases = scope.tested.get(name);
-  const d = declOf(cx, heldKind(scope, name));
-  if (!cases || d?.kind !== "union" || field === d.tagKey) return false;
+/** Whether some of `cases`, of the union `k`, lack the field `field` that others of its cases have. */
+const someLack = (cx: Context, k: K | undefined, cases: ReadonlySet<string>, field: string): boolean => {
+  const d = declOf(cx, k);
+  if (d?.kind !== "union" || field === d.tagKey) return false;
   const having = d.cases.filter((c) => c.fields.some((f) => f.ts === field)).map(tagName);
   return having.length > 0 && [...cases].some((tag) => !having.includes(tag));
 };
 
-/** Field `field` of `of`, read at `n`, which a message calls `text`. */
-export const fieldRead = (cx: Context, n: Node, of: Value, field: string, text: string, scope: Scope): Value | undefined => {
-  if (of.v === "var" && onlyTested(cx, of.name, field, scope)) return cx.refuse(n, `\`${text}\` is read where ${of.name}'s case isn't known`, "test the tag in its own if first, and put the rest inside it");
+/** Field `field` of `of`, read at `n`, where a message calls `of` `owner`. One that needs a test around it to say which case `of` is stops the read, and the test is read again. */
+export const fieldRead = (cx: Context, n: Node, of: Value, field: string, owner: string, scope: Scope): Value | undefined => {
+  const trial = trialOf(scope, of);
+  const cases = casesKnown(scope, of) ?? trial?.cases;
+  if (cases && someLack(cx, trial?.k ?? (of.v === "var" ? heldKind(scope, of.name) : undefined), cases, field)) {
+    if (!trial) return cx.refuse(n, `\`${owner}.${field}\` is read where ${owner}'s case isn't known`, "test the tag in its own if first, and put the rest inside it");
+    trial.needed = true;
+    return undefined;
+  }
   return { v: "field", of, field, at: cx.where(n) };
 };
 
 /** `of.length`: how many items an array has, or a field of that name. */
 const lengthOf = (cx: Context, e: PropertyAccessExpression, { value: of, k }: Operand, scope: Scope): Value | undefined => {
-  if (k.k === "array") return { v: "over", how: "count", list: of, k: k.item, at: cx.where(e) };
-  const text = e.getText();
-  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return cx.refuse(e, `\`${text}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`, PASS_RESULT);
-  return fieldRead(cx, e, of, "length", text, scope);
+  if (k.k === "array") return countOf(cx, e, { list: of, item: k.item });
+  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return cx.refuse(e, `\`${e.getText()}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`, k.k === "string" ? `${PASS_RESULT}; to test for an empty string, compare with ""` : PASS_RESULT);
+  return fieldRead(cx, e, of, "length", bare(e.expression).getText(), scope);
 };
 
 /** The field `e` reads, of the value `of` before it. A union's boolean tag is the test for the case it is true of. */
 const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, scope: Scope): Promise<Value | undefined> => {
   const tag = caseWhenTrue(cx, of.k, e.name.text);
   if (tag !== undefined) return tagIs(cx, e.expression, of, tag, cx.where(e), scope);
-  const read = e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of.value, e.name.text, e.getText(), scope);
+  const read = e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of.value, e.name.text, bare(e.expression).getText(), scope);
   return read && openedIn(scope, read);
 };
 

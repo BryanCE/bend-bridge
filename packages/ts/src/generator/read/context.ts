@@ -24,9 +24,17 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
  * `present` holds each optional variable that is its inner value here. Core says which those are (`presentAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
- * `opened` holds each optional value that a `?:`, `?.`, `&&` or `||` around this shows is present, a variable or a field path, with the name of its inner value.
+ * `opened` holds each value, a variable or a field path, that a `?:`, `?.`, `&&` or `||` around this opens, with its name here: an optional one that is present, or a
+ * union's, with the `cases` it can be.
+ * `trials` holds each test of a union's tag around this that is read as if it said nothing, the outermost first (`readUntold` in narrowing.ts).
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string }[]; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
+
+/**
+ * A test of the tag of `of`, a value of the union type `k`, while what follows it is read to see whether it has to say which case `of` is: `needed` turns true
+ * where it does. `cases` are those `of` could be before the test, where the tests around it don't say.
+ */
+export type Trial = { readonly of: Value; readonly k: K; readonly cases: ReadonlySet<string> | undefined; needed: boolean };
 
 /** A variable just bound: its name in the IR, and the scope that holds it. */
 type Named = { readonly name: string; readonly scope: Scope };
@@ -190,7 +198,7 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), present: new Set(), opened: [], law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), present: new Set(), opened: [], trials: [], law });
 
 /** The type variable `name` has here: an optional one that is known to be present has its inner type. */
 export const heldKind = (scope: Scope, name: string): K | undefined => {

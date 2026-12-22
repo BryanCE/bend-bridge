@@ -10,10 +10,11 @@ import { isArrowFunction, isElementAccessExpression, isIdentifier, isObjectLiter
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { valueAt } from "./maps.ts";
-import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
-import { forPlace, lifted, natIn, openedIn, plainOnly, widened } from "./optional.ts";
+import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
+import { openedIn, sameRead } from "./narrowing.ts";
+import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { textsJoined } from "./strings.ts";
 import { bare, negativeIn, returnedBy } from "./syntax.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
@@ -102,6 +103,29 @@ const itemAt = (cx: Context, read: Node, { list, item }: Items, index: Value): O
     ? cx.refuse(read, `\`${read.getText()}\` reads an item that may itself be absent, so an absent item and a position past the end look the same`, "put the optional value in a record, and make a list of those")
     : { value: { v: "at", list, index, at: cx.where(read) }, k: optionalOf(item) };
 
+/** How many items an array has, as `n` asks. */
+export const countOf = (cx: Context, n: Node, { list, item }: Items): Value => ({ v: "over", how: "count", list, k: item, at: cx.where(n) });
+
+/** Whether `places` is a whole number of places back from an array's end, where 1 is its last item. */
+const isBack = (places: string | number | boolean): places is number => typeof places === "number" && Number.isInteger(places) && places >= 1;
+
+/** How many places back from the end of `list` the position `index` is, where it is the `length` of that same array less a literal; undefined for any other position. */
+const backIn = (list: Value, index: Value): number | undefined => {
+  const [from, back] = index.v === "op" && index.op === "nat.sub" ? index.args : [];
+  return from?.v === "over" && from.how === "count" && sameRead(from.list, list) && back?.v === "lit" && isBack(back.value) ? back.value : undefined;
+};
+
+/** The item `back` places from the end, which `read` writes: `xs.length >= back ? <the item at xs.length - back> : undefined`. JavaScript finds nothing before an array's start, and Bend's subtraction would stop at its first item. */
+const fromEnd = (cx: Context, read: Expression, items: Items, back: number): Operand | undefined => {
+  const at = cx.where(read);
+  const count: Operand = { value: countOf(cx, read, items), k: NAT };
+  const places: Operand = { value: { v: "lit", k: NAT, value: back, at }, k: NAT };
+  const there = itemAt(cx, read, items, { v: "op", op: "nat.sub", args: [count.value, places.value], at });
+  const reaches = there && related(cx, read, ">=", "ge", [count, places]);
+  const none = reaches && noneOf(cx, read, "undefined", there.k);
+  return none && { value: pickedBy(cx, read, reaches, [there, { value: none, k: there.k }]), k: there.k };
+};
+
 /** Every place in the top-level statement around `read` that reads by the same text as it does. */
 const sameReads = (read: Node): readonly Node[] => {
   let top = read;
@@ -135,7 +159,10 @@ const partAt = async (cx: Context, e: ElementAccessExpression, { value: of, k }:
   if (tuple) return tupleIndexed(cx, e, of, tuple);
   if (k.k !== "array") return refuseForm(cx, e, { what: `indexing a ${kindName(k)} (\`${e.getText()}\`)`, fix: `index an array, or ${PASS_RESULT}` });
   const index = await positionIn(cx, e.argumentExpression, scope);
-  return index && itemAt(cx, e, { list: of, item: k.item }, index);
+  if (!index) return undefined;
+  const items: Items = { list: of, item: k.item };
+  const back = backIn(of, index);
+  return back === undefined ? itemAt(cx, e, items, index) : fromEnd(cx, e, items, back);
 };
 
 /** `xs[i]`, `pair[0]` or `stock[key]`. */
@@ -147,12 +174,20 @@ export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Sc
   return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
+/** `xs.at(-back)`, which `e` writes. The array is read more than once, so it has to be one that a name or a path of fields reads. */
+const atBack = (cx: Context, e: CallExpression, items: Items, back: number): Value | undefined =>
+  sameRead(items.list, items.list)
+    ? fromEnd(cx, e, items, back)?.value
+    : cx.refuse(e, "`at` counts back from the end only of an array that a variable or a field holds", `hold the array in a const first, and write \`xs.at(-${back})\` on that`);
+
 /** `xs.at(i)`, or `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
 const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, scope }) => {
   const items = await of();
   if (!items) return undefined;
   const [first, second, ...more] = e.arguments;
   if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "one or two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
+  const back = -(negativeIn(first) ?? 0);
+  if (how === "at" && isBack(back)) return atBack(cx, e, items, back);
   const from = await positionIn(cx, first, scope);
   if (!from) return undefined;
   if (how === "at") return itemAt(cx, e, items, from)?.value;

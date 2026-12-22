@@ -35,7 +35,7 @@ const rangeProblem = (found: RangeFinding, under: (condition: string) => string)
     case "needs-guard": {
       const { guard } = found;
       const problem = found.op === "nat.sub" ? `${subtractionIn(guard)} can go below zero, where JavaScript gives a negative number and Bend stops at 0` : `${guard.replace(/ !== 0$/, "")} can be zero here`;
-      return [problem, `guard it: ${under(guard)}`];
+      return [problem, found.op === "nat.sub" && found.left.endsWith(".length") ? `test the length first: ${guard}` : `guard it: ${under(guard)}`];
     }
   }
 };

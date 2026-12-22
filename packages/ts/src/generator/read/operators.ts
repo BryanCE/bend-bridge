@@ -3,15 +3,17 @@
  *
  * @module
  */
+import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isPrefixUnaryExpression } from "typescript/ast/is";
+import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
-import { type AbsenceTest, absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, testedBy, whenPresent, widened } from "./optional.ts";
-import { joinedBy, negativeIn, objectIn } from "./syntax.ts";
+import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
+import { toldBy, whenPresent } from "./narrowing.ts";
+import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, widened } from "./optional.ts";
+import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -22,18 +24,18 @@ const conditionalAssignment = (op: string): Refusal => ({ what: `this operator (
 const ASSIGNED_VALUE: Refusal = { what: "an assignment used as a value", fix: "put the assignment on a line of its own, and use the local after it" };
 
 /**
- * How an operator joins conditions: the operation it reads as, and the answer (`absent`) of a test for absence that keeps an absent
- * value from its right side. The right side doesn't run then, so that is the answer of the whole: `false` for `&&`, `true` for `||`.
+ * How an operator joins conditions: the operation it reads as, and the side of its left condition that its right one is read on. On the other side
+ * the left one is the answer of the whole: `false` for `&&`, `true` for `||`.
  */
-type Connective = { readonly op: OpName; readonly absent: boolean };
+type Connective = { readonly op: OpName; readonly right: "yes" | "no" };
 
 /** `&&`, as a list of conditions that all have to hold is joined. */
-const AND: Connective = { op: "bool.and", absent: false };
+const AND: Connective = { op: "bool.and", right: "yes" };
 
 /** Each operator between two conditions, by its token. */
 const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
   [SyntaxKind.AmpersandAmpersandToken, AND],
-  [SyntaxKind.BarBarToken, { op: "bool.or", absent: true }],
+  [SyntaxKind.BarBarToken, { op: "bool.or", right: "no" }],
 ]);
 
 type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
@@ -49,6 +51,9 @@ const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison | undefined> = new Map<Syn
   [SyntaxKind.EqualsEqualsToken, undefined],
   [SyntaxKind.ExclamationEqualsToken, undefined],
 ]);
+
+/** Each comparison with its two sides swapped: `0 < n` is `n > 0`. */
+const MIRRORED: Readonly<Record<Comparison, Comparison>> = { eq: "eq", ne: "ne", lt: "gt", le: "ge", gt: "lt", ge: "le" };
 
 /** The numbers with operations of their own, and how the names of those begin. */
 const FAMILIES = { Nat: "nat", U32: "u32", Int: "int" } as const;
@@ -157,32 +162,33 @@ const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: 
   return calculating(right, by) ? (mixing(token, left, right) ?? op) : noArithmetic(token, right);
 };
 
-/** `test`, which `e` writes, then `rest`, which JavaScript reads only where the value tested is present: it is its inner value there. */
-const openedBy = async (cx: Context, e: Expression, test: AbsenceTest, by: Connective, rest: readonly Expression[], scope: Scope): Promise<Value | undefined> => {
-  const of = await testedBy(cx, e, test, scope);
-  return of && whenPresent(cx, e, of, scope, async (_, inside) => {
-    const some = await connected(cx, by, rest, inside);
-    return some && { some, none: { v: "lit", k: BOOL, value: by.absent, at: cx.where(e) } };
+/** One condition or more. */
+type Conditions = readonly [Value, ...Value[]];
+
+/** `conditions` as one, joined from left to right. */
+const joinedAs = (by: Connective, [first, ...rest]: Conditions): Value => rest.reduce<Value>((before, next) => ({ v: "op", op: by.op, args: [before, next], at: before.at }), first);
+
+/** The conditions that `first` and `rest` are, joined by `&&` or `||`. What one tests is known in those after it, which are one condition with it when that opens the value. `whenOptional` is the fix for an optional value as the first. */
+const conditionsIn = async (cx: Context, by: Connective, [first, second, ...more]: readonly [Expression, ...Expression[]], scope: Scope, whenOptional?: string): Promise<Conditions | undefined> => {
+  const left = await cx.read.condition(cx, first, scope, whenOptional);
+  if (!left || !second) return left && [left];
+  const answer: Value = { v: "lit", k: BOOL, value: by.right === "no", at: cx.where(first) };
+  const told = await toldBy(cx, first, left, scope, {
+    read: (within) => conditionsIn(cx, by, [second, ...more], within[by.right]),
+    values: (conditions) => ({ yes: answer, no: answer, [by.right]: joinedAs(by, conditions) }),
+    only: by.right,
   });
+  return told && ("chosen" in told ? [told.chosen] : [left, ...told.apart]);
 };
 
-/** `operands` joined by `&&` or `||`, from left to right. A test for absence opens the value it tests in those after it. `whenOptional` is the fix for an optional value as the first. */
-const connected = async (cx: Context, by: Connective, operands: readonly Expression[], scope: Scope, whenOptional?: string): Promise<Value | undefined> => {
-  let before: Value | undefined;
-  for (const [i, operand] of operands.entries()) {
-    const rest = operands.slice(i + 1);
-    const test = rest.length ? await absenceTest(cx, operand) : undefined;
-    const opens = test?.absent === by.absent ? test : undefined;
-    const read = await (opens ? openedBy(cx, operand, opens, by, rest, scope) : cx.read.condition(cx, operand, scope, i === 0 ? whenOptional : undefined));
-    if (!read) return undefined;
-    before = before ? { v: "op", op: by.op, args: [before, read], at: before.at } : read;
-    if (opens) return before;
-  }
-  return before;
+/** `operands` joined by `&&` or `||`. */
+const connected = async (cx: Context, by: Connective, operands: readonly [Expression, ...Expression[]], scope: Scope, whenOptional?: string): Promise<Value | undefined> => {
+  const conditions = await conditionsIn(cx, by, operands, scope, whenOptional);
+  return conditions && joinedAs(by, conditions);
 };
 
 /** Whether every one of `tests` holds, as `&&` between them says it. */
-export const allOf = (cx: Context, tests: readonly Expression[], scope: Scope): Promise<Value | undefined> => connected(cx, AND, tests, scope);
+export const allOf = (cx: Context, tests: readonly [Expression, ...Expression[]], scope: Scope): Promise<Value | undefined> => connected(cx, AND, tests, scope);
 
 /** `!x`, of a condition. */
 const opposite = async (cx: Context, e: PrefixUnaryExpression, scope: Scope): Promise<Value | undefined> => {
@@ -226,33 +232,65 @@ const testCompared = (left: Operand, right: Operand, by: "eq" | "ne", at: Where)
   return { v: "pick", cond: other, yes, no, at };
 };
 
+/** `answer`, or its opposite when it is `negated`. */
+const negatedIf = (negated: boolean, answer: Value, at: Where): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
+
+/** Two plain values that `e` compares by `by`, which it writes as `token`. */
+export const related = (cx: Context, e: Expression, token: string, by: Comparison, operands: readonly [Operand, Operand]): Value | undefined => {
+  const at = cx.where(e);
+  const [left, right] = alike(operands);
+  const answer = by === "eq" || by === "ne" ? testCompared(left, right, by, at) : undefined;
+  if (answer) return answer;
+  const how = comparing(left.k, by);
+  if (!how) return cx.refuse(e, ...noComparison(token, operands[0].k));
+  const why = unlike(token, left.k, right.k);
+  if (why) return cx.refuse(e, ...why);
+  return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at }, at);
+};
+
+/** How each comparison of a string's length that only asks whether it is empty compares the string with `""`. JavaScript and Bend count a string differently, but both count 0 for the empty one alone. */
+const EMPTINESS: ReadonlyMap<string, "eq" | "ne"> = new Map([
+  ["eq 0", "eq"],
+  ["lt 1", "eq"],
+  ["ne 0", "ne"],
+  ["gt 0", "ne"],
+  ["ge 1", "ne"],
+]);
+
+/** What `e`, which compares by `by`, asks the emptiness of by its `length`, and how that compares with `""`; undefined for any other comparison. */
+const emptinessIn = (e: BinaryExpression, by: Comparison): { readonly of: Expression; readonly by: "eq" | "ne" } | undefined => {
+  const [left, right] = [bare(e.left), bare(e.right)];
+  const [length, count, how] = isNumericLiteral(left) ? [right, left, MIRRORED[by]] : [left, right, by];
+  if (!isPropertyAccessExpression(length) || length.name.text !== "length" || isOptionalChain(length) || !isNumericLiteral(count)) return undefined;
+  const same = EMPTINESS.get(`${how} ${Number(count.text)}`);
+  return same && { of: length.expression, by: same };
+};
+
+/** Whether `e` is a string there, and not one of a set of literals. */
+const isText = async (cx: Context, e: Expression): Promise<boolean> => (await membersAt(cx, e)).every((t) => (t.flags & TypeFlags.String) !== 0);
+
 /** A comparison of two values of one type, or of a tag with a literal. */
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
   const token = e.operatorToken.getText();
   const at = cx.where(e);
-  const negatedIf = (negated: boolean, answer: Value): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
+  const empty = emptinessIn(e, by);
+  if (empty && (await isText(cx, empty.of))) {
+    const text = plainOnly(cx, empty.of, await cx.read.operand(cx, empty.of, undefined, scope), scope);
+    return text && related(cx, e, token, empty.by, [text, { value: { v: "lit", k: STRING, value: "", at }, k: STRING }]);
+  }
   const sides = await sidesOf(cx, e.left, e.right);
   const typed = await cx.read.value(cx, sides.typed, undefined, scope);
   const subject = typed && (await comparedBy(cx, typed, sides.typed, scope));
   if (!subject) return undefined;
   const { of, k, tag } = subject;
   if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
-  const equality = by === "eq" || by === "ne" ? by : undefined;
-  if (equality && (tag || declOf(cx, k)?.kind === "union")) {
+  if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
     const named = tag ? await caseNamed(cx, sides.other) : undefined;
     if (named === undefined) return cx.refuse(e, ...noLiteral(token, k));
-    return negatedIf(by === "ne", await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope));
+    return negatedIf(by === "ne", await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope), at);
   }
   const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
-  if (!operands) return undefined;
-  const [left, right] = alike(operands);
-  const answer = equality && testCompared(left, right, equality, at);
-  if (answer) return answer;
-  const how = comparing(left.k, by);
-  if (!how) return cx.refuse(e, ...noComparison(token, k));
-  const why = unlike(token, left.k, right.k);
-  if (why) return cx.refuse(e, ...why);
-  return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at });
+  return operands && related(cx, e, token, by, operands);
 };
 
 /** A comparison: a test for absence where one side is `undefined` or `null`, else {@link compared} by `by`, which `==` and `!=` don't have. */

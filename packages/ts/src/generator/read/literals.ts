@@ -107,7 +107,7 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
   const needed = kinds.some((x) => x?.k === "maybe") ? k : innerOf(k);
   const other = kinds.find((x) => x && !sameKind(cx, x, needed));
   if (other) return cx.refuse(spread, `\`${text}\` has a ${kindName(other)} as its ${name}, and this object needs a ${kindName(k)}`, WRITE_IT);
-  const read = fieldRead(cx, spread, from.value, name, `${text}.${name}`, scope);
+  const read = fieldRead(cx, spread, from.value, name, text, scope);
   return read && lifted({ value: read, k: needed }, k).value;
 };
 

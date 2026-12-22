@@ -6,7 +6,7 @@
 import { SyntaxKind } from "typescript/ast";
 import type { BindingName, Expression, ExpressionStatement, IfStatement, Node, Statement, SwitchStatement } from "typescript/ast";
 import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
-import type { HostFn, K, Stmt } from "@bend-bridge/core";
+import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { assignmentIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
@@ -14,6 +14,7 @@ import { caseNamed, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { countedOf, eachOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
+import { readUntold } from "./narrowing.ts";
 import { allOf } from "./operators.ts";
 import { leavesWhenAbsent, presenceTest, presentAfter } from "./optional.ts";
 import { signatureOf } from "./select.ts";
@@ -137,11 +138,27 @@ const presenceIf = async (cx: Context, st: IfStatement, on: string, tag: "none" 
 /** One condition or more, which all have to hold. */
 type Tests = readonly [Expression, ...Expression[]];
 
-/** `if (x !== undefined && rest)`, on an optional variable `on`: `if (rest)` where it is present, and the `else` where it is absent. */
-const openedIf = async (cx: Context, st: IfStatement, on: string, rest: Tests, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const some = await ifAll(cx, st, rest, ret, presentIn(cx, on, scope));
-  const none = some && (await elseOf(cx, st, ret, scope));
-  return none && branchOn(cx, st, on, [{ tags: ["some"], run: some }], none, scope);
+/** `if (test && rest)`, on the tag of a variable: `if (rest)` on the side where `test` is true, read in the scope `held`, and the `else` on the other. */
+const openedIf = async (cx: Context, st: IfStatement, { on, tags, when }: TagTest, rest: Tests, ret: K, held: Scope, scope: Scope): Promise<Run | undefined> => {
+  const yes = await ifAll(cx, st, rest, ret, held);
+  const no = yes && (await elseOf(cx, st, ret, scope));
+  return no && branchOn(cx, st, on, [{ tags, run: when ? yes : no }], when ? no : yes, scope);
+};
+
+/** `st` as an `if` on the value of `tests`. */
+const plainIf = async (cx: Context, st: IfStatement, tests: Tests, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
+  const cond = await allOf(cx, tests, inside);
+  const sides = cond && (await sidesOfIf(cx, st, ret, inside, inside));
+  return sides && { stmts: [{ s: "if", cond, yes: sides.yes.stmts, no: sides.no.stmts, at: cx.where(st) }], scope };
+};
+
+/** `if (test && rest)`, on the tag of a variable of type `k`, with `tests` for its whole condition: a plain `if`, unless `rest` or the body reads a field that only some of the variable's cases have. */
+const tagIf = async (cx: Context, st: IfStatement, test: TagTest, k: K, tests: Tests, rest: Tests, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const of: Value = { v: "var", name: test.on, at: cx.where(st) };
+  const { needed, made } = await readUntold(scope, { of, k, cases: undefined }, (inside) => plainIf(cx, st, tests, ret, inside, scope));
+  if (!needed) return made;
+  scope.tested.delete(test.on);
+  return openedIf(cx, st, test, rest, ret, scope, scope);
 };
 
 /** `st`, with `tests` as its condition. */
@@ -150,16 +167,17 @@ const ifAll = async (cx: Context, st: IfStatement, tests: Tests, ret: K, scope: 
   const presence = await presenceTest(cx, first, scope);
   if (presence && !second) return presenceIf(cx, st, presence.on, presence.tag, ret, scope);
   // An `else` runs on both sides of the branch, so one that reads the variable would read two types.
-  if (presence?.tag === "some" && second && !(st.elseStatement && mentions(st.elseStatement, presence.written))) return openedIf(cx, st, presence.on, [second, ...more], ret, scope);
+  if (presence?.tag === "some" && second && !(st.elseStatement && mentions(st.elseStatement, presence.written)))
+    return openedIf(cx, st, { on: presence.on, tags: ["some"], when: true }, [second, ...more], ret, presentIn(cx, presence.on, scope), scope);
   const test = await tagTests(cx, tests, SyntaxKind.AmpersandAmpersandToken, scope);
-  if (test) scope.tested.delete(test.on);
-  const cond = test ? undefined : await allOf(cx, tests, scope);
-  if (!test && !cond) return undefined;
-  const sides = await sidesOfIf(cx, st, ret, scope, scope);
-  if (!sides) return undefined;
-  const { yes, no } = sides;
-  if (test) return branchOn(cx, st, test.on, [{ tags: test.tags, run: test.when ? yes : no }], test.when ? no : yes, scope);
-  return cond && { stmts: [{ s: "if", cond, yes: yes.stmts, no: no.stmts, at: cx.where(st) }], scope };
+  if (test) {
+    scope.tested.delete(test.on);
+    const sides = await sidesOfIf(cx, st, ret, scope, scope);
+    return sides && branchOn(cx, st, test.on, [{ tags: test.tags, run: test.when ? sides.yes : sides.no }], test.when ? sides.no : sides.yes, scope);
+  }
+  const left = await tagTest(cx, first, scope);
+  const k = left && heldKind(scope, left.on);
+  return left && k && second ? tagIf(cx, st, left, k, tests, [second, ...more], ret, scope) : plainIf(cx, st, tests, ret, scope, scope);
 };
 
 /** A switch on a tag. A clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. */
