@@ -152,6 +152,65 @@ const PAID: readonly Plan[] = ["pro", "team"];
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, 60_000);
 
+test("a Set that leaves the function, holds what it can't compare, or is used in a way Bend can't keep is refused", async () => {
+  const LEAVES = "a Set crosses out of the function here";
+  const ITEMS = "read its items as an array: `[...seen]`";
+  const HOLD = "hold it in a const of the function first, e.g. `const seen = new Set(xs)`";
+  const ID = "hold a string or a number that tells them apart, such as an id";
+  const OVER_ITSELF = "go over the Set itself: `for (const x of seen)`, or `[...seen]`";
+  const ON_ITS_OWN = "put each `add` on a line of its own, and use the Set after it";
+  const unheld = (text: string) => `\`${text}\` is a Set that no local of this function holds`;
+  const later = (what: string) => `${what} isn't translated yet`;
+  const NEW = "const seen = new Set<string>();";
+  const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+    [`${NEW} return size_of(seen);`, LEAVES, ITEMS],
+    [`${NEW} const box: Box = { seen }; return 0;`, LEAVES, ITEMS],
+    [`${NEW} const other = seen; return other.size;`, "`other` is a second name for the Set that `seen` holds", "use the first name, or start a new Set from its items: `new Set([...seen])`"],
+    ["return new Set(names).size;", unheld("new Set(names)"), HOLD],
+    ["return new Set(names).has(name) ? 1 : 0;", unheld("new Set(names)"), HOLD],
+    ["return [...new Set(names)].length;", unheld("new Set(names)"), HOLD],
+    ["return Array.from(new Set(names)).length;", unheld("new Set(names)"), HOLD],
+    ["return ALLOWED.has(name) ? 1 : 0;", unheld("ALLOWED"), HOLD],
+    ["let seen = new Set<string>(); seen = new Set(names); return seen.size;", unheld("new Set(names)"), HOLD],
+    ["const seen = new Set<Point>(); return seen.size;", "a Set of records compares by identity", ID],
+    ["const seen = new Set<Nat[]>(); return seen.size;", "a Set of arrays compares by identity", ID],
+    ["const seen = new Set<Date>(); return seen.size;", "a Set of dates compares by identity", ID],
+    ["const seen = new Set<F32>(); return seen.size;", later("a Set of F32 values"), "hold strings, booleans, or Nat, U32 or Int values"],
+    ["const seen: Set<string> | undefined = new Set<string>(); return 0;", "`seen` is given a new Set, and its type isn't one", "leave its type out, or write `Set<...>`"],
+    ["const seen = new Set<Nat>(small); return seen.size;", "`small` is a U32[], and this Set starts from a Nat[]", "pass it a Nat[]"],
+    [`const seen = new Set<Nat>(); for (const x of small) seen.add(x); return seen.size;`, "`add` compares a Nat with a U32", "compare two values of the same type"],
+    [`${NEW} for (const x of seen) seen.add(name + x); return seen.size;`, "`add` changes `seen` here, and the loop around it goes over `seen`", "loop over a copy: [...seen]"],
+    [`${NEW} for (let i = 0; i < seen.size; i++) seen.add(name); return seen.size;`, "the loop's bound reads `seen`, and the loop assigns to it", "copy the bound into a const before the loop"],
+    [`${NEW} const next = seen.add(name).size; return next;`, later("`add` used as a value"), ON_ITS_OWN],
+    [`${NEW} seen.add(name).add(name); return seen.size;`, later("`add` used as a value"), ON_ITS_OWN],
+    [`${NEW} seen.delete(name); return seen.size;`, later("`delete`, which takes an item out of a Set,"), "build an array without the item: `[...seen].filter((x) => x !== item)`"],
+    [`${NEW} return seen.delete(name) ? 1 : 0;`, later("`delete`, which takes an item out of a Set,"), "build an array without the item: `[...seen].filter((x) => x !== item)`"],
+    [`${NEW} seen.clear(); return seen.size;`, later("`clear`, which empties a Set,"), "start a new one: `const next = new Set<string>()`"],
+    [`${NEW} seen.forEach((x) => { return; }); return 0;`, later("`forEach` on a Set"), "write `for (const x of seen)`"],
+    [`${NEW} for (const x of seen.values()) return 1; return 0;`, later("`values` on a Set"), OVER_ITSELF],
+    [`${NEW} for (const x of seen.keys()) return 1; return 0;`, later("`keys` on a Set"), OVER_ITSELF],
+    [`${NEW} for (const [x] of seen.entries()) return 1; return 0;`, later("`entries` on a Set"), OVER_ITSELF],
+    [`${NEW} return Array.from(seen, (x) => x).length;`, later("`Array.from` with a callback"), "write `[...seen].map((x) => ...)`"],
+  ];
+  const { problems, fns } = await read(
+    {
+      file: "sets",
+      imports: 'import type { F32, Nat, U32 } from "@bend-bridge/ts";\nimport type { Point } from "./types.ts";\ninterface Box { seen: Set<string> }\nconst ALLOWED = new Set(["a", "b"]);\n',
+      types: "\nexport interface Point { x: Nat }\n",
+    },
+    "unsupported-sets",
+    `export function size_of(seen: Set<string>): Nat { return seen.size; }
+export function made(names: string[]): Set<string> { return new Set(names); }
+${cases.map(([code], i) => `export function f${i}(names: string[], name: string, small: U32[]): Nat { ${code} }\n`).join("")}`,
+  );
+  expect(problems.map((p) => [p.problem, p.fix])).toEqual([
+    [LEAVES, "take an array, and start a local Set from it: `const seen = new Set(xs)`"],
+    [LEAVES, "return an array of its items: `[...seen]`"],
+    ...cases.map(([, problem, fix]) => [problem, fix]),
+  ]);
+  expect(fns.map((f) => f.name)).toEqual(["step"]);
+}, 60_000);
+
 test("arithmetic that can pass what JavaScript holds exactly is refused", () => {
   const dir = workCopy("arithmetic");
   appendFileSync(join(dir, "src", "payments.ts"), '\nimport type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function times(a: Nat, b: Nat): Nat {\n  return a * b;\n}\n');

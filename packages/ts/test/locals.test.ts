@@ -8,8 +8,8 @@ const T = { timeout: 60_000 };
 
 const LOCALS: Fixture = {
   file: "locals",
-  imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Order, PaymentState, Size, User } from "./types.ts";\n',
-  types: '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\nexport interface Address { city: string; zip: Nat }\nexport interface User { name: string; age: Nat; nick?: string; address: Address }\n',
+  imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { Flags, Level, Order, PaymentState, Size, User } from "./types.ts";\n',
+  types: '\nexport type Size = "large" | "small";\nexport interface Flags { on: boolean; count: Nat }\nexport interface Address { city: string; zip: Nat }\nexport interface User { name: string; age: Nat; nick?: string; address: Address }\nexport enum Level { Free = "free", Pro = "pro" }\n',
 };
 
 const NAT = { k: "num", bend: "Nat" };
@@ -272,5 +272,101 @@ describe("a field set on a local's own object", () => {
     const { fns, problems } = await read(LOCALS, "fields-refused", `export function copied(user: User): User { return { ...user }; }\n${functions([...cases, ...others].map(([code]) => code))}`);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual([...cases.map(([, target, why, fix]) => [`\`${target}\` is assigned here, and ${why}`, fix]), ...others.map(([, problem, fix]) => [problem, fix])]);
     expect(fns.map((f) => f.name)).toEqual(["copied", "step"]);
+  }, T);
+});
+
+describe("a local Set", () => {
+  const PARAMS = "names: string[], ns: Nat[], sizes: Size[], name: string, n: Nat, m: U32, i: Int, on: boolean, size: Size, level: Level";
+  const STRING = { k: "string" };
+  const INT = { k: "num", bend: "Int" };
+  const SIZE = { k: "ref", name: "Size" };
+  const LEVEL = { k: "ref", name: "Level" };
+  const listOf = (k: unknown, ...items: unknown[]) => ({ v: "list", k, items });
+  const held = (k: unknown, item: string, same: unknown, list = "seen") => ({ v: "over", how: "some", list: v(list), item, k, body: same });
+  const joined = (k: unknown, added: unknown, list = "seen") => ({ v: "join", k, parts: [v(list), listOf(k, added)] });
+  const added = (k: unknown, item: string, same: unknown, value: unknown, list = "seen") => ({ v: "pick", cond: held(k, item, same, list), yes: v(list), no: joined(k, value, list) });
+  const started = (k: unknown, value: unknown = listOf(k)) => ({ s: "let", name: "seen", k: { k: "array", item: k }, value });
+  const set = (value: unknown) => ({ s: "set", name: "seen", value });
+  const tag = (of: unknown, type: unknown, name: string) => ({ v: "is", of, type, tags: [name] });
+  /** Whether two values of `type` are the same one of `tags`. */
+  const sameTag = (type: unknown, item: string, other: string, ...tags: string[]) => tags.map((t) => op("bool.and", tag(v(item), type, t), tag(v(other), type, t))).reduce((l, r) => op("bool.or", l, r));
+
+  const bodiesOf = async (name: string, ret: string, codes: readonly string[]): Promise<readonly (readonly unknown[])[]> => {
+    const { fns, problems } = await read(LOCALS, name, codes.map((code, at) => `export function f${at}(${PARAMS}): ${ret} { ${code} }\n`).join(""));
+    expect(problems).toEqual([]);
+    return codes.map((_, at) => (fns.find((f) => f.name === `f${at}`)?.body ?? []).map(plain));
+  };
+
+  test("is a list, and has looks for an item in it, whatever the type of the items", async () => {
+    const isName = op("string.eq", v("string"), v("name"));
+    const cases: readonly (readonly [type: string, of: string, k: unknown, held: unknown])[] = [
+      ["string", "name", STRING, held(STRING, "string", isName)],
+      ["Nat", "n", NAT, held(NAT, "nat", op("nat.eq", v("nat"), v("n")))],
+      ["U32", "m", U32, held(U32, "u32", op("u32.eq", v("u32"), v("m")))],
+      ["Int", "i", INT, held(INT, "int", op("int.eq", v("int"), v("i")))],
+      ["Int", "n", INT, held(INT, "int", op("int.eq", v("int"), op("int.from_nat", v("n"))))],
+      ["boolean", "on", BOOL, held(BOOL, "boolean", { v: "pick", cond: v("boolean"), yes: v("on"), no: op("bool.not", v("on")) })],
+      ["Size", "size", SIZE, held(SIZE, "size2", sameTag(SIZE, "size2", "size", "large", "small"))],
+      ["Size", '"small"', SIZE, held(SIZE, "size2", tag(v("size2"), SIZE, "small"))],
+      ["Level", "level", LEVEL, held(LEVEL, "level2", sameTag(LEVEL, "level2", "level", "free", "pro"))],
+    ];
+    const bodies = await bodiesOf("set-has", "boolean", cases.map(([type, of]) => `const seen = new Set<${type}>(); return seen.has(${of});`));
+    expect(bodies).toEqual(cases.map(([, , k, value]) => [started(k), { s: "return", value }]));
+  }, T);
+
+  test("add gives the local the list with the item last, where it lacks the item", async () => {
+    const same = (item: string) => op("string.eq", v(item), v("name"));
+    const once = set(added(STRING, "string", same("string"), v("name")));
+    const [plainAdd, typed, inLoop] = await bodiesOf("set-add", "Nat", [
+      "const seen = new Set<string>(); seen.add(name); return seen.size;",
+      "let seen: Set<string> = new Set(); if (on) seen.add(name); return seen.size;",
+      "const seen = new Set<Nat>(); for (const x of ns) { if (seen.has(x)) return x; seen.add(x); } return 0;",
+    ]);
+    const size = { s: "return", value: { v: "over", how: "count", list: v("seen"), k: STRING } };
+    expect(plainAdd).toEqual([started(STRING), once, size]);
+    expect(typed).toEqual([started(STRING), { s: "if", cond: v("on"), yes: [once], no: [] }, size]);
+    expect(inLoop).toEqual([
+      started(NAT),
+      {
+        s: "each", item: "x", k: NAT, list: v("ns"),
+        body: [
+          { s: "if", cond: held(NAT, "nat", op("nat.eq", v("nat"), v("x"))), yes: [{ s: "return", value: v("x") }], no: [] },
+          set(added(NAT, "nat2", op("nat.eq", v("nat2"), v("x")), v("x"))),
+        ],
+      },
+      { s: "return", value: nat(0) },
+    ]);
+  }, T);
+
+  test("one started from an array drops each repeat after the first", async () => {
+    const body = added(STRING, "string2", op("string.eq", v("string2"), v("string")), v("string"), "kept");
+    const distinct = (list: unknown) => started(STRING, { v: "over", how: "fold", list, item: "string", k: STRING, acc: "kept", init: listOf(STRING), to: { k: "array", item: STRING }, body });
+    const size = { s: "return", value: { v: "over", how: "count", list: v("seen"), k: STRING } };
+    const text = (value: string) => ({ v: "lit", k: STRING, value });
+    expect(await bodiesOf("set-from", "Nat", ["const seen = new Set(names); return seen.size;", 'const seen = new Set<string>(["a", name]); return seen.size;'])).toEqual([
+      [distinct(v("names")), size],
+      [distinct(listOf(STRING, text("a"), v("name"))), size],
+    ]);
+  }, T);
+
+  test("its items are read as an array, and a loop goes over them", async () => {
+    const items = { v: "join", k: STRING, parts: [v("seen")] };
+    expect(await bodiesOf("set-items", "string[]", ["const seen = new Set<string>(); return [...seen];", "const seen = new Set<string>(); return Array.from(seen);", "const seen = new Set<string>(); return [name, ...seen];"])).toEqual([
+      [started(STRING), { s: "return", value: items }],
+      [started(STRING), { s: "return", value: v("seen") }],
+      [started(STRING), { s: "return", value: { ...items, parts: [listOf(STRING, v("name")), v("seen")] } }],
+    ]);
+    const [over] = await bodiesOf("set-loop", "string", ["const seen = new Set<string>(); let last = name; for (const x of seen) last = x; return last;"]);
+    expect(over?.[2]).toEqual({ s: "each", item: "x", k: STRING, list: v("seen"), body: [{ s: "set", name: "last", value: v("x") }] });
+  }, T);
+
+  test("forEach over an array and a loop over a copy can add to it", async () => {
+    const [each, copy] = await bodiesOf("set-rounds", "Nat", [
+      "const seen = new Set<string>(); names.forEach((x) => seen.add(x)); return seen.size;",
+      "const seen = new Set<string>(); for (const x of [...seen]) seen.add(x); return seen.size;",
+    ]);
+    const add = set(added(STRING, "string", op("string.eq", v("string"), v("x")), v("x")));
+    expect(each?.[1]).toEqual({ s: "each", item: "x", k: STRING, list: v("names"), body: [add] });
+    expect(copy?.[1]).toEqual({ s: "each", item: "x", k: STRING, list: { v: "join", k: STRING, parts: [v("seen")] }, body: [add] });
   }, T);
 });
