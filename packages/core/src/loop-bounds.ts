@@ -26,10 +26,14 @@ type Facts = { readonly flows: readonly Flow[]; readonly calls: readonly Call[];
 /** `v` and every value inside it. */
 const within = (v: Value): readonly Value[] => [v, ...partsOf(v).flatMap(within)];
 
-/** The names `v` binds for its own parts, such as an `over`'s item: a part reads them and `v` as a whole doesn't. Each comes from what `v` reads. */
+/**
+ * The names `v` binds for its own parts, such as an `over`'s item: a part reads them and `v` as a whole doesn't. Each comes from
+ * the parts that don't read it, since the part a name is bound to can't see it.
+ */
 const boundInside = (v: Value): readonly Flow[] => {
-  const from = readsOf(v);
-  return partsOf(v).flatMap(readsOf).filter((name) => !from.includes(name)).map((to) => ({ to, from }));
+  const free = new Set(readsOf(v));
+  const parts = partsOf(v).map(readsOf);
+  return [...new Set(parts.flat())].filter((name) => !free.has(name)).map((to) => ({ to, from: parts.filter((reads) => !reads.includes(to)).flat() }));
 };
 
 const factsOfValues = (values: readonly Value[]): Facts => {

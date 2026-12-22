@@ -70,6 +70,13 @@ describe("loopBounds of a function", () => {
     expect(boundsIn("f", each, repeat)).toEqual(["ns"]);
   });
 
+  test("through the inner value of an optional, and what stands in when it is absent", () => {
+    const opened = fn("f", ["limit", "b", "other"], rounds({ v: "when", of: v("limit"), name: "n", some: v("n"), none: v("other"), at }), ret(v("b")));
+    expect(boundsIn("f", opened)).toEqual(["limit", "other"]);
+    const passed = fn("f", ["limit", "b"], ret({ v: "when", of: v("limit"), name: "n", some: call("repeat", v("b"), v("n")), none: v("b"), at }));
+    expect(boundsIn("f", passed, repeat)).toContain("limit");
+  });
+
   test("through recursion, which ends", () => {
     const f = fn("f", ["a", "b"], ret(call("g", v("b"), v("a"))));
     const g = fn("g", ["x", "y"], rounds(v("x")), ret(call("f", v("x"), v("y"))));
