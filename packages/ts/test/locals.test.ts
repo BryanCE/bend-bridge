@@ -179,7 +179,7 @@ export const no_eq = law((a: Nat) => implies(a > 0, () => plain_law.holds(a)));
   expect(plain(laws.find((l) => l.name === "two")?.lhs)).toEqual(over(v("b"), v("a")));
   expect(problems).toEqual([
     { where: "src/locals.laws.ts:8", problem: "`a` is used as a condition, and it is a Nat, not a boolean", fix: "write the comparison, e.g. `amount !== 0`" },
-    { where: "src/locals.laws.ts:9", problem: "law no_eq doesn't return eq(lhs, rhs)", fix: "end the law with `eq(lhs, rhs)`, on its own or inside `implies(when, () => ...)`" },
+    { where: "src/locals.laws.ts:9", problem: "law no_eq doesn't return eq(lhs, rhs)", fix: "end the law with `eq(lhs, rhs)` or `throws(() => f(x))`, on its own or inside `implies(when, () => ...)`" },
   ]);
 }, T);
 
