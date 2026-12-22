@@ -14,7 +14,7 @@ import { APP, argumentExpr, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
 import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
-import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type Problem, type TypeSet } from "@bend-bridge/core";
+import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type PlainType, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
 const has = (t: Type, f: number) => (t.flags & f) !== 0;
@@ -22,6 +22,25 @@ const isNullish = (t: Type) => has(t, TypeFlags.Null | TypeFlags.Undefined | Typ
 /** A union or intersection, by its flags (the only types with parts). */
 const hasParts = (t: Type): t is UnionOrIntersectionType => has(t, TypeFlags.Union) || has(t, TypeFlags.Intersection);
 const membersOf = async (t: Type): Promise<readonly Type[]> => (has(t, TypeFlags.Union) && hasParts(t) ? await t.getTypes() : [t]);
+
+/** The number types, in the order messages list them. */
+const NUMBERS: readonly NumKind[] = ["Nat", "Int", "U32", "F32"];
+
+/** The plain values a union can hold bare, by what `typeof` answers for each, in the order they are declared. */
+const PLAIN: readonly PlainType[] = ["string", "number", "boolean"];
+
+/** A plain value that is one case of a union: what `typeof` answers for it, and its type. */
+type Plain = Pick<Extract<Decl, { kind: "either" }>["cases"][number], "is" | "type">;
+
+/** Why a type is refused, and how to write it instead. */
+type Advice = readonly [problem: string, fix: string];
+
+const PLAIN_NUMBER: Advice = [
+  "plain `number` doesn't say which Bend number it is",
+  "import { Nat, Int, U32, F32 } from \"@bend-bridge/ts\" and use one here (Nat: whole number 0 or more, like cents or a count; Int: whole number that can be negative, like a balance); your code keeps using ordinary numbers",
+];
+
+const TAG_IT = 'use a tagged union of objects, e.g. { type: "amount"; value: Nat } | { type: "label"; value: string }';
 
 /** The literal a tag field of type `t` holds, a string or a boolean; undefined for any other type. */
 export const tagOfType = (t: Type): string | boolean | undefined => (t.isStringLiteralType() || t.isBooleanLiteralType() ? t.value : undefined);
@@ -238,8 +257,32 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const marker = await checker.getPropertyOfType(t, "__bend");
     if (!marker) return undefined;
     for (const m of await membersOf(await checker.getTypeOfSymbol(marker)))
-      if (has(m, TypeFlags.StringLiteral) && ["Nat", "U32", "F32", "Int"].includes((m as StrLit).value)) return (m as StrLit).value as NumKind;
+      if (has(m, TypeFlags.StringLiteral) && (NUMBERS as readonly string[]).includes((m as StrLit).value)) return (m as StrLit).value as NumKind;
     return undefined;
+  };
+
+  /** The plain values that the union `t` is one of, or why `typeof` can't tell its parts apart; undefined for a union of objects or of string literals, and for any other type. */
+  const plainsIn = async (t: Type): Promise<{ readonly plains: readonly Plain[] } | { readonly why: Advice } | undefined> => {
+    const members = await membersOf(t);
+    if (members.length < 2 || members.some(isNullish) || (await isBoolean(t))) return undefined;
+    if ([TypeFlags.Object, TypeFlags.StringLiteral].some((f) => members.every((m) => has(m, f)))) return undefined;
+    const union = `union ${await checker.typeToString(t)}`;
+    if (members.some((m) => has(m, TypeFlags.Object))) return { why: [`${union} mixes objects and primitives (or several primitive types)`, TAG_IT] };
+    const isWhole = members.filter((m) => has(m, TypeFlags.BooleanLiteral)).length === 2;
+    const numbers = new Set<NumKind>();
+    const plains = new Map<PlainType, Plain>();
+    for (const m of members) {
+      const bend = await numberKind(m);
+      const type: K | undefined = bend ? { k: "num", bend } : has(m, TypeFlags.String) ? { k: "string" } : isWhole && has(m, TypeFlags.BooleanLiteral) ? { k: "bool" } : undefined;
+      if (!type && has(m, TypeFlags.Number | TypeFlags.NumberLiteral)) return { why: PLAIN_NUMBER };
+      if (!type) return { why: [`${union} has ${await checker.typeToString(m)} among its parts, and only string, boolean and one number type can be told apart by typeof`, `use the whole type in its place, or ${TAG_IT}`] };
+      if (bend) numbers.add(bend);
+      const is = bend ? "number" : type.k === "string" ? "string" : "boolean";
+      plains.set(is, { is, type });
+    }
+    const [one, other] = NUMBERS.filter((bend) => numbers.has(bend));
+    if (other) return { why: [`${union} has two number types, and typeof cannot tell ${one} from ${other}`, `keep one of them, or ${TAG_IT}`] };
+    return { plains: PLAIN.flatMap((is) => plains.get(is) ?? []) };
   };
 
   /** A symbol's name when TypeScript's own lib declares it (the built-in Date, Map, ...), else undefined: an app's own `Date` is not the built-in. */
@@ -515,6 +558,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (has(t, TypeFlags.String)) return { head: "string", parts: [] };
     const literals = literalsOf(members);
     if (literals) return { head: JSON.stringify([...literals].sort()), parts: [] };
+    const several = await plainsIn(t);
+    if (several && "plains" in several) return { head: `either ${JSON.stringify(several.plains.map((c) => c.type))}`, parts: [] };
     if (!members.every((m) => has(m, TypeFlags.Object))) return opaque;
     if (members.length > 1) {
       const cases = await Promise.all(members.map(async (m) => ({ m, head: (await shapeOf(m)).head })));
@@ -572,11 +617,12 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return undefined;
   };
 
-  /** Whether `t` is written in place and its structure can be read: string literals, an object, a fixed-length tuple, or objects with a tag. */
+  /** Whether `t` is written in place and its structure can be read: string literals, plain values that `typeof` tells apart, an object, a fixed-length tuple, or objects with a tag. */
   const readableInPlace = async (t: Type): Promise<boolean> => {
     if (await t.getAliasSymbol()) return false;
     const members = await membersOf(t);
-    if (literalsOf(members)) return true;
+    const several = await plainsIn(t);
+    if (literalsOf(members) || (several && "plains" in several)) return true;
     if (!members.every((m) => has(m, TypeFlags.Object))) return false;
     if (members.length > 1) return (await tagOf(members)) !== undefined;
     if (await checker.isTupleType(t)) {
@@ -728,16 +774,14 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     const kind = await numberKind(t);
     if (kind) return { k: "num", bend: kind };
     if (has(t, TypeFlags.Number | TypeFlags.NumberLiteral))
-      return problem(
-        where,
-        "plain `number` doesn't say which Bend number it is",
-        "import { Nat, Int, U32, F32 } from \"@bend-bridge/ts\" and use one here (Nat: whole number 0 or more, like cents or a count; Int: whole number that can be negative, like a balance); your code keeps using ordinary numbers",
-      );
+      return problem(where, ...PLAIN_NUMBER);
     if (has(t, TypeFlags.String)) return { k: "string" };
     if (has(t, TypeFlags.TemplateLiteral)) return problem(where, "template literal types aren't supported yet", "use `string` (the pattern can be stated as a law in Bend)");
 
     if (has(t, TypeFlags.Union | TypeFlags.StringLiteral)) {
-      return declare(t, expr, where, hint);
+      const several = await plainsIn(t);
+      if (several && "why" in several) return problem(where, ...several.why);
+      return declare(t, expr, where, several ? several.plains.map((c) => argumentName(c.type)).join("Or") : hint);
     }
 
     if (has(t, TypeFlags.Object)) {
@@ -847,7 +891,10 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       add({ kind: "union", name, bendName, ...expr, tagKey, cases });
       return;
     }
-    problem(where, `union ${name} mixes objects and primitives (or several primitive types)`, 'use a tagged union of objects, e.g. { type: "amount"; value: Nat } | { type: "label"; value: string }');
+    const several = await plainsIn(t);
+    if (!several || "why" in several) return;
+    const bendName = bendTypeName(bendFrom);
+    add({ kind: "either", name, bendName, ...expr, cases: several.plains.map((c) => ({ ...c, ctor: ctorName(bendName, bendName + pascal(c.is), true) })) });
   };
 
   if (typesFile !== undefined) await registerExports(typesFile);

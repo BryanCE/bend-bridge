@@ -79,7 +79,7 @@ const heldByIdentity = (cx: Context, k: K): string | undefined => {
     case "date": return "dates";
     case "ref": {
       const kind = declOf(cx, k)?.kind;
-      return kind === "enum" ? undefined : kind === "tuple" ? "arrays" : "records";
+      return kind === "enum" || kind === "either" ? undefined : kind === "tuple" ? "arrays" : "records";
     }
     case "maybe": return heldByIdentity(cx, k.inner);
     case "string":
@@ -113,7 +113,7 @@ const itemGiven = async (cx: Context, e: CallExpression, method: string, k: K, s
   const only = onlyArgument(cx, e, `write \`seen.${method}(x)\``);
   const read = only && plainOnly(cx, only, await cx.read.operand(cx, only, k, scope), scope);
   if (!read) return undefined;
-  const given = widened(read, k);
+  const given = widened(cx, read, k);
   const why = unlike(`\`${method}\``, k, given.k);
   return why ? cx.refuse(e, ...why) : given.value;
 };

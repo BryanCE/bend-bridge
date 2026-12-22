@@ -281,6 +281,27 @@ describe("a function that returns a generic result", () => {
   }, 240_000);
 });
 
+describe("a parameter that is a string or a number", () => {
+  test("is told apart by typeof: its laws are proven, and both cases are compared", async () => {
+    const dir = workCopy("plain-union-build", "access");
+    edit(join(dir, "bend-ts.json"), '"prove": [', '"prove": ["src/label.ts", ');
+    writeFileSync(join(dir, "src", "label.ts"), 'import type { Nat } from "@bend-bridge/ts";\n\nexport function describe(value: string | Nat): string {\n  if (typeof value === "string") return value;\n  return `#${value}`;\n}\n');
+    writeFileSync(join(dir, "src", "label.laws.ts"), 'import { eq, law } from "@bend-bridge/ts";\nimport { describe } from "./label.ts";\nexport const text_is_itself = law(() => eq(describe("a"), "a"));\nexport const number_is_marked = law(() => eq(describe(7), "#7"));\n');
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    const { functions, laws } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
+    const own = functions.find((f) => f.name === "describe");
+    expect(own?.laws).toEqual(["text_is_itself", "number_is_marked"]);
+    expect([own?.compared.reading, own?.compared.agreed, own?.compared.pairs]).toEqual([own?.compared.cases, own?.compared.cases, { covered: 2, of: 2 }]);
+    for (const name of ["text_is_itself", "number_is_marked"]) expect(laws.find((l) => l.name === name)?.proof).toMatchObject({ by: "bend-ts" });
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    const { proven } = await importGenerated<{ proven: { readonly describe: (value: unknown) => string } }>(join(dir, "bend-ts", "proven.gen.ts"));
+    expect([proven.describe("a"), proven.describe(7)]).toEqual(["a", "#7"]);
+    expect(() => proven.describe(true)).toThrow("describe(arg 0): expected a string or number, got boolean true");
+  }, 240_000);
+});
+
 describe("exported aliases and self-referencing types", () => {
   const dir = workCopy("aliases");
   appendFileSync(

@@ -84,7 +84,7 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
   const other = kinds.find((x) => x && !sameKind(cx, x, needed));
   if (other) return cx.refuse(spread, `\`${text}\` has a ${kindName(other)} as its ${name}, and this object needs a ${kindName(k)}`, WRITE_IT);
   const read = fieldRead(cx, spread, from.value, name, text, scope);
-  return read && lifted({ value: read, k: needed }, k).value;
+  return read && lifted(cx, { value: read, k: needed }, k).value;
 };
 
 /** An object of `type` that `e` makes from `entries`: each field the type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. `valueOf` reads what is written for a field of type `k`. */
@@ -133,7 +133,7 @@ export const withField = async (cx: Context, access: PropertyAccessExpression, f
   if (type.k !== "ref") return cx.refuse(access, `\`${access.getText()}\` is assigned here, and \`${object.getText()}\` is a ${kindName(type)}, not one of your declared types`, `build a new value: { ...${object.getText()}, ${field}: ... }`);
   const entries: Entries = { spread: object, written: new Map([[field, from]]) };
   const value = await assembled(cx, access, type, entries, async (_, k) => (k ? valueOf(k) : cx.refuse(access, `${kindName(type)} has no field ${field}`, "set a field the type declares")), scope);
-  return value && lifted({ value, k: type }, want).value;
+  return value && lifted(cx, { value, k: type }, want).value;
 };
 
 /** The array that `...e` spreads, or the items of the local `Set` it does, with its type. `hint` is the type of the array it goes into, where that is known. */

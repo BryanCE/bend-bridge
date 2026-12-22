@@ -7,7 +7,7 @@ import { SymbolFlags, type TypeFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
-import { bendTypeOf, innerOf, tagName } from "@bend-bridge/core";
+import { bendTypeOf, casesOfType, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
 import { tagOfType, type KindReader, type Site } from "../read-types.ts";
@@ -17,19 +17,22 @@ import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-param
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. */
 export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K };
 
+/** What a variable can be at one place: the `tags` of the cases left of its type, and the type `k` it has there, which is that of the value inside the one case left where the host holds that bare. */
+export type Left = { readonly tags: ReadonlySet<string>; readonly k: K };
+
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
  * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with its type, those the app didn't write included:
  * the IR binds a name once, so a shadowing `x` is named `x2`.
  * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
- * `present` holds each optional variable that is its inner value here. Core says which those are (`presentAfter` in optional.ts), and not
+ * `left` holds what each optional variable, and each of several plain values, can still be here. Core says that (`leftAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
  * `opened` holds each value, a variable or a field path, that a `?:`, `?.`, `&&` or `||` around this opens, with its name here: an optional one that is present, or a
  * union's, with the `cases` it can be.
  * `trials` holds each test of a union's tag around this that is read as if it said nothing, the outermost first (`readUntold` in narrowing.ts).
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly left: ReadonlyMap<string, Left>; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
 
 /**
  * A test of the tag of `of`, a value of the union type `k`, while what follows it is read to see whether it has to say which case `of` is: `needed` turns true
@@ -232,13 +235,10 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), present: new Set(), opened: [], trials: [], law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), left: new Map(), opened: [], trials: [], law });
 
-/** The type variable `name` has here: an optional one that is known to be present has its inner type. */
-export const heldKind = (scope: Scope, name: string): K | undefined => {
-  const k = scope.locals.get(name)?.k;
-  return k && scope.present.has(name) ? innerOf(k) : k;
-};
+/** The type variable `name` has here: an optional one that is known to be present has its inner type, and one of several plain values known to be one of them has that one's. */
+export const heldKind = (scope: Scope, name: string): K | undefined => scope.left.get(name)?.k ?? scope.locals.get(name)?.k;
 
 export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
@@ -262,6 +262,18 @@ export const nameIn = async (cx: Context, id: Identifier, scope: Scope): Promise
 };
 
 export const declOf = (cx: Context, k: K | undefined): Decl | undefined => (k?.k === "ref" ? cx.decls.get(k.name) : undefined);
+
+/** The declaration of `k` where it is one of several plain values, which `typeof` tells apart; undefined for any other type. */
+export const eitherIn = (cx: Context, k: K | undefined): Extract<Decl, { kind: "either" }> | undefined => {
+  const d = declOf(cx, k);
+  return d?.kind === "either" ? d : undefined;
+};
+
+/** The type of a `k` that is known to be one of `tags`: that of the value inside the one case left, where the host holds that bare, else `k`. */
+export const heldAs = (cx: Context, k: K, tags: ReadonlySet<string>): K => {
+  const [tag, ...others] = tags;
+  return (others.length ? undefined : casesOfType(k, cx.decls).find((c) => c.tag === tag)?.holds) ?? k;
+};
 
 export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): ReadonlyMap<string, K> => {
   const d = declOf(cx, k);

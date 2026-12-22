@@ -12,7 +12,7 @@ import { changedBy } from "./assignments.ts";
 import { received } from "./bindings.ts";
 import { ROUND, roundIn, withIndex } from "./callbacks.ts";
 import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
-import { belowNat, natIn, presentAfter } from "./optional.ts";
+import { belowNat, leftAfter, natIn } from "./optional.ts";
 import { setNamed } from "./sets.ts";
 import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, methodIn } from "./syntax.ts";
 
@@ -43,9 +43,9 @@ const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Pro
 
 /** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
 const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
-  if (!scope.present.size) return scope;
+  if (!scope.left.size) return scope;
   const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
-  return { ...scope, present: presentAfter(cx, sets, scope) };
+  return { ...scope, left: leftAfter(cx, sets, scope) };
 };
 
 /** Reads a loop's body in the scope each round of it has. */

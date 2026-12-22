@@ -3,11 +3,12 @@
  *
  * @module
  */
-import { showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
+import { showTerm, substitute, type Term } from "../bend-read.ts";
 import { hypothesesOf, printTail, type BendLaw, type Expr, type Param, type Tail } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { How } from "../find-proof.ts";
 import { freshName } from "../lower-host.ts";
+import type { Known, Uses } from "./in-hand.ts";
 import type { Shape, Split } from "./shapes.ts";
 
 /** The name a law goes by in a proof, its own included. */
@@ -22,21 +23,18 @@ export type Opening = Split & Origin & { readonly under: ReadonlyMap<string, Ter
 /** Every match a proof makes. */
 export type Matches = { readonly shape: Shape; readonly openings: readonly Opening[] };
 
-/**
- * A `%` line that rewrites a goal, and what it rewrites with: a lemma or a law, by the name a proof has for it, one of the law's own
- * hypotheses, or the law itself on the values in `smaller`. A helper law may be told what the law says of those too.
- */
-export type Step = { readonly line: string } & ({ readonly fact: string; readonly smaller?: readonly string[] } | { readonly hypothesis: string } | { readonly smaller: readonly string[] });
-
-/** What the law under proof says of `value`, a smaller one: an equality with no parameters, whose `name` is the call that proves it. */
-export type Smaller = Lemma & { readonly value: string };
+/** A `%` line that rewrites a goal, and what it rewrites with: the lemma or law `fact`, by the name a proof has for it, or a fact in hand alone. A lemma or a helper law may take facts in hand too. */
+export type Step = Uses & { readonly line: string; readonly fact?: string };
 
 /**
  * How one arm is proven: by the law on the smaller value `value`, or by computation, after rewriting its goal with each of `steps`.
- * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it. `inHand` has what the law
- * says of smaller values that a further step may still use.
+ * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it. `smaller` has what the law
+ * says of the arm's smaller values, whichever of it the steps use.
  */
-export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | { readonly by: "computation"; readonly steps: readonly Step[]; readonly inHand: readonly Smaller[] };
+export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | Computed;
+
+/** An ending by computation. */
+export type Computed = { readonly by: "computation"; readonly steps: readonly Step[]; readonly smaller: readonly Known[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
 type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
@@ -81,6 +79,9 @@ function printedForm(ctor: string, binds: readonly string[]): Term {
 
 /** Whether a parameter is a proof of an equality, as a helper law about a condition takes one. */
 export const isEquation = ({ type }: Param): boolean => type.startsWith("{");
+
+/** Whether `law` is a helper law about a condition: it alone is told, as a parameter, what the condition equals. */
+export const isAboutCondition = ({ params }: BendLaw): boolean => params.some(isEquation);
 
 /** The names of everything a proof of `law` is told: its conditions, and its parameters that are equalities. */
 export const toldTo = (law: BendLaw): readonly string[] => [...hypothesesOf(law.given), ...law.params.filter(isEquation).map((p) => p.name)];
@@ -154,7 +155,7 @@ export function armsIn(law: BendLaw, matches: Matches): readonly Arm[] {
 const stepsOf = (ending: Ending | undefined): readonly Step[] => (ending?.by === "computation" ? ending.steps : []);
 
 /** Whether an arm rewrites its goal with the law on a smaller value. */
-export const usesSmaller = (ending: Ending): boolean => stepsOf(ending).some((step) => "smaller" in step);
+export const usesSmaller = (ending: Ending): boolean => stepsOf(ending).some((step) => step.smaller.length > 0);
 
 /** How the proof of `law` with these matches and endings goes. */
 function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly Ending[]): How {
@@ -162,7 +163,7 @@ function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly End
   return {
     method: endings.some((e) => e.by === "smaller" || usesSmaller(e)) ? "induction" : split.length ? "cases" : "computation",
     on: [...new Set(law.params.flatMap((p) => split.filter((s) => s.param === p.name).map((s) => s.written)))],
-    uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => ("fact" in step ? [step.fact] : [])))],
+    uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => (step.fact === undefined ? [] : [step.fact])))],
   };
 }
 

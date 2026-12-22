@@ -10,7 +10,7 @@ import { countOf, overRead } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
 import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
-import { casesKnown, openedIn, tagWritten, trialOf, whenPresent } from "./narrowing.ts";
+import { casesKnown, tagWritten, trialOf, usedIn, whenPresent } from "./narrowing.ts";
 import { isOnNumber, numberCall } from "./numbers.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { setNamed } from "./sets.ts";
@@ -52,7 +52,7 @@ const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, wa
   const d = declOf(cx, of.k);
   if (want?.k === "string" && d?.kind === "union" && d.tagKey === e.name.text) return tagWritten(cx, e, of, want, scope);
   const read = e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of.value, e.name.text, bare(e.expression).getText(), scope);
-  return read && openedIn(scope, read);
+  return read && usedIn(cx, scope, read);
 };
 
 /** `of.field`, for any value `of`, in a place of type `want`. The `size` of a local `Set` is how many items it has. */
@@ -93,9 +93,9 @@ export const chained = async (cx: Context, e: Expression, [link, ...rest]: reado
     const value = await from(inner, inside);
     const k = value && (await cx.read.kindOf(cx, value, e, inside));
     if (!k) return undefined;
-    const present = want ? widened({ value, k }, want) : { value, k };
+    const present = want ? widened(cx, { value, k }, want) : { value, k };
     const absent = optionalOf(innerOf(present.k));
-    return { some: lifted(present, absent).value, none: { v: "none", k: absent, at } };
+    return { some: lifted(cx, present, absent).value, none: { v: "none", k: absent, at } };
   });
   // The absent side has the type of the whole, where what is present can spell absent another way.
   const k = read && (await cx.read.kindOf(cx, read, e, scope));

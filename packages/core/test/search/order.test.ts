@@ -1,0 +1,66 @@
+// Laws about order: a comparison proven from the facts in hand, by a lemma that needs them.
+import { expect, test } from "bun:test";
+import type { BendLaw, K, Value } from "../../src/index.ts";
+import { BOOL, cardCount, CARDS, clamp, gate, law, LIMIT, lit, NAT, natLemmas, of, op, pointedCards, PROVEN, search, T, v } from "./fixtures.ts";
+
+const [a, b, c] = [v("a"), v("b"), v("c")];
+const [x, lo, hi] = [v("x"), v("lo"), v("hi")];
+const three = { a: NAT, b: NAT, c: NAT };
+/** The law that `claim` is true wherever each of `given` is. */
+const holds = (name: string, params: Record<string, K>, claim: Value, given: readonly Value[] = []): BendLaw => law(name, params, claim, lit(BOOL, true), given, BOOL);
+const clamped = of(clamp, x, lo, hi);
+const inRange = { x: NAT, lo: NAT, hi: NAT };
+
+/** The proofs found for `l`, checked by the gate. */
+const proofsOf = (l: BendLaw) => {
+  const { found, open, refuted } = search([l], LIMIT, undefined, natLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(refuted).toEqual([]);
+  expect(gate([l], found)).toBe(PROVEN);
+  return found;
+};
+
+test("a filtered list is no longer than the list: the kept side closes by what the law says of the rest, and the dropped side by a lemma from that", () => {
+  const found = proofsOf(holds("filtered_is_no_longer", { cards: CARDS }, op("nat.le", cardCount(of(pointedCards, v("cards"))), cardCount(v("cards")))));
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["b"], uses: ["N.Nat.lemma.le_succ"] }, { method: "induction", on: ["cards"], uses: ["L.filtered_is_no_longer.helper1"] }]);
+}, T);
+
+test.each([
+  { name: "the lower of two is at most the first", l: holds("min_is_at_most_a", { a: NAT, b: NAT }, op("nat.le", op("nat.min", a, b), a)), uses: ["N.Nat.lemma.min_le_left"] },
+  { name: "what is left is at most what there was", l: holds("less_is_at_most_a", { a: NAT, b: NAT }, op("nat.le", op("nat.sub", a, b), a)), uses: ["N.Nat.lemma.sub_le"] },
+])("a comparison that needs no fact is a rewrite: $name", ({ l, uses }) => {
+  expect(proofsOf(l).map((f) => f.how.uses)).toEqual([uses]);
+}, T);
+
+test.each([
+  { name: "`a <= b` and `b <= c` give `a <= c`", l: holds("le_le", three, op("nat.le", a, c), [op("nat.le", a, b), op("nat.le", b, c)]), uses: "le_trans" },
+  { name: "`a < b` and `b <= c` give `a < c`, whichever is first", l: holds("le_lt", three, op("nat.lt", a, c), [op("nat.le", b, c), op("nat.lt", a, b)]), uses: "lt_of_lt_of_le" },
+  { name: "`a <= b` and `b < c` give `a < c`", l: holds("lt_le", three, op("nat.lt", a, c), [op("nat.le", a, b), op("nat.lt", b, c)]), uses: "lt_of_le_of_lt" },
+  { name: "`a < b` gives `a <= b`", l: holds("lt_is_le", three, op("nat.le", a, b), [op("nat.lt", a, b)]), uses: "le_of_lt" },
+  { name: "`a === b` gives `a <= b`", l: holds("eq_is_le", three, op("nat.le", a, b), [op("nat.eq", a, b)]), uses: "le_of_eq" },
+  { name: "`a < b` gives `a < b + 1`", l: holds("lt_is_lt_more", three, op("nat.lt", a, op("nat.add", lit(NAT, 1), b)), [op("nat.lt", a, b)]), uses: "lt_succ" },
+  { name: "the claim and the conditions written the other way around", l: holds("ge_ge", three, op("nat.ge", c, a), [op("nat.ge", b, a), op("bool.not", op("nat.gt", b, c))]), uses: "le_trans" },
+  { name: "conditions that are `!` of the opposite", l: holds("not_not", three, op("bool.not", op("nat.ge", a, c)), [op("bool.not", op("nat.lt", b, a)), op("bool.not", op("nat.le", c, b))]), uses: "lt_of_le_of_lt" },
+])("a comparison follows from the law's own conditions: $name", ({ l, uses }) => {
+  const found = proofsOf(l);
+  expect(found.map((f) => f.law.name)).toEqual([l.name]);
+  expect(found[0]!.how.uses).toContain(`N.Nat.lemma.${uses}`);
+}, T);
+
+test.each([
+  { name: "at most the high end", l: holds("clamp_is_at_most_hi", inRange, op("nat.le", clamped, hi), [op("nat.le", lo, hi)]) },
+  { name: "at least the low end", l: holds("clamp_is_at_least_lo", inRange, op("nat.ge", clamped, lo), [op("nat.le", lo, hi)]) },
+])("a clamped number is $name: the second condition is split inside the helper law about the first, and each is told the law's condition", ({ l }) => {
+  const found = proofsOf(l);
+  expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1.helper1`, l.name], [`${l.name}.helper1`, l.name], [l.name, undefined]]);
+  expect(found.map((f) => f.how.method)).toEqual(["cases", "cases", "computation"]);
+}, T);
+
+test.each([
+  { name: "no fact links the two", l: holds("unlinked", three, op("nat.le", a, c), [op("nat.le", a, b)]) },
+  { name: "the facts link them the wrong way", l: holds("backwards", three, op("nat.le", c, a), [op("nat.le", a, b), op("nat.le", b, c)]) },
+])("a comparison the facts don't give isn't found: $name", ({ l }) => {
+  const { found, attempts } = search([l], LIMIT, undefined, natLemmas);
+  expect(found).toEqual([]);
+  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+}, T);

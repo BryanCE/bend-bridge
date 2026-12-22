@@ -1,12 +1,12 @@
 /**
- * What a test says of the value it tests, for what is read after it: an optional value is present there, or a union's is one of some cases. A value it opens goes by a name of its own.
+ * What a test says of the value it tests, for what is read after it: an optional value is present there, or a union's, or one of several plain values, is one of some cases. A value it opens goes by a name of its own.
  *
  * @module
  */
 import type { Node } from "typescript/ast";
 import { tagsOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Context, declOf, hold, nameFor, type Operand, type Scope, type Trial } from "./context.ts";
+import { type Context, declOf, eitherIn, heldAs, hold, nameFor, type Operand, type Scope, type Trial } from "./context.ts";
 import type { Openable } from "./optional.ts";
 
 /** Whether `a` and `b` read the same variable, or the same field, item or value by key of one, by a path of any length. */
@@ -28,9 +28,23 @@ export const openedIn = (scope: Scope, read: Value): Value => {
 /** The first test around `scope` of the value `of` that is read as if it said nothing. */
 export const trialOf = (scope: Scope, of: Value): Trial | undefined => scope.trials.find((trial) => sameRead(trial.of, of));
 
-/** The cases that union value `of` could be where its tag was tested, or can be where that test opened it; undefined where no test used as a value says. */
-export const casesKnown = (scope: Scope, of: Value): ReadonlySet<string> | undefined =>
-  of.v === "var" ? (scope.opened.find(({ name }) => name === of.name)?.cases ?? scope.tested.get(of.name)) : undefined;
+/** The cases that value `of`, a union's or one of several plain ones, could be where it was tested, or can be where that test opened it or a branch on it leaves them; undefined where no test says. */
+export const casesKnown = (scope: Scope, of: Value): ReadonlySet<string> | undefined => {
+  if (of.v !== "var") return undefined;
+  const { name } = of;
+  // What is left of an optional variable is whether it is present, and says nothing of its inner value.
+  const left = scope.locals.get(name)?.k.k === "maybe" ? undefined : scope.left.get(name)?.tags;
+  return scope.opened.find((known) => known.name === name)?.cases ?? scope.tested.get(name) ?? left;
+};
+
+/** `read` where its place uses it ({@link openedIn}). One of several plain values that a test around it tells apart stops the read, and the test is read again. */
+export const usedIn = (cx: Context, scope: Scope, read: Value): Value | undefined => {
+  const here = openedIn(scope, read);
+  const trial = trialOf(scope, here);
+  if (!trial || !eitherIn(cx, trial.k)) return here;
+  trial.needed = true;
+  return undefined;
+};
 
 /** Give back what is in `notes` now, when it is called. */
 const restoring = <Key, Held>(notes: Map<Key, Held>): (() => void) => {
@@ -42,7 +56,7 @@ const restoring = <Key, Held>(notes: Map<Key, Held>): (() => void) => {
 };
 
 /**
- * What `read` makes where nothing is known of the case of `tested`. `needed` is whether it reads a field that only some of the cases have.
+ * What `read` makes where nothing is known of the case of `tested`. `needed` is whether it reads a field that only some of the cases have, or uses one of several plain values.
  * Then it stops there with nothing reported, every name it took is free again, and the caller reads it again with the value opened.
  */
 export const readUntold = async <Read>(scope: Scope, tested: Omit<Trial, "needed">, read: (inside: Scope) => Promise<Read | undefined>): Promise<{ readonly needed: boolean; readonly made: Read | undefined }> => {
@@ -53,17 +67,17 @@ export const readUntold = async <Read>(scope: Scope, tested: Omit<Trial, "needed
   return { needed: trial.needed, made };
 };
 
-/** A name for `of` once it is opened as a `k`, and the scope where every read of `of` is that name: the value `of` is there, known to be one of `cases` when it is a union's. */
-const openedAs = (scope: Scope, of: Value, k: K): { readonly name: string; readonly inside: (cases?: ReadonlySet<string>) => Scope } => {
+/** A name for `of` once it is opened as a `k`, and the scope where every read of `of` is that name: the value `of` is there, known to be one of `cases` when it is a union's or one of several plain values. */
+const openedAs = (cx: Context, scope: Scope, of: Value, k: K): { readonly name: string; readonly inside: (cases?: ReadonlySet<string>) => Scope } => {
   const { name, scope: held } = hold(scope, nameFor(k), { k, by: "const" });
-  return { name, inside: (cases) => ({ ...held, opened: [...scope.opened, { of, name, cases }] }) };
+  return { name, inside: (cases) => ({ ...held, locals: new Map(held.locals).set(name, { k: cases ? heldAs(cx, k, cases) : k, by: "const" }), opened: [...scope.opened, { of, name, cases }] }) };
 };
 
 /** What `e` gives where `of` is present, and where it is absent. `arms` reads both, given the inner value of `of` and the scope where every read of `of` is that value. */
 export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Scope, arms: (inner: Operand, inside: Scope) => Promise<{ readonly some: Value; readonly none: Value } | undefined>): Promise<Extract<Value, { v: "when" }> | undefined> => {
   const { inner: k } = of.k;
   const at = cx.where(e);
-  const { name, inside } = openedAs(scope, of.value, k);
+  const { name, inside } = openedAs(cx, scope, of.value, k);
   const read = await arms({ value: { v: "var", name, at }, k }, inside());
   return read && { v: "when", of: of.value, name, ...read, at };
 };
@@ -77,7 +91,7 @@ const chosenByCase = (cx: Context, e: Node, { value: on, k: type }: Operand, nam
 export const tagWritten = (cx: Context, e: Node, of: Operand, k: K, scope: Scope): Value | undefined => {
   const arms = tagsOf(of.k, cx.decls).map((tag) => ({ tags: [tag], value: { v: "lit", k, value: tag, at: cx.where(e) } as const }));
   const last = arms.pop();
-  return last && chosenByCase(cx, e, of, openedAs(scope, of.value, of.k).name, { arms, otherwise: last.value });
+  return last && chosenByCase(cx, e, of, openedAs(cx, scope, of.value, of.k).name, { arms, otherwise: last.value });
 };
 
 /** The two sides of a condition: what goes where it is true, and where it is false. */
@@ -101,7 +115,7 @@ const testIn = (cond: Value): { readonly test: Extract<Value, { v: "is" }>; read
   return inner && { ...inner, holds: !inner.holds };
 };
 
-/** The sides of `cond`, which `e` writes, each read where what `cond` tests is known. An optional value is opened in the side where it is present, and a union's only when a side reads a field that some of its cases lack. */
+/** The sides of `cond`, which `e` writes, each read where what `cond` tests is known. An optional value is opened in the side where it is present, a union's only when a side reads a field that some of its cases lack, and one of several plain values only when a side uses it. */
 export const toldBy = async <Read>(cx: Context, e: Node, cond: Value, scope: Scope, { read, values, only }: Reading<Read>): Promise<Told<Read> | undefined> => {
   const apart = async (inside: Scope): Promise<Told<Read> | undefined> => {
     const made = await read({ yes: inside, no: inside });
@@ -120,11 +134,11 @@ export const toldBy = async <Read>(cx: Context, e: Node, cond: Value, scope: Sco
     });
     return chosen && { chosen };
   }
-  if (declOf(cx, k)?.kind !== "union") return apart(scope);
+  if (declOf(cx, k)?.kind !== "union" && !eitherIn(cx, k)) return apart(scope);
   const cases = casesKnown(scope, of) ?? new Set(tagsOf(k, cx.decls));
   const untold = await readUntold(scope, { of, k, cases }, apart);
   if (!untold.needed) return untold.made;
-  const { name, inside } = openedAs(scope, of, k);
+  const { name, inside } = openedAs(cx, scope, of, k);
   const listed = inside(new Set([...cases].filter((tag) => tags.includes(tag))));
   const others = inside(new Set([...cases].filter((tag) => !tags.includes(tag))));
   const made = await read(holds ? { yes: listed, no: others } : { yes: others, no: listed });

@@ -102,7 +102,7 @@ const given = async (cx: Context, e: Expression, assignment: Assignment, held: K
   const v = await assignment.valueFor(held);
   const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
   if (!k) return undefined;
-  const read = lifted({ value: v, k }, held);
+  const read = lifted(cx, { value: v, k }, held);
   const inner = innerOf(read.k);
   return inner.k !== "num" || kindName(inner) === kindName(innerOf(held)) ? read.value : cx.refuse(e, ...(await misfit(read.k)));
 };
@@ -138,7 +138,7 @@ export const rearrange = async (cx: Context, { whole: e, array, how }: Rearrange
   if (why) return cx.refuse(e, ...why);
   const items = await itemsOf(cx, array, scope);
   const value = items && (await how.after(cx, items, e, scope));
-  return local && name !== undefined && value ? setTo(cx, e, name, lifted({ value, k: { k: "array", item: items.item } }, local.k).value, scope) : undefined;
+  return local && name !== undefined && value ? setTo(cx, e, name, lifted(cx, { value, k: { k: "array", item: items.item } }, local.k).value, scope) : undefined;
 };
 
 /** What `e` does, which sets the field `target` by `assignment`. Nothing but its local holds the object, so the local is given a new one with the field in it, `const` or not. */

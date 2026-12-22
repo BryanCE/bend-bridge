@@ -455,3 +455,60 @@ describe("a union tagged by a boolean", () => {
     expect(problems.map((p) => p.problem)).toEqual(["union Three has no tag field, so its members can't be told apart reliably"]);
   }, 30_000);
 });
+
+describe("a union of plain values", () => {
+  const app = (types: string, params: string): Readonly<Record<string, string>> => ({
+    "src/app.ts": `import type { Int, Nat } from "@bend-bridge/ts";\n${types}\n/** @bend-ts */\nexport function same(${params}): boolean { return true; }\n`,
+  });
+  const NAT: K = { k: "num", bend: "Nat" };
+  const text = (type: string) => ({ is: "string", ctor: `${type}String`, type: { k: "string" } }) as const;
+  const count = (type: string) => ({ is: "number", ctor: `${type}Number`, type: NAT }) as const;
+  const flag = (type: string) => ({ is: "boolean", ctor: `${type}Boolean`, type: { k: "bool" } }) as const;
+  /** The cases of each union of plain values, by its name. */
+  const eithers = ({ decls }: TypeSet) => Object.fromEntries(decls.flatMap((d) => (d.kind === "either" ? [[d.name, d.cases] as const] : [])));
+
+  test("has a case for each, under its alias or its parts' names, and its codecs type-check against the app", async () => {
+    const { types, fns, problems, dir } = await reached("plain-union", app(
+      "export type Label = string | Nat;\nexport interface Row { label: Label | null; flag?: Nat | boolean }",
+      "a: Label, b: string | Nat, c: boolean | Nat | string, d: Row, e?: Nat | boolean",
+    ));
+    expect([problems, types.problems]).toEqual([[], []]);
+    expect(eithers(types)).toEqual({
+      Label: [text("Label"), count("Label")],
+      NatOrBoolean: [count("NatOrBoolean"), flag("NatOrBoolean")],
+      StringOrNatOrBoolean: [text("StringOrNatOrBoolean"), count("StringOrNatOrBoolean"), flag("StringOrNatOrBoolean")],
+    });
+    const ref = (name: string): K => ({ k: "ref", name });
+    const maybe: K = { k: "maybe", inner: ref("NatOrBoolean"), style: "undefined" };
+    expect(fns[0]?.params.map((p) => p.k)).toEqual([ref("Label"), ref("Label"), ref("StringOrNatOrBoolean"), ref("Row"), maybe]);
+    const row = types.decls.find((d) => d.name === "Row");
+    expect(row?.kind === "record" ? row.fields.map((f) => f.type) : []).toEqual([{ k: "maybe", inner: ref("Label"), style: "null" }, maybe]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+
+  test("written in place is one type, named by its parts, in whichever order they are written", async () => {
+    const { types, problems, dir } = await reached("plain-union-in-place", app("", "a: string | Nat, b: Nat | string"));
+    expect(problems).toEqual([]);
+    expect(eithers(types)).toEqual({ StringOrNat: [text("StringOrNat"), count("StringOrNat")] });
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+
+  test("is refused where typeof can't tell its parts apart, with why", async () => {
+    const PARTS = "among its parts, and only string, boolean and one number type can be told apart by typeof";
+    const refusals = [
+      ["Both", "Nat | Int", "union Both has two number types, and typeof cannot tell Nat from Int"],
+      ["Loose", "string | number", "plain `number` doesn't say which Bend number it is"],
+      ["Mixed", "string | Order", "union Mixed mixes objects and primitives (or several primitive types)"],
+      ["Partly", '"a" | Nat', `union Partly has "a" ${PARTS}`],
+      ["Half", "string | true", `union Half has true ${PARTS}`],
+    ] as const;
+    const types = ["export interface Order { id: string }", ...refusals.map(([name, type]) => `export type ${name} = ${type};`)].join("\n");
+    const { problems } = await reached("plain-union-refused", app(types, refusals.map(([name], i) => `p${i}: ${name}`).join(", ")));
+    expect(problems.map((p) => p.problem)).toEqual(refusals.map(([, , problem]) => problem));
+    for (const { fix } of problems) expect(fix).toMatch(/tagged union of objects|import \{ Nat, Int/);
+  }, 30_000);
+});

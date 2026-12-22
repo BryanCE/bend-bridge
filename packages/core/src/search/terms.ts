@@ -15,6 +15,9 @@ export function* termsIn(x: Term): Generator<Term> {
   for (const term of childrenOf(x)) yield* termsIn(term);
 }
 
+/** What the laws of nat.bend are named under, as a proof names them. */
+export const NAT_LAWS = `${TRANSLATION_ALIASES.lemmas}.Nat`;
+
 /** The names in `x` that stand alone: its variables, and the types it passes to a def, as in `List.append(&2, T.Card, xs, ys)`. */
 export const namesIn = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
 

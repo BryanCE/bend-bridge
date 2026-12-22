@@ -7,20 +7,18 @@ import type { Refusal } from "../bend-failure.ts";
 import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Term } from "../bend-read.ts";
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
-import { COMPUTE, isEquation, type Smaller } from "./candidate.ts";
-import { BOOL_DEFS, differencesBetween, helperDef, termsIn, type Call } from "./terms.ts";
+import { COMPUTE, isEquation } from "./candidate.ts";
+import { NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
+import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /** A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them. */
 export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every" };
 
 /**
  * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, and
- * `around` is the goal's left side with a hole, `_`, where `from` is. `smaller` has the smaller values it is told of.
+ * `around` is the goal's left side with a hole, `_`, where `from` is. `uses` has what the facts in hand it is told take.
  */
-export type GoalHelper = Helper & { readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly smaller: readonly string[] };
-
-/** A goal Bend refused, and what the law under proof says of smaller values that its arm may still use. */
-export type Stuck = Refusal & { readonly inHand: readonly Smaller[] };
+export type GoalHelper = Helper & { readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly uses: Uses };
 
 /** The mark for the rewritten place. */
 const HOLE: Term = { t: "var", name: "_" };
@@ -149,13 +147,13 @@ const CHOICE = helperDef("if", "pick");
 
 /**
  * The helper law about the condition `c` of a refused goal of Bend type `type`: the goal with a Bool variable `b` in place of `c`, for
- * every value of that and of the goal's other variables, given that `c` equals `b`, and what the law says of each smaller value in
- * `inHand`. The goal is the helper law at `c`, which equals itself.
+ * every value of that and of the goal's other variables, given that `c` equals `b`, and each fact in
+ * `told`. The goal is the helper law at `c`, which equals itself.
  *
  * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there.
  */
-function helperOn(c: Term, [expected, observed]: readonly [Term, Term], { inHand, ...refused }: Stuck, type: string): GoalHelper {
-  const names = new Set([expected, observed, ...inHand.flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
+function helperOn(c: Term, [expected, observed]: readonly [Term, Term], refused: Refusal, told: readonly Known[], type: string): GoalHelper {
+  const names = new Set([expected, observed, ...told.flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
   const free = typedIn(refused, names);
   const taken = new Set(names);
   const fresh = (base: string): string => {
@@ -164,11 +162,11 @@ function helperOn(c: Term, [expected, observed]: readonly [Term, Term], { inHand
     return name;
   };
   const splits = fresh("b");
-  const told = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : Bool}` }, ...inHand.map((known): Param => ({ name: fresh("s"), type: `{${showTerm(known.lhs)} == ${showTerm(known.rhs)} : ${known.type}}` }))];
+  const facts = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : Bool}` }, ...told.map((known): Param => ({ name: fresh("s"), type: `{${showTerm(known.lhs)} == ${showTerm(known.rhs)} : ${known.type}}` }))];
   const over = (side: Term): Expr => ({ t: "lit", text: showTerm(replaceTerm(side, c, { t: "var", name: splits })) });
   return {
-    law: { doc: [], params: [{ name: splits, type: "Bool" }, ...free, ...told], given: [], lhs: over(expected), rhs: over(observed), type }, splits: { on: splits },
-    args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...inHand.map((known) => known.name)], from: expected, to: observed, around: HOLE, smaller: inHand.map((known) => known.value),
+    law: { doc: [], params: [{ name: splits, type: "Bool" }, ...free, ...facts], given: [], lhs: over(expected), rhs: over(observed), type }, splits: { on: splits },
+    args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...told.map((known) => known.name)], from: expected, to: observed, around: HOLE, uses: usesOf(told),
   };
 }
 
@@ -178,14 +176,15 @@ function sidesOf({ expected, observed }: Refusal): readonly [Term, Term] | undef
   return lhs && rhs && [lhs, rhs];
 }
 
-/** The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told nothing of smaller values. */
-export function* choiceHelpers(refused: Refusal, type: string): Generator<GoalHelper> {
-  const sides = sidesOf(refused);
+/** The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, and nothing of smaller values. */
+export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper> {
+  const sides = sidesOf(stuck);
   if (!sides) return;
+  const told = together(stuck.inHand.filter((known) => known.smaller.length === 0));
   for (const at of sides.flatMap((side) => [...termsIn(side)])) {
     const c = at.t === "call" && CHOICE.test(at.fn) ? at.args[0] : undefined;
     // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
-    if (c?.t === "call") yield helperOn(c, sides, { ...refused, inHand: [] }, type);
+    if (c?.t === "call") yield helperOn(c, sides, stuck, told, type);
   }
 }
 
@@ -195,14 +194,14 @@ const callsInside = (x: Term): readonly Call[] =>
 
 /**
  * The helper laws about conditions wherever they are in a refused goal of Bend type `type`, the innermost first: one for each call in it
- * that `isCondition` says is a Bool Bend can't compute, told what the law says of smaller values. A side that is itself a condition, or
+ * that `isCondition` says is a Bool Bend can't compute, told the facts in hand. A side that is itself a condition, or
  * puts conditions together with `&&`, `||` and `!`, isn't split on those: the goal says what they are, and {@link tableHelpers} is about them.
  */
 export function* conditionHelpers(stuck: Stuck, type: string, isCondition: (at: Call) => boolean): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const calls = new Map(sides.flatMap(atomsOf).flatMap(callsInside).map((at) => [showTerm(at), at]));
-  for (const c of calls.values()) if (isCondition(c)) yield helperOn(c, sides, stuck, type);
+  for (const c of calls.values()) if (isCondition(c)) yield helperOn(c, sides, stuck, together(stuck.inHand), type);
 }
 
 /** Whether a call gives a Bool, by its def's type as Bend prints it. One short of arguments is a function. */
@@ -244,7 +243,7 @@ function tableOf(from: Term, to: Term): Omit<GoalHelper, "around"> | undefined {
   const names = TABLE_VARIABLES.slice(0, atoms.length);
   const variables = new Map(names.map((name, i) => [atoms[i] ?? name, name]));
   const [lhs, rhs] = [overVariables(from, variables), overVariables(to, variables)];
-  return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to, smaller: [] };
+  return { law: { doc: [], params: names.map((name) => ({ name, type: "Bool" })), given: [], lhs, rhs, type: "Bool" }, splits: "every", args: atoms, from, to, uses: NO_USES };
 }
 
 /** The truth table for a place where the two sides differ and one is put together with `&&`, `||` and `!`; undefined when there is none. */

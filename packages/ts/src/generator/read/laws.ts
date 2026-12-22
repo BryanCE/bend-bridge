@@ -69,7 +69,7 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
   // A side like `[]` has no type of its own, so the other gives the law's type.
   const sides = await cx.read.both(cx, claim.lhs, claim.rhs, undefined, scope);
   if (!sides || given.length !== claim.given.length) return undefined;
-  const [{ value: lhs, k }, { value: rhs, k: other }] = alike(sides);
+  const [{ value: lhs, k }, { value: rhs, k: other }] = alike(cx, sides);
   const why = mixing("eq", innerOf(k), innerOf(other)) ?? apart(k, other);
   return why ? cx.refuse(claim.lhs, ...why) : { given, lhs, rhs, k };
 };

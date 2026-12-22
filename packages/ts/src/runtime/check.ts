@@ -120,6 +120,7 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean)
       case "enum": return pick(r, d.values).value;
       case "record": return genFields(d.fields, r, size);
       case "tuple": return d.items.map((k) => gen(k, r, size - 1));
+      case "either": return gen(pick(r, d.cases).type, r, size);
       case "union": {
         // Past the size bound, prefer a case with no fields of its own type, so recursion ends.
         const c = size > 0 ? pick(r, d.cases) : (d.cases.find((x) => x.fields.every((f) => f.type.k !== "ref" || f.type.name !== name)) ?? pick(r, d.cases));
@@ -148,6 +149,7 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean)
     switch (d.kind) {
       case "enum": return d.values.map((x) => exactly(x.value));
       case "union": return d.cases.map((c) => ({ make: (r) => genCase(d.tagKey, c, r, DEPTH), holds: (v) => tagOf(v, d.tagKey) === c.tag }));
+      case "either": return d.cases.map((c) => ({ make: (r) => gen(c.type, r, DEPTH), holds: (v) => typeof v === c.is }));
       case "record":
       case "tuple": return [whatever((r) => genDecl(name, r, DEPTH))];
     }
@@ -194,6 +196,10 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean)
         const tag = tagOf(v, d.tagKey);
         const c = d.cases.find((x) => x.tag === tag);
         return c ? smallerFields(v, c.fields) : [];
+      }
+      case "either": {
+        const c = d.cases.find((x) => x.is === typeof v);
+        return c ? smaller(v, c.type) : [];
       }
     }
   };
@@ -294,6 +300,7 @@ const asBound = (value: unknown, k: K, decls: ReadonlyMap<string, Decl>): unknow
         case "union": return inFields(d.cases.find((c) => c.tag === tagOf(value, d.tagKey))?.fields ?? []);
         case "tuple": return Array.isArray(value) ? d.items.map((item, i) => asBound(value[i], item, decls)) : value;
         case "enum":
+        case "either":
         case undefined: return value;
       }
     }

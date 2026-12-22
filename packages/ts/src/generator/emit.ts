@@ -88,6 +88,7 @@ const writtenOut = (d: Decl, named: (name: string) => string): string => {
     case "enum": return d.values.map((v) => JSON.stringify(v.value)).join(" | ");
     case "record": return `{ ${fields(d.fields).join("; ")} }`;
     case "tuple": return `[${d.items.map((k) => hostTypeOf(k, named)).join(", ")}]`;
+    case "either": return d.cases.map((c) => hostTypeOf(c.type, named)).join(" | ");
     case "union": return d.cases.map((c) => `{ ${[`${JSON.stringify(d.tagKey)}: ${JSON.stringify(c.tag)}`, ...fields(c.fields)].join("; ")} }`).join(" | ");
   }
 };
@@ -148,6 +149,10 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string | unde
       out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.union<${T}, B_${d.name}>()(${JSON.stringify(d.tagKey)}, {`);
       for (const c of d.cases) out.push(`  [${JSON.stringify(tagName(c))}]: { ${typeof c.tag === "boolean" ? `tag: ${c.tag}, ` : ""}ctor: ${JSON.stringify(c.ctor)}${fieldObj(c.fields)} },`);
       out.push(`});`);
+    }
+    if (d.kind === "either") {
+      out.push(`export type B_${d.name} = ${d.cases.map((c) => `{ $: ${JSON.stringify(c.ctor)}; "value": ${shapeOf(c.type)} }`).join(" | ")};`);
+      out.push(`export const ${d.name}: ${RT}.Codec<${T}, B_${d.name}> = ${RT}.either<${T}, B_${d.name}>()({ ${d.cases.map((c) => `${JSON.stringify(c.is)}: { ctor: ${JSON.stringify(c.ctor)}, value: ${codecOf(c.type)} }`).join(", ")} });`);
     }
     if (d.kind === "tuple") {
       out.push(`export type B_${d.name} = { $: ${JSON.stringify(d.ctor)}${d.items.map((k, i) => `; "v${i}": ${shapeOf(k)}`).join("")} };`);

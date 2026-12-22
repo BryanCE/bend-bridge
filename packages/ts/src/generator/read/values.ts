@@ -3,21 +3,22 @@
  *
  * @module
  */
+import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { ConditionalExpression, Expression, Identifier } from "typescript/ast";
 import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
-import { innerOf, kindOf as typeOf } from "@bend-bridge/core";
-import type { K, Kinds, Value } from "@bend-bridge/core";
+import { innerOf, kindOf as typeOf, tagsOf } from "@bend-bridge/core";
+import type { K, Kinds, PlainType, Value } from "@bend-bridge/core";
 import { indexed } from "./arrays.ts";
 import { called } from "./calls.ts";
 import { constantIn, constantValue, memberIn, memberValue, sidesOf, tableIn } from "./constants.ts";
-import { type Context, declOf, heldKind, kindName, nameIn, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides } from "./context.ts";
+import { type Context, declOf, eitherIn, heldAs, heldKind, isAll, kindName, type Left, nameIn, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides } from "./context.ts";
 import { chained, fieldOf } from "./fields.ts";
 import { listOf, made } from "./literals.ts";
 import { newMap } from "./maps.ts";
-import { openedIn, toldBy } from "./narrowing.ts";
-import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, STRING } from "./operators.ts";
-import { absentIn, belowNat, forPlace, lifted, NON_NULL, noneOf, OPTIONAL_INDEX, refuseTruthiness } from "./optional.ts";
+import { casesKnown, toldBy, usedIn } from "./narrowing.ts";
+import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, settled, STRING } from "./operators.ts";
+import { absentIn, forPlace, lifted, misplaced, NON_NULL, noneOf, OPTIONAL_INDEX, refuseTruthiness, widened } from "./optional.ts";
 import { newSetIn, setLeaves, setUnheld } from "./sets.ts";
 import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
@@ -34,6 +35,7 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
   [SyntaxKind.NonNullExpression, NON_NULL],
   [SyntaxKind.DeleteExpression, { what: "`delete`, which changes an object in place,", fix: "build the object without the key in TypeScript, and pass it in" }],
+  [SyntaxKind.TypeOfExpression, { what: "`typeof` used as a value", fix: 'compare it with the name of a type, e.g. `typeof value === "string"`' }],
   [SyntaxKind.AwaitExpression, { what: "`await`", fix: "await in TypeScript and pass the resolved value in" }],
 ]);
 
@@ -48,13 +50,14 @@ export const refusalOf = (e: Expression): Refusal | undefined => {
 /** Refuse the name `id`, which is no variable in scope and no constant. */
 export const unknownName = (cx: Context, id: Identifier): undefined => cx.refuse(id, `\`${id.text}\` isn't a parameter or a local of this function`, "use only the function's parameters, the locals declared before this line, and top-level constants set to a literal");
 
-/** The value `e` writes, for the place it is in: what a `want` takes for it ({@link lifted}). An optional value is refused where a plain one goes, and an Int where a Nat does. */
+/** The value `e` writes, for the place it is in: what a `want` takes for it ({@link lifted}). A value that can be what the place doesn't take is refused: an optional one or one of several plain ones where a plain one goes, and an Int where a Nat does. */
 export const value = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (!want) return asWritten(cx, e, want, scope);
   const read = forPlace(cx, e, await operand(cx, e, want, scope), want, scope);
   if (!read) return undefined;
-  const why = belowNat(bare(e).getText(), read.k, want);
-  return why ? cx.refuse(e, ...why) : lifted(read, want).value;
+  const placed = lifted(cx, read, want);
+  const why = misplaced(cx, bare(e).getText(), placed, want);
+  return why ? cx.refuse(e, ...why) : placed.value;
 };
 
 /** The value `e` writes, as it is. A `hint` is the type of its place or of a value beside it, and gives a literal its type. */
@@ -71,15 +74,25 @@ const asWritten = async (cx: Context, e: Expression, hint: K | undefined, scope:
   return absent ? noneOf(cx, e, absent, hint) : presentAsWritten(cx, e, want, scope);
 };
 
+/** What TypeScript calls a type that `typeof` gives each answer for. */
+const FLAGS: Readonly<Record<PlainType, TypeFlags>> = { string: TypeFlags.StringLike, number: TypeFlags.NumberLike, boolean: TypeFlags.BooleanLike };
+
+/** The type that `e` goes in as, in a place of type `want`: where that is one of several plain values, the one TypeScript says `e` is, if it does. */
+const wantedOf = async (cx: Context, e: Expression, want: K | undefined): Promise<K | undefined> => {
+  for (const { is, type } of eitherIn(cx, want)?.cases ?? []) if (await isAll(cx, e, FLAGS[is])) return type;
+  return want;
+};
+
 /** {@link asWritten}, for an expression that is no `undefined` or `null`, no `?:` and no chain with a `?.`. */
-const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
+  const want = await wantedOf(cx, e, place);
   const constant = await constantIn(cx, e);
   if (constant) return constantValue(cx, e, constant, want, scope);
   if (isIdentifier(e)) {
     const name = await nameIn(cx, e, scope);
     if (!name) return unknownName(cx, e);
-    return scope.locals.get(name)?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : openedIn(scope, { v: "var", name, at });
+    return scope.locals.get(name)?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : usedIn(cx, scope, { v: "var", name, at });
   }
   if (isPropertyAccessExpression(e)) {
     const member = await memberIn(cx, e);
@@ -107,18 +120,26 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
   return refuseForm(cx, e, refusalOf(e) ?? { what: "this expression", fix: "use parameters, locals, their fields, object and array literals, literals and calls of translated functions" });
 };
 
+/** `sides`, each as the case it is of `want` where that is one of several plain values and the two aren't one type already. */
+const asSeveral = (cx: Context, [yes, no]: readonly [Operand, Operand], want: K | undefined): readonly [Operand, Operand] => {
+  const place = want && innerOf(want);
+  return place && eitherIn(cx, place) && kindName(innerOf(yes.k)) !== kindName(innerOf(no.k)) ? [widened(cx, yes, place), widened(cx, no, place)] : [yes, no];
+};
+
 /** The two sides of `e`, as two values of one type, each read in its own scope. */
 const bothSides = async (cx: Context, e: ConditionalExpression, want: K | undefined, within: { readonly yes: Scope; readonly no: Scope }): Promise<readonly [yes: Operand, no: Operand] | undefined> => {
   const sides = await sidesOf(cx, e.whenTrue, e.whenFalse);
   const [typed, other] = sides.swapped ? [within.no, within.yes] : [within.yes, within.no];
   const first = await operand(cx, sides.typed, want, typed);
   const both = first && (await withOther(cx, sides, first, want ?? first.k, other));
-  return both && oneKind(cx, e, "?:", both);
+  return both && oneKind(cx, e, "?:", asSeveral(cx, both, want));
 };
 
-/** `cond ? yes : no`. What `cond` tests is known in each side ({@link toldBy}). */
+/** `cond ? yes : no`. What `cond` tests is known in each side ({@link toldBy}). Where `cond` is settled, and the place says which type the whole is, it is the side that JavaScript runs. */
 const picked = async (cx: Context, e: ConditionalExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const cond = await condition(cx, e.condition, scope);
+  const answered = want && cond && settled(cond);
+  if (answered !== undefined) return asWritten(cx, answered ? e.whenTrue : e.whenFalse, want, scope);
   const told = cond && (await toldBy(cx, e, cond, scope, { read: (within) => bothSides(cx, e, want, within), values: ([yes, no]) => ({ yes: yes.value, no: no.value }) }));
   if (!told) return undefined;
   return "chosen" in told ? told.chosen : pickedBy(cx, e, cond, told.apart);
@@ -132,16 +153,24 @@ const partKinds = (cx: Context, k: K | undefined, part: string): readonly K[] =>
   return [...new Map(fields.filter((f) => f.ts === part).map((f) => [JSON.stringify(f.type), f.type])).values()];
 };
 
-/** What the reader knows of the types in a value. A name a value gives a part of its own is in no scope outside it, and `scope.used` has its type. */
-const kindsIn = (cx: Context, scope: Scope): Kinds => {
+/** What the name that `v` gives its value can be in the arm for `tag`, or with no `tag` where no arm lists its case. `known` is what the names given around `v` can be. */
+const leftInCase = (cx: Context, scope: Scope, { on, type, arms }: Extract<Value, { v: "cases" }>, tag: string | undefined, known: ReadonlyMap<string, Left>): Left => {
+  const possible = (on.v === "var" ? known.get(on.name)?.tags : undefined) ?? casesKnown(scope, on) ?? new Set(tagsOf(type, cx.decls));
+  const listed = arms.filter((arm) => tag === undefined || arm.tags.includes(tag)).flatMap((arm) => arm.tags);
+  const tags = new Set([...possible].filter((each) => listed.includes(each) === (tag !== undefined)));
+  return { tags, k: heldAs(cx, type, tags) };
+};
+
+/** What the reader knows of the types in a value. A name a value gives a part of its own is in no scope outside it: `known` has its type where that is by its case, and `scope.used` has it elsewhere. */
+const kindsIn = (cx: Context, scope: Scope, known: ReadonlyMap<string, Left> = new Map()): Kinds => {
   const kinds: Kinds = {
-    variable: (name) => heldKind(scope, name) ?? scope.used.get(name),
+    variable: (name) => known.get(name)?.k ?? heldKind(scope, name) ?? scope.used.get(name),
     result: (fn) => cx.signatures.get(fn)?.ret,
     field: (of, part) => {
       const [k, ...others] = partKinds(cx, typeOf(of, kinds), part);
       return others.length ? cx.narrowed.get(of)?.get(part) : k;
     },
-    inCase: () => kinds,
+    inCase: (v, tag) => kindsIn(cx, scope, new Map(known).set(v.name, leftInCase(cx, scope, v, tag, known))),
   };
   return kinds;
 };

@@ -7,15 +7,23 @@ import { readBendOutcome } from "../bend-failure.ts";
 import { readTerm, type Lemma } from "../bend-read.ts";
 import { printExpr, type BendLaw } from "../bend-term.ts";
 import type { FoundProof, SearchInput } from "../find-proof.ts";
-import { isEquation, provenName } from "./candidate.ts";
+import { isAboutCondition, provenName } from "./candidate.ts";
 import { claimOf } from "./helper-laws.ts";
 import { waysToSplit, type Ways } from "./shapes.ts";
+import { namesIn } from "./terms.ts";
 
 /**
  * What a goal may be rewritten with: a lemma or a found law, at any place its left side is, or a found helper law stated for
- * a goal, which rewrites only a goal it would be stated for again. `claim` is that law's {@link claimOf}.
+ * a goal, which rewrites only a goal it would be stated for again. `claim` is that law's {@link claimOf}. An `implication` is a lemma that
+ * needs facts, which rewrites only a goal it proves from the facts in hand.
  */
-export type Fact = { readonly kind: "lemma"; readonly lemma: Lemma } | { readonly kind: "stated"; readonly name: string; readonly claim: string };
+export type Fact = { readonly kind: "lemma"; readonly lemma: Lemma } | { readonly kind: "stated"; readonly name: string; readonly claim: string } | { readonly kind: "implication"; readonly name: string };
+
+/** `lemma` as a fact. One whose left side lacks a parameter needs a fact for it: a value alone can't be missing, as nothing would say what it is. */
+function lemmaFact(lemma: Lemma): Fact {
+  const named = namesIn(lemma.lhs);
+  return lemma.params.every((name) => named.has(name)) ? { kind: "lemma", lemma } : { kind: "implication", name: lemma.name };
+}
 
 /** The type of a def or a law as Bend prints it, asked for in a file about `law`; undefined when Bend prints none. */
 type TypeOf = (name: string, law: BendLaw) => string | undefined;
@@ -52,8 +60,8 @@ function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): Type
 function factOf({ law, helps }: FoundProof): readonly Fact[] {
   if (law.given.length > 0) return [];
   const name = provenName(law);
-  // A helper law about a condition is told what it equals, and one about `&&`, `||` and `!` is over Bools alone. One about a loop splits its rounds, never a Bool.
-  if (helps && (law.params.some(isEquation) || law.params.every((p) => p.type === "Bool"))) return [{ kind: "stated", name, claim: claimOf(law) }];
+  // A helper law about a condition holds where it is told what that equals, and one about `&&`, `||` and `!` is over Bools alone. One about a loop splits its rounds, never a Bool.
+  if (helps && (isAboutCondition(law) || law.params.every((p) => p.type === "Bool"))) return [{ kind: "stated", name, claim: claimOf(law) }];
   const lhs = readTerm(printExpr(law.lhs));
   const rhs = readTerm(printExpr(law.rhs));
   return lhs && rhs ? [{ kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : [];
@@ -68,7 +76,7 @@ export function contextOf(input: SearchInput): Context {
     accepts,
     limit,
     ways: waysToSplit(decls),
-    known: lemmas.map((lemma) => ({ kind: "lemma", lemma })),
+    known: lemmas.map(lemmaFact),
     found,
     facts,
     stated: new Set(),

@@ -403,9 +403,10 @@ type BendFieldsUsed<C> = C extends { fields: infer F }
 type FieldGaps<B extends Ctor, S> = {
   [V in keyof S]: S[V] extends { ctor: infer N } ? Exclude<BendFieldsOf<CtorOf<B, N>>, BendFieldsUsed<S[V]>> : never;
 }[keyof S];
-type Covered<B extends Ctor, S> = ([Exclude<B["$"], CtorsUsed<S>>] extends [never]
+type CtorsCovered<B extends Ctor, S> = [Exclude<B["$"], CtorsUsed<S>>] extends [never]
   ? unknown
-  : { "ERROR: these Bend constructors have no TS case": Exclude<B["$"], CtorsUsed<S>> }) &
+  : { "ERROR: these Bend constructors have no TS case": Exclude<B["$"], CtorsUsed<S>> };
+type Covered<B extends Ctor, S> = CtorsCovered<B, S> &
   ([FieldGaps<B, S>] extends [never] ? unknown : { "ERROR: these Bend fields are never filled": FieldGaps<B, S> });
 
 type RuntimeField = readonly [string, StoredCodec] | readonly [string, StoredCodec, "optional"];
@@ -509,6 +510,40 @@ export const record =
           decodeFields(b, c, at, out);
           return out as T;
         });
+      },
+    );
+  };
+
+/** What `typeof` answers for a plain value of type T. */
+type PlainName<T> = T extends string ? "string" : T extends number ? "number" : T extends boolean ? "boolean" : never;
+/** The part of T that `typeof` answers N for. */
+type PlainPart<T, N> = T extends unknown ? (PlainName<T> extends N ? T : never) : never;
+/** One plain value: which Bend constructor holds it, and the codec of the value itself. */
+type PlainCase<TV, B extends Ctor> = { [N in B["$"]]: CtorOf<B, N> extends { value: infer BV } ? { readonly ctor: N; readonly value: Codec<TV, BV> } : never }[B["$"]];
+type EitherSpec<T, B extends Ctor> = { readonly [N in PlainName<T>]: PlainCase<PlainPart<T, N>, B> };
+type RuntimePlain = { readonly ctor: string; readonly value: StoredCodec };
+
+/**
+ * Map a union of plain values, which TS holds bare, onto a Bend data type with a constructor around each.
+ *
+ *   either<string | Nat, Label>()({ string: { ctor: "LabelString", value: string() }, number: { ctor: "LabelNumber", value: nat() } })
+ *
+ * tsc requires a case for each plain value of T, and that every Bend constructor is used.
+ */
+export const either =
+  <T extends string | number | boolean, B extends Ctor>() =>
+  <const S extends EitherSpec<T, B>>(spec: S & CtorsCovered<B, S> & Stale<Exclude<keyof S, PlainName<T>>, "these plain values are">): Codec<T, B> => {
+    const byType = new Map(Object.entries(spec as unknown as Record<string, RuntimePlain>));
+    const byCtor = new Map([...byType.values()].map((c) => [c.ctor, c]));
+    const types = [...byType.keys()].join(" or ");
+    return codec(
+      (v, at) => {
+        const c = byType.get(typeof v);
+        return c ? ({ $: c.ctor, value: c.value.encode(v, at) } as unknown as B) : fail(at.path, `expected a ${types}, got ${describe(v)}`, v);
+      },
+      (b, at) => {
+        const c = isObjectValue(b) ? byCtor.get(b.$) : undefined;
+        return c ? (c.value.decode((b as unknown as { readonly value: unknown }).value, at) as T) : wrongShape("one of several plain values", b);
       },
     );
   };

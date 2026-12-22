@@ -10,10 +10,11 @@ import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExp
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, declOf, eitherIn, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
 import { toldBy, whenPresent } from "./narrowing.ts";
-import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, widened } from "./optional.ts";
-import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
+import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, refuseSeveral, widened } from "./optional.ts";
+import { plainTest } from "./plains.ts";
+import { bare, joinedBy, negativeIn, objectIn, typeofIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -123,7 +124,7 @@ export const unlikeSides = (form: string, first: K, second: K): Advice | undefin
 
 /** `sides`, which `form` at `e` gives one or the other of, as two values of one type. */
 export const oneKind = (cx: Context, e: Expression, form: string, sides: readonly [Operand, Operand]): readonly [Operand, Operand] | undefined => {
-  const [first, second] = alike(sides);
+  const [first, second] = alike(cx, sides);
   const why = unlikeSides(form, first.k, second.k);
   return why ? cx.refuse(e, ...why) : [first, second];
 };
@@ -194,10 +195,16 @@ export const equality = (cx: Context, k: K): Equality | undefined => {
   return first === undefined ? undefined : sameTag(k, [first, ...rest]);
 };
 
+/** What `cond` always is, where it is a literal; undefined for any other condition. */
+export const settled = (cond: Value): boolean | undefined => (cond.v === "lit" && typeof cond.value === "boolean" ? cond.value : undefined);
+
 /** The conditions that `first` and `rest` are, joined by `&&` or `||`. What one tests is known in those after it, which are one condition with it when that opens the value. `whenOptional` is the fix for an optional value as the first. */
 const conditionsIn = async (cx: Context, by: Connective, [first, second, ...more]: readonly [Expression, ...Expression[]], scope: Scope, whenOptional?: string): Promise<Conditions | undefined> => {
   const left = await cx.read.condition(cx, first, scope, whenOptional);
   if (!left || !second) return left && [left];
+  // JavaScript never runs what a settled condition decides without, so nothing says that is read.
+  const answered = settled(left);
+  if (answered !== undefined) return answered === (by.right === "yes") ? conditionsIn(cx, by, [second, ...more], scope) : [left];
   const answer: Value = { v: "lit", k: BOOL, value: by.right === "no", at: cx.where(first) };
   const told = await toldBy(cx, first, left, scope, {
     read: (within) => conditionsIn(cx, by, [second, ...more], within[by.right]),
@@ -227,9 +234,9 @@ export const orElse = (cx: Context, e: Node, form: string, of: Openable, fallbac
   whenPresent(cx, e, of, scope, async (inner) => {
     const read = await cx.read.operand(cx, fallback, inner.k, scope);
     if (!read) return undefined;
-    const none = widened(read, inner.k);
+    const none = widened(cx, read, inner.k);
     const why = unlikeSides(form, inner.k, none.k);
-    return why ? cx.refuse(e, ...why) : { some: lifted(inner, none.k).value, none: none.value };
+    return why ? cx.refuse(e, ...why) : { some: lifted(cx, inner, none.k).value, none: none.value };
   });
 
 /** `x ?? fallback`. */
@@ -268,7 +275,7 @@ const negatedIf = (negated: boolean, answer: Value, at: Where): Value => (negate
 /** Two plain values that `e` compares by `by`, which it writes as `token`. */
 export const related = (cx: Context, e: Expression, token: string, by: Comparison, operands: readonly [Operand, Operand]): Value | undefined => {
   const at = cx.where(e);
-  const [left, right] = alike(operands);
+  const [left, right] = alike(cx, operands);
   const answer = by === "eq" || by === "ne" ? testCompared(left, right, by, at) : undefined;
   if (answer) return answer;
   const how = comparing(left.k, by);
@@ -319,7 +326,7 @@ const textsAdded = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   return right && { v: "op", op: "string.concat", args: [left, right], at: cx.where(e) };
 };
 
-/** A comparison of two values of one type, or of a tag with a literal. */
+/** A comparison of two values of one type, or of a tag or a `typeof` with a literal. */
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
   const token = e.operatorToken.getText();
   const at = cx.where(e);
@@ -329,11 +336,18 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
     return text && related(cx, e, token, empty.by, [text, { value: { v: "lit", k: STRING, value: "", at }, k: STRING }]);
   }
   const sides = await sidesOf(cx, e.left, e.right);
+  const asked = by === "eq" || by === "ne" ? typeofIn(sides.typed) : undefined;
+  if (asked) {
+    const test = await plainTest(cx, e, asked, sides.other, scope);
+    const is = test && settled(test);
+    return is === undefined ? test && negatedIf(by === "ne", test, at) : { v: "lit", k: BOOL, value: is === (by === "eq"), at };
+  }
   const typed = await cx.read.value(cx, sides.typed, undefined, scope);
   const subject = typed && (await comparedBy(cx, typed, sides.typed, scope));
   if (!subject) return undefined;
   const { of, k, tag } = subject;
   if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
+  if (eitherIn(cx, k)) return refuseSeveral(cx, sides.typed, { value: of, k }, scope);
   if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
     const named = tag ? await caseNamed(cx, sides.other) : undefined;
     if (named === undefined) return cx.refuse(e, ...noLiteral(token, k));
@@ -355,7 +369,7 @@ export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmeti
   if (by === "add" && (await isText(cx, e))) return textsAdded(cx, e, scope);
   const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
-  const [left, right] = alike(operands);
+  const [left, right] = alike(cx, operands);
   const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
   if (typeof op !== "string") return cx.refuse(e, ...op);
   if (op === "nat.div" && !rounded) {
@@ -374,7 +388,7 @@ const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefine
   if (written !== undefined && (want?.k !== "num" || isInt(want))) return { v: "lit", k: INT, value: written, at };
   const plain = plainOnly(cx, e.operand, await cx.read.operand(cx, e.operand, want, scope), scope);
   if (!plain) return undefined;
-  const read = want ? widened(plain, want) : plain;
+  const read = want ? widened(cx, plain, want) : plain;
   return isInt(read.k) ? { v: "op", op: "int.neg", args: [read.value], at } : cx.refuse(e, ...noArithmetic("-", read.k));
 };
 

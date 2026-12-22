@@ -61,8 +61,24 @@ const LAWS: Readonly<Record<string, string>> = {
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
 };
 
-/** Each fact the search sorts the terms of a sum or a product with, by its name after `Nat.fact.`, with what it states. */
+/** Each lemma that needs facts, by its name after `Nat.lemma.`, with the facts it takes, in order, and what it states. */
+const FROM_FACTS: Readonly<Record<string, readonly string[]>> = {
+  le_succ: ["Nat.is_le(a, b)", "Nat.is_le(a, 1n+b)"],
+  lt_succ: ["Nat.is_lt(a, b)", "Nat.is_lt(a, 1n+b)"],
+  le_of_lt: ["Nat.is_lt(a, b)", "Nat.is_le(a, b)"],
+  le_of_eq: ["Nat.is_eq(a, b)", "Nat.is_le(a, b)"],
+  le_trans: ["Nat.is_le(a, b)", "Nat.is_le(b, c)", "Nat.is_le(a, c)"],
+  lt_of_lt_of_le: ["Nat.is_lt(a, b)", "Nat.is_le(b, c)", "Nat.is_lt(a, c)"],
+  lt_of_le_of_lt: ["Nat.is_le(a, b)", "Nat.is_lt(b, c)", "Nat.is_lt(a, c)"],
+};
+
+/** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum or a product, and those that say a comparison another way. */
 const FACTS: Readonly<Record<string, string>> = {
+  gt_not_le: "Nat.is_gt(a, b) == Bool.not(Nat.is_le(a, b)) : Bool",
+  lt_not_le: "Nat.is_lt(a, b) == Bool.not(Nat.is_le(b, a)) : Bool",
+  le_not_lt: "Nat.is_le(a, b) == Bool.not(Nat.is_lt(b, a)) : Bool",
+  false_of_not: "b == False{} : Bool",
+  true_of_not: "b == True{} : Bool",
   add_left_comm: "Nat.add(a, Nat.add(b, c)) == Nat.add(b, Nat.add(a, c)) : Nat",
   mul_left_comm: "Nat.mul(a, Nat.mul(b, c)) == Nat.mul(b, Nat.mul(a, c)) : Nat",
 };
@@ -79,6 +95,13 @@ describe("nat.bend", () => {
 
   test.each(Object.entries(LAWS))("states Nat.lemma.%s", (name, statement) => {
     expect(stated(`Nat.lemma.${name}`)).toBe(`{${statement}}`);
+  });
+
+  test.each(Object.entries(FROM_FACTS))("states Nat.lemma.%s, from proofs it takes after its numbers", (name, statements) => {
+    const lines = source.split("\n\n").find((block) => block.includes(`law Nat.lemma.${name}:\n`))?.split("\n").map((line) => line.trim()) ?? [];
+    const proofs = lines.filter((line) => /^for h\d?: /.test(line));
+    expect([...proofs.map((line) => line.replace(/^for h\d?: /, "")), lines.at(-1)]).toEqual(statements.map((x) => `{${x} == True{} : Bool}`));
+    expect(lines.slice(-1 - proofs.length, -1)).toEqual(proofs);
   });
 
   test.each(Object.entries(FACTS))("states Nat.fact.%s", (name, statement) => {

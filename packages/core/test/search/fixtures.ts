@@ -266,7 +266,14 @@ export const addCard = fnOf("addCard", { cards: CARDS, card: CARD }, CARDS, ret(
 export const removeCard = fnOf("removeCard", { cards: CARDS, id: STRING }, CARDS, ret(overCards("filter", op("bool.not", hasThatId))));
 // `return cards.some((card) => card.id === id);`
 export const hasCard = fnOf("hasCard", { cards: CARDS, id: STRING }, BOOL, ret(overCards("some", hasThatId)));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard];
+// `return cards.filter((card) => card.points > 0);`
+export const pointedCards = fnOf("pointedCards", { cards: CARDS }, CARDS, ret(overCards("filter", op("nat.gt", field("card", "points"), lit(NAT, 0)))));
+/** `<list>.length`. */
+export const cardCount = (list: Value): Value => ({ v: "over", how: "count", list, k: CARD, at });
+const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
+// `if (x < lo) return lo; if (x > hi) return hi; return x;`
+export const clamp = fnOf("clamp", { x: NAT, lo: NAT, hi: NAT }, NAT, ifReturns(op("nat.lt", v("x"), v("lo")), v("lo")), ifReturns(op("nat.gt", v("x"), v("hi")), v("hi")), ret(v("x")));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, clamp];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

@@ -1,14 +1,14 @@
 /**
- * Optional values: what writes an absent one, what tests for one, which variables are present after a statement, and what a place of a type takes for a value of another.
+ * Values that a test opens, optional ones and one of several plain values: what writes an absent one, what tests for one, what a variable can still be after a statement, and what a place of a type takes for a value of another.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
 import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
-import { armOf, innerOf, opened, presentOf, readsOf, tagsOf } from "@bend-bridge/core";
-import type { K, Stmt, Value } from "@bend-bridge/core";
-import { type Advice, type Context, heldKind, kindName, nameIn, NAT, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
+import { armOf, casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
+import type { HeldCase, K, PlainType, Stmt, Value } from "@bend-bridge/core";
+import { type Advice, type Context, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
 import { bare } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
@@ -42,13 +42,28 @@ export const noneOf = (cx: Context, e: Node, absent: Absent, want: K | undefined
 
 const isNumber = (k: K, bend: "Nat" | "Int"): boolean => k.k === "num" && k.bend === bend;
 
-/** `of` beside a value of type `k`, or in its place: a Nat where `k` is an Int is the Int of the same value. */
-export const widened = (of: Operand, k: K): Operand => (isNumber(of.k, "Nat") && isNumber(k, "Int") ? { value: { v: "op", op: "int.from_nat", args: [of.value], at: of.value.at }, k } : of);
+/** What `typeof` answers for a value of type `k`; undefined for one that isn't plain. */
+export const plainType = ({ k }: K): PlainType | undefined => (k === "string" ? "string" : k === "bool" ? "boolean" : k === "num" ? "number" : undefined);
 
-/** What a place of type `k` takes for `of`: a Nat goes in as an Int where `k` is one, and a plain value as one that is present where `k` is optional. */
-export const lifted = (of: Operand, k: K): Operand => {
-  if (k.k !== "maybe" || of.k.k === "maybe") return widened(of, k);
-  const { value, k: inner } = widened(of, k.inner);
+/** The type that a place of type `want` has for a value of type `k`: that of the case `k` goes in as where `want` is one of several plain values, else `want`. */
+const placeFor = (cx: Context, want: K, k: K): K => eitherIn(cx, want)?.cases.find((c) => c.is === plainType(k))?.type ?? want;
+
+/** `of` beside a value of type `k`, or in its place: a Nat where `k` is an Int is the Int of the same value, and a plain value where `k` is one of several is that case of it. */
+export const widened = (cx: Context, of: Operand, k: K): Operand => {
+  const either = eitherIn(cx, k);
+  const is = plainType(of.k);
+  if (either && is) {
+    const type = placeFor(cx, k, of.k);
+    const { value, k: plain } = widened(cx, of, type);
+    return sameKind(cx, plain, type) ? { value: { v: "wrap", type: either.name, is, value, at: value.at }, k } : of;
+  }
+  return isNumber(of.k, "Nat") && isNumber(k, "Int") ? { value: { v: "op", op: "int.from_nat", args: [of.value], at: of.value.at }, k } : of;
+};
+
+/** What a place of type `k` takes for `of`: what {@link widened} gives, and a plain value as one that is present where `k` is optional. */
+export const lifted = (cx: Context, of: Operand, k: K): Operand => {
+  if (k.k !== "maybe" || of.k.k === "maybe") return widened(cx, of, k);
+  const { value, k: inner } = widened(cx, of, k.inner);
   const some: K = { ...k, inner };
   return { value: { v: "some", value, k: some, at: value.at }, k: some };
 };
@@ -59,8 +74,19 @@ export const belowNat = (text: string, k: K, want: K): Advice | undefined =>
     ? [`\`${text}\` is an Int where a Nat is expected, and an Int can be negative`, "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"]
     : undefined;
 
-/** Two values as one type: beside an Int, a Nat is the Int of the same value, and beside an optional one, a plain one is a value that is present. */
-export const alike = ([a, b]: readonly [Operand, Operand]): readonly [Operand, Operand] => [lifted(a, b.k), lifted(b, a.k)];
+/** The plain values that one of type `k` can be, as a message lists them: `a string or a Nat`. */
+const severalOf = (cx: Context, k: K, tags = tagsOf(k, cx.decls)): string => (eitherIn(cx, k)?.cases ?? []).filter((c) => tags.includes(c.is)).map((c) => `a ${kindName(c.type)}`).join(", ").replace(/, (?=[^,]*$)/, " or ");
+
+/** Why `of`, written `text`, can't go where a `want` is expected; undefined when it can, or when core says why. */
+export const misplaced = (cx: Context, text: string, { k }: Operand, want: K): Advice | undefined => {
+  const place = innerOf(want);
+  const below = belowNat(text, k, placeFor(cx, place, innerOf(k)));
+  if (below || !eitherIn(cx, place) || sameKind(cx, innerOf(k), place)) return below;
+  return [`\`${text}\` is a ${kindName(k)} where a ${kindName(want)} is expected`, `give it ${severalOf(cx, place)}`];
+};
+
+/** Two values as one type: each as the other's place takes it ({@link lifted}). */
+export const alike = (cx: Context, [a, b]: readonly [Operand, Operand]): readonly [Operand, Operand] => [lifted(cx, a, b.k), lifted(cx, b, a.k)];
 
 /** Whether `of` may be absent. */
 export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
@@ -87,11 +113,30 @@ export const refuseOptional = (cx: Context, e: Expression, k: Optional, scope: S
   return cx.refuse(e, `\`${read.getText()}\` may be ${spelled(k)} here`, waysOut(read, k, scope));
 };
 
-/** `of`, read from `e`, where a plain value is needed; undefined when it was refused, or is optional. */
-export const plainOnly = (cx: Context, e: Expression, of: Operand | undefined, scope: Scope): Operand | undefined => (of?.k.k === "maybe" ? refuseOptional(cx, e, of.k, scope) : of);
+/** Refuse `of`, read from `e`, which is one of several plain values, where one of a known type is needed. */
+export const refuseSeveral = (cx: Context, e: Expression, { value, k }: Operand, scope: Scope): undefined => {
+  const read = bare(e);
+  const text = read.getText();
+  const left = value.v === "var" ? scope.left.get(value.name)?.tags : undefined;
+  const tags = tagsOf(k, cx.decls).filter((tag) => !left?.has("some") && (left?.has(tag) ?? true));
+  const test = (name: string): string => `e.g. \`if (typeof ${name} === ${JSON.stringify(tags[0] ?? tagsOf(k, cx.decls)[0])}) return ...\``;
+  // Core opens a variable once, so one that was optional is opened again only by another name.
+  const isWhole = isIdentifier(read) && !left?.has("some");
+  const fix = scope.law !== undefined ? "take a plain value as the law's parameter" : isWhole ? `test it in its own if first, ${test(text)}, and use it after that` : `hold it in a const, test that in its own if first, ${test("x")}, and use the const after it`;
+  return cx.refuse(e, `\`${text}\` may be ${severalOf(cx, k, tags.length ? tags : undefined)} here`, fix);
+};
 
-/** `of`, read from `e`, for a place of type `want`: undefined when it was refused, or is optional and the place isn't. */
-export const forPlace = (cx: Context, e: Expression, of: Operand | undefined, want: K, scope: Scope): Operand | undefined => (want.k === "maybe" ? of : plainOnly(cx, e, of, scope));
+/** `of`, read from `e`, where a plain value of one type is needed; undefined when it was refused, is optional, or is one of several. */
+export const plainOnly = (cx: Context, e: Expression, of: Operand | undefined, scope: Scope): Operand | undefined => {
+  if (of?.k.k === "maybe") return refuseOptional(cx, e, of.k, scope);
+  return of && eitherIn(cx, of.k) ? refuseSeveral(cx, e, of, scope) : of;
+};
+
+/** `of`, read from `e`, for a place of type `want`: undefined when it was refused, or can be what the place doesn't take. */
+export const forPlace = (cx: Context, e: Expression, of: Operand | undefined, want: K, scope: Scope): Operand | undefined => {
+  if (of && eitherIn(cx, of.k) && sameKind(cx, of.k, innerOf(want))) return of;
+  return want.k === "maybe" && of?.k.k === "maybe" ? of : plainOnly(cx, e, of, scope);
+};
 
 /** `e` read as a Nat. `unless` says why a value of any other type `k`, written `text`, is refused. */
 export const natIn = async (cx: Context, e: Expression, scope: Scope, unless: (text: string, k: K) => Advice): Promise<Value | undefined> => {
@@ -166,27 +211,55 @@ export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Pr
   return isIdentifier(read) && on !== undefined && k?.k === "maybe" && !misses(test, k) ? { on, written: read.text, tag: tagSought(test) } : undefined;
 };
 
-/** What follows `stmts` in the form core opens them to: it goes into the `some` arm of a branch that only that arm goes on from. */
-const lastOf = (stmts: readonly Stmt[]): Stmt | undefined => {
+/** What follows `stmts` in the form core opens them to: it goes into the arm for `tag` of a branch that only that arm goes on from. */
+const lastOf = (stmts: readonly Stmt[], tag: string): Stmt | undefined => {
   const last = stmts.at(-1);
-  return last?.s === "branch" ? lastOf(armOf(last, "some")) : last;
+  return last?.s === "branch" ? lastOf(armOf(last, tag), tag) : last;
 };
 
-/** A return where optional variable `on` is absent: after it, `on` is present. */
-export const leavesWhenAbsent = (on: string): Stmt => ({ s: "branch", on, arms: [{ tags: ["none"], body: [{ s: "return", value: { v: "var", name: on, at: "" }, at: "" }] }], otherwise: [], at: "" });
+/** What is known of a variable `on`: that it is one of `tags`, or with `not` that it is none of them. */
+type Known = { readonly on: string; readonly tags: readonly string[]; readonly not?: true };
+
+/** A branch that only what is `known` goes on from. */
+const goesOnWhere = ({ on, tags, not }: Known): Stmt => {
+  const gone: readonly Stmt[] = [{ s: "return", value: { v: "var", name: on, at: "" }, at: "" }];
+  return { s: "branch", on, arms: [{ tags, body: not ? gone : [] }], otherwise: not ? [] : gone, at: "" };
+};
+
+/** Whether a variable of type `k` is another type's value where one case is left: an optional one, and one of several plain values. */
+const opensInside = (cx: Context, k: K): boolean => casesOfType(k, cx.decls).some((c) => c.holds);
+
+/** The name a variable's value goes by where {@link leftAfter} asks about it. No host variable has a space in its name. */
+const ASKED = "what it is";
 
 /**
- * The optional variables of `after` known to be present once `stmts` have run from `before`. Core has the rule: `opened` gives a
- * variable another name wherever it is present, so this reads each variable after `stmts` and looks at the names that come back.
+ * What each variable of `after` that {@link opensInside} can still be once `stmts` have run from `before`. Core has the rule: `opened` gives a
+ * name another one wherever it is known to be a case that holds a value bare. So this asks about one tag at a time, as the only case that does:
+ * the value read in the arm for that tag has another name wherever the variable can still be that case.
  */
-export const presentAfter = (cx: Context, stmts: readonly Stmt[], before: Scope, after: Scope = before): ReadonlySet<string> => {
-  const optional = [...after.locals].flatMap(([name, { k }]) => (k.k === "maybe" ? [name] : []));
-  if (!optional.length) return new Set();
+export const leftAfter = (cx: Context, stmts: readonly Stmt[], before: Scope, after: Scope = before): ReadonlyMap<string, Left> => {
+  const asked = [...after.locals].flatMap(([name, { k }]) => (opensInside(cx, k) ? [{ name, k, tags: new Set<string>() }] : []));
   const params = [...before.locals].map(([name, { k }]) => ({ name, k }));
+  const known = [...before.left].map(([on, { tags }]) => goesOnWhere({ on, tags: [...tags] }));
   const ret: K = { k: "bool" };
-  const reads: Stmt = { s: "return", value: { v: "list", k: ret, items: optional.map((name) => ({ v: "var", name, at: "" })), at: "" }, at: "" };
-  const { body } = opened({ id: "", name: "", doc: [], params, ret, body: [...[...before.present].map(leavesWhenAbsent), ...stmts, reads], at: "" }, (k) => tagsOf(k, cx.decls));
-  const last = lastOf(body);
-  const read = new Set(last?.s === "return" ? readsOf(last.value) : []);
-  return new Set(optional.filter((name) => read.has(presentOf(name))));
+  const answer: Value = { v: "lit", k: ret, value: true, at: "" };
+  for (const tag of new Set(asked.flatMap(({ k }) => tagsOf(k, cx.decls)))) {
+    const items = asked.map(({ name, k }): Value => ({ v: "cases", on: { v: "var", name, at: "" }, name: ASKED, type: k, arms: [{ tags: [tag], value: { v: "var", name: ASKED, at: "" } }], otherwise: answer, at: "" }));
+    const reads: Stmt = { s: "return", value: { v: "list", k: ret, items, at: "" }, at: "" };
+    const casesOf = (k: K): readonly HeldCase[] => casesOfType(k, cx.decls).map((c) => (c.tag === tag && opensInside(cx, k) ? { tag, holds: c.holds ?? ret } : { tag: c.tag }));
+    const { body } = opened({ id: "", name: "", doc: [], params, ret, body: [...known, ...stmts, reads], at: "" }, casesOf);
+    const last = lastOf(body, tag);
+    const answers = last?.s === "return" && last.value.v === "list" ? last.value.items : [];
+    for (const [i, { tags }] of asked.entries()) {
+      const read = answers[i];
+      if (read?.v === "cases" && read.arms.some(({ value }) => value.v === "var" && value.name === presentOf(ASKED))) tags.add(tag);
+    }
+  }
+  return new Map(asked.flatMap(({ name, k, tags }) => (tags.size < tagsOf(k, cx.decls).length ? [[name, { tags, k: heldAs(cx, k, tags) }] as const] : [])));
+};
+
+/** `scope` where that is `known` of a variable. */
+export const whereKnown = (cx: Context, known: Known, scope: Scope): Scope => {
+  const k = heldKind(scope, known.on);
+  return k && opensInside(cx, k) ? { ...scope, left: leftAfter(cx, [goesOnWhere(known)], scope) } : scope;
 };

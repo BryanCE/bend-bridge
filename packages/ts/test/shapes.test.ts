@@ -34,7 +34,6 @@ const taken = (name: string, k: unknown, of: string, from = name) => ({ s: "let"
 const ret = (value: unknown) => ({ s: "return", value });
 
 // `read` tags each line that starts with `export`, and only a function can be tagged, so the constant's is indented.
-// A `case` that returns still carries the clauses after it: core drops what follows a return.
 const FUNCTIONS = `
   export const MOST = 3;
 const LIMIT: Nat = 1000;
@@ -119,7 +118,7 @@ describe("what is read", () => {
   });
 
   test("a spread supplies each field of the result's case that the literal doesn't write", () => {
-    expect(body("ship")).toEqual([{ s: "branch", on: "state", arms: [{ tags: ["placed"], body: [ret(make("Shipment", { days: field("state", "days") }, "shipped")), ret(v("state"))] }], otherwise: [ret(v("state"))] }]);
+    expect(body("ship")).toEqual([{ s: "branch", on: "state", arms: [{ tags: ["placed"], body: [ret(make("Shipment", { days: field("state", "days") }, "shipped"))] }], otherwise: [ret(v("state"))] }]);
     const sum = op("nat.add", field("order", "totalCents"), v("fee"));
     expect(plain(fn("charge")?.body[0])).toMatchObject({ s: "if", yes: [ret(make("Bill", { id: field("order", "id"), totalCents: sum }))] });
     expect(body("narrowed")).toEqual([ret(make("Bill", { id: field("line", "id"), totalCents: field("line", "totalCents") }))]);
@@ -177,7 +176,7 @@ describe("what is read", () => {
   test("a constant is a tag wherever a string literal is one", () => {
     const large = make("Size", {}, "large");
     const other = { v: "pick", cond: { v: "is", of: v("size"), type: ref("Size"), tags: ["large"] }, yes: v("size"), no: make("Size", {}, "small") };
-    expect(body("tagged")).toEqual([{ s: "branch", on: "state", arms: [{ tags: ["placed"], body: [ret(large), ret(other)] }], otherwise: [ret(other)] }]);
+    expect(body("tagged")).toEqual([{ s: "branch", on: "state", arms: [{ tags: ["placed"], body: [ret(large)] }], otherwise: [ret(other)] }]);
     expect(body("placed")).toEqual([ret(make("Shipment", { days: lit(NAT, 5) }, "placed"))]);
   });
 
@@ -258,7 +257,7 @@ describe("a union tagged by a boolean", () => {
       ["Nat", "if (r.ok === false) return 0; else return r.seats;", [branch(["false"], [zero], [seats])]],
       ["Nat", "if (r.ok !== false) return r.seats; else return 0;", [branch(["false"], [zero], [seats])]],
       ["Nat", "if (!r.ok) return 0; return r.seats;", [branch(["true"], [], [zero]), seats]],
-      ["Nat", "switch (r.ok) { case true: return r.seats; case false: return 0; }", [{ s: "branch", on: "r", arms: [{ tags: ["true"], body: [seats, zero] }, { tags: ["false"], body: [zero] }], otherwise: [] }]],
+      ["Nat", "switch (r.ok) { case true: return r.seats; case false: return 0; }", [{ s: "branch", on: "r", arms: [{ tags: ["true"], body: [seats] }, { tags: ["false"], body: [zero] }], otherwise: [] }]],
     ];
     const { fns, problems } = await readAll("shapes-bool-tests", cases);
     expect(problems).toEqual([]);
@@ -539,5 +538,141 @@ describe("a tuple", () => {
     ];
     const { problems } = await readAll("shapes-tuples-refused", cases);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
+  }, T);
+});
+
+describe("one of several plain values, told apart by typeof", () => {
+  const LABELS: Fixture = {
+    file: "labels",
+    imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Label, Row, Size, Three, Whole } from "./types.ts";\n',
+    types: `
+export type Label = string | Nat;
+export type Three = string | Nat | boolean;
+export type Whole = Int | boolean;
+export type Size = "large" | "small";
+export interface Row { label: Label; note?: Label; size: Size }
+`,
+  };
+  const PARAMS = "x: Label, t: Three, row: Row, name: string, n: Nat, i: Int, on: boolean, o?: Label";
+  const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
+    read(LABELS, name, bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join(""));
+  const agree = async (name: string, forms: readonly (readonly [ret: string, code: string, body: unknown])[]): Promise<void> => {
+    const { fns, problems } = await readAll(name, forms);
+    expect(problems).toEqual([]);
+    for (const [i, [, code, body]] of forms.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, body]);
+  };
+  const text = (value: string) => lit(STRING, value);
+  const wrap = (is: string, value: unknown, type = "Label") => ({ v: "wrap", type, is, value });
+  const isA = (tag: string) => ({ v: "is", of: v("x"), type: ref("Label"), tags: [tag] });
+  const branch = (on: string, arms: readonly (readonly [tag: string, body: unknown[]])[], otherwise: unknown[] = []) => ({ s: "branch", on, arms: arms.map(([tag, body]) => ({ tags: [tag], body })), otherwise });
+  const byCase = (on: unknown, name: string, type: string, tag: string, value: unknown, otherwise: unknown) => ({ v: "cases", on, name, type: ref(type), arms: [{ tags: [tag], value }], otherwise });
+  const label = (tag: string, value: unknown, otherwise: unknown) => byCase(v("x"), "label", "Label", tag, value, otherwise);
+  const pick = (cond: unknown, yes: unknown, no: unknown) => ({ v: "pick", cond, yes, no });
+  const digits = (name: string) => op("nat.show", v(name));
+  const hashed = (name: string) => op("string.concat", text("#"), digits(name));
+  const [zero, one, seven, no, yes] = [lit(NAT, 0), lit(NAT, 1), lit(NAT, 7), lit({ k: "bool" }, false), lit({ k: "bool" }, true)];
+
+  test("takes a plain value as the case it is", async () => {
+    const optional = { k: "maybe", inner: ref("Label"), style: "undefined" };
+    await agree("shapes-plain-wrapped", [
+      ["Label", 'return "a";', [ret(wrap("string", text("a")))]],
+      ["Label", "return n + 1;", [ret(wrap("number", op("nat.add", v("n"), one)))]],
+      ["Label", "return name.trim();", [ret(wrap("string", op("string.trim", v("name"))))]],
+      ["Label", "return x;", [ret(v("x"))]],
+      ["Whole", "return -7;", [ret(wrap("number", lit({ k: "num", bend: "Int" }, -7), "Whole"))]],
+      ["Whole", "return n;", [ret(wrap("number", op("int.from_nat", v("n")), "Whole"))]],
+      ["Whole", "return on;", [ret(wrap("boolean", v("on"), "Whole"))]],
+      ["Label", 'return on ? "a" : 7;', [ret(pick(v("on"), wrap("string", text("a")), wrap("number", seven)))]],
+      ["Label", "return on ? x : 7;", [ret(pick(v("on"), v("x"), wrap("number", seven)))]],
+      ["Label", "return o ?? 7;", [ret({ v: "when", of: v("o"), name: "label", some: v("label"), none: wrap("number", seven) })]],
+      ["Label | undefined", "return n;", [ret({ v: "some", value: wrap("number", v("n")), k: optional })]],
+      ["Label[]", 'return ["a", x];', [ret({ v: "list", k: ref("Label"), items: [wrap("string", text("a")), v("x")] })]],
+      ["Row", 'return { label: "a", size: "large" };', [ret(make("Row", { label: wrap("string", text("a")), size: make("Size", {}, "large"), note: { v: "none", k: optional } }))]],
+    ]);
+    const { fns, laws, problems } = await read(
+      LABELS,
+      "shapes-plain-called",
+      'export function shown(x: Label): string { return typeof x === "string" ? x : `#${x}`; }\nexport function named(name: string): string { return shown(name); }\nexport function relabelled(name: string): string { return shown(named(name)); }\nexport function same(x: Label): Label { return x; }\n',
+      'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { same, shown } from "./labels.ts";\nexport const text = law((n: Nat) => eq(shown(n), shown("a")));\nexport const kept = law((n: Nat) => eq(same(n), n));\n',
+    );
+    expect(problems).toEqual([]);
+    const call = (name: string, arg: unknown) => ({ v: "call", fn: `src/labels.ts#${name}`, args: [arg] });
+    const body = (name: string): unknown => plain(fns.find((f) => f.name === name)?.body);
+    expect(body("named")).toEqual([ret(call("shown", wrap("string", v("name"))))]);
+    expect(body("relabelled")).toEqual([ret(call("shown", wrap("string", call("named", v("name")))))]);
+    expect(plain(laws.find((l) => l.name === "text"))).toMatchObject({ lhs: call("shown", wrap("number", v("n"))), rhs: call("shown", wrap("string", text("a"))) });
+    expect(plain(laws.find((l) => l.name === "kept"))).toMatchObject({ lhs: call("same", wrap("number", v("n"))), rhs: wrap("number", v("n")), k: ref("Label") });
+  }, T);
+
+  test("is narrowed by an `if`, by what follows an early return, and by a switch", async () => {
+    const flagged = pick(v("t"), text("y"), text("n"));
+    await agree("shapes-plain-branch", [
+      ["string", 'if (typeof x === "string") return x; return `#${x}`;', [branch("x", [["string", [ret(v("x"))]]]), ret(hashed("x"))]],
+      ["string", 'if (typeof x !== "string") return `#${x}`; return x;', [branch("x", [["string", []]], [ret(hashed("x"))]), ret(v("x"))]],
+      ["string", 'if ("number" === typeof (x)) { return `#${x}`; } else { return x; }', [branch("x", [["number", [ret(hashed("x"))]]], [ret(v("x"))])]],
+      ["string", 'switch (typeof x) { case "string": return x; default: return `#${x}`; }', [branch("x", [["string", [ret(v("x"))]]], [ret(hashed("x"))])]],
+      ["string", 'switch (typeof t) { case "string": return t; case "number": return `${t}`; case "boolean": return t ? "y" : "n"; }', [branch("t", [["string", [ret(v("t"))]], ["number", [ret(digits("t"))]], ["boolean", [ret(flagged)]]])]],
+      ["string", 'if (typeof t === "string") return t; if (typeof t === "number") return `${t}`; return t ? "y" : "n";', [branch("t", [["string", [ret(v("t"))]]]), branch("t", [["number", [ret(digits("t"))]]]), ret(flagged)]],
+      ["Label", 'if (typeof x === "string") return x; return x;', [branch("x", [["string", [ret(wrap("string", v("x")))]]]), ret(wrap("number", v("x")))]],
+      ["Nat", 'if (typeof x === "number" && x > 1) return x; return 0;', [branch("x", [["number", [{ s: "if", cond: op("nat.gt", v("x"), one), yes: [ret(v("x"))], no: [] }]]]), ret(zero)]],
+      // The `else` runs on both sides, and what `x` is there settles its own test.
+      ["Nat", 'if (typeof x === "string" && x === "a") return 1; else if (typeof x === "number") return x; return 0;', [
+        branch("x", [["string", [{ s: "if", cond: op("string.eq", v("x"), text("a")), yes: [ret(one)], no: [] }]]], [ret(v("x"))]),
+        ret(zero),
+      ]],
+      ["string", 'let y: Label = name; if (typeof y === "string") y = 7; if (typeof y === "number") return ""; return y;', [
+        { s: "let", name: "y", k: ref("Label"), value: wrap("string", v("name")) },
+        branch("y", [["string", [{ s: "set", name: "y", value: wrap("number", seven) }]]]),
+        branch("y", [["number", [ret(text(""))]]]),
+        ret(v("y")),
+      ]],
+    ]);
+  }, T);
+
+  test("is narrowed inside `?:`, `&&` and `||`, where a side uses it", async () => {
+    const rest = byCase(v("three"), "three2", "Three", "number", digits("three2"), pick(v("three2"), text("y"), text("n")));
+    await agree("shapes-plain-value", [
+      ["string", 'return typeof x === "string" ? x : `#${x}`;', [ret(label("string", v("label"), hashed("label")))]],
+      ["string", 'return typeof t === "string" ? t : typeof t === "number" ? `${t}` : t ? "y" : "n";', [ret(byCase(v("t"), "three", "Three", "string", v("three"), rest))]],
+      ["string", 'return typeof row.label === "string" ? row.label : "";', [ret(byCase(field("row", "label"), "label", "Label", "string", v("label"), text("")))]],
+      ["boolean", 'return typeof x === "string" && x === "a";', [ret(label("string", op("string.eq", v("label"), text("a")), no))]],
+      ["boolean", 'return typeof x !== "number" || x > 1;', [ret(label("number", op("nat.gt", v("label"), one), yes))]],
+    ]);
+  }, T);
+
+  test("stays the test it is where nothing uses the value", async () => {
+    await agree("shapes-plain-test", [
+      ["boolean", 'return typeof x === "string";', [ret(isA("string"))]],
+      ["boolean", 'return typeof x !== "string";', [ret(op("bool.not", isA("string")))]],
+      ["Nat", 'return typeof x === "string" ? 1 : 0;', [ret(pick(isA("string"), one, zero))]],
+      ["boolean", 'return typeof x === "string" || typeof x === "number";', [ret(op("bool.or", isA("string"), isA("number")))]],
+      ["Nat", 'if (typeof x === "string" && on) return 1; return 0;', [{ s: "if", cond: op("bool.and", isA("string"), v("on")), yes: [ret(one)], no: [] }, ret(zero)]],
+    ]);
+  }, T);
+
+  test("is refused where nothing says which it is, and so is any other `typeof`", async () => {
+    const LOOSE = ["`x` may be a string or a Nat here", 'test it in its own if first, e.g. `if (typeof x === "string") return ...`, and use it after that'] as const;
+    const only = (sought: string) => [`\`typeof x\` is compared with \`${sought}\`, and it is only ever "string" or "number"`, 'compare it with "string" or "number"'] as const;
+    const ALWAYS = ["`typeof name` is always the same here: `name` is a string", "remove the test"] as const;
+    const refusals: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
+      ["string", "return `${x}`;", ...LOOSE],
+      ["boolean", 'return x === "a";', ...LOOSE],
+      ["string", 'if (on && typeof x === "string") return x; return "";', ...LOOSE],
+      ["Three", "return x;", ...LOOSE],
+      ["boolean", 'if (typeof t === "string") return on; return t === 1;', "`t` may be a Nat or a boolean here", 'test it in its own if first, e.g. `if (typeof t === "number") return ...`, and use it after that'],
+      ["string", 'if (o === undefined) return ""; if (typeof o === "string") return o; return "";', "`o` may be a string or a Nat here", 'hold it in a const, test that in its own if first, e.g. `if (typeof x === "string") return ...`, and use the const after it'],
+      ["Label", "return i;", "`i` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
+      ["Label", "return row.size;", "`row.size` is a Size where a Label is expected", "give it a string or a Nat"],
+      ["boolean", 'return typeof name === "string";', ...ALWAYS],
+      ["string", 'switch (typeof name) { case "string": return name; default: return ""; }', ...ALWAYS],
+      ["boolean", 'return typeof o === "string";', "`o` may be undefined here", "test it in its own if first, e.g. `if (o === undefined) return ...`, and use it after that"],
+      ["boolean", 'return typeof x === "boolean";', ...only('"boolean"')],
+      ["boolean", "return typeof x === name;", ...only("name")],
+      ["string", 'switch (typeof x) { case "object": return ""; default: return name; }', ...only('"object"')],
+      ["string", 'switch (typeof row.label) { case "string": return ""; default: return name; }', "`typeof row.label` is switched on, and only the `typeof` of a variable that was never optional can be", "hold the value in a const first, and switch on the `typeof` of that"],
+      ["string", "return typeof x;", "`typeof` used as a value isn't translated yet", 'compare it with the name of a type, e.g. `typeof value === "string"`'],
+    ];
+    const { problems } = await readAll("shapes-plain-refused", refusals);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(refusals.map(([, , problem, fix]) => [problem, fix]));
   }, T);
 });

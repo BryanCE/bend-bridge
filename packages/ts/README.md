@@ -141,6 +141,7 @@ You trust these parts, and nothing proves them:
 |---|---|
 | `switch` on a union's tag or a string-literal union | `switch (state.status) { case "open": ... }` |
 | `if` on a tag or a boolean | `if (state.status !== "open") return 0;` |
+| `typeof` on a union of `string`, `boolean` and one number type, in an `if`, a `switch`, `? :`, `&&` or `\|\|` | `if (typeof value === "string") return value;`, where `value` is a `string \| Nat` |
 | a tag test as a value | `return size !== "small";` |
 | `&&`, `\|\|`, `!` on booleans | `!a && (a \|\| b)` |
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
@@ -498,15 +499,16 @@ TypeScript. It has nested objects, dates, optional fields, signed numbers, maps 
 | `"a" \| "b"` | one constructor per value | |
 | objects, interfaces | a record type | Nested anonymous objects get named types. |
 | discriminated unions | one constructor per case | Any tag field: `type`, `kind`, `status`… |
+| `string \| Nat`, `Nat \| boolean`, `string \| Nat \| boolean` | one constructor per plain value | Stays a bare value in TypeScript. `typeof` tells the cases apart, so only one number type can be in it. |
 | `T[]` | `List<T>` | |
 | `T \| null`, `x?: T`, `x?: T \| null` | `Maybe<T>` | Comes back as `null` or a missing field, as your type says (`x?: T \| null` comes back as `null`). A required `T \| null` field that is missing is an error, and so is `null` in an `x?: T` field. |
 | `[A, B]` (fixed length) | a generated record | |
 | `Record<string, T>`, `Map<string, T>` | Bend `Map<T>` | Comes back as the same JS shape. A `Record` takes plain objects only (not a `Set`, `Date` or class instance). |
 | `Date` | `Nat` (ms since 1970) | Also takes an ISO date string (`2026-12-20`). Dates before 1970 are rejected. |
-| `any`, `unknown`, plain `number`, `bigint`, `Set`, number-keyed maps, optional/rest tuple elements, functions, `Promise`, classes, template literal types, symbols, open generics, untagged unions | | Build error, with a fix for each. |
+| `any`, `unknown`, plain `number`, `bigint`, `Set`, number-keyed maps, optional/rest tuple elements, functions, `Promise`, classes, template literal types, symbols, open generics, untagged unions of objects | | Build error, with a fix for each. |
 
 An exported alias of a map, array, nullable or number type (`type Balances = Record<string, Int>`)
-is used inline wherever it appears; only objects, unions, string literal unions and tuples become
+is used inline wherever it appears; only objects, unions of objects or plain values, string literal unions and tuples become
 Bend types. A type may refer to itself (`children: TreeNode[]`).
 
 ### API

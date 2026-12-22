@@ -6,6 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
+import type { How } from "../../src/find-proof.ts";
 import {
   declsByName,
   emitAttempt,
@@ -184,7 +185,7 @@ describe("laws about array methods", () => {
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
-  test.each([
+  test.each<[string, string, Pick<How, "method" | "uses">, BendLaw]>([
     ["a reversed list is as long as the list", "with a lemma of list.bend", { method: "computation", uses: ["E.List.lemma.length_reverse"] }, lawOf("reversed_length", howMany, [{ name: "tasks", k: TASKS }], call(howMany, call(newestFirst, v("tasks"))), call(howMany, v("tasks")))],
     ["two lists joined are as long as both together", "by induction, with no lemma", { method: "induction", uses: [] }, lawOf("joined_length", howMany, addTasks.params, call(howMany, call(addTasks, v("tasks"), v("more"))), op("nat.add", call(howMany, v("tasks")), call(howMany, v("more"))))],
   ])("%s: found %s", (_, __, how, law) => {

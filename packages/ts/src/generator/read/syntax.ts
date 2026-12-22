@@ -5,7 +5,7 @@
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList, WhileStatement } from "typescript/ast";
-import { isArrayBindingPattern, isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConstTypeReference, isContinueStatement, isElementAccessExpression, isExportDeclaration, isExpressionStatement, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isSwitchStatement, isVariableDeclarationList, isWhileStatement } from "typescript/ast/is";
+import { isArrayBindingPattern, isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConstTypeReference, isContinueStatement, isElementAccessExpression, isExportDeclaration, isExpressionStatement, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isSwitchStatement, isTypeOfExpression, isVariableDeclarationList, isWhileStatement } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -21,6 +21,12 @@ export const bare = (e: Expression): Expression => (isParenthesizedExpression(e)
 export const joinedBy = (e: Expression, token: SyntaxKind): readonly [Expression, ...Expression[]] => {
   const written = bare(e);
   return isBinaryExpression(written) && written.operatorToken.kind === token ? [...joinedBy(written.left, token), written.right] : [e];
+};
+
+/** What `typeof x` asks about, the `x`; undefined for any other expression. */
+export const typeofIn = (e: Expression): Expression | undefined => {
+  const asks = bare(e);
+  return isTypeOfExpression(asks) ? bare(asks.expression) : undefined;
 };
 
 /** Whether `n` has the name `name` anywhere in it. */

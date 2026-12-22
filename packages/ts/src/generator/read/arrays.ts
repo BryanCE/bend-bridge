@@ -14,7 +14,7 @@ import { type Advice, type Context, declOf, hold, kindName, membersAt, nameFor, 
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
-import { openedIn, sameRead } from "./narrowing.ts";
+import { sameRead, usedIn } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
 import { refuseByUnits, textsJoined } from "./strings.ts";
@@ -146,7 +146,7 @@ export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Sc
   const of = plainOnly(cx, e.expression, await cx.read.operand(cx, e.expression, undefined, scope), scope);
   const read = of && (await partAt(cx, e, of, scope));
   if (!read) return undefined;
-  const known = openedIn(scope, read.value);
+  const known = usedIn(cx, scope, read.value);
   return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
@@ -227,7 +227,7 @@ const flatMapped: MethodReader = async (cx, call) => {
 const nextIn = async (cx: Context, gives: Expression, to: K, inside: Scope): Promise<Value | undefined> => {
   const read = forPlace(cx, gives, await cx.read.operand(cx, gives, to, inside), to, inside);
   if (!read) return undefined;
-  const { value, k } = lifted(read, to);
+  const { value, k } = lifted(cx, read, to);
   const given = innerOf(k);
   return given.k === "num" && kindName(given) !== kindName(innerOf(to))
     ? cx.refuse(gives, `\`reduce\` starts from a ${kindName(to)}, and its callback gives a ${kindName(k)}`, `hold the start value in a const with its type, e.g. \`const start: ${kindName(k)} = ...\``)
@@ -297,9 +297,9 @@ const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of
   }
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;
-  const wanted = widened(read, k);
+  const wanted = widened(cx, read, k);
   return where((value) => {
-    const item = widened({ value, k }, wanted.k);
+    const item = widened(cx, { value, k }, wanted.k);
     const how = comparing(item.k, "eq");
     if (!how) return cx.refuse(e, ...noComparison(token, k));
     const why = unlike(token, item.k, wanted.k);

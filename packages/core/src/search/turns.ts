@@ -6,10 +6,11 @@
 import type { BendLaw } from "../bend-term.ts";
 import type { Disproof, FoundProof } from "../find-proof.ts";
 import { attempts, type Answer, type Pass } from "./attempts.ts";
-import { provenName } from "./candidate.ts";
+import { isAboutCondition, provenName } from "./candidate.ts";
 import type { Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, conditionHelpers, constantHelpers, givesBool, loopHelpers, tableHelpers, type Helper, type Stuck } from "./helper-laws.ts";
+import { choiceHelpers, claimOf, conditionHelpers, constantHelpers, givesBool, loopHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
 /** The most helper laws tried for one law. */
@@ -66,7 +67,7 @@ function helperName(law: BendLaw, found: readonly FoundProof[]): string {
 
 /** The goals of `open` Bend refused, those of the simplest shape first. A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone. */
 const refusedGoals = ({ answers }: Unproven): readonly Stuck[] =>
-  [...answers.values()].toSorted((a, b) => a.shape - b.shape).flatMap(({ outcome, inHand }) => (outcome.kind === "mismatch" ? [{ ...outcome, inHand }] : []));
+  [...answers.values()].toSorted((a, b) => a.shape - b.shape).flatMap(({ stuck }) => stuck ?? []);
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
 export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
@@ -99,8 +100,17 @@ export function* tableHelpersFor(open: Unproven): Generator<Helper> {
 const helperShapes = (named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] =>
   splits === "every" ? [splitsBy(named, ways.cases)] : shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === splits.on));
 
-/** Try `helpers` for `open`, as many as it has left; whether one was found. */
-export function help(context: Context, open: Unproven, helpers: Iterable<Helper>): boolean {
+/** The helper laws for the goals of `open`, itself a helper law about a condition, that are stuck on an `if` or a `pick`: one side of its split may ask for another condition. None for any other helper law: they would use up the number its law's own have. */
+function* choicesIn(open: Unproven): Generator<Helper> {
+  if (!isAboutCondition(open.law)) return;
+  for (const goal of refusedGoals(open)) yield* choiceHelpers(goal, open.law.type);
+}
+
+/**
+ * Try `helpers` for `open`, as many as it has left; whether one was found. They are stated for the goals of `stuck`: `open`, or a helper law of
+ * its own. A helper law about a condition that isn't found gets helper laws in turn, out of the same number, and another turn after each that is.
+ */
+export function help(context: Context, open: Unproven, helpers: Iterable<Helper>, stuck: Unproven = open): boolean {
   const { found, stated, ways } = context;
   const { law } = open;
   for (const helper of helpers) {
@@ -109,8 +119,10 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     if (stated.has(claim)) continue;
     stated.add(claim);
     open.helpers++;
-    const named: BendLaw = { ...helper.law, name: helperName(law, found) };
-    if (prove(context, { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law }) === true) return true;
+    const named: BendLaw = { ...helper.law, name: helperName(stuck.law, found) };
+    const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
+    if (prove(context, tried) === true) return true;
+    while (help(context, open, choicesIn(tried), tried)) if (prove(context, tried) === true) return true;
   }
   return false;
 }

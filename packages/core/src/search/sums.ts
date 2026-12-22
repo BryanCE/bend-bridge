@@ -5,10 +5,9 @@
  */
 import { natOf, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
 import { INT_ALIAS } from "../emit-bend.ts";
-import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import { OPS } from "../ops.ts";
 import type { Fact } from "./context.ts";
-import { differencesBetween } from "./terms.ts";
+import { differencesBetween, NAT_LAWS } from "./terms.ts";
 
 /** An operator whose terms may be grouped and ordered in any way: its def, the Bend type it is over, and the facts that say so, as a proof names them. */
 type Operator = {
@@ -24,12 +23,11 @@ type Operator = {
   readonly counts: boolean;
 };
 
-const NAT = `${TRANSLATION_ALIASES.lemmas}.Nat`;
 const INT = `${INT_ALIAS}.Int`;
 
 const OPERATORS: readonly Operator[] = [
-  { def: OPS["nat.add"].bend, type: "Nat", assoc: `${NAT}.lemma.add_assoc`, comm: `${NAT}.lemma.add_comm`, leftComm: `${NAT}.fact.add_left_comm`, counts: true },
-  { def: OPS["nat.mul"].bend, type: "Nat", assoc: `${NAT}.lemma.mul_assoc`, comm: `${NAT}.lemma.mul_comm`, leftComm: `${NAT}.fact.mul_left_comm`, counts: false },
+  { def: OPS["nat.add"].bend, type: "Nat", assoc: `${NAT_LAWS}.lemma.add_assoc`, comm: `${NAT_LAWS}.lemma.add_comm`, leftComm: `${NAT_LAWS}.fact.add_left_comm`, counts: true },
+  { def: OPS["nat.mul"].bend, type: "Nat", assoc: `${NAT_LAWS}.lemma.mul_assoc`, comm: `${NAT_LAWS}.lemma.mul_comm`, leftComm: `${NAT_LAWS}.fact.mul_left_comm`, counts: false },
   { def: OPS["int.add"].bend, type: INT, assoc: `${INT}.lemma.add_assoc`, comm: `${INT}.lemma.add_comm`, leftComm: `${INT}.fact.add_left_comm`, counts: false },
 ];
 

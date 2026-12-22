@@ -39,6 +39,7 @@ test.each([
   { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.lemma.le_not_gt"] },
   { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
   { name: "the lower of two is at most the first", l: law("lower_is_at_most_x", { x: NAT, y: NAT }, op("nat.le", of(lower, v("x"), v("y")), v("x")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
+  { name: "the higher of two is at least the second, as `x > y` gives `x >= y`", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL), uses: ["N.Nat.lemma.le_of_lt", "N.Nat.lemma.ge_self"] },
 ])("a law true on one side only because of what the condition says is found: $name", ({ l, uses }) => {
   const { found, open } = searchWith(l);
   expect(open).toEqual([]);
@@ -71,7 +72,6 @@ test("the helper law is the goal with a variable for the condition", () => {
 test.each([
   { why: "is false", l: law("flat_takes_all", { total: NAT, amount: NAT }, of(applyCoupon, v("total"), flat), lit(NAT, 0), [], NAT) },
   { why: "is false on the side where its condition is", l: law("at_most_two", seats, op("nat.le", of(capped, v("seats")), lit(NAT, 2)), yes, [], BOOL) },
-  { why: "needs `x > y` to give `x >= y`, which no lemma says", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL) },
 ])("a law that $why stays open, inside the limit of its own turn and its helper laws'", ({ l }) => {
   const { found, refuted, open, attempts } = searchWith(l);
   expect(found).toEqual([]);

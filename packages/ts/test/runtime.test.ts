@@ -253,6 +253,53 @@ describe("a union tagged by a boolean", () => {
   });
 });
 
+describe("one of several plain values", () => {
+  type Mark = string | rt.Nat | boolean;
+  type BMark = { $: "MarkString"; value: string } | { $: "MarkNumber"; value: number } | { $: "MarkBoolean"; value: boolean };
+  const text = { ctor: "MarkString", value: rt.string() } as const;
+  const count = { ctor: "MarkNumber", value: rt.nat() } as const;
+  const flag = { ctor: "MarkBoolean", value: rt.bool() } as const;
+  const mark = rt.either<Mark, BMark>()({ string: text, number: count, boolean: flag });
+
+  test("crosses bare, and comes back bare, by its typeof", () => {
+    for (const [host, bend] of [["", { $: "MarkString", value: "" }], [7, { $: "MarkNumber", value: 7 }], [false, { $: "MarkBoolean", value: false }]] as const) {
+      expect(mark.toBend(host)).toEqual(bend);
+      expect(mark.fromBend(bend)).toBe(host);
+    }
+    const signed = rt.nullable(rt.either<rt.Int | boolean, { $: "N"; value: rt.BendInt } | { $: "B"; value: boolean }>()({ number: { ctor: "N", value: rt.int() }, boolean: { ctor: "B", value: rt.bool() } }));
+    for (const host of [-3, true, null]) expect(signed.fromBend(signed.toBend(host))).toBe(host);
+  });
+
+  test("messages", () => {
+    expect(err(mark, null)).toBe("$: expected a string or number or boolean, got null");
+    expect(err(mark, 1.5)).toBe("$: expected a whole number for Nat, got 1.5");
+    expect(() => mark.fromBend({ $: "Other", value: 1 } as never)).toThrow("where one of several plain values was expected");
+  });
+
+  test("a spec that leaves a value out, has one too many or swaps two is a type error", () => {
+    // @ts-expect-error a boolean has no case
+    rt.either<Mark, BMark>()({ string: text, number: count });
+    // @ts-expect-error the type has no boolean
+    rt.either<string | rt.Nat, Exclude<BMark, { $: "MarkBoolean" }>>()({ string: text, number: count, boolean: flag });
+    // @ts-expect-error the string's constructor holds the number
+    rt.either<Mark, BMark>()({ string: { ctor: "MarkNumber", value: rt.string() }, number: count, boolean: flag });
+  });
+
+  test("is generated in each case, and made smaller within it", () => {
+    const decl: Decl = {
+      kind: "either", name: "Mark", bendName: "Mark", tsExpr: "$App.Mark",
+      cases: [{ is: "string", ctor: "MarkString", type: { k: "string" } }, { is: "number", ctor: "MarkNumber", type: { k: "num", bend: "Nat" } }],
+    };
+    const g = generator(new Map([["Mark", decl]]), false);
+    const k = { k: "ref", name: "Mark" } as const;
+    const shapes = g.shapes(k, () => 0.5);
+    expect(shapes.map((x) => typeof x)).toEqual(["string", "number"]);
+    expect(shapes.map((x) => g.shapeOf(x, k))).toEqual([0, 1]);
+    expect(g.shapeOf(true, k)).toBe(-1);
+    expect([g.smaller("ab", k), g.smaller(2, k)]).toEqual([["", "b"], [0, 1]]);
+  });
+});
+
 describe("bind", () => {
   const double = rt.bind("double", (n: number) => n * 2, [rt.nat()], rt.nat());
 
