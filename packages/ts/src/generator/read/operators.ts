@@ -153,7 +153,7 @@ const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(",
 export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
 
 /** Why comparing two values of union type `k` by `token` is refused, when neither is a literal and the two aren't tags of one set. */
-export const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
+const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
 
 export const CONVERT_OUTSIDE = "convert it outside the proven function";
 
@@ -170,29 +170,25 @@ type Conditions = readonly [Value, ...Value[]];
 /** `conditions` as one, joined from left to right. */
 const joinedAs = (by: Connective, [first, ...rest]: Conditions): Value => rest.reduce<Value>((before, next) => ({ v: "op", op: by.op, args: [before, next], at: before.at }), first);
 
-/** Whether two values are equal, at the place `at`. */
-type Equality = (left: Value, right: Value, at: Where) => Value;
+/** Whether two values are equal, as `e` in `scope` compares them. */
+type Equality = (left: Value, right: Value, e: Node, scope: Scope) => Value | undefined;
 
-/** Two booleans, equal where the second is what the first is. */
-const sameAnswer: Equality = (left, right, at) => ({ v: "pick", cond: left, yes: right, no: { v: "op", op: "bool.not", args: [right], at }, at });
-
-/** Two values of `type`, a set of string literals: equal where both are one of its `tags`. One that is written out names its own. */
-const sameTag = (type: K, tags: readonly [string, ...string[]]): Equality => (left, right, at) => {
-  const is = (of: Value, tag: string): Value => ({ v: "is", of, type, tags: [tag], at });
-  if (right.v === "make" && right.tag !== undefined) return is(left, right.tag);
-  const both = (tag: string): Value => joinedAs(AND, [is(left, tag), is(right, tag)]);
-  const [first, ...rest] = tags;
-  return joinedAs(OR, [both(first), ...rest.map(both)]);
+/** Whether two tags of one set of string literals are one, as `e` compares them: whether the text of each is. */
+const sameText = (cx: Context, e: Node, [left, right]: readonly [Operand, Operand], scope: Scope): Value | undefined => {
+  const text = tagWritten(cx, e, left, STRING, scope);
+  const other = text && tagWritten(cx, e, right, STRING, scope);
+  return other && { v: "op", op: "string.eq", args: [text, other], at: cx.where(e) };
 };
 
 /** How two plain values of type `k` are told equal as `===` tells it, whatever writes them; undefined when bend-ts can't. */
 export const equality = (cx: Context, k: K): Equality | undefined => {
-  if (k.k === "bool") return sameAnswer;
+  if (k.k === "bool") return (left, right, e) => ({ v: "pick", cond: left, yes: right, no: { v: "op", op: "bool.not", args: [right], at: cx.where(e) }, at: cx.where(e) });
   const how = comparing(k, "eq");
-  if (how) return (left, right, at) => ({ v: "op", op: how.op, args: [left, right], at });
+  if (how) return (left, right, e) => ({ v: "op", op: how.op, args: [left, right], at: cx.where(e) });
   if (declOf(cx, k)?.kind !== "enum") return undefined;
-  const [first, ...rest] = tagsOf(k, cx.decls);
-  return first === undefined ? undefined : sameTag(k, [first, ...rest]);
+  // A tag that is written out names the one case to test for.
+  return (left, right, e, scope) =>
+    right.v === "make" && right.tag !== undefined ? { v: "is", of: left, type: k, tags: [right.tag], at: cx.where(e) } : sameText(cx, e, [{ value: left, k }, { value: right, k }], scope);
 };
 
 /** What `cond` always is, where it is a literal; undefined for any other condition. */
@@ -332,7 +328,7 @@ const areOneSet = (cx: Context, a: K, b: K): boolean => {
   return tags.length === others.length && tags.every((tag) => others.includes(tag));
 };
 
-/** Whether two tags are one, as `e` compares them: whether the text of each is. `first` is the tag that the typed one of `sides` is. */
+/** Whether two tags are one, as `e` compares them ({@link sameText}). `first` is the tag that the typed one of `sides` is. */
 const tagsCompared = async (cx: Context, e: BinaryExpression, sides: Sides, first: Operand, scope: Scope): Promise<Value | undefined> => {
   const read = await cx.read.value(cx, sides.other, undefined, scope);
   const by = read && (await comparedBy(cx, read, sides.other, scope));
@@ -340,10 +336,7 @@ const tagsCompared = async (cx: Context, e: BinaryExpression, sides: Sides, firs
   const second: Operand = { value: by.of, k: by.k };
   if (second.k.k === "maybe") return refuseOptional(cx, sides.other, second.k, scope);
   if (!by.tag || !areOneSet(cx, first.k, second.k)) return cx.refuse(e, ...noLiteral(e.operatorToken.getText(), first.k));
-  const [left, right] = sides.swapped ? [second, first] : [first, second];
-  const text = tagWritten(cx, e.left, left, STRING, scope);
-  const other = text && tagWritten(cx, e.right, right, STRING, scope);
-  return other && { v: "op", op: "string.eq", args: [text, other], at: cx.where(e) };
+  return sameText(cx, e, sides.swapped ? [second, first] : [first, second], scope);
 };
 
 /** A comparison of two values of one type, of a tag with a literal or another tag, or of a `typeof` with a literal. */

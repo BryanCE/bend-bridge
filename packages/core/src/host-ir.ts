@@ -14,7 +14,8 @@
  * the `some` arm, and after the branch when that is the only arm that goes on. Everywhere else, and
  * once it is set again, it is optional. A variable of an `either` type is its plain value, of that case's type, where only one case
  * is left: in an arm for one case, and after the branch when that is the only one that goes on. Elsewhere it is the whole `either`.
- * The name a `cases` gives its value follows the same rule. {@link opened} is the one owner of it.
+ * That holds once for each type inside the one before it: an optional `either` is that `either` where it is present, and its plain value
+ * where one case of that is left too. The name a `cases` gives its value follows the same rule. {@link opened} is the one owner of it.
  *
  * @module
  */
@@ -493,7 +494,7 @@ const holdersOf = (name: string, stmts: readonly Stmt[]): ReadonlySet<string> =>
 
 /** Whether `v` reads what only some cases of variable `name` have: a field, the plain value of an `either`, or either of those by the name a `cases` on it gives. */
 const readsByCase = (name: string, v: Value): boolean =>
-  readsIn(v).some((r) => r.name === presentOf(name) || (r.name === name && r.field !== undefined)) ||
+  readsIn(v).some((r) => isInside(name, r.name) || (r.name === name && r.field !== undefined)) ||
   within(v).some((c) => c.v === "cases" && c.on.v === "var" && c.on.name === name && partsOf(c).slice(1).some((side) => readsByCase(c.name, side)));
 
 /** Whether `stmts` depend on which case variable `name` is: they branch on it or read it by its case ({@link readsByCase}), by its own name or a local's. `stmts` are {@link direct}. */
@@ -535,11 +536,14 @@ export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): r
 
 const PRESENT = " present";
 
-/** The name {@link opened} gives the value variable `name` holds where its case is known: the inner value of an optional that is present, or the plain value of an `either`. No host variable has a space in its name, so it can't clash with one. */
+/** The name {@link opened} gives the value variable `name` holds where its case is known: the inner value of an optional that is present, or the plain value of an `either`. That value can hold one in turn, so `name` can be such a name too. No host variable has a space in its name, so it can't clash with one. */
 export const presentOf = (name: string): string => `${name}${PRESENT}`;
 
-/** Variable `name` as the developer wrote it. */
-export const sourceName = (name: string): string => (name.endsWith(PRESENT) ? name.slice(0, -PRESENT.length) : name);
+/** Variable `name` as the developer wrote it: the one that holds it, however many times {@link presentOf} named what is inside. */
+export const sourceName = (name: string): string => (name.endsWith(PRESENT) ? sourceName(name.slice(0, -PRESENT.length)) : name);
+
+/** Whether `name` is what variable `of` holds inside it, at any depth ({@link presentOf}). */
+export const isInside = (of: string, name: string): boolean => name.startsWith(presentOf(of));
 
 /** A case of a type, by its tag. `holds` is the type of the value inside it, for a case the host holds as that value with nothing around it: a present optional, and each case of an `either`. */
 export type HeldCase = { readonly tag: string | undefined; readonly holds?: K };
@@ -563,7 +567,7 @@ const byPresence = (s: Branch): Branch => {
 
 /**
  * `fn` where one name has one type: the inner value of an optional variable goes by {@link presentOf} wherever it is present, as the
- * plain value of an `either` does where one case is left, and the variable's own name is always the whole. The statements after a
+ * plain value of an `either` does where one case is left, and the variable's own name is always the whole. Each narrowing of a variable is of the value the ones before it left. The statements after a
  * branch that only one such case goes on to move into its arm, so that value is read only inside it. `casesOf` gives the cases of a
  * type, none for a type a branch can't match. A function in this form stays as it is.
  */
@@ -571,8 +575,8 @@ export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): Host
   const tagsIn = (k: K): readonly string[] => casesOf(k).flatMap((c) => c.tag ?? []);
   const without = (visible: Visible, names: readonly string[]): Visible => ({
     ...visible,
-    present: new Set([...visible.present].filter((name) => !names.includes(name))),
-    left: new Map([...visible.left].filter(([name]) => !names.includes(name))),
+    present: new Set([...visible.present].filter((name) => !names.includes(sourceName(name)))),
+    left: new Map([...visible.left].filter(([name]) => !names.includes(sourceName(name)))),
   });
   const typed = (visible: Visible, name: string, k: K): Visible => ({ ...visible, kinds: new Map(visible.kinds).set(name, k) });
   /** What `name`, of type `k`, holds with nothing around it where `tags` are all it can be; undefined where that isn't one such case. */
@@ -583,7 +587,8 @@ export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): Host
     const holds = heldAs(k, tags);
     return holds ? { ...typed(at, presentOf(name), holds), present: new Set(at.present).add(name) } : at;
   };
-  const nameAt = ({ present }: Visible, name: string): string => (present.has(name) ? presentOf(name) : name);
+  /** The name of the innermost value `name` is known to hold. */
+  const nameAt = (visible: Visible, name: string): string => (visible.present.has(name) ? nameAt(visible, presentOf(name)) : name);
 
   /** `v` with each name as `visible` has it. */
   const value = (v: Value, visible: Visible): Value => {
@@ -647,7 +652,7 @@ export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): Host
     const onward = tags.flatMap((taken, i) => (sides[i]?.goesOn ? taken : []));
     const only = heldAs(k, onward) ? tags.findIndex((taken) => taken.includes(onward[0] ?? "")) : -1;
     const [body, inside] = [bodies[only], insides[only]];
-    if (!body || !inside) return then(put(sides), sets.includes(s.on) ? later : { ...later, left: new Map(later.left).set(s.on, onward) }, onward.length > 0);
+    if (!body || !inside) return then(put(sides), sets.includes(sourceName(s.on)) ? later : { ...later, left: new Map(later.left).set(s.on, onward) }, onward.length > 0);
     const moved = list([...body, ...rest], inside);
     return { stmts: [put(sides.with(only, moved))], goesOn: moved.goesOn };
   };
@@ -664,7 +669,11 @@ export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): Host
  */
 export const direct = (stmts: readonly Stmt[], sets: ReadonlySet<string> = new Set(setIn(stmts)), names: ReadonlyMap<string, string> = new Map()): readonly Stmt[] => {
   const known = new Map(names);
-  const nameOf = (name: string): string => known.get(name) ?? name;
+  /** What a variable holds inside it goes with the variable. */
+  const nameOf = (name: string): string => {
+    const held = sourceName(name);
+    return `${known.get(held) ?? held}${name.slice(held.length)}`;
+  };
   const value = (v: Value): Value => (v.v === "var" ? { ...v, name: nameOf(v.name) } : mapParts(v, value));
   const side = (body: readonly Stmt[]): readonly Stmt[] => direct(body, sets, known);
   return stmts.flatMap((s): readonly Stmt[] => {
@@ -679,11 +688,9 @@ export const direct = (stmts: readonly Stmt[], sets: ReadonlySet<string> = new S
           // Two lists that were apart can bind one name each, and be one list once they are `opened`.
           const bound = { ...s, value: value(s.value) };
           known.delete(s.name);
-          known.delete(presentOf(s.name));
           return [bound];
         }
         known.set(s.name, from);
-        known.set(presentOf(s.name), presentOf(from));
         return [];
       }
       case "each": return [{ ...s, list: value(s.list), body: side(s.body) }];

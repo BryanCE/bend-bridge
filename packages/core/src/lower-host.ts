@@ -89,7 +89,7 @@ import { answersHint, childCalls, isAnswerFor, type Answer, type ChildCalls } fr
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { NAT, OPS } from "./ops.ts";
 
@@ -368,18 +368,29 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return { name: k.k === "bool" ? "boolean" : k.k === "ref" ? k.name : "an optional value", cases: casesOfType(k, decls) };
   };
 
-  const rebuild = (b: Extract<Bound, { kind: "case" }>): Expr => ({ t: "ctor", ctor: ctor(b.c), args: b.binds.map((name) => ({ t: "var", name })) });
+  /** The value of host variable `host`, bound as `b`. A match on what a known case holds leaves only the parts of that, so the case is built from those. */
+  const whole = (host: string, b: Bound, scope: Scope): Expr => {
+    if (b.kind === "plain") return { t: "var", name: b.bend };
+    const inside = b.c.holds && scope.vars.get(presentOf(host));
+    return { t: "ctor", ctor: ctor(b.c), args: inside ? [whole(presentOf(host), inside, scope)] : b.binds.map((name) => ({ t: "var", name })) };
+  };
+
+  /** What host variable `host` holds with nothing around it as case `c`, whose first field is Bend variable `bend`, by the name it has there; none for any other case. */
+  const heldBy = (host: string, c: Case, bend = ""): readonly (readonly [string, Bound])[] => (c.holds ? [[presentOf(host), { kind: "plain", bend, k: c.holds }]] : []);
 
   /** The variables a match on `bend` leaves matchable: those bound after it. */
   const after = (scope: Scope, bend: string): readonly string[] => scope.matchable.slice(scope.matchable.indexOf(bend) + 1);
 
-  /** Open a known case of Bend variable `b` in `scope`: every host variable bound to it is that case. */
+  /** Open a known case of Bend variable `b` in `scope`: every host variable bound to it is that case, and what the case holds with nothing around it has a name of its own there. */
   const open = (scope: Scope, b: Extract<Bound, { kind: "plain" }>, c: Case): { binds: string[]; scope: Scope } => {
     const binds: string[] = [];
     // A value held with nothing around it takes the variable's own name, which nothing can read once it is matched.
     for (const f of c.fields) binds.push(c.holds ? b.bend : fresh(`${b.bend}_${f.bend}`, scope, binds));
-    const vars = new Map([...scope.vars].map(([host, x]): [string, Bound] => [host, x.kind === "plain" && x.bend === b.bend ? { kind: "case", k: b.k, c, binds } : x]));
-    return { binds, scope: { ...scope, vars, matchable: [...binds, ...after(scope, b.bend)] } };
+    const isOpened = (x: Bound): boolean => x.kind === "plain" && x.bend === b.bend;
+    const vars = [...scope.vars].map(([host, x]): [string, Bound] => [host, isOpened(x) ? { kind: "case", k: b.k, c, binds } : x]);
+    // What is held comes before the variable itself, which holds the same Bend variable, so a helper takes it by the name its statements read.
+    const held = [...scope.vars].flatMap(([host, x]) => (isOpened(x) ? heldBy(host, c, binds[0]) : []));
+    return { binds, scope: { ...scope, vars: new Map([...held, ...vars]), matchable: [...binds, ...after(scope, b.bend)] } };
   };
 
   /** A call of Base's `fn`, a function over any type, for type `k`. */
@@ -442,7 +453,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "var": {
         const b = scope.vars.get(v.name);
         if (!b) return problem(v.at, `\`${sourceName(v.name)}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
-        return b.kind === "plain" ? { t: "var", name: b.bend } : rebuild(b);
+        return whole(v.name, b, scope);
       }
       case "field":
       case "item": {
@@ -554,15 +565,6 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return problem(v.at, `a ${k.k === "num" ? k.bend : k.k} literal isn't translated yet`, "pass the value in as a parameter");
   };
 
-  /** `scope` where variable `on` is case `c`, whose first field is Bend variable `bend`: a value held with nothing around it has a name of its own there. */
-  const inCase = (scope: Scope, on: string, c: Case, bend: string | undefined): Scope => {
-    if (!c.holds || bend === undefined) return scope;
-    const vars = new Map(scope.vars);
-    vars.delete(presentOf(on));
-    // It comes before the variable itself, which holds the same Bend variable, so a helper takes it by the name its statements read.
-    return { ...scope, vars: new Map<string, Bound>([[presentOf(on), { kind: "plain", bend, k: c.holds }], ...vars]) };
-  };
-
   /** What `scope` says of the types in a value. */
   const kindsAt = (scope: Scope): Kinds => ({
     variable: (name) => scope.vars.get(name)?.k,
@@ -578,7 +580,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       const held = v.on.v === "var" ? scope.vars.get(v.on.name) : undefined;
       const c = taken.find((x) => held?.kind === "case" && x.tag === held.c.tag) ?? taken[0];
       // Only types are read here, so the fields need no Bend variables.
-      return kindsAt(c ? inCase({ ...scope, vars: new Map(scope.vars).set(v.name, { kind: "case", k: v.type, c, binds: [] }) }, v.name, c, "") : scope);
+      return kindsAt(c ? { ...scope, vars: new Map([...scope.vars, [v.name, { kind: "case", k: v.type, c, binds: [] }], ...heldBy(v.name, c)]) } : scope);
     },
   });
 
@@ -598,7 +600,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made }, params: bound };
   };
 
-  return { problems, problem, noElement, value, span, typed, open, inCase, after, ctor, declOf, tagged, fresh, bindParams };
+  return { problems, problem, noElement, value, span, typed, open, after, ctor, declOf, tagged, fresh, bindParams };
 }
 
 /** Whether computing `v` costs nothing, so it can be computed where it might not be needed: a variable or a literal (an enum's is a `make`). */
@@ -675,11 +677,19 @@ const takes = (x: Tail, name: string): boolean => usesOf(x, name) > 0 || resultC
 /** The Bend type of a function from `params`, in order, to `ret`. */
 const functionType = (params: readonly Carried[], ret: string): string => [...params.map((p) => (p.from === "next" ? `(${p.type})` : p.type)), ret].join(" -> ");
 
+/** The variables that hold `name` inside them, from the nearest out. */
+const holdersOf = (name: string): readonly string[] => {
+  const [, holder] = /^(.*) present$/.exec(name) ?? [];
+  return holder === undefined ? [] : [holder, ...holdersOf(holder)];
+};
+
 /** Whether a loop must carry `p` for a path on this route: its statements read it, or what the path goes on to takes it. */
 const needed = (p: Carried, { stmts, onward }: Route): boolean => {
   const helper = onward.go === "helper" ? onward.helper : undefined;
   const params = helper?.params ?? [];
   const passed = params.some((q) => q.name === p.name && q.from === p.from);
+  // A variable read whole is built from what it holds.
+  if ((p.from === "host" || p.from === "field") && holdersOf(p.host).some((host) => uses(host, stmts))) return true;
   switch (p.from) {
     case "host": return uses(p.host, stmts) || params.some((q) => q.from === "host" && q.host === p.host);
     case "field": return uses(p.host, stmts, p.field) || passed || params.some((q) => q.from === "host" && q.host === p.host);
@@ -713,7 +723,8 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
   /** Every variable a def lifted out at `scope` could need, by each host variable that holds it. */
   const carriable = (scope: Scope): readonly Carried[] => [
     ...[...scope.vars].flatMap(([host, b]): readonly Carried[] =>
-      b.kind === "plain" ? [{ from: "host", host, name: b.bend, k: b.k, type: typeOf(b.k) }] : b.binds.map((name, i) => ({ from: "field", host, field: b.c.fields[i]!.ts, name, type: typeOf(b.c.fields[i]!.type) }))),
+      // What a case holds with nothing around it is a variable of its own.
+      b.kind === "plain" ? [{ from: "host", host, name: b.bend, k: b.k, type: typeOf(b.k) }] : b.c.holds ? [] : b.binds.map((name, i) => ({ from: "field", host, field: b.c.fields[i]!.ts, name, type: typeOf(b.c.fields[i]!.type) }))),
     ...scope.nexts.map((n): Carried => ({ from: "next", ...n })),
   ];
 
@@ -784,12 +795,15 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
   const computed = (v: Value, k: K, stmts: readonly Stmt[], scope: Scope, then: Then, use: (x: () => Expr, scope: Scope) => Tail): Tail =>
     readable(v, stmts, scope, then, (at) => use(() => l.value(v, k, at), at));
 
+  /** The variables of `scope` but what `name` holds inside it, which goes when `name` is bound anew. */
+  const withoutInside = (scope: Scope, name: string): readonly (readonly [string, Bound])[] => [...scope.vars].filter(([host]) => !isInside(name, host));
+
   /** `scope` with host variable `name` bound to Bend variable `bend`. */
-  const withLocal = (scope: Scope, name: string, bend: string, k: K): Scope => ({ ...scope, vars: new Map(scope.vars).set(name, { kind: "plain", bend, k }) });
+  const withLocal = (scope: Scope, name: string, bend: string, k: K): Scope => ({ ...scope, vars: new Map(withoutInside(scope, name)).set(name, { kind: "plain", bend, k }) });
 
   /** `scope` with host variable `name` bound anew, to a Bend variable of its own. */
   const rebind = (scope: Scope, name: string, k: K): { readonly bend: string; readonly scope: Scope } => {
-    const vars = new Map(scope.vars);
+    const vars = new Map(withoutInside(scope, name));
     vars.delete(name);
     const bend = l.fresh(name, { ...scope, vars });
     return { bend, scope: withLocal({ ...scope, vars }, name, bend, k) };
@@ -802,10 +816,11 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       return b ? rebind(at, name, b.k).scope : at;
     }, scope);
 
-  /** `scope` with host variable `name` bound to what variable `from` is, and to the value that is known to hold with nothing around it; undefined where `from` isn't bound. */
+  /** `scope` with host variable `name` bound to what variable `from` is, and to each value that is known to hold with nothing around it; undefined where `from` isn't bound. */
   const copied = (scope: Scope, name: string, from: string): Scope | undefined => {
-    const [held, inner] = [scope.vars.get(from), scope.vars.get(presentOf(from))];
-    return held && { ...scope, vars: new Map([...scope.vars, [name, held], ...(inner ? [[presentOf(name), inner] as const] : [])]) };
+    const inside = [...scope.vars].flatMap(([host, b]) => (isInside(from, host) ? [[`${name}${host.slice(from.length)}`, b] as const] : []));
+    const held = scope.vars.get(from);
+    return held && { ...scope, vars: new Map([...withoutInside(scope, name), [name, held], ...inside]) };
   };
 
   /** Give a local its value and run `rest`: in a helper that takes it first, unless the value is a variable or nothing here reads it. */
@@ -994,9 +1009,9 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
   /** Return the value `v` has for the case its union value is. */
   const cases = (v: Cases, scope: Scope): Expr => {
     const held = v.on.v === "var" ? scope.vars.get(v.on.name) : undefined;
-    if (held?.kind === "case") {
+    const at = held?.kind === "case" && v.on.v === "var" ? copied(scope, v.name, v.on.name) : undefined;
+    if (at && held?.kind === "case") {
       // A case already known on this path has its value with no match.
-      const at = l.inCase({ ...scope, vars: new Map(scope.vars).set(v.name, held) }, v.name, held.c, held.binds[0]);
       const side = valueFor(v, held.c.tag);
       return unnamed(side) || unopened(side, at, l.declOf) !== undefined ? once("cases", readNames(v.on, scope), side, at) : l.value(side, returns, at);
     }
@@ -1133,7 +1148,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       case "branch": {
         const b = scope.vars.get(s.on);
         const cases = b?.kind === "case" ? [b.c] : ((b && l.tagged(b.k)?.cases) ?? []);
-        return cases.some((c) => falls(armOf(s, c.tag), l.inCase(scope, s.on, c, s.on))) && falls(rest, scope);
+        return cases.some((c) => falls(armOf(s, c.tag), b?.kind === "plain" ? l.open(scope, b, c).scope : scope)) && falls(rest, scope);
       }
     }
   };
@@ -1154,14 +1169,14 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     if (!on.ok) return on.hole;
     const { b, cases } = on;
     // A case already known on this path takes its arm with no match.
-    if (b.kind === "case") return block([...armOf(first, b.c.tag), ...rest], l.inCase(scope, first.on, b.c, b.binds[0]), then);
+    if (b.kind === "case") return block([...armOf(first, b.c.tag), ...rest], scope, then);
     if (!scope.matchable.includes(b.bend)) return call(lift("on", b.bend, stmts, scope, then, b.bend), scope);
 
     const arm = (c: Case, body: readonly Stmt[], next: Then): Arm => {
       const opened = l.open(scope, b, c);
-      return { ctor: l.ctor(c), binds: opened.binds, body: block(body, l.inCase(opened.scope, first.on, c, opened.binds[0]), next) };
+      return { ctor: l.ctor(c), binds: opened.binds, body: block(body, opened.scope, next) };
     };
-    const falling = cases.filter((c) => falls(armOf(first, c.tag), l.inCase(scope, first.on, c, b.bend)));
+    const falling = cases.filter((c) => falls(armOf(first, c.tag), l.open(scope, b, c).scope));
     const sets = setIn(falling.flatMap((c) => armOf(first, c.tag)));
     if (falling.length < 2 || onlyEnds(rest) || (looksInside(first.on, rest) && !sets.includes(first.on)))
       return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };

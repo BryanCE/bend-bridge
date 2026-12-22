@@ -377,6 +377,7 @@ test("two tags of one set are compared as text", async () => {
   const bought = (cart: string) => field(field(v(cart), "customer"), "size");
   const sizes = same(sized(v("size"), "size2"), sized(v("other"), "size3"));
   const grants = same(granted(v("grant"), "grant2"), granted(v("old"), "grant3"));
+  const sought = { list: v("sizes"), item: "size2", k: ref("Size"), body: same(sized(v("size2"), "size3"), sized(v("size"), "size4")) };
   const cases: readonly (readonly [code: string, value: unknown])[] = [
     ["return size === other;", sizes],
     ["return size !== other;", not(sizes)],
@@ -388,8 +389,10 @@ test("two tags of one set are compared as text", async () => {
     ['return size === "large";', is(v("size"), "Size", "large")],
     ['return "trial" !== grant.kind;', not(is(v("grant"), "Grant", "trial"))],
     ["return carts.some((x) => x.customer.size === size);", { v: "over", how: "some", list: v("carts"), item: "x", k: ref("Cart"), body: same(sized(bought("x"), "size2"), sized(v("size"), "size3")) }],
+    ["return sizes.includes(size);", { v: "over", how: "some", ...sought }],
+    ["return sizes.indexOf(size) === 0;", op("int.eq", { v: "over", how: "findIndex", ...sought }, { v: "lit", k: { k: "num", bend: "Int" }, value: 0 })],
   ];
-  const params = "size: Size, other: Size, cart: Cart, carts: Cart[], grant: Grant, old: Grant, kind: Kind, level: Level, least: Level";
+  const params = "size: Size, other: Size, sizes: Size[], cart: Cart, carts: Cart[], grant: Grant, old: Grant, kind: Kind, level: Level, least: Level";
   const { problems, fns } = await read(TAGS, "values-two-tags", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
   expect(problems).toEqual([]);
   for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);

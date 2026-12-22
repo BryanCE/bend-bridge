@@ -176,15 +176,21 @@ function sidesOf({ expected, observed }: Refusal): readonly [Term, Term] | undef
   return lhs && rhs && [lhs, rhs];
 }
 
-/** The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, and nothing of smaller values. */
+/** What the `if` or `pick` that `x` is asks for; undefined for any other term. */
+const askedBy = (x: Term): Term | undefined => (x.t === "call" && CHOICE.test(x.fn) ? x.args[0] : undefined);
+
+/**
+ * The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, and nothing of smaller values.
+ * None for a condition with another `if` or `pick` inside it, as `clamp(a) < b` has: it says something only once that one is split.
+ */
 export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const told = together(stuck.inHand.filter((known) => known.smaller.length === 0));
   for (const at of sides.flatMap((side) => [...termsIn(side)])) {
-    const c = at.t === "call" && CHOICE.test(at.fn) ? at.args[0] : undefined;
+    const c = askedBy(at);
     // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
-    if (c?.t === "call") yield helperOn(c, sides, stuck, told, type);
+    if (c?.t === "call" && ![...termsIn(c)].some(askedBy)) yield helperOn(c, sides, stuck, told, type);
   }
 }
 

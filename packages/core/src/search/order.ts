@@ -7,9 +7,9 @@
 import { childrenOf, printedLemma, rewriteWith, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
 import { isEquation } from "./candidate.ts";
 import { fitTogether, usesOf, type Known, type Uses } from "./in-hand.ts";
-import { NAT_LAWS, readSignature, type PrintedType } from "./terms.ts";
+import { NAT_LAWS, readSignature, termsIn, type PrintedType } from "./terms.ts";
 
-/** How the goal of an arm is proven from facts: the lemma that proves it, by name, the equalities to rewrite the goal with, in order, and the facts that takes. */
+/** How a comparison in the goal of an arm is proven from facts: the lemma or law that does, by name, the equalities to rewrite the goal with, in order, and the facts that takes. */
 export type Derivation = Uses & { readonly lemma: string; readonly rewrites: readonly Lemma[] };
 
 /** A comparison of two Nats as Bend prints it, and whether it holds. */
@@ -46,8 +46,8 @@ function readComparison(x: Term, holds: boolean): Comparison | undefined {
   return a && b && { def: x.fn, a, b, holds };
 }
 
-/** A comparison that holds, as the lemmas say it, and the equality that says so of how Bend prints it; no equality where that is the same. */
-type Plain = { readonly says: Term; readonly spelling: Lemma | undefined };
+/** A comparison that holds, as the lemmas say it, and the equality that says so of how Bend prints it, with the `law` that gives it; no equality where that is the same. */
+type Plain = { readonly says: Term; readonly spelling: (Lemma & { readonly law: string }) | undefined };
 
 /** `comparison` as the lemmas say it; undefined where no lemma is about it, such as two numbers that aren't equal. */
 function plainOf({ def, a, b, holds }: Comparison): Plain | undefined {
@@ -55,7 +55,7 @@ function plainOf({ def, a, b, holds }: Comparison): Plain | undefined {
   const spelling = SPELLINGS.get(`${def} ${holds}`);
   if (!spelling) return undefined;
   const says = spelling.flipped ? compare(spelling.as, b, a) : compare(spelling.as, a, b);
-  return { says, spelling: { name: `${spelling.law}(${showTerm(a)}, ${showTerm(b)})`, params: [], lhs: compare(def, a, b), rhs: holds ? says : not(says), type: "Bool" } };
+  return { says, spelling: { law: spelling.law, name: `${spelling.law}(${showTerm(a)}, ${showTerm(b)})`, params: [], lhs: compare(def, a, b), rhs: holds ? says : not(says), type: "Bool" } };
 }
 
 /** Whether `x` is `True{}` or `False{}`, and which; undefined for any other term. */
@@ -124,6 +124,24 @@ export function* derivationsOf(goal: Goal, inHand: readonly Known[], lemmas: rea
   for (const lemma of lemmas) {
     for (const { proof, hypotheses, smaller } of callsOf(lemma, printedType(lemma) ?? "", plain.says, given)) {
       yield { lemma, rewrites: [...(plain.spelling ? [plain.spelling] : []), { name: proof, params: [], lhs: plain.says, rhs: TRUE, type: "Bool" }], hypotheses, smaller };
+    }
+  }
+}
+
+/**
+ * The ways to compute a comparison of two Nats somewhere in `goal` that one of `inHand` says holds, or doesn't, in another spelling: `a > b`
+ * is false where `a <= b` is a fact. No lemma is needed: the two are one comparison once each is said as the lemmas say it.
+ */
+export function* settlingsOf({ lhs, rhs }: Goal, inHand: readonly Known[]): Generator<Derivation> {
+  const given = new Map(inHand.flatMap((known) => givenBy(known) ?? []).map((fact) => [showTerm(fact.says), fact]));
+  const comparisons = new Map([lhs, rhs].flatMap((side) => [...termsIn(side)]).map((x) => [showTerm(x), x]));
+  for (const x of comparisons.values()) {
+    for (const holds of [true, false]) {
+      const comparison = x.t === "call" && x.fn !== "Bool.not" ? readComparison(x, holds) : undefined;
+      const plain = comparison && plainOf(comparison);
+      const fact = plain && given.get(showTerm(plain.says));
+      if (!plain?.spelling || !fact) continue;
+      yield { lemma: plain.spelling.law, rewrites: [plain.spelling, { name: fact.proof, params: [], lhs: plain.says, rhs: TRUE, type: "Bool" }], hypotheses: fact.hypotheses, smaller: fact.smaller };
     }
   }
 }

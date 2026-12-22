@@ -288,8 +288,10 @@ describe("a local Set", () => {
   const started = (k: unknown, value: unknown = listOf(k)) => ({ s: "let", name: "seen", k: { k: "array", item: k }, value });
   const set = (value: unknown) => ({ s: "set", name: "seen", value });
   const tag = (of: unknown, type: unknown, name: string) => ({ v: "is", of, type, tags: [name] });
-  /** Whether two values of `type` are the same one of `tags`. */
-  const sameTag = (type: unknown, item: string, other: string, ...tags: string[]) => tags.map((t) => op("bool.and", tag(v(item), type, t), tag(v(other), type, t))).reduce((l, r) => op("bool.or", l, r));
+  /** The text of the tag of `on`, one of `first` and `last` of `type`, which goes by `name` in each case. */
+  const written = (type: unknown, on: string, name: string, [first, last]: readonly [string, string]) => ({
+    v: "cases", on: v(on), name, type, arms: [{ tags: [first], value: { v: "lit", k: STRING, value: first } }], otherwise: { v: "lit", k: STRING, value: last },
+  });
 
   const bodiesOf = async (name: string, ret: string, codes: readonly string[]): Promise<readonly (readonly unknown[])[]> => {
     const { fns, problems } = await read(LOCALS, name, codes.map((code, at) => `export function f${at}(${PARAMS}): ${ret} { ${code} }\n`).join(""));
@@ -306,9 +308,9 @@ describe("a local Set", () => {
       ["Int", "i", INT, held(INT, "int", op("int.eq", v("int"), v("i")))],
       ["Int", "n", INT, held(INT, "int", op("int.eq", v("int"), op("int.from_nat", v("n"))))],
       ["boolean", "on", BOOL, held(BOOL, "boolean", { v: "pick", cond: v("boolean"), yes: v("on"), no: op("bool.not", v("on")) })],
-      ["Size", "size", SIZE, held(SIZE, "size2", sameTag(SIZE, "size2", "size", "large", "small"))],
+      ["Size", "size", SIZE, held(SIZE, "size2", op("string.eq", written(SIZE, "size2", "size3", ["large", "small"]), written(SIZE, "size", "size4", ["large", "small"])))],
       ["Size", '"small"', SIZE, held(SIZE, "size2", tag(v("size2"), SIZE, "small"))],
-      ["Level", "level", LEVEL, held(LEVEL, "level2", sameTag(LEVEL, "level2", "level", "free", "pro"))],
+      ["Level", "level", LEVEL, held(LEVEL, "level2", op("string.eq", written(LEVEL, "level2", "level3", ["free", "pro"]), written(LEVEL, "level", "level4", ["free", "pro"])))],
     ];
     const bodies = await bodiesOf("set-has", "boolean", cases.map(([type, of]) => `const seen = new Set<${type}>(); return seen.has(${of});`));
     expect(bodies).toEqual(cases.map(([, , k, value]) => [started(k), { s: "return", value }]));

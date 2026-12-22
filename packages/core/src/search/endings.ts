@@ -10,7 +10,7 @@ import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } fr
 import type { Context, Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
 import { NO_USES, stuckOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
-import { derivationsOf } from "./order.ts";
+import { derivationsOf, settlingsOf } from "./order.ts";
 import { nextSorting } from "./sums.ts";
 
 /**
@@ -186,7 +186,7 @@ function sortingSteps(goal: Goal, facts: readonly Fact[]): readonly Step[] {
   return steps;
 }
 
-/** The steps that rewrite `goal` with each of `rewrites`, one after another, which `lemma` proves with what `uses` takes. */
+/** The steps that rewrite `goal` with each of `rewrites`, one after another, which `lemma` gives with what `uses` takes. */
 function derivedSteps(goal: Goal, rewrites: readonly Lemma[], lemma: string, uses: Uses): readonly Step[] {
   const steps: Step[] = [];
   let left = goal;
@@ -205,8 +205,9 @@ type Rewritten = { readonly step: Step; readonly goal: Goal };
 /**
  * For each of `hypotheses`, the fewest steps that end in a rewrite of `goal` with it: that one alone where the goal has the
  * hypothesis's left side, else after the rewrites in `onward` that bring the goal into its form. Bend isn't asked about the goals between.
+ * Returns the hypotheses that no such steps reach.
  */
-function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal) => Iterable<Rewritten>): Generator<readonly Step[]> {
+function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal) => Iterable<Rewritten>): Generator<readonly Step[], readonly Known[]> {
   const left = new Set(hypotheses);
   const textOf = ({ lhs, rhs }: Goal): string => `${showTerm(lhs)} == ${showTerm(rhs)}`;
   const seen = new Set([textOf(goal)]);
@@ -220,17 +221,18 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
         yield [...at.steps, { line: next.line, hypotheses: known.hypotheses, smaller: known.smaller }];
       }
     }
-    if (lemmas === MAX_BRIDGE) return;
+    if (lemmas === MAX_BRIDGE) break;
     reached = reached.flatMap((at) => [...onward(at.goal)].flatMap(({ step, goal: next }) => {
       if (seen.has(textOf(next))) return [];
       seen.add(textOf(next));
       return [{ steps: [...at.steps, step], goal: next }];
     }));
   }
+  return [...left];
 }
 
 /**
- * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, then one for each fact
+ * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, however either is spelled, then one for each fact
  * that applies and each side it applies to, then the steps that sort the terms of its sums, all at once, then those that prove a comparison from the facts in hand. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
  * asked for when a goal first gets to it.
  */
@@ -254,7 +256,8 @@ function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewri
     const rhs = readTerm(stuck.observed);
     if (!lhs || !rhs) return;
     const goal: Goal = { lhs, rhs, type: law.type };
-    yield* bridges(goal, stuck.inHand.filter((known) => known.smaller.length === 0), onward);
+    const unreached = yield* bridges(goal, stuck.inHand.filter((known) => known.smaller.length === 0), onward);
+    for (const { lemma, rewrites, ...uses } of settlingsOf(goal, unreached)) yield derivedSteps(goal, rewrites, lemma, uses);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
       else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type)) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];

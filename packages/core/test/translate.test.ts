@@ -867,6 +867,44 @@ describe("host IR -> Bend", () => {
         expect([run("label", null), run("label", "hi"), run("same", null), run("same", "hi")]).toEqual(["none", "hi", null, "hi"]);
       }, T);
 
+      describe("a variable narrowed once for each type inside the one before it", () => {
+        const LABEL: K = { k: "ref", name: "Label" };
+        const SHAPE: K = { k: "ref", name: "Shape" };
+        const hash = (n: Value): Value => op("string.concat", text("#"), op("nat.show", n));
+        const size: Value = { v: "field", of: v("shape"), field: "n", at };
+
+        test("an optional one of several plain values: absent, then by its case", async () => {
+          const { module, run } = await agreed(
+            // `if (value === undefined) return "none"; if (typeof value === "string") return value; return `#${value}`;`
+            fn("describe", { value: orUndefined(LABEL) }, STRING, branch("value", { none: [ret(text("none"))] }), branch("value", { string: [ret(v("value"))] }), ret(hash(v("value")))),
+            fn("nested", { value: orUndefined(LABEL) }, STRING, branch("value", { some: [branch("value", { number: [ret(hash(v("value")))] }), ret(v("value"))] }), ret(text("none"))),
+          );
+          expect(module).toContain(["def describe(value: Maybe<&2, T.Label>) -> String:", "  match value:", '    case None{}: "none"', "    case Some{value}:", "      match value:", "        case T.LabelString{value}: value", '        case T.LabelNumber{value}: String.append("#", Nat.show(value))'].join("\n"));
+          for (const name of ["describe", "nested"]) expect([undefined, "home", "", 7, 0].map((x) => run(name, x))).toEqual(["none", "home", "", "#7", "#0"]);
+        }, T);
+
+        test("an optional union: absent, then by its tag, and its fields after that", async () => {
+          const { run } = await agreed(
+            fn("sizeOf", { shape: orUndefined(SHAPE) }, NAT, branch("shape", { none: [ret(nat(0))] }), branch("shape", { dot: [ret(nat(1))] }), ret(size)),
+          );
+          expect([undefined, { kind: "dot" }, { kind: "box", n: 7 }].map((x) => run("sizeOf", x))).toEqual([0, 1, 7]);
+        }, T);
+
+        test("a local that is set again is the whole value, and is narrowed anew from there", async () => {
+          const label = (is: "string" | "number", value: Value): Value => ({ v: "wrap", type: "Label", is, value, at });
+          const { run } = await agreed(
+            fn("again", { value: orUndefined(LABEL), n: NAT }, STRING,
+              { s: "let", name: "x", k: orUndefined(LABEL), value: v("value"), at },
+              branch("x", { none: [ret(text("none"))] }),
+              branch("x", { string: [set("x", some(orUndefined(LABEL), label("number", v("n"))))] }),
+              branch("x", { none: [ret(text("gone"))] }),
+              branch("x", { string: [ret(v("x"))] }),
+              ret(hash(v("x")))),
+          );
+          expect([run("again", undefined, 3), run("again", "home", 3), run("again", 7, 3)]).toEqual(["none", "#3", "#7"]);
+        }, T);
+      });
+
       test("a fallback that is a literal or a variable is Base's own; another is computed only where it is needed", async () => {
         const { module, run } = await agreed(
           fn("less", { total: NAT, discount: MAYBE_NAT }, NAT, ret(op("nat.sub", v("total"), or(v("discount"), nat(0))))),

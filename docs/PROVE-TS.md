@@ -24,7 +24,8 @@ compares the translation with the original. `examples/access` is the test bed, a
   statement is `i++` and that has no `break` or `continue` of its own), `break` and `continue` in a `for`
   or `for...of`, `x++`, field reads and property chains
   (`order.customer.name`, `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), a
-  tag test that narrows inside `? :`, `&&` and `||`, unions tagged by a string or a boolean field, string
+  tag test that narrows inside `? :`, `&&` and `||`, unions tagged by a string or a boolean field, a
+  union of plain values (`string | Nat`) narrowed by `typeof`, two tags compared with `===`, string
   enums, object and array literals, object spread, `[first, ...rest]`, tuples, object and array patterns
   to any depth, a field set or a `push` on a fresh local copy, top-level constants (a literal, a list, a
   lookup table), calls between translated functions, a function that calls itself over a list of its
@@ -52,7 +53,9 @@ compares the translation with the original. `examples/access` is the test bed, a
   `list.bend`, `map.bend`), with the project's
   own laws it has already proved, and with a law's own conditions. For a `for...of` loop or a counted
   loop it states and proves the helper law itself. When a goal is stuck on a condition it can't compute,
-  it states the helper law that makes the condition a variable and keeps the condition as a fact. When a
+  wherever the condition sits in the goal, it states the helper law that makes the condition a variable
+  and keeps the condition as a fact. A comparison of two `Nat`s is closed from the facts in hand by an
+  order lemma that takes them, as `a <= b` gives `a <= 1 + b`. When a
   goal is stuck on a variable, a field, a nested record or an optional value, it splits on that. A goal that is only
   boolean algebra over stuck terms is closed by its truth table, and one that differs only in how a sum
   or product is grouped and ordered by a written chain of rewrites. It closes a case a law's condition
@@ -303,9 +306,11 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    a list of children, `Math.ceil`, `sort`, `trim`, `split`, a string's length, a local `Set`, and a
    default in a pattern. Inputs that bound a counted loop are drawn small. Twelve untuned trial modules
    build end to end with every law found by bend-ts.
-10. In progress: a union of plain values told apart by `typeof`; in the search, a split on a condition
-    stuck inside a call, list lemmas for lengths, and order lemmas that need a fact. A trial with
-    general laws over lists finds 9 of 14 without them.
+10. Done: a union of plain values told apart by `typeof`; in the search, a split on a condition stuck
+    inside a call, list lemmas for lengths, and order lemmas that need a fact. A trial of 14 general
+    laws over lists (lengths kept, add then has, remove then has, a filter twice) finds all 14, and one
+    of 13 over numbers and records finds 12.
+    In progress: a clamp applied twice (the open law of that trial); a variable narrowed twice.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.

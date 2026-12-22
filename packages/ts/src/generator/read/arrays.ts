@@ -13,7 +13,7 @@ import { textOf } from "./constants.ts";
 import { type Advice, type Context, declOf, hold, kindName, membersAt, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
-import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
+import { comparing, equality, noComparison, pickedBy, related, unlike } from "./operators.ts";
 import { sameRead, usedIn } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
@@ -262,12 +262,12 @@ const tagsListed = (list: Value): readonly string[] | undefined => {
   return tags.every((tag) => tag !== undefined) ? [...new Set(tags)] : undefined;
 };
 
-/** Whether `sought` is one of `tags`, which the array that `e` calls `includes` of writes out as `k`s. */
-const isListed = async (cx: Context, e: CallExpression, sought: Expression, k: K, tags: readonly string[], scope: Scope): Promise<Value | undefined> => {
+/** The tag that the method `token`, which `e` calls, looks for among `k`s: `sought`, one of the same set of string literals. */
+const tagGiven = async (cx: Context, e: CallExpression, token: string, sought: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
   const read = plainOnly(cx, sought, await cx.read.operand(cx, sought, k, scope), scope);
   if (!read) return undefined;
-  const why = unlike("`includes`", k, read.k);
-  return why ? cx.refuse(e, ...why) : { v: "is", of: read.value, type: k, tags, at: cx.where(e) };
+  const why = unlike(token, k, read.k);
+  return why ? cx.refuse(e, ...why) : read.value;
 };
 
 /** What each array method that looks for an item equal to its argument gives: whether there is one, or the position of the first. */
@@ -290,10 +290,11 @@ const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of
   const at = cx.where(e);
   const where = (test: (item: Value) => Value | undefined): Value | undefined => itemWhere(SEEKING[name], items, test, at, scope);
   if (declOf(cx, k)?.kind === "enum") {
-    const tag = await textOf(cx, sought);
-    if (tag !== undefined) return where((of) => ({ v: "is", of, type: k, tags: [tag], at }));
-    const tags = name === "includes" ? tagsListed(list) : undefined;
-    return tags ? isListed(cx, e, sought, k, tags, scope) : cx.refuse(e, ...noLiteral(token, k));
+    const tags = name === "includes" && (await textOf(cx, sought)) === undefined ? tagsListed(list) : undefined;
+    const tag = await tagGiven(cx, e, token, sought, k, scope);
+    const same = equality(cx, k);
+    if (!tag || !same) return undefined;
+    return tags ? { v: "is", of: tag, type: k, tags, at } : where((of) => same(of, tag, e, scope));
   }
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;

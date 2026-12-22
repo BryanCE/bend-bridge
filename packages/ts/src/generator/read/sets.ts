@@ -7,7 +7,7 @@ import { SymbolFlags } from "typescript/async";
 import type { Type } from "typescript/async";
 import type { CallExpression, Expression, NewExpression, Node, PropertyAccessExpression, VariableDeclaration } from "typescript/ast";
 import { isForOfStatement, isIdentifier, isNewExpression } from "typescript/ast/is";
-import type { K, Value, Where } from "@bend-bridge/core";
+import type { K, Value } from "@bend-bridge/core";
 import { type Items, itemWhere, onlyArgument } from "./arrays.ts";
 import { type Advice, type Context, declOf, hold, isGlobal, kindName, nameFor, nameIn, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { equality, unlike } from "./operators.ts";
@@ -95,16 +95,17 @@ const noSetOf = (cx: Context, k: K): Advice | undefined => {
   return equality(cx, k) ? undefined : [`a Set of ${kindName(k)} values isn't translated yet`, "hold strings, booleans, or Nat, U32 or Int values"];
 };
 
-/** Whether `set` holds `sought`, a value of its items' type. */
-const holding = (cx: Context, set: Items, sought: Value, at: Where, scope: Scope): Value | undefined => {
+/** Whether `set` holds `sought`, a value of its items' type, as `e` asks. */
+const holding = (cx: Context, e: Node, set: Items, sought: Value, scope: Scope): Value | undefined => {
   const same = equality(cx, set.item);
-  return same && itemWhere("some", set, (item) => same(item, sought, at), at, scope);
+  return same && itemWhere("some", set, (item) => same(item, sought, e, scope), cx.where(e), scope);
 };
 
-/** The items of `set` once `added` is added: as they are where it has that, and else with it as the last. */
-const withAdded = (cx: Context, set: Items, added: Value, at: Where, scope: Scope): Value | undefined => {
+/** The items of `set` once `e` adds `added`: as they are where it has that, and else with it as the last. */
+const withAdded = (cx: Context, e: Node, set: Items, added: Value, scope: Scope): Value | undefined => {
   const { list, item: k } = set;
-  const cond = holding(cx, set, added, at, scope);
+  const at = cx.where(e);
+  const cond = holding(cx, e, set, added, scope);
   return cond && { v: "pick", cond, yes: list, no: { v: "join", k, parts: [list, { v: "list", k, items: [added], at }], at }, at };
 };
 
@@ -125,7 +126,7 @@ export const setCall = async (cx: Context, e: CallExpression, method: PropertyAc
   const set = await setNamed(cx, method.expression, scope);
   if (!set) return cx.refuse(e, ...setUnheld(method.expression));
   const sought = await itemGiven(cx, e, "has", set.item, scope);
-  return sought && holding(cx, set, sought, cx.where(e), scope);
+  return sought && holding(cx, e, set, sought, scope);
 };
 
 /** Whether a loop around `whole` goes over `set` itself: JavaScript goes on to what the loop adds to it, and Bend goes over the items it started with. */
@@ -139,7 +140,7 @@ export const setAfterAdd = async (cx: Context, e: CallExpression, on: Expression
   const text = bare(on).getText();
   if (await isLoopedOver(cx, e, set, scope)) return cx.refuse(e, `\`add\` changes \`${text}\` here, and the loop around it goes over \`${text}\``, `loop over a copy: [...${text}]`);
   const added = await itemGiven(cx, e, "add", set.item, scope);
-  return added && withAdded(cx, set, added, cx.where(e), scope);
+  return added && withAdded(cx, e, set, added, scope);
 };
 
 /** The type of the items of the `Set` that `d` declares, or undefined where bend-ts has no such `Set`. */
@@ -153,12 +154,13 @@ const itemsDeclared = async (cx: Context, d: VariableDeclaration): Promise<K | u
   return why ? cx.refuse(d, ...why) : k;
 };
 
-/** `from`, the array of `k`s a `Set` starts from, with each repeat after the first left out. */
-const distinct = (cx: Context, from: Value, k: K, at: Where, scope: Scope): Value | undefined => {
+/** `from`, the array of `k`s that `made` starts a `Set` from, with each repeat after the first left out. */
+const distinct = (cx: Context, made: NewExpression, from: Value, k: K, scope: Scope): Value | undefined => {
+  const at = cx.where(made);
   const to: K = { k: "array", item: k };
   const kept = hold(scope, "kept", { k: to, by: "const" });
   const next = hold(kept.scope, nameFor(k), { k, by: "const" });
-  const body = withAdded(cx, { list: { v: "var", name: kept.name, at }, item: k }, { v: "var", name: next.name, at }, at, next.scope);
+  const body = withAdded(cx, made, { list: { v: "var", name: kept.name, at }, item: k }, { v: "var", name: next.name, at }, next.scope);
   return body && { v: "over", how: "fold", list: from, item: next.name, k, acc: kept.name, init: { v: "list", k, items: [], at }, to, body, at };
 };
 
@@ -173,6 +175,6 @@ export const setStarted = async (cx: Context, d: VariableDeclaration, made: NewE
   const read = plainOnly(cx, from, await cx.read.operand(cx, from, k, scope), scope);
   if (!read) return undefined;
   if (!sameKind(cx, read.k, k)) return cx.refuse(from, `\`${from.getText()}\` is a ${kindName(read.k)}, and this Set starts from a ${kindName(k)}`, `pass it a ${kindName(k)}`);
-  const value = distinct(cx, read.value, setOf, at, scope);
+  const value = distinct(cx, made, read.value, setOf, scope);
   return value && { k, setOf, value };
 };

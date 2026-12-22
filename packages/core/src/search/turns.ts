@@ -65,9 +65,16 @@ function helperName(law: BendLaw, found: readonly FoundProof[]): string {
   return `${law.name}.helper${n}`;
 }
 
-/** The goals of `open` Bend refused, those of the simplest shape first. A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone. */
-const refusedGoals = ({ answers }: Unproven): readonly Stuck[] =>
-  [...answers.values()].toSorted((a, b) => a.shape - b.shape).flatMap(({ stuck }) => stuck ?? []);
+/**
+ * The goals of `open` Bend refused, those of the simplest shape first. A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone.
+ * An arm that some candidate of the same shape closed needs no helper law, so none of its goals are here.
+ */
+function refusedGoals({ answers }: Unproven): readonly Stuck[] {
+  const all = [...answers.values()];
+  const keyOf = (shape: number, at: string | undefined): string => `${shape}: ${at}`;
+  const closed = new Set(all.flatMap((answer) => answer.closed.map((at) => keyOf(answer.shape, at))));
+  return all.filter(({ shape, at }) => !closed.has(keyOf(shape, at))).toSorted((a, b) => a.shape - b.shape).flatMap(({ stuck }) => stuck ?? []);
+}
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
 export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
