@@ -194,7 +194,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const x: Bill = { ...wrong }; return on;", "`wrong` has a U32 as its totalCents, and this object needs a Nat", WRITE_IT],
     ["const x: Bill = { totalCents: 1, ...bill }; return on;", "a spread after a field isn't translated yet", ONE_SPREAD],
     ["const x: Bill = { ...bill, ...bill }; return on;", "a spread after another spread isn't translated yet", ONE_SPREAD],
-    ["const x: Shipment = { ...state }; return on;", "`state` doesn't say which case of Shipment this object is", 'write the case, e.g. `status: "paid"`'],
+    ["const x: Shipment = { ...state }; return on;", "`state` doesn't say which case of Shipment this object is", 'write the case, e.g. `status: "placed"`'],
     ['const x: Shipment = { ...state, status: "shipped" }; return on;', "`state` has no field days, and this object needs it", WRITE_IT],
     ['if (state.status === "placed" && on) { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
     ['const next = { ...bill, note: "a" }; return on;', ...UNTYPED],
@@ -223,3 +223,75 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(found);
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
+
+describe("a union tagged by a boolean", () => {
+  const RESULTS: Fixture = {
+    file: "results",
+    imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Result } from "./types.ts";\n',
+    types: "export type Result = { ok: true; seats: Nat } | { ok: false; reason: string };\n",
+  };
+  const PARAMS = "r: Result, other: Result, on: boolean, n: Nat";
+  const BOOL = { k: "bool" };
+  const held = (of: string) => ({ v: "is", of: v(of), type: ref("Result"), tags: ["true"] });
+  const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
+    read(RESULTS, name, `const YES = true;\n${bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join("")}`);
+
+  test("is narrowed by each test of its tag", async () => {
+    const seats = ret(field("r", "seats"));
+    const zero = ret(lit(NAT, 0));
+    const branch = (tags: readonly string[], body: unknown[], otherwise: unknown[]) => ({ s: "branch", on: "r", arms: [{ tags, body }], otherwise });
+    const whenTrue = [branch(["true"], [seats], [zero])];
+    const cases: readonly (readonly [ret: string, code: string, body: unknown])[] = [
+      ["Nat", "if (r.ok) return r.seats; else return 0;", whenTrue],
+      ["Nat", "if (r.ok === true) return r.seats; else return 0;", whenTrue],
+      ["Nat", "if (true === r.ok) return r.seats; else return 0;", whenTrue],
+      ["Nat", "if (r.ok === YES) return r.seats; else return 0;", whenTrue],
+      ["Nat", "if (!r.ok) return 0; else return r.seats;", whenTrue],
+      ["Nat", "if (!(r.ok)) return 0; else return r.seats;", whenTrue],
+      ["Nat", "if (r.ok !== true) return 0; else return r.seats;", whenTrue],
+      ["Nat", "if (r.ok === false) return 0; else return r.seats;", [branch(["false"], [zero], [seats])]],
+      ["Nat", "if (r.ok !== false) return r.seats; else return 0;", [branch(["false"], [zero], [seats])]],
+      ["Nat", "if (!r.ok) return 0; return r.seats;", [branch(["true"], [], [zero]), seats]],
+      ["Nat", "switch (r.ok) { case true: return r.seats; case false: return 0; }", [{ s: "branch", on: "r", arms: [{ tags: ["true"], body: [seats, zero] }, { tags: ["false"], body: [zero] }], otherwise: [] }]],
+    ];
+    const { fns, problems } = await readAll("shapes-bool-tests", cases);
+    expect(problems).toEqual([]);
+    for (const [i, [, code, body]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, body]);
+  }, T);
+
+  test("has its tag read as the test for true, wherever a boolean goes", async () => {
+    const not = (x: unknown) => op("bool.not", x);
+    const cases: readonly (readonly [ret: string, code: string, value: unknown])[] = [
+      ["boolean", "return r.ok;", held("r")],
+      ["boolean", "return !r.ok;", not(held("r"))],
+      ["boolean", "return r.ok && on;", op("bool.and", held("r"), v("on"))],
+      ["boolean", "return on || r.ok;", op("bool.or", v("on"), held("r"))],
+      ["boolean", "return r.ok === false;", not(held("r"))],
+      ["boolean", "return r.ok !== false;", held("r")],
+      ["boolean", "return r.ok === on;", { v: "pick", cond: v("on"), yes: held("r"), no: not(held("r")) }],
+      ["boolean", "return on !== r.ok;", { v: "pick", cond: v("on"), yes: not(held("r")), no: held("r") }],
+      ["boolean", "return r.ok === other.ok;", { v: "pick", cond: held("other"), yes: held("r"), no: not(held("r")) }],
+      ["Nat", "return r.ok ? n : 0;", { v: "pick", cond: held("r"), yes: v("n"), no: lit(NAT, 0) }],
+      ["Result", "return { ok: true, seats: n };", make("Result", { seats: v("n") }, "true")],
+      ["Result", 'return on ? { ok: YES, seats: n } : { ok: false, reason: "full" };', { v: "pick", cond: v("on"), yes: make("Result", { seats: v("n") }, "true"), no: make("Result", { reason: lit(STRING, "full") }, "false") }],
+    ];
+    const { fns, problems } = await readAll("shapes-bool-values", cases);
+    expect(problems).toEqual([]);
+    for (const [i, [, code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);
+    const passed = await read(RESULTS, "shapes-bool-passed", "export function f(on: boolean): boolean { return on; }\nexport function g(r: Result): boolean { const ok = r.ok; return f(ok); }\n");
+    expect(passed.problems).toEqual([]);
+    expect(plain(passed.fns.find((f) => f.name === "g")?.body[0])).toEqual({ s: "let", name: "ok", k: BOOL, value: held("r") });
+  }, T);
+
+  test("is refused where a string tag's union is", async () => {
+    const LOOSE = ["`r.seats` is read where r's case isn't known", "test the tag in its own if first, and put the rest inside it"] as const;
+    const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
+      ["Nat", "return r.ok ? r.seats : 0;", ...LOOSE],
+      ["boolean", "return r.ok && r.seats > 0;", ...LOOSE],
+      ["boolean", "const ok = r.ok; return ok ? r.seats > 0 : on;", ...LOOSE],
+      ["Result", "const next: Result = { ...r }; return next;", "`r` doesn't say which case of Result this object is", "write the case, e.g. `ok: true`"],
+    ];
+    const { problems } = await readAll("shapes-bool-refused", cases);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
+  }, T);
+});

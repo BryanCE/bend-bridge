@@ -1,6 +1,8 @@
 // The runtime codecs on their own: what each accepts, what it builds for Bend,
 // what comes back out, and the exact message for each kind of bad input.
 import { describe, expect, test } from "bun:test";
+import type { Decl } from "@bend-bridge/core";
+import { generator } from "../src/runtime/check.ts";
 import * as rt from "../src/runtime/index.ts";
 import { natPastMax } from "./fixtures/bend-stop.mjs";
 
@@ -205,6 +207,49 @@ describe("unions, records, enums", () => {
     expect(cur.toBend("eur")).toEqual({ $: "Eur" });
     expect(cur.fromBend({ $: "Usd" })).toBe("usd");
     expect(err(cur, "jpy")).toBe('$: expected one of "usd", "eur", got string "jpy"');
+  });
+});
+
+describe("a union tagged by a boolean", () => {
+  type Result = { ok: true; seats: rt.Nat } | { ok: false; reason: string };
+  type BResult = { $: "ResultTrue"; seats: number } | { $: "ResultFalse"; reason: string };
+  const result = rt.union<Result, BResult>()("ok", {
+    true: { tag: true, ctor: "ResultTrue", fields: { seats: ["seats", rt.nat()] } },
+    false: { tag: false, ctor: "ResultFalse", fields: { reason: ["reason", rt.string()] } },
+  });
+
+  test("round trips both cases, with the tag a boolean", () => {
+    for (const [host, bend] of [[{ ok: true, seats: 3 }, { $: "ResultTrue", seats: 3 }], [{ ok: false, reason: "full" }, { $: "ResultFalse", reason: "full" }]] as const) {
+      expect(result.toBend(host)).toEqual(bend);
+      expect(result.fromBend(bend)).toEqual(host);
+    }
+  });
+
+  test("messages", () => {
+    expect(err(result, { ok: "true", seats: 3 })).toBe('$.ok: expected one of true, false, got string "true"');
+    expect(err(result, { seats: 3 })).toBe("$.ok: expected one of true, false, got nothing (field missing)");
+  });
+
+  test("a spec that leaves the boolean out, or names the other one, is a type error", () => {
+    const seats = ["seats", rt.nat()] as const;
+    const reason = ["reason", rt.string()] as const;
+    // @ts-expect-error the tag is missing
+    rt.union<Result, BResult>()("ok", { true: { ctor: "ResultTrue", fields: { seats } }, false: { tag: false, ctor: "ResultFalse", fields: { reason } } });
+    // @ts-expect-error the tag is the other case's
+    rt.union<Result, BResult>()("ok", { true: { tag: false, ctor: "ResultTrue", fields: { seats } }, false: { tag: false, ctor: "ResultFalse", fields: { reason } } });
+  });
+
+  test("is generated in both cases, which its values are told apart by", () => {
+    const decl: Decl = {
+      kind: "union", name: "Result", bendName: "Result", tsExpr: "$App.Result", tagKey: "ok",
+      cases: [{ tag: true, ctor: "ResultTrue", fields: [{ ts: "seats", bend: "seats", type: { k: "num", bend: "Nat" } }] }, { tag: false, ctor: "ResultFalse", fields: [] }],
+    };
+    const g = generator(new Map([["Result", decl]]), false);
+    const k = { k: "ref", name: "Result" } as const;
+    const shapes = g.shapes(k, () => 0.5);
+    expect(shapes).toMatchObject([{ ok: true }, { ok: false }]);
+    expect(shapes.map((v) => g.shapeOf(v, k))).toEqual([0, 1]);
+    expect(g.shapeOf({ ok: "true", seats: 1 }, k)).toBe(-1);
   });
 });
 

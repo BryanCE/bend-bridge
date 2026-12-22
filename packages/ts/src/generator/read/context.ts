@@ -7,10 +7,10 @@ import { SymbolFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
-import { innerOf } from "@bend-bridge/core";
+import { innerOf, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
-import type { KindReader, Site } from "../read-types.ts";
+import { tagOfType, type KindReader, type Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. */
@@ -46,8 +46,11 @@ export type Param = { readonly name: BindingName; readonly k: K; readonly leftOu
 /** A function's parameters, and its result's type. */
 export type Signature = { readonly params: readonly Param[]; readonly ret: K };
 
-/** A top-level `const` of the app's: its declaration, and the literal it is set to; undefined when it is set to anything else. */
-export type Constant = { readonly declared: VariableDeclaration; readonly literal: Expression | undefined };
+/**
+ * A top-level `const` of the app's, or one entry of an object it is set to: the const's declaration, the type the app gives the value, if any,
+ * and the literal the value is, an array or object of literals included; undefined when it is anything else.
+ */
+export type Constant = { readonly declared: VariableDeclaration; readonly type: Type | undefined; readonly literal: Expression | undefined };
 
 /** A value read from an expression, with its type. */
 export type Operand = { readonly value: Value; readonly k: K };
@@ -215,7 +218,7 @@ export const declOf = (cx: Context, k: K | undefined): Decl | undefined => (k?.k
 
 export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): ReadonlyMap<string, K> => {
   const d = declOf(cx, k);
-  const fields = d?.kind === "union" ? d.cases.find((c) => c.tag === tag)?.fields : d?.kind === "record" ? d.fields : undefined;
+  const fields = d?.kind === "union" ? d.cases.find((c) => tagName(c) === tag)?.fields : d?.kind === "record" ? d.fields : undefined;
   return new Map((fields ?? []).map((f) => [f.ts, f.type]));
 };
 
@@ -230,10 +233,25 @@ export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promis
   const tags = new Set<string>();
   for (const member of await membersAt(cx, e)) {
     const field = await cx.checker.getPropertyOfType(member, tagKey);
-    const type = field && (await cx.checker.getTypeOfSymbol(field));
-    if (type?.isStringLiteralType()) tags.add(type.value);
+    const tag = field && tagOfType(await cx.checker.getTypeOfSymbol(field));
+    if (tag !== undefined) tags.add(tagName({ tag }));
   }
   return tags;
+};
+
+/** The case of a `k` that its field `field` is true of, where that field is the tag and holds a boolean; undefined for any other field. */
+export const caseWhenTrue = (cx: Context, k: K | undefined, field: string): string | undefined => {
+  const d = declOf(cx, k);
+  const held = d?.kind === "union" && d.tagKey === field ? d.cases.find((c) => c.tag === true) : undefined;
+  return held && tagName(held);
+};
+
+/** Whether `of`, which `written` writes, is its type's case `tag`, as a value. A union variable's cases there go in `scope.tested`. */
+export const tagIs = async (cx: Context, written: Expression, { value: of, k }: Operand, tag: string, at: Where, scope: Scope): Promise<Value> => {
+  const d = declOf(cx, k);
+  // A law has no `if` to put the test in, so core says how to write it instead.
+  if (of.v === "var" && d?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsOf(cx, written, d.tagKey));
+  return { v: "is", of, type: k, tags: [tag], at };
 };
 
 /** The type of a count, and of a position in an array. */

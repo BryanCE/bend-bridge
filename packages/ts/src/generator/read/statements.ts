@@ -5,13 +5,13 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BindingName, Expression, ExpressionStatement, IfStatement, Node, Statement, SwitchStatement } from "typescript/ast";
-import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
+import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
 import type { HostFn, K, Stmt } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { assignmentIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
-import { sidesOf, textOf } from "./constants.ts";
-import { type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
+import { caseNamed, sidesOf } from "./constants.ts";
+import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { countedOf, eachOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { allOf } from "./operators.ts";
@@ -81,15 +81,26 @@ const tagTests = async (cx: Context, tests: readonly Expression[], token: Syntax
   return read.every(({ on, when }) => on === first.on && when === join) ? { on: first.on, tags: read.flatMap(({ tags }) => tags), when: join } : undefined;
 };
 
-/** The test `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable) is; undefined for any other condition. */
+/** The test a boolean tag read as a condition is, such as `x.ok`; undefined for any other expression. */
+const tagHeld = async (cx: Context, e: Expression, scope: Scope): Promise<TagTest | undefined> => {
+  const on = isPropertyAccessExpression(e) ? await tagReadBy(cx, e, scope) : undefined;
+  const tag = isPropertyAccessExpression(e) && on !== undefined ? caseWhenTrue(cx, heldKind(scope, on), e.name.text) : undefined;
+  return on !== undefined && tag !== undefined ? { on, tags: [tag], when: true } : undefined;
+};
+
+/** The test `x.tag === "a"` (or `!==`, or a boolean tag on its own, or `!`, `||` or `&&` of those on one variable) is; undefined for any other condition. */
 const tagTest = async (cx: Context, condition: Expression, scope: Scope): Promise<TagTest | undefined> => {
   const e = bare(condition);
-  if (!isBinaryExpression(e)) return undefined;
+  if (isPrefixUnaryExpression(e) && e.operator === SyntaxKind.ExclamationToken) {
+    const test = await tagTest(cx, e.operand, scope);
+    return test && { ...test, when: !test.when };
+  }
+  if (!isBinaryExpression(e)) return tagHeld(cx, e, scope);
   const op = e.operatorToken.kind;
   if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) return tagTests(cx, joinedBy(e, op), op, scope);
   if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
   const { typed, other } = await sidesOf(cx, e.left, e.right);
-  const tag = await textOf(cx, other);
+  const tag = await caseNamed(cx, other);
   const on = tag === undefined ? undefined : await tagReadBy(cx, bare(typed), scope);
   return on && tag !== undefined ? { on, tags: [tag], when: op === SyntaxKind.EqualsEqualsEqualsToken } : undefined;
 };
@@ -174,8 +185,8 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
     const run = await stmts(cx, bodyFrom(i), ret, scope);
     if (!run) return undefined;
     if (!isCaseClause(c)) { otherwise = run; continue; }
-    const tag = await textOf(cx, c.expression);
-    if (tag === undefined) return cx.refuse(c.expression, "a case label must be a string literal", "write the tag, e.g. `case \"paid\":`");
+    const tag = await caseNamed(cx, c.expression);
+    if (tag === undefined) return cx.refuse(c.expression, "a case label must be a string or boolean literal","write the tag, e.g. `case \"paid\":`");
     arms.push({ tags: [tag], run });
   }
   return branchOn(cx, st, on, arms, otherwise, scope);

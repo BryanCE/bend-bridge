@@ -196,6 +196,21 @@ const folded = async (cx: Context, e: CallExpression, of: () => Promise<Items | 
   return body && { v: "over", how: "fold", list, item: item.name, k, acc: acc.name, init, to, body, at: cx.where(e) };
 };
 
+/** The tags that `list` writes out, each once; undefined when it is any list but one of string literals of a union. */
+const tagsListed = (list: Value): readonly string[] | undefined => {
+  if (list.v !== "list" || !list.items.length) return undefined;
+  const tags = list.items.map((item) => (item.v === "make" ? item.tag : undefined));
+  return tags.every((tag) => tag !== undefined) ? [...new Set(tags)] : undefined;
+};
+
+/** Whether `sought` is one of `tags`, which the array that `e` calls `includes` of writes out as `k`s. */
+const isListed = async (cx: Context, e: CallExpression, sought: Expression, k: K, tags: readonly string[], scope: Scope): Promise<Value | undefined> => {
+  const read = plainOnly(cx, sought, await cx.read.operand(cx, sought, k, scope), scope);
+  if (!read) return undefined;
+  const why = unlike("`includes`", k, read.k);
+  return why ? cx.refuse(e, ...why) : { v: "is", of: read.value, type: k, tags, at: cx.where(e) };
+};
+
 /** `xs.includes(sought)`: whether some item equals it. */
 const included = async (cx: Context, e: CallExpression, sought: Expression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
@@ -206,7 +221,9 @@ const included = async (cx: Context, e: CallExpression, sought: Expression, { li
   };
   if (declOf(cx, k)?.kind === "enum") {
     const tag = await textOf(cx, sought);
-    return tag === undefined ? cx.refuse(e, ...noLiteral("`includes`", k)) : someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
+    if (tag !== undefined) return someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
+    const tags = tagsListed(list);
+    return tags ? isListed(cx, e, sought, k, tags, scope) : cx.refuse(e, ...noLiteral("`includes`", k));
   }
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;

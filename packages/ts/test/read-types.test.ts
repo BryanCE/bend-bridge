@@ -272,3 +272,35 @@ describe("an enum", () => {
     expect(problems).toEqual([refusal("src/app.ts:4 parameter u.kind")]);
   }, 60_000);
 });
+
+describe("a union tagged by a boolean", () => {
+  const app = (types: string, type: string): Readonly<Record<string, string>> => ({ "src/app.ts": `${types}\n/** @bend-ts */\nexport function same(r: ${type}): ${type} { return r; }\n` });
+  const RESULT = "{ ok: true; seats: string } | { ok: false; reason: string }";
+  const text = (name: string) => ({ ts: name, bend: name, type: { k: "string" } }) as const;
+
+  test("has one case per member, and its codec type-checks against the app's type, named or written in place", async () => {
+    for (const [name, files] of [["bool-named", app(`export type Result = ${RESULT};`, "Result")], ["bool-in-place", app("", RESULT)]] as const) {
+      const { types, problems, dir } = await reached(name, files);
+      expect([problems, types.problems]).toEqual([[], []]);
+      const [d] = types.decls;
+      const cases = d?.kind === "union" ? [...d.cases].sort((a, b) => Number(b.tag) - Number(a.tag)) : [];
+      expect(d?.kind === "union" ? d.tagKey : undefined).toBe("ok");
+      expect(cases).toEqual([{ tag: true, ctor: `${d?.bendName}True`, fields: [text("seats")] }, { tag: false, ctor: `${d?.bendName}False`, fields: [text("reason")] }]);
+      const out = join(dir, "src", "types.gen.ts");
+      writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+      expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    }
+  }, 60_000);
+
+  test("whose members also share a field of strings is tagged by that field", async () => {
+    const { types, problems } = await reached("bool-beside-string", app('export type Both = { ok: true; why: "paid" } | { ok: false; why: "refused" };', "Both"));
+    // `ok` is then a field like any other, and a literal boolean isn't a type of its own.
+    expect(problems.map((p) => p.problem)).toEqual(["type true isn't supported", "type false isn't supported"]);
+    expect(types.decls.map((d) => (d.kind === "union" ? d.tagKey : undefined))).toEqual(["why"]);
+  }, 30_000);
+
+  test("with a third member is refused", async () => {
+    const { problems } = await reached("bool-three", app("export type Three = { ok: true; a: string } | { ok: false; b: string } | { ok: false; c: string };", "Three"));
+    expect(problems.map((p) => p.problem)).toEqual(["union Three has no tag field, so its members can't be told apart reliably"]);
+  }, 30_000);
+});

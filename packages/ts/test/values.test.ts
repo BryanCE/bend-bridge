@@ -232,6 +232,97 @@ export const left_out = law((s: Size, a: Nat) => implies(${seats} > a, () => eq(
   expect(kinds("noted")).toEqual([NAT, { k: "maybe", inner: NAT, style: "undefined" }]);
 }, T);
 
+test("a constant table and a constant list read as the literals they are set to", async () => {
+  const constants = `
+const FREE = 1;
+const SEATS = { free: FREE, pro: 5, "team": 25 } as const;
+const LIMITS = { free: 0, pro: 10, team: 20 } satisfies Record<Plan, Nat>;
+const PRICES: Record<Plan, Nat> = { free: 0, pro: 900, team: 2900 };
+const NEXT: Readonly<Record<Plan, Plan>> = { free: "pro", pro: "team", team: "team" };
+const TERMS = { free: { days: 7, note: "trial" }, pro: { days: 30, note: "month" }, team: { days: 365, note: "year" } } as const satisfies Record<Plan, Terms>;
+const DEFAULTS: Terms = { days: 14, note: "none" };
+const PAID: readonly Plan[] = ["pro", "team"];
+const STEPS = [1, FREE, 3] as const;
+const OFFERS: readonly Offer[] = [{ plan: "free", cents: 0 }, { plan: "pro", cents: 900 }];
+`;
+  const functions = (written: boolean): string => {
+    const as = (constant: string, literal: string): string => (written ? literal : constant);
+    const by = (table: string, key: string, free: string, pro: string, team: string): string => as(`${table}[${key}]`, `(${key} === "free" ? ${free} : ${key} === "pro" ? ${pro} : ${team})`);
+    // An array literal needs a place that gives it a type, so the written-out form holds it in a local where the constant has none.
+    return `
+export function seats(plan: Plan): Nat { return ${by("SEATS", "plan", "1", "5", "25")}; }
+export function small_seats(plan: Plan, small: U32): boolean { return ${by("SEATS", "plan", "1", "5", "25")} < small; }
+export function maybe_seats(plan: Plan): Nat | undefined { return ${by("SEATS", "plan", "1", "5", "25")}; }
+export function limit(plan: Plan): Nat { return ${by("LIMITS", "plan", "0", "10", "20")}; }
+export function over(plan: Plan, total: Nat): boolean { return total > ${by("PRICES", "plan", "0", "900", "2900")}; }
+export function account_seats(account: Account): Nat { return ${by("SEATS", "account.plan", "1", "5", "25")}; }
+export function held(plan: Plan): Nat { const price = ${by("PRICES", "plan", "0", "900", "2900")}; return price; }
+export function next(plan: Plan): Plan { return ${by("NEXT", "plan", '"pro"', '"team"', '"team"')}; }
+export function terms(plan: Plan): Terms { return ${by("TERMS", "plan", '{ days: 7, note: "trial" }', '{ days: 30, note: "month" }', '{ days: 365, note: "year" }')}; }
+export function kinds(state: State): Nat { return ${by("SEATS", "state.kind", "1", "5", "25")}; }
+export function pro_seats(): Nat { return ${as("SEATS.pro", "5")}; }
+export function team_seats(small: U32): boolean { return ${as('SEATS["team"]', "25")} > small; }
+export function pro_days(): Nat { return ${as("TERMS.pro.days", "30")}; }
+export function days(): Nat { return ${as("DEFAULTS.days", "14")}; }
+export function defaults(): Terms { return ${as("DEFAULTS", '{ days: 14, note: "none" }')}; }
+export function is_next(plan: Plan): boolean { return plan === ${as("NEXT.free", '"pro"')}; }
+export function extended(by: Nat = ${as("LIMITS.pro", "10")}): Nat { return by; }
+export function paid(): readonly Plan[] { return ${as("PAID", '["pro", "team"]')}; }
+export function steps(): readonly Nat[] { return ${as("STEPS", "[1, 1, 3]")}; }
+export function offers(): readonly Offer[] { return ${as("OFFERS", '[{ plan: "free", cents: 0 }, { plan: "pro", cents: 900 }]')}; }
+`;
+  };
+  const claim = (written: boolean): string => `import { eq, law } from "@bend-bridge/ts";
+import type { Plan } from "./types.ts";
+import { PRICES, seats } from "./values.ts";
+export const priced = law((plan: Plan) => eq(seats(plan), ${written ? '(plan === "free" ? 0 : plan === "pro" ? 900 : 2900)' : "PRICES[plan]"}));
+`;
+  const TABLES: Fixture = {
+    file: "values",
+    imports: `import type { Nat, U32 } from "@bend-bridge/ts";\nimport type { Account, Offer, Plan, State, Terms } from "./types.ts";\n${constants.replace("const PRICES", "export const PRICES")}`,
+    types: `
+export type Plan = "free" | "pro" | "team";
+export interface Account { plan: Plan }
+export interface Terms { days: Nat; note: string }
+export interface Offer { plan: Plan; cents: Nat }
+export type State = { kind: "free" } | { kind: "pro"; since: Nat } | { kind: "team"; size: Nat };
+`,
+  };
+  const [named, written] = [await read(TABLES, "values-constants", functions(false), claim(false)), await read(TABLES, "values-constants-written", functions(true), claim(true))];
+  expect([named.problems, written.problems]).toEqual([[], []]);
+  expect(named.fns.length).toBe(21);
+  expect(plain(named.fns)).toEqual(plain(written.fns));
+  const claims = ({ laws }: typeof named): unknown => plain(laws.filter((l) => l.name === "priced").map(({ given, lhs, rhs, k }) => ({ given, lhs, rhs, k })));
+  expect(claims(named)).toEqual(claims(written));
+
+  const plan = (tag: string) => is(v("plan"), "Plan", tag);
+  const body = ({ fns }: typeof named, name: string): unknown => plain(fns.find((f) => f.name === name)?.body);
+  expect(body(named, "seats")).toEqual([ret(pick(plan("free"), nat(1), pick(plan("pro"), nat(5), nat(25))))]);
+
+  // The arrays are used where no place gives a literal its type, so what each reads as is written out here.
+  const used = await read(
+    TABLES,
+    "values-constants-lists",
+    `export function is_paid(plan: Plan): boolean { return PAID.includes(plan); }
+export function has_pro(): boolean { return PAID.includes("pro"); }
+export function count(): Nat { return PAID.length; }
+export function cheap(): boolean { return OFFERS.some((offer) => offer.cents < 5); }
+export function looped(plan: Plan): boolean { for (const offer of OFFERS) if (offer.cents > 5) return true; return false; }
+`,
+  );
+  expect(used.problems).toEqual([]);
+  const PLAN = ref("Plan");
+  const make = (tag: string) => ({ v: "make", type: PLAN, tag, fields: {} });
+  const paid = { v: "list", k: PLAN, items: [make("pro"), make("team")] };
+  const offer = (tag: string, cents: number) => ({ v: "make", type: ref("Offer"), fields: { plan: make(tag), cents: nat(cents) } });
+  const offers = { v: "list", k: ref("Offer"), items: [offer("free", 0), offer("pro", 900)] };
+  expect(body(used, "is_paid")).toEqual([ret(is(v("plan"), "Plan", "pro", "team"))]);
+  expect(body(used, "has_pro")).toEqual([ret({ v: "over", how: "some", list: paid, item: "plan", k: PLAN, body: is(v("plan"), "Plan", "pro") })]);
+  expect(body(used, "count")).toEqual([ret({ v: "over", how: "count", list: paid, k: PLAN })]);
+  expect(body(used, "cheap")).toEqual([ret({ v: "over", how: "some", list: offers, item: "offer", k: ref("Offer"), body: op("nat.lt", field(v("offer"), "cents"), nat(5)) })]);
+  expect(body(used, "looped")).toMatchObject([{ s: "each", item: "offer", k: ref("Offer"), list: offers }, ret(bool(false))]);
+}, T);
+
 test("`undefined` where a parameter has a default is refused, in a function and in a law", async () => {
   const { problems } = await read(
     VALUES,

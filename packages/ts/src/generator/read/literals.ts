@@ -4,15 +4,16 @@
  * @module
  */
 import type { ArrayLiteralExpression, Expression, ObjectLiteralElementLike, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
-import { isComputedPropertyName, isIdentifier, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
+import { isComputedPropertyName, isIdentifier, isPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
 import { bendTypeOf, innerOf } from "@bend-bridge/core";
-import type { K, Value } from "@bend-bridge/core";
-import { textOf } from "./constants.ts";
+import type { Decl, K, Value } from "@bend-bridge/core";
+import { caseNamed } from "./constants.ts";
 import { type Context, declOf, fieldsOfCase, kindName, type Operand, type Scope, tagsOf } from "./context.ts";
 import { fieldRead } from "./fields.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
 import { lifted, plainOnly } from "./optional.ts";
+import { propertyIn } from "./syntax.ts";
 
 /** An object literal's parts: the value it spreads, which comes first, and each property it writes after that. */
 type LiteralParts = { readonly spread: Expression | undefined; readonly properties: readonly ObjectLiteralElementLike[] };
@@ -33,25 +34,24 @@ export const entriesOf = (cx: Context, e: ObjectLiteralExpression): Entries | un
   if (!parts) return undefined;
   const written = new Map<string, Expression>();
   for (const p of parts.properties) {
-    if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) written.set(p.name.text, p.name);
-    else if (isPropertyAssignment(p) && (isIdentifier(p.name) || isStringLiteral(p.name))) written.set(p.name.text, p.initializer);
-    else return cx.refuse(p, "only `field: value` entries and one spread are translated (no methods or computed keys)", "write each field as `name: value`");
+    const property = propertyIn(p);
+    if (!property) return cx.refuse(p, "only `field: value` entries and one spread are translated (no methods or computed keys)", "write each field as `name: value`");
+    written.set(property.name, property.from);
   }
   return { spread: parts.spread, written };
 };
 
 /** The key property `p` of a map's literal sets, and the expression its value comes from. */
 const keyedBy = async (cx: Context, p: ObjectLiteralElementLike, scope: Scope): Promise<{ readonly key: Value; readonly from: Expression } | undefined> => {
-  const text = (value: string): Value => ({ v: "lit", k: STRING, value, at: cx.where(p) });
-  if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) return { key: text(p.name.text), from: p.name };
+  const property = propertyIn(p);
+  if (property) return { key: { v: "lit", k: STRING, value: property.name, at: cx.where(p) }, from: property.from };
   if (isPropertyAssignment(p)) {
     const { name, initializer: from } = p;
     if (isComputedPropertyName(name)) {
       const key = await keyIn(cx, name.expression, scope);
       return key && { key, from };
     }
-    if (isIdentifier(name) || isStringLiteral(name))
-      return name.text === "__proto__" ? cx.refuse(p, "`__proto__: value` sets the object's prototype in JavaScript, and adds no key", 'write it as `["__proto__"]: value`') : { key: text(name.text), from };
+    if (isIdentifier(name) || isStringLiteral(name)) return cx.refuse(p, "`__proto__: value` sets the object's prototype in JavaScript, and adds no key", 'write it as `["__proto__"]: value`');
   }
   return cx.refuse(p, "only `key: value` and `[key]: value` entries and one spread are translated in a map", "write each entry as `[key]: value`");
 };
@@ -81,16 +81,17 @@ const mapOf = async (cx: Context, e: ObjectLiteralExpression, want: MapKind, sco
   return { v: "entries", entries, ...(base && { base }), k: want, at: cx.where(e) };
 };
 
-/** The case of union `type` that `e` makes: the tag it writes, or the one case the value it spreads can be there. */
-const caseMade = async (cx: Context, e: Expression,{ spread, written }: Entries, type: string, tagKey: string): Promise<{ readonly tag: string | undefined } | undefined> => {
+/** The case of union `d` that `e` makes: the tag it writes, or the one case the value it spreads can be there. */
+const caseMade = async (cx: Context, e: Expression, { spread, written }: Entries, { name, tagKey, cases }: Extract<Decl, { kind: "union" }>): Promise<{ readonly tag: string | undefined } | undefined> => {
   const own = written.get(tagKey);
+  const WRITE_IT = `write the case, e.g. \`${tagKey}: ${JSON.stringify(cases[0]?.tag)}\``;
   if (own) {
-    const tag = await textOf(cx, own);
-    return tag === undefined ? cx.refuse(own, `the tag ${tagKey} must be a string literal`, `write the case, e.g. \`${tagKey}: "paid"\``) : { tag };
+    const tag = await caseNamed(cx, own);
+    return tag === undefined ? cx.refuse(own, `the tag ${tagKey} must be a ${typeof cases[0]?.tag} literal`, WRITE_IT) : { tag };
   }
   if (!spread) return { tag: undefined };
   const [tag, ...others] = await tagsOf(cx, spread, tagKey);
-  return tag === undefined || others.length ? cx.refuse(e, `\`${spread.getText()}\` doesn't say which case of ${type} this object is`, `write the case, e.g. \`${tagKey}: "paid"\``) : { tag };
+  return tag === undefined || others.length ? cx.refuse(e, `\`${spread.getText()}\` doesn't say which case of ${name} this object is`, WRITE_IT) : { tag };
 };
 
 /** Whether two types are one type in Bend. */
@@ -116,7 +117,7 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
 const assembled = async (cx: Context, e: Expression, type: Extract<K, { k: "ref" }>, entries: Entries, valueOf: (written: Expression, k: K | undefined) => Promise<Value | undefined>, scope: Scope): Promise<Value | undefined> => {
   const d = cx.decls.get(type.name);
   const tagKey = d?.kind === "union" ? d.tagKey : undefined;
-  const which = tagKey === undefined ? { tag: undefined } : await caseMade(cx, e, entries, type.name, tagKey);
+  const which = d?.kind === "union" ? await caseMade(cx, e, entries, d) : { tag: undefined };
   if (!which) return undefined;
   const { spread, written } = entries;
   const declared = fieldsOfCase(cx, type, which.tag);

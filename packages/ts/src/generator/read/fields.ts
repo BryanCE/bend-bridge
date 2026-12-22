@@ -4,11 +4,11 @@
  * @module
  */
 import type { Expression, Node, PropertyAccessExpression } from "typescript/ast";
-import { innerOf, optionalOf } from "@bend-bridge/core";
+import { innerOf, optionalOf, tagName } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { overRead, PASS_RESULT } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
-import { type Context, declOf, heldKind, kindName, type Operand, type Scope } from "./context.ts";
+import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
 import { eitherKind, isOpenable, lifted, openedIn, plainOnly, whenPresent, widened } from "./optional.ts";
 import { textTest, textTestOf } from "./strings.ts";
@@ -19,7 +19,7 @@ const onlyTested = (cx: Context, name: string, field: string, scope: Scope): boo
   const cases = scope.tested.get(name);
   const d = declOf(cx, heldKind(scope, name));
   if (!cases || d?.kind !== "union" || field === d.tagKey) return false;
-  const having = d.cases.filter((c) => c.fields.some((f) => f.ts === field)).map((c) => c.tag);
+  const having = d.cases.filter((c) => c.fields.some((f) => f.ts === field)).map(tagName);
   return having.length > 0 && [...cases].some((tag) => !having.includes(tag));
 };
 
@@ -37,8 +37,10 @@ const lengthOf = (cx: Context, e: PropertyAccessExpression, { value: of, k }: Op
   return fieldRead(cx, e, of, "length", text, scope);
 };
 
-/** The field `e` reads, of the value `of` before it. */
-const fieldOn = (cx: Context, e: PropertyAccessExpression, of: Operand, scope: Scope): Value | undefined => {
+/** The field `e` reads, of the value `of` before it. A union's boolean tag is the test for the case it is true of. */
+const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, scope: Scope): Promise<Value | undefined> => {
+  const tag = caseWhenTrue(cx, of.k, e.name.text);
+  if (tag !== undefined) return tagIs(cx, e.expression, of, tag, cx.where(e), scope);
   const read = e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of.value, e.name.text, e.getText(), scope);
   return read && openedIn(scope, read);
 };

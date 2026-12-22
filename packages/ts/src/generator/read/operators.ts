@@ -7,11 +7,11 @@ import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
 import { isBinaryExpression, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
-import type { K, OpName, Value } from "@bend-bridge/core";
-import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, refuseForm, type Refusal, type Scope } from "./context.ts";
+import type { K, OpName, Value, Where } from "@bend-bridge/core";
+import { caseNamed, sidesOf } from "./constants.ts";
+import { type Advice, type Arithmetic, type Context, declOf, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
 import { type AbsenceTest, absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, testedBy, whenPresent, widened } from "./optional.ts";
-import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
+import { joinedBy, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -114,6 +114,16 @@ const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
 export const unlikeSides = (form: string, first: K, second: K): Advice | undefined =>
   kindName(innerOf(first)) === kindName(innerOf(second)) ? undefined : [`one side of this \`${form}\` is a ${kindName(first)}, and the other is a ${kindName(second)}`, "give both sides the same type"];
 
+/** `sides`, which `form` at `e` gives one or the other of, as two values of one type. */
+export const oneKind = (cx: Context, e: Expression, form: string, sides: readonly [Operand, Operand]): readonly [Operand, Operand] | undefined => {
+  const [first, second] = alike(sides);
+  const why = unlikeSides(form, first.k, second.k);
+  return why ? cx.refuse(e, ...why) : [first, second];
+};
+
+/** `yes` where `cond` holds, and `no` where it doesn't, as `e` writes it. */
+export const pickedBy = (cx: Context, e: Expression, cond: Value, [yes, no]: readonly [Operand, Operand]): Value => ({ v: "pick", cond, yes: yes.value, no: no.value, at: cx.where(e) });
+
 /** Why arithmetic operator `token` on a value of type `k` is refused. */
 export const noArithmetic = (token: string, k: K): Advice => [
   `${token} on ${kindName(k)} isn't translated yet (only +, -, *, % and Math.floor(a / b) on Nat are, +, - and * on Int, and + on string)`,
@@ -195,7 +205,7 @@ const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
 };
 
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */
-const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<{ readonly of: Value; readonly k: K; readonly tag: boolean } | undefined> => {
+export const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<{ readonly of: Value; readonly k: K; readonly tag: boolean } | undefined> => {
   if (v.v === "field") {
     const owner = await cx.read.kindOf(cx, v.of, objectIn(e), scope);
     if (!owner) return undefined;
@@ -206,10 +216,14 @@ const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): P
   return k && { of: v, k, tag: declOf(cx, k)?.kind === "enum" };
 };
 
-/** The tags the union read by `read` (its tag field) can have there, by TypeScript's narrowing. */
-const tagsAt = async (cx: Context, read: Expression): Promise<ReadonlySet<string>> => {
-  const members = await membersAt(cx, read);
-  return new Set(members.flatMap((m) => (m.isStringLiteralType() ? [m.value] : [])));
+/** Whether two booleans are equal, or are not by `ne`, where one of them is a tag test: that test or its opposite, by what the other is. Undefined for any other two values. */
+const testCompared = (left: Operand, right: Operand, by: "eq" | "ne", at: Where): Value | undefined => {
+  const [{ value: test }, { value: other, k }] = left.value.v === "is" ? [left, right] : [right, left];
+  if (test.v !== "is" || k.k !== "bool") return undefined;
+  const opposite: Value = { v: "op", op: "bool.not", args: [test], at };
+  const [yes, no] = by === "eq" ? [test, opposite] : [opposite, test];
+  if (other.v === "lit") return other.value === true ? yes : no;
+  return { v: "pick", cond: other, yes, no, at };
 };
 
 /** A comparison of two values of one type, or of a tag with a literal. */
@@ -223,16 +237,17 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   if (!subject) return undefined;
   const { of, k, tag } = subject;
   if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
-  if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
-    const literal = tag ? await textOf(cx, sides.other) : undefined;
-    if (literal === undefined) return cx.refuse(e, ...noLiteral(token, k));
-    // A law has no `if` to put the test in, so core says how to write it instead.
-    if (of.v === "var" && declOf(cx, k)?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsAt(cx, bare(sides.typed)));
-    return negatedIf(by === "ne", { v: "is", of, type: k, tags: [literal], at });
+  const equality = by === "eq" || by === "ne" ? by : undefined;
+  if (equality && (tag || declOf(cx, k)?.kind === "union")) {
+    const named = tag ? await caseNamed(cx, sides.other) : undefined;
+    if (named === undefined) return cx.refuse(e, ...noLiteral(token, k));
+    return negatedIf(by === "ne", await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope));
   }
   const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
   if (!operands) return undefined;
   const [left, right] = alike(operands);
+  const answer = equality && testCompared(left, right, equality, at);
+  if (answer) return answer;
   const how = comparing(left.k, by);
   if (!how) return cx.refuse(e, ...noComparison(token, k));
   const why = unlike(token, left.k, right.k);

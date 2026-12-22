@@ -4,8 +4,8 @@
  * @module
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
-import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
+import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList } from "typescript/ast";
+import { isArrayLiteralExpression, isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -32,6 +32,12 @@ export const textIn = (e: Expression): string | undefined => {
   return isStringLiteral(text) || isNoSubstitutionTemplateLiteral(text) ? text.text : undefined;
 };
 
+/** The boolean `e` writes out; undefined for any other expression. */
+export const booleanIn = (e: Expression): boolean | undefined => {
+  const { kind } = bare(e);
+  return kind === SyntaxKind.TrueKeyword ? true : kind === SyntaxKind.FalseKeyword ? false : undefined;
+};
+
 /** The number `-5` writes out; undefined for any other expression. Bend has one zero, so `-0` is 0. */
 export const negativeIn = (e: Expression): number | undefined => {
   const written = bare(e);
@@ -39,11 +45,34 @@ export const negativeIn = (e: Expression): number | undefined => {
   return digits && isNumericLiteral(digits) ? 0 - Number(digits.text) : undefined;
 };
 
-/** The number, text or boolean `e` writes out, without an `as const` on it; undefined for any other expression. */
-export const literalIn = (e: Expression): Expression | undefined => {
+/** An expression without the `as const` and `satisfies T` around it, whether it had the first, and the `T` of the second. */
+type Asserted = { readonly written: Expression; readonly isConst: boolean; readonly satisfies: TypeNode | undefined };
+
+/** What `e` writes inside each `as const` and `satisfies T` on it. */
+export const assertedIn = (e: Expression): Asserted => {
   const written = bare(e);
-  if (isAsExpression(written)) return isConstTypeReference(written.type) ? literalIn(written.expression) : undefined;
-  const isLiteral = isNumericLiteral(written) || negativeIn(written) !== undefined || textIn(written) !== undefined || written.kind === SyntaxKind.TrueKeyword || written.kind === SyntaxKind.FalseKeyword;
+  if (isSatisfiesExpression(written)) return { ...assertedIn(written.expression), satisfies: written.type };
+  return isAsExpression(written) && isConstTypeReference(written.type) ? { ...assertedIn(written.expression), isConst: true } : { written, isConst: false, satisfies: undefined };
+};
+
+/** The name that property `p` of an object literal sets, and the expression its value comes from; undefined for a spread, a method, a computed name, and `__proto__: value`, which sets no property. */
+export const propertyIn = (p: ObjectLiteralElementLike): { readonly name: string; readonly from: Expression } | undefined => {
+  if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) return { name: p.name.text, from: p.name };
+  return isPropertyAssignment(p) && (isIdentifier(p.name) || isStringLiteral(p.name)) && p.name.text !== "__proto__" ? { name: p.name.text, from: p.initializer } : undefined;
+};
+
+/** The expressions that the array or object literal `e` is written from; undefined for any other expression, and for an object that sets anything but plain properties. */
+export const partsWritten = (e: Expression): readonly Expression[] | undefined => {
+  if (isArrayLiteralExpression(e)) return [...e.elements];
+  if (!isObjectLiteralExpression(e)) return undefined;
+  const parts = e.properties.map((p) => propertyIn(p)?.from);
+  return parts.every((part) => part !== undefined) ? parts : undefined;
+};
+
+/** The number, text or boolean `e` writes out, without an `as const` or a `satisfies` on it; undefined for any other expression. */
+export const literalIn = (e: Expression): Expression | undefined => {
+  const { written } = assertedIn(e);
+  const isLiteral = isNumericLiteral(written) || negativeIn(written) !== undefined || textIn(written) !== undefined || booleanIn(written) !== undefined;
   return isLiteral ? written : undefined;
 };
 
