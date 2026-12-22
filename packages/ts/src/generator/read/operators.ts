@@ -10,8 +10,8 @@ import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExp
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, eitherIn, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
-import { toldBy, whenPresent } from "./narrowing.ts";
+import { type Advice, type Arithmetic, type Context, declOf, eitherIn, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagIs } from "./context.ts";
+import { tagWritten, toldBy, whenPresent } from "./narrowing.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, refuseSeveral, widened } from "./optional.ts";
 import { plainTest } from "./plains.ts";
 import { bare, joinedBy, negativeIn, objectIn, typeofIn } from "./syntax.ts";
@@ -152,7 +152,7 @@ const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(",
 /** Why comparing two values of type `k` by `token` is refused, when no operation does it. */
 export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
 
-/** Why comparing two values of union type `k` by `token` is refused, when neither is a literal. */
+/** Why comparing two values of union type `k` by `token` is refused, when neither is a literal and the two aren't tags of one set. */
 export const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
 
 export const CONVERT_OUTSIDE = "convert it outside the proven function";
@@ -326,7 +326,27 @@ const textsAdded = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   return right && { v: "op", op: "string.concat", args: [left, right], at: cx.where(e) };
 };
 
-/** A comparison of two values of one type, or of a tag or a `typeof` with a literal. */
+/** Whether `a` and `b` are the tags of one set of string literals, whichever types they are the tags of. */
+const areOneSet = (cx: Context, a: K, b: K): boolean => {
+  const [tags, others] = [tagsOf(a, cx.decls), tagsOf(b, cx.decls)];
+  return tags.length === others.length && tags.every((tag) => others.includes(tag));
+};
+
+/** Whether two tags are one, as `e` compares them: whether the text of each is. `first` is the tag that the typed one of `sides` is. */
+const tagsCompared = async (cx: Context, e: BinaryExpression, sides: Sides, first: Operand, scope: Scope): Promise<Value | undefined> => {
+  const read = await cx.read.value(cx, sides.other, undefined, scope);
+  const by = read && (await comparedBy(cx, read, sides.other, scope));
+  if (!by) return undefined;
+  const second: Operand = { value: by.of, k: by.k };
+  if (second.k.k === "maybe") return refuseOptional(cx, sides.other, second.k, scope);
+  if (!by.tag || !areOneSet(cx, first.k, second.k)) return cx.refuse(e, ...noLiteral(e.operatorToken.getText(), first.k));
+  const [left, right] = sides.swapped ? [second, first] : [first, second];
+  const text = tagWritten(cx, e.left, left, STRING, scope);
+  const other = text && tagWritten(cx, e.right, right, STRING, scope);
+  return other && { v: "op", op: "string.eq", args: [text, other], at: cx.where(e) };
+};
+
+/** A comparison of two values of one type, of a tag with a literal or another tag, or of a `typeof` with a literal. */
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
   const token = e.operatorToken.getText();
   const at = cx.where(e);
@@ -349,9 +369,10 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
   if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
   if (eitherIn(cx, k)) return refuseSeveral(cx, sides.typed, { value: of, k }, scope);
   if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
-    const named = tag ? await caseNamed(cx, sides.other) : undefined;
-    if (named === undefined) return cx.refuse(e, ...noLiteral(token, k));
-    return negatedIf(by === "ne", await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope), at);
+    if (!tag) return cx.refuse(e, ...noLiteral(token, k));
+    const named = await caseNamed(cx, sides.other);
+    const same = named === undefined ? await tagsCompared(cx, e, sides, { value: of, k }, scope) : await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope);
+    return same && negatedIf(by === "ne", same, at);
   }
   const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
   return operands && related(cx, e, token, by, operands);

@@ -346,16 +346,53 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["const x = on ? now : small; return on;", "one side of this `?:` is a Nat, and the other is a U32", "give both sides the same type"],
     ["return (now ? on : on);", "`now` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
-    ["return size === other;", "=== compares two values of the union type Size", EACH],
     ["return grant !== old;", "!== compares two values of the union type Grant", EACH],
-    ["return grant.kind === old.kind;", "=== compares two values of the union type Grant", EACH],
+    ["return grant === old;", "=== compares two values of the union type Grant", EACH],
+    ["return size === name;", "=== compares two values of the union type Size", EACH],
+    ["return size === picked;", "`picked` may be undefined here", "test it in its own if first, e.g. `if (picked === undefined) return ...`, and use it after that"],
     ["const kind = grant.kind; return on;", "`grant.kind` is a union's tag, and it is read here as a value", 'compare it against a literal, e.g. `grant.kind === "permanent"`'],
     ['if (grant.kind !== "temporary" || on) return false; return grant.expiresAt > now;', ...LOOSE],
   ];
-  const params = "on: boolean, now: Nat, small: U32, size: Size, other: Size, grant: Grant, old: Grant";
+  const params = "on: boolean, now: Nat, small: U32, size: Size, grant: Grant, old: Grant, name: string, picked?: Size";
   const { problems, fns } = await read(VALUES, "values-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
+}, T);
+
+test("two tags of one set are compared as text", async () => {
+  const TAGS: Fixture = {
+    file: "values",
+    imports: 'import type { Cart, Grant, Kind, Level, Size } from "./types.ts";\n',
+    types: `${VALUES.types ?? ""}export type Kind = "permanent" | "temporary" | "trial";\nexport enum Level { Free = "free", Pro = "pro" }\n`,
+  };
+  const text = (value: string) => ({ v: "lit", k: { k: "string" }, value });
+  /** The text of the tag of `on`, a value of `type` that goes by `name` in each case. */
+  const written = (type: string, tags: readonly string[]) => (on: unknown, name: string) => ({
+    v: "cases", on, name, type: ref(type), arms: tags.slice(0, -1).map((tag) => ({ tags: [tag], value: text(tag) })), otherwise: text(tags.at(-1) ?? ""),
+  });
+  const KINDS = ["permanent", "temporary", "trial"];
+  const [sized, granted, kinds, levels] = [written("Size", ["large", "small"]), written("Grant", KINDS), written("Kind", KINDS), written("Level", ["free", "pro"])];
+  const same = (a: unknown, b: unknown) => op("string.eq", a, b);
+  const not = (x: unknown) => op("bool.not", x);
+  const bought = (cart: string) => field(field(v(cart), "customer"), "size");
+  const sizes = same(sized(v("size"), "size2"), sized(v("other"), "size3"));
+  const grants = same(granted(v("grant"), "grant2"), granted(v("old"), "grant3"));
+  const cases: readonly (readonly [code: string, value: unknown])[] = [
+    ["return size === other;", sizes],
+    ["return size !== other;", not(sizes)],
+    ["return cart.customer.size === (size);", same(sized(bought("cart"), "size2"), sized(v("size"), "size3"))],
+    ["return grant.kind === old.kind;", grants],
+    ["return grant.kind !== old.kind;", not(grants)],
+    ["return grant.kind === kind;", same(granted(v("grant"), "grant2"), kinds(v("kind"), "kind2"))],
+    ["return level === least;", same(levels(v("level"), "level2"), levels(v("least"), "level3"))],
+    ['return size === "large";', is(v("size"), "Size", "large")],
+    ['return "trial" !== grant.kind;', not(is(v("grant"), "Grant", "trial"))],
+    ["return carts.some((x) => x.customer.size === size);", { v: "over", how: "some", list: v("carts"), item: "x", k: ref("Cart"), body: same(sized(bought("x"), "size2"), sized(v("size"), "size3")) }],
+  ];
+  const params = "size: Size, other: Size, cart: Cart, carts: Cart[], grant: Grant, old: Grant, kind: Kind, level: Level, least: Level";
+  const { problems, fns } = await read(TAGS, "values-two-tags", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
+  expect(problems).toEqual([]);
+  for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);
 }, T);
 
 const MAPS: Fixture = {

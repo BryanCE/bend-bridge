@@ -99,6 +99,9 @@ export type SearchInput = {
  * compute a condition, the arm's goal is rewritten with what the hypothesis says of it, at every place the goal has that condition; in
  * steps 5 and 6, also after up to two lemmas that bring the goal to have it.
  *
+ * An arm whose goal is a comparison of two `Nat`s is also closed from the facts it has in hand (an induction hypothesis, a condition a
+ * split kept, one of the law's conditions) by an order lemma that takes those facts, as `a <= b` gives `a <= 1n+b` (`search/order.ts`).
+ *
  * An arm whose `{==}` is refused with two sides that can never be equal, where every condition is true, shows the law is false:
  * the law is refuted, and has no more candidates or turns.
  *
@@ -106,7 +109,7 @@ export type SearchInput = {
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
  * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
- * on a condition it can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A law gets at most three helper
+ * on a condition it can't compute, wherever in the goal the condition sits, innermost first: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A law gets at most three helper
  * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
