@@ -1,6 +1,6 @@
 // The property runner: laws against the original, the original against its reading and its candidate, shrunk and seeded.
 import { describe, expect, mock, test } from "bun:test";
-import { hostToJson, type Decl, type HostFn, type K, type Value } from "@bend-bridge/core";
+import { hostToJson, lawAsFn, type Decl, type HostFn, type HostLaw, type K, type Value } from "@bend-bridge/core";
 import { BendRuntimeError, bind, eq, implies, int, law, NAT_MAX, type BendInt, type Int, type Nat } from "../src/runtime/index.ts";
 import { generator, LOOP_BOUND_MAX, runChecks, same, type Drawn } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
@@ -107,7 +107,7 @@ describe("runChecks on a parameter that bounds a loop", () => {
       ],
     };
     const report = runChecks({ ...base, reading: hostToJson([twiceRead]), laws: [], compare: [{ name: "twice", fn: twiceRead.id, params: [bounding(NAT)], original: twice, candidate: (n: number) => n * 2 }] });
-    expect(report.compared[0]).toEqual({ name: "twice", cases: 200, pairs: { covered: 3, of: 3 }, reading: 200, agreed: 200, beyondBend: 0, ok: true });
+    expect(report.compared[0]).toEqual({ name: "twice", cases: 200, pairs: { covered: 3, of: 3 }, reading: 200, agreed: 200, beyondBend: 0, beyondExact: 0, ok: true });
     expect(seen).toHaveLength(200);
     expect(Math.min(...seen)).toBe(0);
     expect(Math.max(...seen)).toBe(LOOP_BOUND_MAX);
@@ -151,8 +151,8 @@ describe("runChecks", () => {
         { name: "wrong", params: [any(NAT)], law: law((n: Nat) => eq(pay({ status: "open" }, n), { status: "paid", cents: 0 })) },
       ],
     });
-    expect(r.laws[0]).toEqual({ name: "holds", cases: 200, applied: 200, pairs: { covered: 3, of: 3 }, ok: true });
-    expect(r.laws[1]).toEqual({ name: "wrong", cases: 200, applied: 2, pairs: { covered: 2, of: 3 }, ok: false, args: "1", why: 'left side { "status": "paid", "cents": 1 } isn\'t the right side { "status": "paid", "cents": 0 }' });
+    expect(r.laws[0]).toEqual({ name: "holds", cases: 200, applied: 200, beyondExact: 0, pairs: { covered: 3, of: 3 }, ok: true });
+    expect(r.laws[1]).toEqual({ name: "wrong", cases: 200, applied: 2, beyondExact: 0, pairs: { covered: 2, of: 3 }, ok: false, args: "1", why: 'left side { "status": "paid", "cents": 1 } isn\'t the right side { "status": "paid", "cents": 0 }' });
   });
 
   /** One law over a Nat, run: its report entry. */
@@ -249,7 +249,7 @@ describe("runChecks", () => {
   });
 
   test("a function with every input past the limit passes when the reading agreed on all of them", () => {
-    expect(comparePay(stopping(NAT_LIMIT, -1))).toEqual({ name: "pay", cases: 200, pairs: { covered: 6, of: 6 }, reading: 200, agreed: 0, beyondBend: 200, ok: true });
+    expect(comparePay(stopping(NAT_LIMIT, -1))).toEqual({ name: "pay", cases: 200, pairs: { covered: 6, of: 6 }, reading: 200, agreed: 0, beyondBend: 200, beyondExact: 0, ok: true });
   });
 
   /** An `Int` function of one parameter, compared with its reading (`value`) and `candidate`: its report entry. */
@@ -306,6 +306,42 @@ describe("runChecks", () => {
     expect(parseReport(`app log line\nbend-ts-report ${JSON.stringify(r)}\nmore output`)).toEqual(r);
     expect(parseReport("no report here")).toBe("the property runner printed no report");
     expect(parseReport('bend-ts-report {"seed":1,"laws":[{"name":1}],"compared":[]}')).toBe("a law in the report has the wrong shape");
-    expect(parseReport('bend-ts-report {"seed":1,"laws":[],"compared":[{"name":"pay","cases":1,"pairs":{"covered":1,"of":1},"agreed":1,"beyondBend":0,"ok":true}]}')).toBe("a comparison in the report has the wrong shape");
+    expect(parseReport('bend-ts-report {"seed":1,"laws":[],"compared":[{"name":"pay","cases":1,"pairs":{"covered":1,"of":1},"agreed":1,"beyondBend":0,"beyondExact":0,"ok":true}]}')).toBe("a comparison in the report has the wrong shape");
+  });
+});
+
+describe("inputs where JavaScript rounds a whole number", () => {
+  const TOP = 2 ** 53 - 1;
+  const sum = (a: Value, b: Value): Value => ({ v: "op", op: "nat.add", args: [a, b], at });
+  const lit = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  /** Adds enough to a Nat to pass {@link TOP} for the largest of them alone. */
+  const ROOM = TOP - NAT_MAX + 1;
+  const raised = reads("raised", [{ name: "n", k: NAT }], NAT, sum(read("n"), lit(ROOM)));
+  const raise = (n: number): number => n + ROOM;
+
+  test("are left out of the comparison, and counted", () => {
+    const entry = runChecks({ ...base, reading: hostToJson([raised]), laws: [], compare: [{ name: "raised", fn: raised.id, params: [any(NAT)], original: raise, candidate: raise }] }).compared[0]!;
+    expect(entry).toMatchObject({ ok: true, cases: 200, pairs: { covered: 2, of: 3 } });
+    expect(entry.beyondExact).toBeGreaterThan(0);
+    expect(entry.reading).toBe(200 - entry.beyondExact);
+    expect(entry.agreed).toBe(200 - entry.beyondExact);
+  });
+
+  test("are left out of a law's run, where the law may be false of them", () => {
+    const grows: HostLaw = { name: "grows", doc: [], params: [{ name: "n", k: NAT }], given: [], lhs: sum({ v: "call", fn: raised.id, args: [read("n")], at }, lit(1)), rhs: lit(0), k: NAT, at };
+    // `x + 1 > x` is false in JavaScript at 2 ** 53, and true of every number it holds exactly.
+    const holds = law((n: Nat) => eq(raise(n) + 1 > raise(n), true));
+    const run = (reading: readonly HostFn[]) => runChecks({ ...base, reading: hostToJson(reading), compare: [], laws: [{ name: "grows", params: [any(NAT)], law: holds }] }).laws[0]!;
+    const entry = run([raised, lawAsFn(grows)]);
+    expect(entry).toMatchObject({ ok: true, cases: 200 });
+    expect(entry.beyondExact).toBeGreaterThan(0);
+    expect(entry.applied).toBe(200 - entry.beyondExact);
+    expect(run([raised])).toMatchObject({ ok: false, args: String(NAT_MAX) });
+  });
+
+  test("fail a function when they are all it was given", () => {
+    const far = reads("far", [{ name: "n", k: NAT }], NAT, sum(sum(read("n"), lit(TOP)), lit(1)));
+    const entry = runChecks({ ...base, reading: hostToJson([far]), laws: [], compare: [{ name: "far", fn: far.id, params: [any(NAT)], original: (n: number) => n + TOP + 1, candidate: () => 0 }] }).compared[0]!;
+    expect(entry).toMatchObject({ ok: false, beyondExact: 200, why: "every one of the 200 generated inputs is past the whole numbers JavaScript holds exactly (2^53 - 1), so nothing was compared" });
   });
 });

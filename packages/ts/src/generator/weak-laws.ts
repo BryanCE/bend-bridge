@@ -21,11 +21,12 @@ type Decls = ReadonlyMap<string, Decl>;
 
 const varsOf = (law: HostLaw, args: readonly unknown[]): ReadonlyMap<string, unknown> => new Map(law.params.map((p, i) => [p.name, args[i]]));
 
-/** Whether `law` applies to a row: its conditions are run outermost first, and the first that is false or stops decides. */
+/** Whether `law` applies to a row: its conditions are run outermost first, and the first that is false or stops decides. It says nothing of a row where JavaScript rounds a whole number. */
 function conditionsOn(fns: Fns, decls: Decls, law: HostLaw, vars: ReadonlyMap<string, unknown>): { readonly applies: boolean } | { readonly stopped: string } {
   for (const condition of law.given) {
     const met = evalHost(fns, decls, condition, vars);
     if (met.kind === "stuck") return { stopped: met.why };
+    if (met.kind === "inexact") return { applies: false };
     if (met.value !== true) return { applies: false };
   }
   return { applies: true };
@@ -39,13 +40,15 @@ function failureOn(fns: Fns, decls: Decls, law: HostLaw, args: readonly unknown[
   if (!conditions.applies) return undefined;
   const lhs = evalHost(fns, decls, law.lhs, vars);
   if (lhs.kind === "stuck") return `the left side stopped: ${lhs.why}`;
+  if (lhs.kind === "inexact") return undefined;
   const rhs = evalHost(fns, decls, law.rhs, vars);
   if (rhs.kind === "stuck") return `the right side stopped: ${rhs.why}`;
+  if (rhs.kind === "inexact") return undefined;
   return same(lhs.value, rhs.value) ? undefined : `left side ${show(lhs.value)} isn't the right side ${show(rhs.value)}`;
 }
 
 /** Whether two runs return the same: equal values, or no value from either. */
-const sameRun = (a: HostRun, b: HostRun): boolean => (a.kind === "value" ? b.kind === "value" && same(a.value, b.value) : b.kind === "stuck");
+const sameRun = (a: HostRun, b: HostRun): boolean => (a.kind === "value" ? b.kind === "value" && same(a.value, b.value) : b.kind === a.kind);
 
 /**
  * Run every law on the functions as they are, then on each mutant of each function. A law that

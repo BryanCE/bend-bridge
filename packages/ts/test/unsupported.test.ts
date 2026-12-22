@@ -209,15 +209,6 @@ ${cases.map(([code], i) => `export function f${i}(names: string[], name: string,
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, 60_000);
 
-test("arithmetic that can pass what JavaScript holds exactly is refused", () => {
-  const dir = workCopy("arithmetic");
-  appendFileSync(join(dir, "src", "payments.ts"), '\nimport type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function times(a: Nat, b: Nat): Nat {\n  return a * b;\n}\n');
-  const b = build(dir);
-  expect(b.code).toBe(1);
-  expect(b.out).toMatch(/- src\/payments\.ts:\d+\n {6}this can reach \d+, past 2\^53 - 1 \(9007199254740991\), where JavaScript stops being exact\n {6}fix: bound an operand first, e\.g\. if \(x <= 1000000\) \{ \.\.\. \}/);
-  expect(existsSync(join(dir, "src", "bend"))).toBe(false);
-}, 60_000);
-
 describe("TypeScript's own errors in the files bend-ts reads", () => {
   const FIX = "fix: fix the TypeScript error and rebuild";
   /** The build of a copy of the access example once `change` has edited it, which has to stop in its first step and write nothing. */

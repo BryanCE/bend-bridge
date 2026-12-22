@@ -33,6 +33,8 @@ import {
   findProofs,
   INT_ALIAS,
   intBendFile,
+  lawAsFn,
+  lawLimits,
   lemmasOf,
   listBendFile,
   loopBounds,
@@ -54,6 +56,7 @@ import {
   type Disproof,
   type Files,
   type Lemma,
+  type Limit,
   type LoopBounds,
   type Problem,
   type Search,
@@ -354,11 +357,11 @@ const failedLines = <C extends { readonly name: string }>(checked: readonly C[],
     return e.ok ? [] : [`  - ${label(c)}: ${e.why}\n      on: ${e.args}`];
   });
 
-/** What a build's steps showed: the laws' runs, the proofs found (every other law is proven in `own`, the developer's proofs file), the comparison, the parameters that bound a loop, and the changes no law catches. */
-type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["found"]; readonly own: string; readonly compared: CheckReport["compared"]; readonly bounds: LoopBounds; readonly uncaught: WeakLaws["uncaught"] };
+/** What a build's steps showed: the laws' runs, the proofs found (every other law is proven in `own`, the developer's proofs file), the comparison, the parameters that bound a loop, what each law needs to stay exact, and the changes no law catches. */
+type Shown = { readonly sampled: CheckReport["laws"]; readonly found: Search["found"]; readonly own: string; readonly compared: CheckReport["compared"]; readonly bounds: LoopBounds; readonly limits: ReadonlyMap<string, readonly Limit[]>; readonly uncaught: WeakLaws["uncaught"] };
 
 /** The build's report: each law and selected function of `frontend`, with what the steps showed about it. */
-function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, bounds, uncaught }: Shown): BuildReport {
+function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, bounds, limits, uncaught }: Shown): BuildReport {
   const selected = selectedFns(frontend).map(({ fn }) => fn);
   const hows = new Map(found.map(({ law, how }) => [law.name, how]));
   const helpers = new Set(found.flatMap(({ law, helps }) => (helps ? [`${TRANSLATION_ALIASES.laws}.${law.name}`] : [])));
@@ -370,12 +373,12 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
   };
   const lawReports = frontend.laws.map((l): LawReport => {
     const calls = lawTargets(l);
-    const { cases, applied, pairs } = entryOf(sampled, l.name);
-    return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), sampled: { cases, applied, pairs } };
+    const { cases, applied, beyondExact, pairs } = entryOf(sampled, l.name);
+    return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), limits: (limits.get(l.name) ?? []).map(({ what, at }) => ({ what, at })), sampled: { cases, applied, beyondExact, pairs } };
   });
   const functions = selected.map((f) => {
-    const { cases, reading, agreed, beyondBend, pairs } = entryOf(compared, f.name);
-    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, pairs, small: [...(bounds.fns.get(f.id) ?? [])] }, uncaught: uncaught.get(f.id) };
+    const { cases, reading, agreed, beyondBend, beyondExact, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: lawReports.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, beyondExact, pairs, small: [...(bounds.fns.get(f.id) ?? [])] }, uncaught: uncaught.get(f.id) };
   });
   return { ...tools, laws: lawReports, functions };
 }
@@ -426,7 +429,7 @@ export async function build({ config: cfg, configPath, files, bend, startBend, c
   // The laws hold for the original TS before any Bend is written: a counterexample is cheapest here.
   const run = (compare: Run["compare"]): CheckReport => {
     const runner = join(root, ".bend-ts-check.ts");
-    files.write(runner, emitRunner({ runner, runtime: pkg.name, decls: types.decls, reading: frontend.fns, seed, runs: RUNS, laws: frontend.laws.map((l) => ({ name: l.name, params: drawnParams(l.params, bounds.laws.get(l.name)), law: { file: l.file, name: l.name } })), compare }));
+    files.write(runner, emitRunner({ runner, runtime: pkg.name, decls: types.decls, reading: [...frontend.fns, ...frontend.laws.map(lawAsFn)], seed, runs: RUNS, laws: frontend.laws.map((l) => ({ name: l.name, params: drawnParams(l.params, bounds.laws.get(l.name)), law: { file: l.file, name: l.name } })), compare }));
     try {
       const r = runTs(runner, root);
       const report = parseReport(r.out);
@@ -628,7 +631,7 @@ export async function build({ config: cfg, configPath, files, bend, startBend, c
     const { uncaught, misread } = weakLaws({ fns: frontend.fns, laws: frontend.laws, bounds, decls: types.decls, seed, runs: RUNS });
     if (misread.length)
       throw new BuildError(`bend-ts read ${misread.length} law(s) differently from your TypeScript; this is a bug in bend-ts, please report it`, misread.map((m) => `  - ${m.law}: ${m.why}\n      on: ${m.args}`).join("\n\n"));
-    return reportOf({ bend: version, bendTs: pkg.version, verdict }, frontend, { sampled, found, own: show(paths.proofs), compared: report.compared, bounds, uncaught });
+    return reportOf({ bend: version, bendTs: pkg.version, verdict }, frontend, { sampled, found, own: show(paths.proofs), compared: report.compared, bounds, limits: lawLimits(frontend.laws, frontend.fns, declsByName(types)), uncaught });
   });
   if (shown) {
     for (const line of reportLines(shown)) log(line);

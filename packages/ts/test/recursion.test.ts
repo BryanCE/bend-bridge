@@ -85,13 +85,12 @@ describe("is refused", () => {
     expect((await lowered("recursion-untested", untested.fns)).problems.map((p) => [p.problem, p.fix])).toEqual(untested.fns.some((f) => f.name === "f") ? [["f calls itself where Bend can't see that it ends", `${RULE}n can be 0 where it calls itself`]] : []);
   }, T);
 
-  test("where its result can pass what JavaScript holds exactly", async () => {
-    const problemsOf = async (name: string, body: string) => (await read(RECURSION, name, `export function f(n: Nat): Nat { ${body} }\n`)).problems.map((p) => p.problem.replace(/\d{16,}/g, "#"));
-    const past = "this can reach #, past 2^53 - 1 (#), where JavaScript stops being exact";
-    expect(await problemsOf("recursion-steep", "if (n === 0) return 0; return 100 + f(n - 1);")).toEqual([past]);
-    expect(await problemsOf("recursion-factorial", "if (n === 0 || n > 15) return 1; return n * f(n - 1);")).toEqual([past]);
-  }, T);
 });
+
+test("is read where its result can pass what JavaScript holds exactly", async () => {
+  const { problems } = await read(RECURSION, "recursion-steep", "export function f(n: Nat): Nat { if (n === 0) return 0; return 100 + f(n - 1); }\nexport function fact(n: Nat): Nat { if (n === 0) return 1; return n * fact(n - 1); }\n");
+  expect(problems).toEqual([]);
+}, T);
 
 test("a build proves a law at 0, 1, 2 and 50 about each accepted spelling, and each agrees with the original", () => {
   const dir = workCopy("recursion-build", "access");

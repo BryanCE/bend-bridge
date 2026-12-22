@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import type { HostFn, HostLaw, Stmt, Value } from "../src/host-ir.ts";
 import type { Decl, K } from "../src/ir.ts";
 import type { OpName } from "../src/ops.ts";
-import { checkLawRanges, checkRanges, SAFE_MAX, type RangeFinding } from "../src/ranges.ts";
+import { checkLawRanges, checkRanges, lawLimits, SAFE_MAX, type RangeFinding } from "../src/ranges.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const U32: K = { k: "num", bend: "U32" };
@@ -44,7 +44,7 @@ const fn = (name: string, params: Record<string, K>, body: Stmt[], r: K = NAT): 
 const check = (...fns: HostFn[]) => checkRanges(fns, decls);
 /** The findings on one function `f` of `Nat` parameters `a`, `b` and `c`. */
 const f = (...body: Stmt[]) => check(fn("f", { a: NAT, b: NAT, c: NAT }, body));
-const exceeds = (name: string, opName: OpName, hi: bigint, lo = 0n): RangeFinding => ({ kind: "may-exceed", fn: name, at, op: opName, range: { lo, hi } });
+const exceeds = (name: string, opName: OpName, hi: bigint, lo = 0n): RangeFinding => ({ kind: "may-exceed", fn: name, at, op: opName, range: { lo, hi }, what: expect.any(String) as string });
 const guard = (opName: OpName, left: string, right: string): Extract<RangeFinding, { kind: "needs-guard" }> => ({ kind: "needs-guard", fn: "f", at, op: opName, guard: opName === "nat.sub" ? `${left} >= ${right}` : `${right} !== 0`, left, right });
 
 const minus = op("nat.sub", "a", "b");
@@ -1110,5 +1110,30 @@ describe("laws", () => {
     const found = exceeds("holds", "nat.mul", 64n * NAT_TOP);
     expect(checkRanges([scale], decls)).toEqual([]);
     expect(checkLawRanges([wide, { ...wide, name: "again" }], [scale], decls)).toEqual([found, { ...found, fn: "again" }]);
+  });
+});
+
+describe("what a law needs to stay exact", () => {
+  const LAW: Omit<HostLaw, "name" | "lhs" | "rhs"> = { doc: [], params: [{ name: "a", k: NAT }, { name: "b", k: NAT }], given: [], k: NAT, at };
+  const said = (laws: readonly HostLaw[], ...fns: HostFn[]) => [...lawLimits(laws, fns, decls)].map(([name, limits]) => [name, limits.map((limit) => limit.what)]);
+  const product = fn("product", { a: NAT, b: NAT }, [ret(times)]);
+
+  test("is each operation it reaches that can leave the exact range, its own and those of what it calls, as the host writes it", () => {
+    const swaps: HostLaw = { ...LAW, name: "swaps", lhs: call("product", "a", "b"), rhs: call("product", "b", "a") };
+    const own: HostLaw = { ...LAW, name: "own", lhs: op("nat.mul", op("nat.add", "a", "b"), "b"), rhs: v(0) };
+    expect(said([swaps, own], product)).toEqual([["swaps", ["a * b"]], ["own", ["(a + b) * b"]]]);
+  });
+
+  test("is nothing where its conditions, or the function's own, keep every result in range", () => {
+    const kept: HostLaw = { ...LAW, name: "kept", given: [op("nat.le", "a", 1000), op("nat.le", "b", 1000)], lhs: times, rhs: v(0) };
+    const guarded = fn("guarded", { a: NAT, b: NAT }, [iff(op("nat.gt", "a", 1000), [ret(0)]), iff(op("nat.gt", "b", 1000), [ret(0)]), ret(times)]);
+    const calls: HostLaw = { ...LAW, name: "calls", lhs: call("guarded", "a", "b"), rhs: v(0) };
+    expect(said([kept, calls], guarded, product)).toEqual([["kept", []], ["calls", []]]);
+  });
+
+  test("is a running total in a loop, once", () => {
+    const sum = fn("sum", { ns: NATS }, [local("total", 0), each("ns", set("total", op("nat.add", "total", "x"))), ret("total")]);
+    const twice: HostLaw = { ...LAW, name: "twice", params: [{ name: "ns", k: NATS }], lhs: call("sum", "ns"), rhs: call("sum", "ns") };
+    expect(said([twice], sum)).toEqual([["twice", ["total + x"]]]);
   });
 });

@@ -7,6 +7,8 @@
  * disagreement names the step that is wrong. Every combination of the parameters' top-level
  * cases runs before the random inputs. A failing case is shrunk before it is reported. An input past
  * compiled Bend's whole-number limit is compared with the reading only, and is counted on its own.
+ * One where JavaScript itself rounds a whole number is counted apart too, and says nothing: a law is
+ * proven for the inputs where every number stays exact.
  * Nothing here reads files or the clock: the seed and the inputs come in.
  *
  * @module
@@ -320,6 +322,9 @@ export const show = (v: unknown): string =>
   : typeof v === "object" && v !== null ? `{ ${Object.entries(v).map(([key, x]) => `${JSON.stringify(key)}: ${show(x)}`).join(", ")} }`
   : JSON.stringify(v);
 
+/** What an input is where JavaScript rounds a whole number, as messages say it. */
+export const PAST_EXACT = "past the whole numbers JavaScript holds exactly (2^53 - 1)";
+
 /** What an input past compiled Bend's whole-number limit is, as messages say it. */
 export const PAST_BEND_WHOLE = "past the whole numbers compiled Bend can hold (2^48 - 1)";
 
@@ -366,13 +371,17 @@ export type Pairs = { readonly covered: number; readonly of: number };
 /** The runner's report, one entry per law and per function. A failure carries the shrunk case and the seed that found it. */
 export type CheckReport = {
   readonly seed: number;
-  /** `applied`: how many of the cases run met every condition of the law, so reached an `eq`. */
-  readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly pairs: Pairs } &({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  /**
+   * `applied`: how many of the cases run met every condition of the law, so reached an `eq`.
+   * `beyondExact`: how many took a whole number past what JavaScript holds exactly, so were not run.
+   */
+  readonly laws: readonly ({ readonly name: string; readonly cases: number; readonly applied: number; readonly beyondExact: number; readonly pairs: Pairs } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
   /**
    * `reading`: how many inputs the reading agreed with the original on. `agreed`: how many the translation did.
    * `beyondBend`: how many were past compiled Bend's whole-number limit, so the translation neither agreed nor failed.
+   * `beyondExact`: how many took a whole number past what JavaScript holds exactly, so neither the reading nor the translation was compared.
    */
-  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly reading: number; readonly agreed: number; readonly beyondBend: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
+  readonly compared: readonly ({ readonly name: string; readonly cases: number; readonly pairs: Pairs; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly beyondExact: number } & ({ readonly ok: true } | { readonly ok: false; readonly args: string; readonly why: string }))[];
 };
 
 /** A failing case, shrunk while it still fails (a bounded number of steps): its arguments as shown, and why it fails. */
@@ -414,24 +423,28 @@ const judge = (law: unknown, args: unknown[]): Verdict => {
   return run.kind === "value" ? run.value : failed(`the law threw: ${run.message}`);
 };
 
-/** Why one law case fails, or undefined when it holds or doesn't apply (so a shrunk case still meets the conditions). */
-const lawFailure = (law: unknown, args: unknown[]): string | undefined => {
-  const verdict = judge(law, args);
-  return verdict.kind === "failed" ? verdict.why : undefined;
-};
-
-/** bend-ts's reading of the functions, each by its id. */
+/** bend-ts's reading of the functions, each by its id, and of the laws, each as the function core's `lawAsFn` makes of it. */
 type Reading = {
   readonly run: (fn: string, args: readonly unknown[]) => HostRun;
   /** What function `fn` returned, as its bindings give it back ({@link asBound}). */
   readonly bound: (fn: string, returned: unknown) => unknown;
 };
 
+/** Whether function or law `fn` takes a whole number past what JavaScript holds exactly on `args`. */
+const isBeyondExact = (reading: Reading, fn: string, args: readonly unknown[]): boolean => reading.run(fn, args).kind === "inexact";
+
+/** Why one law case fails, or undefined when it holds or says nothing (so a shrunk case still meets the conditions). */
+const lawFailure = ({ name, law }: LawCase, reading: Reading, args: unknown[]): string | undefined => {
+  if (isBeyondExact(reading, name, args)) return undefined;
+  const verdict = judge(law, args);
+  return verdict.kind === "failed" ? verdict.why : undefined;
+};
+
 /** The step that got a function wrong: bend-ts reading its TypeScript, or translating that reading to Bend. */
 type Culprit = "reader" | "translator";
 
-/** One input run through all three: they agreed, the original has no value there and neither does its reading, compiled Bend can't hold it, or one differs. */
-type Comparison = { readonly kind: "agreed" | "outside" | "beyond-bend" } | { readonly kind: "differs"; readonly culprit: Culprit; readonly why: string };
+/** One input run through all three: they agreed, the original has no value there and neither does its reading, compiled Bend can't hold it, JavaScript can't hold it exactly, or one differs. */
+type Comparison = { readonly kind: "agreed" | "outside" | "beyond-bend" | "beyond-exact" } | { readonly kind: "differs"; readonly culprit: Culprit; readonly why: string };
 
 /** `ours`: what the original did. `reading`: what its reading did. */
 const misread = (c: CompareCase, ours: string, reading: string): Comparison => ({
@@ -450,6 +463,7 @@ const mistranslated = (c: CompareCase, value: unknown, translation: string): Com
 const compareOn = (c: CompareCase, reading: Reading, args: unknown[]): Comparison => {
   const original = attempt(() => c.original(...args));
   const read = reading.run(c.fn, args);
+  if (read.kind === "inexact") return { kind: "beyond-exact" };
   if (original.kind !== "value") return read.kind === "stuck" ? { kind: "outside" } : misread(c, `threw (${original.message})`, `returned ${show(read.value)}`);
   if (read.kind === "stuck") return misread(c, `returned ${show(original.value)}`, `stopped (${read.why})`);
   if (!same(original.value, read.value)) return misread(c, `returned ${show(original.value)}`, `returned ${show(read.value)}`);
@@ -468,7 +482,7 @@ const mistakeOf = (culprit: Culprit, c: CompareCase, reading: Reading, args: unk
   return comparison.kind === "differs" && comparison.culprit === culprit ? comparison.why : undefined;
 };
 
-/** Run every law against the originals, and compare every original with its reading and its candidate, on `runs` cases each. `reading` is the functions as bend-ts read them, written by `hostToJson`. */
+/** Run every law against the originals, and compare every original with its reading and its candidate, on `runs` cases each. `reading` is the functions and laws as bend-ts read them, written by `hostToJson`. */
 export function runChecks(input: { readonly decls: readonly Decl[]; readonly reading: string; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
   const decls = new Map(input.decls.map((d) => [d.name, d]));
   const fns = new Map(hostFromJson(input.reading).map((f) => [f.id, f]));
@@ -480,25 +494,31 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
     },
   };
   const genOf = generatorsOver(decls);
-  /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover. */
-  const cases = (params: readonly Drawn[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
+  /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover, but for those in `skipped`. */
+  const cases = (params: readonly Drawn[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number, skipped: ReadonlySet<number>) => Pairs } => {
     const rows = caseRows(decls, params, input.seed ^ salt, input.runs);
     const of = combinationCount(params.map((p) => genOf(p).shapeCount(p.k)));
     // Read before any run: a function under test may write to its arguments.
     const hit = rows.map((args) => params.map((p, j) => genOf(p).shapeOf(args[j], p.k)));
-    return { rows, pairs: (ran) => ({ covered: new Set(hit.slice(0, ran).filter((h) => !h.includes(-1)).map(String)).size, of }) };
+    return { rows, pairs: (ran, skipped) => ({ covered: new Set(hit.slice(0, ran).filter((h, n) => !skipped.has(n) && !h.includes(-1)).map(String)).size, of }) };
   };
   const laws = input.laws.map((l, i) => {
     const { rows, pairs } = cases(l.params, i + 1);
     let applied = 0;
+    const inexact = new Set<number>();
     for (const [n, args] of rows.entries()) {
+      if (isBeyondExact(reading, l.name, args)) {
+        inexact.add(n);
+        continue;
+      }
       const verdict = judge(l.law, args);
       if (verdict.kind !== "inapplicable") applied++;
-      if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, pairs: pairs(n + 1), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l.law, a), l.params, genOf) };
+      if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, beyondExact: inexact.size, pairs: pairs(n + 1, inexact), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l, reading, a), l.params, genOf) };
     }
-    const ran = { name: l.name, cases: rows.length, applied, pairs: pairs(rows.length) };
+    const ran = { name: l.name, cases: rows.length, applied, beyondExact: inexact.size, pairs: pairs(rows.length, inexact) };
+    const untested = inexact.size === rows.length ? `every one of the ${rows.length} generated inputs is ${PAST_EXACT}` : `the law's condition held on none of the ${rows.length - inexact.size} generated inputs${inexact.size === 0 ? "" : " that stay exact"}`;
     return applied === 0
-      ? { ...ran, ok: false as const, args: "(every case)", why: `the law's condition held on none of the ${rows.length} generated inputs, so nothing was tested` }
+      ? { ...ran, ok: false as const, args: "(every case)", why: `${untested}, so nothing was tested` }
       : { ...ran, ok: true as const };
   });
   const compared = input.compare.map((c, i) => {
@@ -506,20 +526,25 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
     let read = 0;
     let agreed = 0;
     let beyondBend = 0;
+    const inexact = new Set<number>();
     for (const [n, args] of rows.entries()) {
       const comparison = compareOn(c, reading, args);
-      if (comparison.kind !== "differs" || comparison.culprit !== "reader") read++;
+      if (comparison.kind !== "beyond-exact" && (comparison.kind !== "differs" || comparison.culprit !== "reader")) read++;
       switch (comparison.kind) {
         case "differs": {
           const { culprit, why } = comparison;
-          return { name: c.name, cases: rows.length, pairs: pairs(n + 1), reading: read, agreed, beyondBend, ok: false as const, ...shrink(args, why, (a) => mistakeOf(culprit, c, reading, a), c.params, genOf) };
+          return { name: c.name, cases: rows.length, pairs: pairs(n + 1, inexact), reading: read, agreed, beyondBend, beyondExact: inexact.size, ok: false as const, ...shrink(args, why, (a) => mistakeOf(culprit, c, reading, a), c.params, genOf) };
         }
         case "agreed": agreed++; break;
         case "beyond-bend": beyondBend++; break;
+        case "beyond-exact": inexact.add(n); break;
         case "outside": break;
       }
     }
-    return { name: c.name, cases: rows.length, pairs: pairs(rows.length), reading: read, agreed, beyondBend, ok: true as const };
+    const ran = { name: c.name, cases: rows.length, pairs: pairs(rows.length, inexact), reading: read, agreed, beyondBend, beyondExact: inexact.size };
+    return inexact.size === rows.length
+      ? { ...ran, ok: false as const, args: "(every case)", why: `every one of the ${rows.length} generated inputs is ${PAST_EXACT}, so nothing was compared` }
+      : { ...ran, ok: true as const };
   });
   return { seed: input.seed, laws, compared };
 }

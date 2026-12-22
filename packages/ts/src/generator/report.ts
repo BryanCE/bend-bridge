@@ -6,8 +6,8 @@
  *
  * @module
  */
-import { INT_ALIAS, TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
-import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, type Pairs } from "../runtime/check.ts";
+import { INT_ALIAS, SAFE_MAX, TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
+import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, PAST_EXACT, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
 export const REPORT_FILE = "bend-ts.report.json";
@@ -23,8 +23,13 @@ export type LawReport = {
    * `helpers`: how many laws bend-ts stated itself the proof uses; `how.uses` leaves those out.
    */
   readonly proof: { readonly by: "bend-ts"; readonly how: How; readonly helpers: number } | { readonly by: "you"; readonly file: string };
-  /** The inputs the law ran on. `applied`: how many met its condition, all of them for a law without one. */
-  readonly sampled: { readonly cases: number; readonly applied: number; readonly pairs: Pairs };
+  /**
+   * What the law needs to say something of the TypeScript: each operation, as the source writes it, whose result bend-ts could not show to stay
+   * within the whole numbers JavaScript holds exactly. Empty for a law that holds for every input of its types.
+   */
+  readonly limits: readonly { readonly what: string; readonly at: string }[];
+  /** The inputs the law ran on. `applied`: how many met its condition, all of them for a law without one. `beyondExact`: how many went past one of its `limits`, so were not run. */
+  readonly sampled: { readonly cases: number; readonly applied: number; readonly beyondExact: number; readonly pairs: Pairs };
 };
 
 export type FunctionReport = {
@@ -34,9 +39,10 @@ export type FunctionReport = {
   /**
    * `reading`: how many inputs bend-ts's reading agreed with the original on. `agreed`: how many the translation did.
    * `beyondBend`: how many were past compiled Bend's whole-number limit, so were not compared with the translation.
+   * `beyondExact`: how many took a whole number past what JavaScript holds exactly, so were not compared at all.
    * `small`: the parameters whose whole numbers were drawn small because they bound a loop, by name.
    */
-  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs; readonly small: readonly string[] };
+  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly beyondExact: number; readonly pairs: Pairs; readonly small: readonly string[] };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
   readonly uncaught: readonly string[] | undefined;
 };
@@ -51,6 +57,9 @@ export type BuildReport = {
 
 /** A number with its noun, plural unless there is one. */
 const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** How many inputs are `past` a limit. */
+const pastText = (inputs: number, past: string): string => `${count(inputs, "input")} ${inputs === 1 ? "was" : "were"} ${past}`;
 
 const pairsText = ({ covered, of }: Pairs): string => `${covered} of ${count(of, "case pair")}`;
 
@@ -74,11 +83,18 @@ const proofText = (proof: LawReport["proof"]): string => {
   }
 };
 
-const heldText = ({ cases, applied }: LawReport["sampled"]): string =>
-  applied === cases ? `held on ${count(cases, "sampled input")}` : `held on the ${applied} of ${count(cases, "sampled input")} its condition applied to`;
+/** `text`, which counts the inputs that stay exact, and then how many don't; `text` alone where all do. */
+const besideInexact = (text: string, beyondExact: number): string => (beyondExact === 0 ? text : `${text}; ${pastText(beyondExact, PAST_EXACT)} and ${beyondExact === 1 ? "was" : "were"} left out`);
 
-const lawLine = ({ name, at, proof, sampled }: LawReport): string =>
-  `    ${name} (${at}): ${proofText(proof)}; ${heldText(sampled)}, ${pairsText(sampled.pairs)}`;
+const heldText = ({ cases, applied, beyondExact, pairs }: LawReport["sampled"]): string => {
+  const ran = count(cases - beyondExact, "sampled input");
+  return besideInexact(`${applied === cases - beyondExact ? `held on ${ran}` : `held on the ${applied} of ${ran} its condition applied to`}, ${pairsText(pairs)}`, beyondExact);
+};
+
+const lawLines = ({ name, at, proof, limits, sampled }: LawReport): string[] => [
+  `    ${name} (${at}): ${proofText(proof)}; ${heldText(sampled)}`,
+  ...(limits.length === 0 ? [] : [`      for every input where JavaScript holds ${limits.length === 1 ? "this" : "each of these"} exactly, up to 2^53 - 1 (${SAFE_MAX}) on either side of 0:`, ...limits.map(({ what, at: where }) => `        ${what} (${where})`)]),
+];
 
 const uncaughtLines = (uncaught: FunctionReport["uncaught"]): string[] => {
   if (uncaught === undefined) return [];
@@ -86,22 +102,17 @@ const uncaughtLines = (uncaught: FunctionReport["uncaught"]): string[] => {
   return [`  changes no law catches: ${uncaught.length}`, ...uncaught.map((change) => `    ${change}`)];
 };
 
-const readingText = ({ cases, reading }: FunctionReport["compared"]): string => `agreed on ${reading} of ${count(cases, "input")}`;
-
-const beyondText = (beyondBend: number): string => {
-  const were = beyondBend === 1 ? "was" : "were";
-  return `${count(beyondBend, "input")} ${were} ${PAST_BEND_WHOLE} and ${were} not compared`;
-};
+const readingText = ({ cases, reading, beyondExact }: FunctionReport["compared"]): string => besideInexact(`agreed on ${reading} of ${count(cases - beyondExact, "input")}`, beyondExact);
 
 const smallText = (small: readonly string[]): string => {
   const [were, bound] = small.length === 1 ? ["was", "it bounds"] : ["were", "they bound"];
   return `${inWords(small)} ${were} drawn from 0 to ${LOOP_BOUND_MAX}, since ${bound} a loop`;
 };
 
-const translationText = ({ cases, agreed, beyondBend, pairs, small }: FunctionReport["compared"]): string =>
+const translationText = ({ cases, agreed, beyondBend, beyondExact, pairs, small }: FunctionReport["compared"]): string =>
   [
-    `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`,
-    ...(beyondBend === 0 ? [] : [beyondText(beyondBend)]),
+    `agreed on ${agreed} of ${count(cases - beyondExact, "input")}, ${pairsText(pairs)}`,
+    ...(beyondBend === 0 ? [] : [`${pastText(beyondBend, PAST_BEND_WHOLE)} and ${beyondBend === 1 ? "was" : "were"} not compared`]),
     ...(small.length === 0 ? [] : [smallText(small)]),
   ].join("; ");
 
@@ -111,7 +122,7 @@ const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] 
     `${f.name} (${f.at})`,
     "  runs: your original TypeScript",
     `  proven for its Bend translation: ${count(own.length, "law")}`,
-    ...own.map(lawLine),
+    ...own.flatMap(lawLines),
     `  compared with bend-ts's reading: ${readingText(f.compared)}`,
     `  compared with the translation: ${translationText(f.compared)}`,
     ...uncaughtLines(f.uncaught),

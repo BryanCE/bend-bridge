@@ -126,6 +126,21 @@ It does not say your TypeScript is proven. JavaScript and Bend differ, and no th
 The comparison ties the two on 200 generated inputs per function, and the report says how many of the
 combinations of cases those covered.
 
+JavaScript holds whole numbers exactly up to 2^53 - 1 (9007199254740991), on either side of 0, and rounds past
+it, while a proof is about whole numbers of any size. So a law is proven of your TypeScript for every input
+where each number it computes stays exact. bend-ts works out how large every result can get. Where your
+conditions keep it in range, the law holds for every input. Where they don't, the report prints under the law
+each operation that has to stay in range:
+
+```
+    totals_agree (src/cart.laws.ts:4): proven by bend-ts, by computation; held on 181 sampled inputs, 8 of 9 case pairs; 19 inputs were past the whole numbers JavaScript holds exactly (2^53 - 1) and were left out
+      for every input where JavaScript holds this exactly, up to 2^53 - 1 (9007199254740991) on either side of 0:
+        line.price * line.qty (src/cart.ts:7)
+```
+
+To make a law hold with no such line, bound the operands: `if (qty > 1000) { ... }` in the function, or
+`implies(qty <= 1000, () => ...)` in the law.
+
 Compiled Bend holds whole numbers up to 2^48 - 1, and `Int` down to -(2^48 - 1). An input that takes a
 result past that is compared with bend-ts's reading of your code only, and the report counts those inputs.
 

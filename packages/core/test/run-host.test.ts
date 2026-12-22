@@ -546,3 +546,16 @@ describe("host IR, run in TypeScript", () => {
     expect(evalHost(fns(), decls, v("x"), new Map())).toEqual({ kind: "stuck", why: "`x` isn't bound (payments.ts)" });
   });
 });
+
+describe("a whole number JavaScript can't hold exactly", () => {
+  const TOP = 2 ** 53 - 1;
+  const lit = (value: number, k: K = NAT): Value => ({ v: "lit", k, value, at: "app.ts" });
+  const run = (op: OpName, a: Value, b: Value): HostRun => evalHost(new Map(), new Map(), { v: "op", op, args: [a, b], at: "app.ts" }, new Map());
+
+  test("ends the run at the operation that gave it, on either side of 0, and the last exact one doesn't", () => {
+    const INT: K = { k: "num", bend: "Int" };
+    expect(run("nat.add", lit(TOP - 1), lit(1))).toEqual({ kind: "value", value: TOP });
+    expect(run("nat.add", lit(TOP), lit(1))).toEqual({ kind: "inexact", why: "`nat.add` gave 9007199254740992, past 2^53 - 1 (app.ts)" });
+    expect(run("int.sub", lit(-TOP, INT), lit(1, INT))).toEqual({ kind: "inexact", why: "`int.sub` gave -9007199254740992, past 2^53 - 1 (app.ts)" });
+  });
+});

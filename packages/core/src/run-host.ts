@@ -11,13 +11,16 @@ import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { casesOfType } from "./lower-host.ts";
 import { OPS, type OpName } from "./ops.ts";
 
-/** The result of running a host function: its value, or why it has none. */
-export type HostRun = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "stuck"; readonly why: string };
+/** The result of running a host function: its value, or why it has none. `inexact` is a run where JavaScript rounded a whole number, past 2^53 - 1 on either side of 0, so nothing it gives after that says what the function means. */
+export type HostRun = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "stuck"; readonly why: string } | { readonly kind: "inexact"; readonly why: string };
 
 const MAX_DEPTH = 10_000;
 
 /** Ends a run with no value, from any depth. */
 class Stuck extends Error {}
+
+/** Ends a run at the first whole number that JavaScript may have rounded, from any depth. */
+class Inexact extends Error {}
 
 const stuck = (why: string): never => {
   throw new Stuck(why);
@@ -56,10 +59,16 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
   }
 }
 
+/** `result`, which `op` gave, where JavaScript computed it exactly. */
+const exact = (result: unknown, op: OpName, at: string): unknown => {
+  if (Number.isInteger(result) && !Number.isSafeInteger(result)) throw new Inexact(`\`${op}\` gave ${String(result)}, past 2^53 - 1 (${at})`);
+  return result;
+};
+
 /** What operation `op` gives for `args`. JavaScript throws a `RangeError` where it has no answer for them, as `repeat` does for a count below zero: the run has no value there. */
 const operated = (op: OpName, args: readonly unknown[], at: string): unknown => {
   try {
-    return OPS[op].js(...args);
+    return exact(OPS[op].js(...args), op, at);
   } catch (error) {
     if (error instanceof RangeError) return stuck(`\`${op}\` has no answer in JavaScript: ${error.message} (${at})`);
     throw error;
@@ -378,6 +387,7 @@ function drive(program: Program, first: Running<unknown>): HostRun {
     }
   } catch (error) {
     if (error instanceof Stuck) return { kind: "stuck", why: error.message };
+    if (error instanceof Inexact) return { kind: "inexact", why: error.message };
     throw error;
   }
 }

@@ -18,7 +18,7 @@
  * @module
  */
 import { countedCalls } from "./child-calls.ts";
-import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Series, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
+import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, kindOf, lawAsFn, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Series, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
@@ -34,8 +34,8 @@ const TEXT_MAX = 2n ** 29n - 24n;
 
 /** What the check found about one operation. `fn` is the id of the function it is in, or the name of the law that needs it exact. */
 export type RangeFinding =
-  /** For some input that fits its types, the result leaves the exact range. `range` is what it can reach. */
-  | { readonly kind: "may-exceed"; readonly fn: string; readonly at: Where; readonly op: string; readonly range: Range }
+  /** For some input that fits its types, the result leaves the exact range. `range` is what it can reach, and `what` the operation as the host writes it, e.g. `a * b`. */
+  | { readonly kind: "may-exceed"; readonly fn: string; readonly at: Where; readonly op: string; readonly range: Range; readonly what: string }
   /** A string written so many times over that it is not shown to stay within {@link TEXT_MAX}: only a literal has a known length, and its count needs a top. */
   | { readonly kind: "too-long"; readonly fn: string; readonly at: Where; readonly op: string }
   /** A list made from a count that is not shown to stay within the items a list can have, 2^32 - 1. */
@@ -46,6 +46,9 @@ export type RangeFinding =
    * are the operation's operands spelled the same way, e.g. `a` and `b` for `a - b`.
    */
   | { readonly kind: "needs-guard"; readonly fn: string; readonly at: Where; readonly op: string; readonly guard: string; readonly left: string; readonly right: string };
+
+/** An operation that JavaScript computes exactly only where its result stays within {@link SAFE_MAX}, on either side of 0. */
+export type Limit = Extract<RangeFinding, { kind: "may-exceed" }>;
 
 type OpValue = Extract<Value, { v: "op" }>;
 /** A value that a finding can be about. */
@@ -862,7 +865,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const guard = guardFor(path, v.op, a, b);
     const range = numberOf(path, v);
     if (guard !== undefined) report(v, { kind: "needs-guard", ...about, guard, left: spelled(path, a), right: spelled(path, b) });
-    else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range });
+    else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range, what: spelled(path, v) });
   };
 
   /** Report each operation in `v`, the bound a counted loop stops before, that might differ here. A difference needs no guard there, nor does one a bound divides and rounds up: below 0 or stopped at it, no round runs. */
@@ -1177,10 +1180,6 @@ type Check = {
   readonly walkLaw: (law: HostLaw) => void;
 };
 
-/** `law` as statements: its two sides, reached only where its conditions hold. */
-const lawBody = ({ given, lhs, rhs, k, at }: HostLaw): readonly Stmt[] =>
-  given.reduceRight<readonly Stmt[]>((yes, cond) => [{ s: "if", cond, yes, no: [], at }], [{ s: "return", value: { v: "list", k, items: [lhs, rhs], at }, at }]);
-
 function startCheck(fns: readonly HostFn[], decls: Decls): Check {
   const byId = new Map(fns.map((f) => [f.id, f]));
   const found = new Map<Checked, RangeFinding>();
@@ -1250,7 +1249,7 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
     found,
     walkFn: (fn) => void walk(fn, typed(fn.params)),
     // Nothing calls a law, so it stays out of `running`, where its name could be a function's id.
-    walkLaw: (law) => void walkFunction({ ...law, id: law.name, ret: { k: "array", item: law.k }, body: lawBody(law) }, typed(law.params), around),
+    walkLaw: (law) => void walkFunction(lawAsFn(law), typed(law.params), around),
   };
 }
 
@@ -1282,9 +1281,28 @@ export function checkLawRanges(laws: readonly HostLaw[], fns: readonly HostFn[],
   return laws.flatMap((law) => {
     const { found, walkLaw } = startCheck(ready, decls);
     walkLaw(law);
-    return [...opsOf(lawBody(law)), ...inFns].flatMap((op) => {
+    return [...opsOf(lawAsFn(law).body), ...inFns].flatMap((op) => {
       const finding = found.get(op);
       return finding ? [{ ...finding, fn: law.name }] : [];
     });
   });
+}
+
+/**
+ * What each of `laws` needs to stay exact in JavaScript, by the law's name: every operation it computes, its own or one in `fns`, whose result can leave
+ * the exact range for an input that fits its types and meets its conditions. The law is proven of the host function for each input where none of them does.
+ */
+export function lawLimits(laws: readonly HostLaw[], fns: readonly HostFn[], decls: Decls): ReadonlyMap<string, readonly Limit[]> {
+  const ready = openedAll(fns, decls);
+  const inFns = ready.flatMap((fn) => opsOf(fn.body));
+  return new Map(laws.map((law) => {
+    const { found, walkLaw } = startCheck(ready, decls);
+    walkLaw(law);
+    const limits = new Map<string, Limit>();
+    for (const op of [...opsOf(lawAsFn(law).body), ...inFns]) {
+      const finding = found.get(op);
+      if (finding?.kind === "may-exceed") limits.set(`${finding.at}: ${finding.what}`, finding);
+    }
+    return [law.name, [...limits.values()]];
+  }));
 }

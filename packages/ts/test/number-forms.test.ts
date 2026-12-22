@@ -65,12 +65,8 @@ test("`x **= 2` sets the local to the product", async () => {
   expect(plain(fns[0]?.body)).toContainEqual({ s: "if", cond: op("nat.lt", v("x"), nat(9)), yes: [{ s: "set", name: "x", value: op("nat.mul", v("x"), v("x")) }], no: [] });
 }, T);
 
-test("a power is checked as the product it is", async () => {
-  const top = 2n ** 48n - 1n;
-  expect(await refused("number-powers-ranges", "(n: Nat): Nat", ["return n ** 2;", "if (n > 1000) return 0; return n ** 5;", "if (n > 1000) return 0; return n ** 6;"])).toEqual([
-    [`this can reach ${top ** 2n}, past 2^53 - 1 (9007199254740991), where JavaScript stops being exact`, "bound an operand first, e.g. if (x <= 1000000) { ... }"],
-    [`this can reach ${10n ** 18n}, past 2^53 - 1 (9007199254740991), where JavaScript stops being exact`, "bound an operand first, e.g. if (x <= 1000000) { ... }"],
-  ]);
+test("a power whose result can pass what JavaScript holds exactly is read", async () => {
+  expect(await refused("number-powers-ranges", "(n: Nat): Nat", ["return n ** 2;", "if (n > 1000) return 0; return n ** 5;", "if (n > 1000) return 0; return n ** 6;"])).toEqual([]);
 }, T);
 
 test("any other exponent is refused, saying which are taken", async () => {

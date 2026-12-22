@@ -8,20 +8,22 @@ const firstPayWins: LawReport = {
   at: "src/payments.laws.ts:8",
   about: ["step"],
   proof: { by: "bend-ts", how: { method: "computation", on: [], uses: [] }, helpers: 0 },
-  sampled: { cases: 200, applied: 200, pairs: { covered: 9, of: 9 } },
+  limits: [],
+  sampled: { cases: 200, applied: 200, beyondExact: 0, pairs: { covered: 9, of: 9 } },
 };
 const refundReturns: LawReport = {
   name: "refund_returns_the_amount",
   at: "src/payments.laws.ts:13",
   about: ["step"],
   proof: { by: "you", file: "bend/proofs.bend" },
-  sampled: { cases: 200, applied: 200, pairs: { covered: 3, of: 3 } },
+  limits: [],
+  sampled: { cases: 200, applied: 200, beyondExact: 0, pairs: { covered: 3, of: 3 } },
 };
 const step: FunctionReport = {
   name: "step",
   at: "src/payments.ts:10",
   laws: ["first_pay_wins", "refund_returns_the_amount"],
-  compared: { cases: 200, reading: 200, agreed: 200, beyondBend: 0, pairs: { covered: 12, of: 12 }, small: [] },
+  compared: { cases: 200, reading: 200, agreed: 200, beyondBend: 0, beyondExact: 0, pairs: { covered: 12, of: 12 }, small: [] },
   uncaught: [`returns state where it returned { status: "failed" }`, "takes the other side of the if"],
 };
 const report: BuildReport = { bend: "2.0.41", bendTs: "0.1.0", verdict: true, laws: [firstPayWins, refundReturns], functions: [step] };
@@ -78,6 +80,31 @@ describe("reportLines", () => {
     expect(line(199, 1)).toBe(`  compared with the translation: agreed on 199 of 200 inputs, 12 of 12 case pairs; 1 input was ${limit} and was not compared`);
   });
 
+  test("says what a law needs to stay exact in JavaScript, and counts the inputs past that apart", () => {
+    const past = "past the whole numbers JavaScript holds exactly (2^53 - 1)";
+    const total = { what: "price * qty", at: "src/cart.ts:7" };
+    const linesOf = (limits: LawReport["limits"], beyondExact: number) => {
+      const lines = reportLines({ ...report, laws: [{ ...firstPayWins, limits, sampled: { ...firstPayWins.sampled, applied: 200 - beyondExact, beyondExact } }] });
+      return lines.slice(3, 3 + 1 + (limits.length === 0 ? 0 : limits.length + 1));
+    };
+    const LAW = "    first_pay_wins (src/payments.laws.ts:8): proven by bend-ts, by computation;";
+    expect(linesOf([], 0)).toEqual([`${LAW} held on 200 sampled inputs, 9 of 9 case pairs`]);
+    expect(linesOf([total], 19)).toEqual([
+      `${LAW} held on 181 sampled inputs, 9 of 9 case pairs; 19 inputs were ${past} and were left out`,
+      "      for every input where JavaScript holds this exactly, up to 2^53 - 1 (9007199254740991) on either side of 0:",
+      "        price * qty (src/cart.ts:7)",
+    ]);
+    expect(linesOf([total, { what: "sum + n", at: "src/cart.ts:9" }], 1)).toEqual([
+      `${LAW} held on 199 sampled inputs, 9 of 9 case pairs; 1 input was ${past} and was left out`,
+      "      for every input where JavaScript holds each of these exactly, up to 2^53 - 1 (9007199254740991) on either side of 0:",
+      "        price * qty (src/cart.ts:7)",
+      "        sum + n (src/cart.ts:9)",
+    ]);
+    const compared = reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, reading: 170, agreed: 170, beyondExact: 30 } }] });
+    expect(compared).toContain(`  compared with bend-ts's reading: agreed on 170 of 170 inputs; 30 inputs were ${past} and were left out`);
+    expect(compared).toContain("  compared with the translation: agreed on 170 of 170 inputs, 12 of 12 case pairs");
+  });
+
   test("names the parameters that were drawn small because they bound a loop", () => {
     const line = (beyondBend: number, ...small: string[]) => reportLines({ ...report, functions: [{ ...step, compared: { ...step.compared, beyondBend, small } }] }).find((l) => l.includes("compared with the translation"));
     expect(line(0, "maxTries")).toEndWith("12 of 12 case pairs; maxTries was drawn from 0 to 64, since it bounds a loop");
@@ -97,8 +124,8 @@ describe("reportLines", () => {
   });
 
   test("lists a law about two functions under each", () => {
-    const shared: LawReport = { ...firstPayWins, about: ["step", "replay"], sampled: { cases: 1, applied: 1, pairs: { covered: 1, of: 1 } } };
-    const one = { cases: 1, reading: 1, agreed: 1, beyondBend: 0, pairs: { covered: 1, of: 1 }, small: [] };
+    const shared: LawReport = { ...firstPayWins, about: ["step", "replay"], sampled: { cases: 1, applied: 1, beyondExact: 0, pairs: { covered: 1, of: 1 } } };
+    const one = { cases: 1, reading: 1, agreed: 1, beyondBend: 0, beyondExact: 0, pairs: { covered: 1, of: 1 }, small: [] };
     const fn = (name: string): FunctionReport => ({ name, at: "src/payments.ts:10", laws: [shared.name], compared: one, uncaught: undefined });
     const block = (name: string): string[] => [
       `${name} (src/payments.ts:10)`,

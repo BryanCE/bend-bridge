@@ -22,7 +22,9 @@ compares the translation with the original. `examples/access` is the test bed, a
   `packages/ts/README.md`. The reader is one file per concern under `packages/ts/src/generator/read/`, and
   core's `kindOf` is the one owner of a host value's type.
 - **Number ranges.** core `ranges.ts` walks every function and law. A subtraction that can go below zero
-  and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused. A local a
+  and a division by a possible zero need a guard. A result that can pass 2^53 - 1, where JavaScript rounds,
+  is a limit of each law that computes it: the law is proven for every input that stays under, and the
+  report prints the operation. An input past a limit is left out of the runs, and counted. A local a
   loop only adds a fixed step to is bounded by the loop's rounds, so a counter over a list passes.
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, and
   induction on a `Nat`, a list or one of the developer's own recursive types. Then it rewrites the goal
@@ -71,8 +73,8 @@ One way to do each thing. The build fails on anything else.
    fails otherwise, with the file and line.
 3. **Helpers need no selecting.** What a selected function calls is translated with it.
 4. **Laws are TypeScript, in `<file>.laws.ts` beside `<file>.ts`.** They import the real functions.
-5. **The app always runs the original function.** Arithmetic is translated only where the range check
-   shows JavaScript and Bend agree, because `a < a + 1` is provable in Bend and false in JS at 2^53.
+5. **The app always runs the original function.** A law is claimed only where every number it computes
+   stays exact in JavaScript, because `a < a + 1` is provable in Bend and false in JS at 2^53.
 6. **npm code is not proven.** A proven function takes a package's result as a parameter.
 7. **bend-ts finds the proofs** by computation, case splits, induction and rewriting, and commits them as
    generated files. When it is stuck it asks for a helper law. A handwritten Bend proof is the last resort.
@@ -175,7 +177,7 @@ extra parameters.
   `if (a >= b) { b += 1; return a - b; }`.
 - `Nat` `a - b` is accepted only where that tracking proves `a >= b` (`Nat.sub` stops at 0, JS goes
   negative). The fix it suggests: use `Int`, or guard the subtraction.
-- Every intermediate result must be exact in both: `Math.floor(cents * 90 / 100)` overflows Bend at
+- Every intermediate result counts, not only the last: `Math.floor(cents * 90 / 100)` overflows Bend at
   `cents = 2^42` even though the final price fits.
 - `Math.floor(a / b)` is accepted on `Nat` with `b` proved non-zero. `%` is its own
   operation, because JavaScript's is signed.
@@ -197,23 +199,21 @@ operations and regexes count or depend on UTF-16 units or locale, so they are re
 
 ## To build, in order
 
-1. Numbers up to the machine's limit. A law whose result can pass 2^53 - 1 is proven for every input that stays
-   within it, and the build prints that condition beside the law. `price * qty` and a running total build.
-2. `throw`. A function that can throw returns an outcome in Bend, `Threw{}` or `Returned{value}`, and a law can say
+1. `throw`. A function that can throw returns an outcome in Bend, `Threw{}` or `Returned{value}`, and a law can say
    that a call throws. `try`, `catch` and `finally` stay refused.
-3. Host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`, `map.style` and
+2. Host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`, `map.style` and
    `readonly` move to the frontend's own tables; unions become plain named cases, and each frontend owns how a
    case is told apart.
-4. Join points in core. A large continuation becomes a lifted def behind one size limit, instead of a copy in
+3. Join points in core. A large continuation becomes a lifted def behind one size limit, instead of a copy in
    each arm.
-5. `quote`, grants and the ledger, each lowering with its three tests.
-6. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so bend-ts
+4. `quote`, grants and the ledger, each lowering with its three tests.
+5. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so bend-ts
    generates it.
-7. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated function
+6. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated function
    does what the host IR says for every input.
-8. The laws' TS predicates run on the candidate too.
-9. Classes with private state, then `await` on outside services, where the service's answer is an input and the
+7. The laws' TS predicates run on the candidate too.
+8. Classes with private state, then `await` on outside services, where the service's answer is an input and the
    law holds for any answer.
-10. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
-11. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
+9. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
+10. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
     Python with `ast` and mypy. Each language's tool and tag have their own name: `bend-ts`, `bend-go`.

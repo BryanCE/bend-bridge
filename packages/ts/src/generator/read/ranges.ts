@@ -3,8 +3,8 @@
  *
  * @module
  */
-import { checkLawRanges, checkRanges, SAFE_MAX } from "@bend-bridge/core";
-import type { HostFn, HostLaw, RangeFinding } from "@bend-bridge/core";
+import { checkLawRanges, checkRanges } from "@bend-bridge/core";
+import type { HostFn, HostLaw, Limit, RangeFinding } from "@bend-bridge/core";
 import { isLawsFile } from "../select.ts";
 import type { Advice, Context } from "./context.ts";
 
@@ -25,13 +25,8 @@ const inFunction = (condition: string): string => `if (${condition}) { ... }`;
 const inLaw = (condition: string): string => `implies(${condition}, () => eq(...))`;
 
 /** What is wrong with an operation JavaScript and Bend can compute differently, and the condition that fixes it, written by `under`. */
-const rangeProblem = (found: RangeFinding, under: (condition: string) => string): Advice => {
+const rangeProblem = (found: Exclude<RangeFinding, Limit>, under: (condition: string) => string): Advice => {
   switch (found.kind) {
-    case "may-exceed": {
-      const { lo, hi } = found.range;
-      const reached = hi > SAFE_MAX ? `${hi}, past 2^53 - 1 (${SAFE_MAX})` : `${lo}, below -(2^53 - 1) (-${SAFE_MAX})`;
-      return [`this can reach ${reached}, where JavaScript stops being exact`, `bound an operand first, e.g. ${under(lo < 0n ? "x >= -1000000 && x <= 1000000" : "x <= 1000000")}`];
-    }
     case "too-long": return ["this can make a string longer than JavaScript holds (2^29 - 24 characters)", `bound the count first, e.g. ${under("n <= 1000")}`];
     case "too-many": return ["this can make an array longer than JavaScript holds (2^32 - 1 items)", `bound the count first, e.g. ${under("n <= 1000")}`];
     case "needs-guard": {
@@ -42,9 +37,10 @@ const rangeProblem = (found: RangeFinding, under: (condition: string) => string)
   }
 };
 
-/** Report the arithmetic of every function and law where JavaScript and Bend could disagree on it. */
+/** Report the arithmetic of every function and law where JavaScript and Bend could disagree on it, but for a result that can pass what JavaScript holds exactly: that is a limit of what a law says (core's `lawLimits`), which the build's report prints. */
 export const reportRanges = (cx: Context, fns: readonly HostFn[], laws: readonly HostLaw[]): void => {
   const report = (found: RangeFinding, under: (condition: string) => string): void => {
+    if (found.kind === "may-exceed") return;
     const [problem, fix] = rangeProblem(found, under);
     // A bound written once is a value twice in the IR of a `while`: what the loop stops at, and what its counter is after it.
     if (!cx.problems.some((p) => p.where === found.at && p.problem === problem && p.fix === fix)) cx.problems.push({ where: found.at, problem, fix });

@@ -25,11 +25,11 @@ export { BendNotFoundError, bendBaseNames, bendVersion, checksAtOnce, nodeBend, 
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, BendRun, Files, StartBend } from "./workspace.ts";
 export { checkText, compileModule, INT_BEND_PATH, intBendFile, LIST_BEND_PATH, listBendFile, MAP_BEND_PATH, mapBendFile, NAT_BEND_PATH, natBendFile, proveLaws, STRING_BEND_PATH, stringBendFile, type CompileResult, type ProveResult } from "./steps.ts";
-export { armOf, callsIn, innerOf, kindOf, opened, optionalOf, overKind, presentOf, readsOf, type HeldCase, type HostFn, type HostLaw, type Kinds, type Stmt, type Value, type Where } from "./host-ir.ts";
+export { armOf, callsIn, innerOf, kindOf, lawAsFn, opened, optionalOf, overKind, presentOf, readsOf, type HeldCase, type HostFn, type HostLaw, type Kinds, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { hostFromJson, hostToJson } from "./host-json.ts";
 export { loopBounds, type LoopBounds } from "./loop-bounds.ts";
 export { OPS, type Op, type OpName } from "./ops.ts";
-export { checkLawRanges, checkRanges, SAFE_MAX, type Range, type RangeFinding } from "./ranges.ts";
+export { checkLawRanges, checkRanges, lawLimits, SAFE_MAX, type Limit, type Range, type RangeFinding } from "./ranges.ts";
 export { casesOfType, isBendName, lowerFunctions, lowerLaws, tagsOf, type Case, type DefName, type Signature } from "./lower-host.ts";
 export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, TRANSLATION_ALIASES, usesAlias, type TranslationImports } from "./emit-translation.ts";
 export { findProofs, type Disproof, type FoundProof, type How, type Search, type SearchInput } from "./find-proof.ts";

@@ -211,6 +211,12 @@ export type HostLaw = {
   readonly at: Where;
 };
 
+/** `law` as a function of its parameters: it returns a list of the law's two sides, and reaches its end without returning where a condition doesn't hold. Its id is the law's name, which no function has: theirs name a file. */
+export const lawAsFn = ({ name, doc, params, given, lhs, rhs, k, at }: HostLaw): HostFn => ({
+  id: name, name, doc, params, ret: { k: "array", item: k }, at,
+  body: given.reduceRight<readonly Stmt[]>((yes, cond) => [{ s: "if", cond, yes, no: [], at }], [{ s: "return", value: { v: "list", k, items: [lhs, rhs], at }, at }]),
+});
+
 /** The variables only the body of `v` sees, and their types. */
 export const bodyVariables = (v: WithBody): readonly Variable[] => {
   if (v.v === "sort") return [{ name: v.first, k: v.k }, { name: v.second, k: v.k }];

@@ -1,7 +1,7 @@
 // How arithmetic reads into the host IR, and which of it is refused: JavaScript and Bend agree on it only
 // where the result is a whole number from 0 to 2^53 - 1.
 import { describe, expect, test } from "bun:test";
-import type { Stmt } from "@bend-bridge/core";
+import { lawLimits, type Stmt } from "@bend-bridge/core";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
@@ -15,8 +15,6 @@ const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
 const ret = (value: unknown) => ({ s: "return", value });
 const iff = (cond: unknown, ...yes: unknown[]) => ({ s: "if", cond, yes, no: [] });
 
-const PAST_EXACT = "past 2^53 - 1 (9007199254740991), where JavaScript stops being exact";
-const BOUND = "bound an operand first, e.g. if (x <= 1000000) { ... }";
 const belowZero = (difference: string) => `${difference} can go below zero, where JavaScript gives a negative number and Bend stops at 0`;
 const guard = (condition: string) => `guard it: if (${condition}) { ... }`;
 const NAT_TOP = 2n ** 48n - 1n;
@@ -78,7 +76,6 @@ describe("what is read", () => {
 
 test("arithmetic that JavaScript and Bend could compute differently is refused, with its guard", async () => {
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-    ["return a * b;", `this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, BOUND],
     ["return a - b;", belowZero("a - b"), guard("a >= b")],
     ["return a - (b + c);", belowZero("a - (b + c)"), guard("a >= b + c")],
     ["return a - pick(b >= c, (b));", belowZero("a - pick(b >= c, b)"), guard("a >= pick(b >= c, b)")],
@@ -94,13 +91,9 @@ test("arithmetic that JavaScript and Bend could compute differently is refused, 
   expect(refused.problems).toEqual(cases.map(([, problem, fix], i) => ({ where: `src/sums.ts:${4 + 2 * i}`, problem, fix })));
 }, T);
 
-test("Int arithmetic is refused where it leaves what JavaScript holds exactly, on either side of zero", async () => {
-  const both = "bound an operand first, e.g. if (x >= -1000000 && x <= 1000000) { ... }";
-  const { problems } = await read(SUMS, "arithmetic-int", "export function grows(a: Int, b: Int): Int { return a * b; }\nexport function sinks(a: Int, b: Nat): Int { if (a < 0) { return a * TOP; } return 0; }\nexport function fits(a: Int, b: Int): Int { return a - b; }\nconst TOP: Int = 1000;\n");
-  expect(problems.map((p) => [p.problem, p.fix])).toEqual([
-    [`this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, both],
-    [`this can reach ${-NAT_TOP * 1000n}, below -(2^53 - 1) (-9007199254740991), where JavaScript stops being exact`, both],
-  ]);
+test("a result that can pass what JavaScript holds exactly is read, on either side of zero", async () => {
+  const { problems } = await read(SUMS, "arithmetic-int", "export function grows(a: Int, b: Int): Int { return a * b; }\nexport function sinks(a: Int, b: Nat): Int { if (a < 0) { return a * TOP; } return 0; }\nexport function times(a: Nat, b: Nat): Nat { return a * b; }\nconst TOP: Int = 1000;\n");
+  expect(problems).toEqual([]);
 }, T);
 
 test("arithmetic with no translation is refused, naming the type it is on", async () => {
@@ -235,7 +228,7 @@ test("Math.floor counts only when Math is JavaScript's own", async () => {
 }, T);
 
 test("a law's own arithmetic is checked too", async () => {
-  const { laws, problems } = await read(
+  const { laws, fns, problems } = await read(
     SUMS,
     "arithmetic-laws",
     `export function same(a: Nat): Nat { return a; }\nexport function up(a: Nat): Nat { return a + ${2n ** 53n - 1n - NAT_TOP}; }\n`,
@@ -253,18 +246,21 @@ export const past_the_top = law((a: Nat) => eq(up(a + 1), a));
   expect(plain(adds && [adds.lhs, adds.rhs, adds.k])).toEqual([op("nat.add", same, v("b")), op("nat.add", v("a"), v("b")), NAT]);
   expect(problems).toEqual([
     { where: "src/sums.laws.ts:4", problem: belowZero("same(a) - b"), fix: "guard it: implies(same(a) >= b, () => eq(...))" },
-    { where: "src/sums.laws.ts:6", problem: `this can reach ${NAT_TOP ** 2n}, ${PAST_EXACT}`, fix: "bound an operand first, e.g. implies(x <= 1000000, () => eq(...))" },
-    // The law's argument takes the function's own sum out of range, so the function is where to bound it.
-    { where: "src/sums.ts:5", problem: `this can reach ${2n ** 53n}, ${PAST_EXACT}`, fix: BOUND },
   ]);
+  const limits = lawLimits(laws, fns, new Map());
+  const said = (name: string) => limits.get(name)?.map(({ what, at }) => [what, at]);
+  expect(said("adds")).toEqual([]);
+  expect(said("multiplies")).toEqual([["same(a) * b", "src/sums.laws.ts:6"]]);
+  // The law's argument takes the function's own sum past the exact range.
+  expect(said("past_the_top")).toEqual([[`a + ${2n ** 53n - 1n - NAT_TOP}`, "src/sums.ts:5"]]);
 }, T);
 
-test("a running total over an array is read, and refused: the array has no longest length", async () => {
+test("a running total over an array is read", async () => {
   const { fns: total, problems } = await read(SUMS, "arithmetic-total", "export function sum(ns: Nat[]): Nat { let total = 0; for (const n of ns) total += n; return total; }\n");
   expect(plain(total.find((f) => f.name === "sum")?.body)).toEqual([
     { s: "let", name: "total", k: NAT, value: nat(0) },
     { s: "each", item: "n", k: NAT, list: v("ns"), body: [{ s: "set", name: "total", value: op("nat.add", v("total"), v("n")) }] },
     ret(v("total")),
   ]);
-  expect(problems.map((p) => [p.problem, p.fix])).toEqual([[`this can reach ${2n ** 53n - 1n + NAT_TOP}, ${PAST_EXACT}`, BOUND]]);
+  expect(problems).toEqual([]);
 }, T);
