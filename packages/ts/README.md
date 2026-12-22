@@ -157,7 +157,7 @@ You trust these parts, and nothing proves them:
 | a list built with `push` or `unshift` on a fresh local array | `const out: Nat[] = []; for (const x of xs) { if (x > 0) out.push(x); }` |
 | `for...of` over an array, with each item's index from `entries` or `keys` | `for (const x of xs) last = x;`, `for (const [i, x] of xs.entries()) if (x > i) last = i;`, `for (const i of xs.keys()) last = i;` |
 | `forEach` over an array, where `return` goes on to the next item, with the index as the second parameter | `xs.forEach((x) => { if (x > 0) out.push(x); });`, `xs.forEach((x, i) => { if (x > i) out.push(i); });` |
-| a counted loop, up or down by one | `for (let i = 0; i < n; i++) on = !on;`, `for (let i = xs.length - 1; i >= 0; i--) out.push(xs[i] ?? 0);` |
+| a counted loop, up or down by one or by a literal step | `for (let i = 0; i < n; i++) on = !on;`, `for (let i = 0; i < xs.length; i += 2) out.push(xs[i] ?? 0);`, `for (let i = xs.length - 1; i >= 0; i--) out.push(xs[i] ?? 0);` |
 | a `while` that counts a `let` local up or down by one, as its last statement, to a bound the body leaves alone | `let i = 0; while (i < n) { on = !on; i++; }`, `let i = n; while (i > 0) { on = !on; i--; }` |
 | `break` and `continue` in a `for` or `for...of` loop | `if (x.done) break;` |
 | `findIndex`, `indexOf`, `findLastIndex` and `lastIndexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")`, `xs.findLastIndex((x) => x > 5)`, `names.lastIndexOf("ada")` |
@@ -189,6 +189,7 @@ You trust these parts, and nothing proves them:
 | generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
 | string enums | `user.level === Level.Pro` |
 | an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `const [first = 0] = xs`, `xs.slice(1)`, `xs.slice()` |
+| `!` on the first or last item of an array that a test before it says is not empty, and on any value that a test says is present | `xs.length > 0 ? xs[0]! : 0`, `if (xs.length === 0) return 0; return xs[xs.length - 1]!;`, `xs.length > 0 && xs.at(-1)! > 5` |
 | `slice` and `at` by a literal position from the end, on an array that a variable or a field holds | `xs.slice(0, -1)`, `history.past.slice(-2)`, `xs.at(-1)` |
 
 A function that a selected function calls is translated with it and needs no tag. Export every named
@@ -211,7 +212,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
 | `Object.keys(stock)` or `Object.values(stock)` held in a local, looped over, mapped, joined or indexed | Bend lists a record's keys in another order than JavaScript. | Use it only through `.length`, `.some`, `.every` or `.includes`, or pass the keys or values in as an array. |
 | `Object.entries(stock)` | It gives `[key, value]` pairs, and bend-ts has no type for a pair your types don't declare. | Use `Object.keys` or `Object.values` as above, or pass the entries in as an array of records. |
-| `do...while`, a `while` or `for` that doesn't count up or down by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
+| `do...while`, a `for` with a step that isn't a literal, a `while` that doesn't count up or down by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 

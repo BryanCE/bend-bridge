@@ -6,10 +6,11 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
+import { isBinaryExpression, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
+import { COMPARISONS, type Comparison, emptinessIn, filledTest } from "./emptiness.ts";
 import { type Advice, type Arithmetic, type Context, declOf, eitherIn, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagIs } from "./context.ts";
 import { tagWritten, toldBy, whenPresent } from "./narrowing.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, refuseSeveral, widened } from "./optional.ts";
@@ -41,23 +42,6 @@ const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
   [SyntaxKind.AmpersandAmpersandToken, AND],
   [SyntaxKind.BarBarToken, OR],
 ]);
-
-export type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
-
-/** The comparison each operator makes, by its token. Its operands' type picks the operation ({@link comparing}). `==` and `!=` make one only with `undefined` or `null`. */
-const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison | undefined> = new Map<SyntaxKind, Comparison | undefined>([
-  [SyntaxKind.LessThanToken, "lt"],
-  [SyntaxKind.LessThanEqualsToken, "le"],
-  [SyntaxKind.GreaterThanToken, "gt"],
-  [SyntaxKind.GreaterThanEqualsToken, "ge"],
-  [SyntaxKind.EqualsEqualsEqualsToken, "eq"],
-  [SyntaxKind.ExclamationEqualsEqualsToken, "ne"],
-  [SyntaxKind.EqualsEqualsToken, undefined],
-  [SyntaxKind.ExclamationEqualsToken, undefined],
-]);
-
-/** Each comparison with its two sides swapped: `0 < n` is `n > 0`. */
-const MIRRORED: Readonly<Record<Comparison, Comparison>> = { eq: "eq", ne: "ne", lt: "gt", le: "ge", gt: "lt", ge: "le" };
 
 /** The numbers with operations of their own, and how the names of those begin. */
 const FAMILIES = { Nat: "nat", U32: "u32", Int: "int" } as const;
@@ -287,24 +271,6 @@ export const related = (cx: Context, e: Expression, token: string, by: Compariso
   return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at }, at);
 };
 
-/** How each comparison of a string's length that only asks whether it is empty compares the string with `""`. Bend tells a string from the empty one with no count, which leaves a proof less to do. */
-const EMPTINESS: ReadonlyMap<string, "eq" | "ne"> = new Map([
-  ["eq 0", "eq"],
-  ["lt 1", "eq"],
-  ["ne 0", "ne"],
-  ["gt 0", "ne"],
-  ["ge 1", "ne"],
-]);
-
-/** What `e`, which compares by `by`, asks the emptiness of by its `length`, and how that compares with `""`; undefined for any other comparison. */
-const emptinessIn = (e: BinaryExpression, by: Comparison): { readonly of: Expression; readonly by: "eq" | "ne" } | undefined => {
-  const [left, right] = [bare(e.left), bare(e.right)];
-  const [length, count, how] = isNumericLiteral(left) ? [right, left, MIRRORED[by]] : [left, right, by];
-  if (!isPropertyAccessExpression(length) || length.name.text !== "length" || isOptionalChain(length) || !isNumericLiteral(count)) return undefined;
-  const same = EMPTINESS.get(`${how} ${Number(count.text)}`);
-  return same && { of: length.expression, by: same };
-};
-
 /** Whether `e` is a string there, and not one of a set of literals. */
 const isText = (cx: Context, e: Expression): Promise<boolean> => isAll(cx, e, TypeFlags.String);
 
@@ -389,11 +355,14 @@ const equalTo = (cx: Context, e: BinaryExpression, by: "eq" | "ne", sides: Sides
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
   const token = e.operatorToken.getText();
   const at = cx.where(e);
-  const empty = emptinessIn(e, by);
+  const empty = emptinessIn(e);
+  // Bend tells a string from the empty one with no count, which leaves a proof less to do.
   if (empty && (await isText(cx, empty.of))) {
     const text = plainOnly(cx, empty.of, await cx.read.operand(cx, empty.of, undefined, scope), scope);
     return text && related(cx, e, token, empty.by, [text, { value: { v: "lit", k: STRING, value: "", at }, k: STRING }]);
   }
+  const filled = await filledTest(cx, e, scope);
+  if (filled) return filled.is;
   const equality = by === "eq" || by === "ne" ? by : undefined;
   const sides = await sidesOf(cx, e.left, e.right);
   const asked = equality && typeofIn(sides.typed);

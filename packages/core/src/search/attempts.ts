@@ -66,23 +66,24 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
   const refusal = known?.output ?? (yield bare);
   const computed = readBendOutcome(refusal);
   const start = computed.kind === "mismatch" ? computed.line : 0;
-  /** Keep Bend's `output` for `proof`, which has the law's shape number `shape` and the arms `keys` tells apart. */
-  const answered = ({ endings, body: { lines, arms } }: Proof, output: string, shape: number, keys: readonly string[]): Answer => {
+  /** Keep Bend's `output` for `proof`, which has the law's shape number `shape` and the arms `at`. */
+  const answered = ({ endings, body: { lines, arms } }: Proof, output: string, shape: number, at: readonly Arm[]): Answer => {
     const outcome = readBendOutcome(output);
     const arm = "line" in outcome ? arms[outcome.line - start] : undefined;
     const ending = arm === undefined ? undefined : endings[arm];
-    const answer: Answer = { output, outcome, arm, stuck: outcome.kind === "mismatch" ? stuckOf(law, outcome, ending?.by === "computation" ? ending : BARE) : undefined, shape, at: arm === undefined ? undefined : keys[arm], closed: keys.slice(0, arm ?? 0) };
+    const keys = at.map(keyOf);
+    const answer: Answer = { output, outcome, arm, stuck: outcome.kind === "mismatch" ? stuckOf(law, outcome, ending?.by === "computation" ? ending : BARE, at[arm ?? 0] ?? { fields: [] }) : undefined, shape, at: arm === undefined ? undefined : keys[arm], closed: keys.slice(0, arm ?? 0) };
     answers.set(lines.join("\n"), answer);
     return answer;
   };
-  answered(bare, refusal, 0, [""]);
+  answered(bare, refusal, 0, armsIn(law, { shape: [], openings: [] }));
   /** Proofs of one shape: each arm Bend refuses changes its ending, or is split when it has none left, until none is refused, one has nothing left, or one shows the law is false. */
   const settle = function* ({ shape, nth, pass: { rewrites, choices } }: Go): Attempts {
     let matches: Matches = { shape, openings: [] };
     let arms = armsIn(law, matches).map((arm) => unsettled(law, arm, rewrites));
     while (arms.length <= MAX_ARMS) {
       const proof = proofWith(law, matches, arms.map((a) => a.ending));
-      const { outcome, arm: at } = answers.get(proof.body.lines.join("\n")) ?? answered(proof, yield proof, nth, arms.map((a) => keyOf(a.arm)));
+      const { outcome, arm: at } = answers.get(proof.body.lines.join("\n")) ?? answered(proof, yield proof, nth, arms.map((a) => a.arm));
       const refused = at === undefined ? undefined : arms[at];
       if (!refused) return undefined;
       // The law on a smaller value isn't proven yet, so a goal rewritten with it says nothing of the values where that is false.

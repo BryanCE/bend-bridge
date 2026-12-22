@@ -582,6 +582,32 @@ describe("loops", () => {
       expect(g(count(0, op("nat.sub", 9, minus)), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
     });
 
+    test("where `to` is a division rounded up, the index times its divisor is below what it divides", () => {
+      const top = 2 ** 52;
+      const times5 = op("nat.mul", "i", 5);
+      const inFives = (amount: Operand): Value => op("nat.div_ceil", amount, 5);
+      expect(g(count(0, inFives("a"), ret(op("nat.sub", "a", times5))), ret(0))).toEqual([]);
+      expect(g(count(0, inFives("a"), ret(op("nat.sub", "a", op("nat.add", times5, 1)))), ret(0))).toEqual([]);
+      expect(g(count(0, inFives("a"), ret(op("nat.sub", "a", op("nat.mul", "i", 6)))), ret(0))).toEqual([guard("nat.sub", "a", "i * 6")]);
+      expect(g(count(0, op("nat.div", "a", 5), ret(op("nat.sub", "a", times5))), ret(0))).toEqual([guard("nat.sub", "a", "i * 5")]);
+      // The difference it divides needs no guard: neither does what a step up or down from its ends gives.
+      expect(g(count(0, inFives(minus), ret(op("nat.sub", "a", times5))), ret(0))).toEqual([]);
+      expect(g(count(0, inFives(minus), ret(op("nat.sub", "a", op("nat.add", "b", times5)))), ret(0))).toEqual([]);
+      expect(g(count(0, inFives(op("nat.sub", 9, minus))), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
+      // What is stepped to stays below the bound, where the two added on their own could go past it.
+      const near = (n: Operand): Stmt => local("from", op("nat.add", "a", n));
+      expect(g(near(top), count(0, inFives(op("nat.sub", op("nat.add", "b", top), "from")), ret(op("nat.add", op("nat.add", "from", times5), top - 2 ** 49))), ret(0))).toEqual([]);
+    });
+
+    test("a divisor that can be 0 says nothing of the index, and one the loop sets is what it was before", () => {
+      const inBs = op("nat.div_ceil", "a", "b");
+      const less = op("nat.sub", "a", op("nat.mul", "i", "k"));
+      expect(g(count(0, inBs), ret(0))).toEqual([guard("nat.div_ceil", "a", "b")]);
+      const by = (...body: Stmt[]) => g(local("k", 5), count(0, op("nat.div_ceil", "a", "k"), ...body), ret(0));
+      expect(by(ret(less))).toEqual([]);
+      expect(by(set("k", 6), ret(less))).toEqual([guard("nat.sub", "a", "i * k")]);
+    });
+
     test("a local that stops at a limit doesn't exceed, nor one a `break` stops there", () => {
       const large = op("nat.gt", "total", 1000);
       expect(g(total, count(0, "a", iff(op("nat.le", "total", 1000), [oneMore])), ret("total"))).toEqual([]);

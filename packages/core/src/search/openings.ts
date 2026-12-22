@@ -6,7 +6,7 @@
 import type { Refusal } from "../bend-failure.ts";
 import { natOf, printedLemma, readTerm, type Term } from "../bend-read.ts";
 import type { Arm, Opening } from "./candidate.ts";
-import { ofList, type Pattern, type PatternsOf } from "./shapes.ts";
+import { ofList, type Pattern, type PatternsOf, type Ways } from "./shapes.ts";
 import { BOOL_DEFS, helperDef, isTranslated, termsIn, type Call } from "./terms.ts";
 
 /** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. Opening a type with one constructor isn't counted. */
@@ -82,11 +82,16 @@ export function openingFor(arm: Arm, goals: readonly Refusal[], choices: Pattern
   return undefined;
 }
 
-/** The lists `goal` waits on that a def goes over, by name: only induction gets it further there. */
-export function listsGoneOver(goal: Refusal, choices: PatternsOf): ReadonlySet<string> {
-  const patternsOf = patternsIn(goal, choices);
+/** The def of a counted loop, which goes over its first argument, a `Nat`. */
+const COUNTED = helperDef("times");
+
+/** The variables `goal` waits on that a translated def goes over all of, by name: a list, the rounds of a counted loop, or a declared type that has fields of its own type. Only induction gets it further there. */
+export function goneOver(goal: Refusal, { inductions, number }: Pick<Ways, "inductions" | "number">): ReadonlySet<string> {
+  const types = new Map(goal.context.map((c) => [c.name, c.type]));
   return new Set([...waitsOn(sidesIn(goal))].flatMap(({ name, by }) => {
-    const patterns = patternsOf(name);
-    return patterns && !getsFurther(by, patterns) ? [name] : [];
+    const type = types.get(name) ?? "";
+    const [first] = by.args;
+    const goes = type === number ? COUNTED.test(by.fn) && first?.t === "var" && first.name === name : isTranslated(by);
+    return goes && inductions.some((way) => way(type)) ? [name] : [];
   }));
 }

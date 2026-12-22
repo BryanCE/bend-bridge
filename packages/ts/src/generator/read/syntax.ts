@@ -163,32 +163,38 @@ export const isNamed = (e: Expression, name: string): boolean => {
   return isIdentifier(read) && read.text === name;
 };
 
-/** The step `x = x + 1` or `x = x - 1` is; undefined for any other assignment. */
-const writtenOut = (target: Expression, given: Expression): Step | undefined => {
+/** What the update of a loop does to its index: a step, and what that adds or takes away, undefined where it is written as one more or one less. */
+type Update = Step & { readonly size: Expression | undefined };
+
+/** `target` stepped by what `size` writes. */
+const steppedBy = (target: Expression, by: Step["by"], size: Expression): Update => ({ target, by, size: isOne(size) ? undefined : size });
+
+/** The update `x = x + n` or `x = x - n` is; undefined for any other assignment. */
+const writtenOut = (target: Expression, given: Expression): Update | undefined => {
   const to = bare(target);
   const sum = bare(given);
-  if (!isIdentifier(to) || !isBinaryExpression(sum) || !isNamed(sum.left, to.text) || !isOne(sum.right)) return undefined;
-  if (sum.operatorToken.kind === SyntaxKind.PlusToken) return { target, by: "+" };
-  return sum.operatorToken.kind === SyntaxKind.MinusToken ? { target, by: "-" } : undefined;
+  if (!isIdentifier(to) || !isBinaryExpression(sum) || !isNamed(sum.left, to.text)) return undefined;
+  if (sum.operatorToken.kind === SyntaxKind.PlusToken) return steppedBy(target, "+", sum.right);
+  return sum.operatorToken.kind === SyntaxKind.MinusToken ? steppedBy(target, "-", sum.right) : undefined;
 };
 
-/** The step `x += 1`, `x -= 1`, `x = x + 1` or `x = x - 1` is; undefined for any other expression. */
-const longStepIn = (e: Expression): Step | undefined => {
+/** The update `x += n`, `x -= n`, `x = x + n` or `x = x - n` is; undefined for any other expression. */
+const longStepIn = (e: Expression): Update | undefined => {
   if (!isBinaryExpression(e)) return undefined;
   const { kind } = e.operatorToken;
   if (kind === SyntaxKind.EqualsToken) return writtenOut(e.left, e.right);
-  if (!isOne(e.right)) return undefined;
-  if (kind === SyntaxKind.PlusEqualsToken) return { target: e.left, by: "+" };
-  return kind === SyntaxKind.MinusEqualsToken ? { target: e.left, by: "-" } : undefined;
+  if (kind === SyntaxKind.PlusEqualsToken) return steppedBy(e.left, "+", e.right);
+  return kind === SyntaxKind.MinusEqualsToken ? steppedBy(e.left, "-", e.right) : undefined;
 };
 
 /** The step that `e`, the update of a loop, makes, however it writes it; undefined when it makes none. */
-const updateIn = (e: Expression): Step | undefined => {
+const updateIn = (e: Expression): Update | undefined => {
   const update = bare(e);
-  return stepIn(update) ?? longStepIn(update);
+  const step = stepIn(update);
+  return step ? { ...step, size: undefined } : longStepIn(update);
 };
 
-/** What a counted loop goes up or down to, `by` one a round: its bound, which is itself counted when the loop goes `through` it (`i <= b`, `i >= b`). */
+/** What a counted loop goes up or down to, `by` a step a round: its bound, which is itself counted when the loop goes `through` it (`i <= b`, `i >= b`). */
 type Limit = { readonly by: Step["by"]; readonly bound: Expression; readonly through: boolean };
 
 /** The tests that go on until a loop which steps that way gets to its bound: the one that stops before it, and the one that goes through it. */
@@ -197,7 +203,7 @@ const LIMITS = {
   "-": { before: SyntaxKind.GreaterThanToken, through: SyntaxKind.GreaterThanEqualsToken, written: "a `for` loop that counts down with a condition other than `i > n` or `i >= n`" },
 } as const;
 
-/** What the test `condition` says that `index` goes to, in a loop that steps `by` one: `i < b` or `i <= b` up, `i > b` or `i >= b` down; undefined for any other test. */
+/** What the test `condition` says that `index` goes to, in a loop that steps that way: `i < b` or `i <= b` up, `i > b` or `i >= b` down; undefined for any other test. */
 const limitIn = (condition: Expression, by: Step["by"]): (Limit & { readonly index: Identifier }) | undefined => {
   const test = bare(condition);
   if (!isBinaryExpression(test)) return undefined;
@@ -207,8 +213,8 @@ const limitIn = (condition: Expression, by: Step["by"]): (Limit & { readonly ind
   return isIdentifier(index) && (kind === before || kind === through) ? { index, by, bound: test.right, through: kind === through } : undefined;
 };
 
-/** What the head of a counted loop writes: its index, the value that starts at, and what it goes to. */
-type Counting = Limit & { readonly index: Identifier; readonly from: Expression };
+/** What the head of a counted loop writes: its index, the value that starts at, what it goes to, and the size of its step ({@link Update}). */
+type Counting = Limit & Pick<Update, "size"> & { readonly index: Identifier; readonly from: Expression };
 
 /** The index `st` declares and the value it starts at; or what the loop is called, when it declares anything else. */
 const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | "from"> | string => {
@@ -220,16 +226,16 @@ const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | 
   return only.initializer ? { index: only.name, from: only.initializer } : "a `for` loop with no start";
 };
 
-/** The head of `st`, when that is `let i = a; i < b; i++`, `let i = a; i > b; i--` or their like; or what the loop is called, when it is any other. */
+/** The head of `st`, when that is `let i = a; i < b; i++`, `let i = a; i > b; i--` or their like, with a step of any size; or what the loop is called, when it is any other. */
 export const countingIn = (st: ForStatement): Counting | string => {
   const start = startIn(st);
   if (typeof start === "string") return start;
   if (!st.condition) return "a `for` loop with no condition";
   if (!st.incrementor) return "a `for` loop with no update";
   const step = updateIn(st.incrementor);
-  if (!step || !isNamed(step.target, start.index.text)) return "a `for` loop with a step other than one";
+  if (!step || !isNamed(step.target, start.index.text)) return "a `for` loop with an update that doesn't add to its index or take from it";
   const limit = limitIn(st.condition, step.by);
-  return limit?.index.text === start.index.text ? { ...limit, ...start } : LIMITS[step.by].written;
+  return limit?.index.text === start.index.text ? { ...limit, ...start, size: step.size } : LIMITS[step.by].written;
 };
 
 /** Whether `n` is a loop that bend-ts reads. */
@@ -247,7 +253,7 @@ export const countingWhileIn = (st: WhileStatement): CountingWhile | undefined =
   const body = isBlock(st.statement) ? [...st.statement.statements] : [st.statement];
   const last = body.pop();
   const step = last && isExpressionStatement(last) ? updateIn(last.expression) : undefined;
-  const limit = step && limitIn(st.expression, step.by);
+  const limit = step && !step.size ? limitIn(st.expression, step.by) : undefined;
   const stepped = step && bare(step.target);
   if (!limit || !stepped || !isIdentifier(stepped) || body.some((part) => cutsShort(part))) return undefined;
   return { ...limit, stepped, rounds: body };

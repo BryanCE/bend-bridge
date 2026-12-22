@@ -9,6 +9,7 @@ import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "ty
 import { casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
 import type { HeldCase, K, PlainType, Stmt, Value } from "@bend-bridge/core";
 import { type Advice, type Context, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
+import { heldTest } from "./emptiness.ts";
 import { plainsLeft } from "./narrowing.ts";
 import { bare, isNamed } from "./syntax.ts";
 
@@ -19,8 +20,6 @@ type Optional = Extract<K, { k: "maybe" }>;
 
 /** A value of an optional type. */
 export type Openable = Operand & { readonly k: Optional };
-
-export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: "test for undefined first, then read the field" };
 
 export const OPTIONAL_CALL: Refusal = { what: "an optional call (`f?.()`)", fix: "call a named function declared at the top level of one of your files" };
 
@@ -217,8 +216,10 @@ export const absenceValue = async (cx: Context, e: Expression, test: AbsenceTest
   return read && { v: "is", of: read.value, type: read.k, tags: [tagSought(test)], at: cx.where(e) };
 };
 
-/** The optional variable that the whole of condition `e` tests, by its name in the IR and as it is `written`, and the tag it is true of; undefined for any other condition, and for a test that is refused as a value. */
+/** The optional variable that the whole of condition `e` tests, or the one that holds the first item of an array it tests for being empty, by its name in the IR and as it is `written`, and the tag it is true of; undefined for any other condition, and for a test that is refused as a value. */
 export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly on: string; readonly written: string; readonly tag: "none" | "some" } | undefined> => {
+  const filled = await heldTest(cx, e, scope);
+  if (filled) return { ...filled, written: filled.on };
   const test = await absenceTest(cx, e);
   if (!test) return undefined;
   const read = bare(test.of);

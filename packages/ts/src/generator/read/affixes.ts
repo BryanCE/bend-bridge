@@ -1,10 +1,10 @@
 /**
- * What a test by `startsWith` or `endsWith` says of the string variable it tests, for what is read after it: the text at one of its ends, until the variable is set again.
+ * What is known of a variable until it is set again: the text at one end of a string, which a test by `startsWith` or `endsWith` says, and the variable that holds an array's first item.
  *
  * @module
  */
 import type { OpName, Stmt, Value } from "@bend-bridge/core";
-import type { Affix, Scope } from "./context.ts";
+import type { Affix, First, Scope } from "./context.ts";
 
 /** Half of a character past U+FFFF on its own, which a cut after it would leave the other half of. */
 const HALF_CHARACTER = /\p{Surrogate}/u;
@@ -36,31 +36,61 @@ export const whereTold = (scope: Scope, cond: Value, holds: boolean): Scope => {
   return told.length ? { ...scope, affixes: [...scope.affixes, ...told] } : scope;
 };
 
-/** Those of `affixes` that hold after a branch, given what holds after each side of it: undefined for a side that nothing goes on from. */
-const afterEither = (sides: readonly (readonly Affix[] | undefined)[]): readonly Affix[] | undefined => {
+/** What is known of the variable `of`, until that is set again. */
+type Known = { readonly of: string };
+
+/** How one kind of thing known of a variable is told: what a condition says, true or false by `holds`, and whether two say the same. */
+type Telling<Fact extends Known> = { readonly told: (cond: Value, holds: boolean) => readonly Fact[]; readonly isSame: (a: Fact, b: Fact) => boolean };
+
+/** Whether `stmts` set the variable `name` anywhere. */
+const isSetIn = (stmts: readonly Stmt[], name: string): boolean =>
+  stmts.some((st) => {
+    switch (st.s) {
+      case "set": return st.name === name;
+      case "if": return isSetIn(st.yes, name) || isSetIn(st.no, name);
+      case "branch": return st.arms.some(({ body }) => isSetIn(body, name)) || isSetIn(st.otherwise, name);
+      case "each":
+      case "count": return isSetIn(st.body, name);
+      case "let":
+      case "return":
+      case "continue":
+      case "break": return false;
+    }
+  });
+
+/** Those of the facts that hold after a branch, given what holds after each side of it: undefined for a side that nothing goes on from. */
+const afterEither = <Fact extends Known>({ isSame }: Telling<Fact>, sides: readonly (readonly Fact[] | undefined)[]): readonly Fact[] | undefined => {
   const [first, ...rest] = sides.filter((side) => side !== undefined);
-  return first?.filter((a) => rest.every((side) => side.some((b) => a.of === b.of && a.end === b.end && a.text === b.text)));
+  return first?.filter((a) => rest.every((side) => side.some((b) => isSame(a, b))));
 };
 
-/** Those of `affixes`, known before `st`, that hold after it, with what it tests; undefined where nothing goes on from it. */
-const afterOne = (st: Stmt, affixes: readonly Affix[], locals: Scope["locals"]): readonly Affix[] | undefined => {
+/** Those of `facts`, known before `st`, that hold after it, with what it tests; undefined where nothing goes on from it. */
+const afterOne = <Fact extends Known>(telling: Telling<Fact>, st: Stmt, facts: readonly Fact[], locals: Scope["locals"]): readonly Fact[] | undefined => {
   switch (st.s) {
     case "return":
     case "continue":
     case "break": return undefined;
-    case "let": return affixes;
-    case "set": return affixes.filter(({ of }) => of !== st.name);
-    // Its rounds can set any `let` local, and leave it at any statement.
+    case "let": return facts;
+    case "set": return facts.filter(({ of }) => of !== st.name);
+    // Its rounds can set any `let` local, and a `const` one that is a fresh copy, and leave it at any statement.
     case "each":
-    case "count": return affixes.filter(({ of }) => locals.get(of)?.by !== "let");
-    case "if": return afterEither([afterAll(st.yes, [...affixes, ...affixesTold(st.cond, true)], locals), afterAll(st.no, [...affixes, ...affixesTold(st.cond, false)], locals)]);
-    case "branch": return afterEither([...st.arms.map((arm) => arm.body), st.otherwise].map((body) => afterAll(body, affixes, locals)));
+    case "count": return facts.filter(({ of }) => locals.get(of)?.by !== "let" && !isSetIn(st.body, of));
+    case "if": return afterEither(telling, [afterAll(telling, st.yes, [...facts, ...telling.told(st.cond, true)], locals), afterAll(telling, st.no, [...facts, ...telling.told(st.cond, false)], locals)]);
+    case "branch": return afterEither(telling, [...st.arms.map((arm) => arm.body), st.otherwise].map((body) => afterAll(telling, body, facts, locals)));
   }
 };
 
 /** {@link afterOne}, of statements in order. */
-const afterAll = (stmts: readonly Stmt[], affixes: readonly Affix[], locals: Scope["locals"]): readonly Affix[] | undefined =>
-  stmts.reduce<readonly Affix[] | undefined>((known, st) => known && afterOne(st, known, locals), affixes);
+const afterAll = <Fact extends Known>(telling: Telling<Fact>, stmts: readonly Stmt[], facts: readonly Fact[], locals: Scope["locals"]): readonly Fact[] | undefined =>
+  stmts.reduce<readonly Fact[] | undefined>((known, st) => known && afterOne(telling, st, known, locals), facts);
+
+const AFFIXES: Telling<Affix> = { told: affixesTold, isSame: (a, b) => a.of === b.of && a.end === b.end && a.text === b.text };
+
+/** A condition says nothing of which variable holds an item. */
+const FIRSTS: Telling<First> = { told: () => [], isSame: (a, b) => a === b };
 
 /** What is known of the ends of string variables once `stmts` have run from `before`. */
-export const affixesAfter = (stmts: readonly Stmt[], before: Scope): readonly Affix[] => afterAll(stmts, before.affixes, before.locals) ?? [];
+export const affixesAfter = (stmts: readonly Stmt[], before: Scope): readonly Affix[] => afterAll(AFFIXES, stmts, before.affixes, before.locals) ?? [];
+
+/** Those of `held` that still hold an array's first item once `stmts` have run from `before`. */
+export const firstsAfter = (stmts: readonly Stmt[], held: readonly First[], before: Scope): readonly First[] => afterAll(FIRSTS, stmts, held, before.locals) ?? [];

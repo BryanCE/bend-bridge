@@ -7,12 +7,13 @@ const T = { timeout: 60_000 };
 
 const OPTIONAL: Fixture = {
   file: "optional",
-  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, Grant, Loose, PaymentEvent, Receipt } from "./types.ts";\n',
+  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, Filled, Grant, Loose, PaymentEvent, Receipt } from "./types.ts";\n',
   types: `
 export interface Coupon { percent: Nat; label?: string }
 export interface Receipt { totalCents: Nat; note?: string; memo: string | null }
 export interface Basket { coupon?: Coupon; receipt: Receipt; memo: string | null; codes?: Nat[] }
 export interface Loose { either?: string | null }
+export interface Filled { all: Nat[] }
 export type Grant = { kind: "none" } | { kind: "flat"; amount: Nat } | { kind: "rate"; percent: Nat; cap: Nat };
 `,
 };
@@ -404,6 +405,88 @@ describe("`?.`", () => {
   }, T);
 });
 
+describe("a `!` on what a test says is there", () => {
+  const PARAMS = "xs: Nat[], ys: Nat[], basket: Filled, gaps: (Nat | undefined)[], m: Nat | undefined, on: boolean";
+  const readAll = (name: string, codes: readonly string[]) => read(OPTIONAL, name, codes.map((code, i) => `export function f${i}(${PARAMS}): Nat { ${code} }\n`).join(""));
+  /** Reads each form, with nothing refused, as the body beside it. */
+  const agree = async (name: string, forms: readonly (readonly [code: string, body: unknown])[]): Promise<void> => {
+    const { fns: made, problems: refused } = await readAll(name, forms.map(([code]) => code));
+    expect(refused).toEqual([]);
+    for (const [i, [code, expected]] of forms.entries()) expect([code, plain(made.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, expected]);
+  };
+  const count = (list: unknown) => ({ v: "over", how: "count", list, k: NAT });
+  const itemAt = (list: unknown, index: unknown) => ({ v: "at", list, index });
+  const first = (list: unknown) => itemAt(list, nat(0));
+  const last = (list: unknown) => ({ v: "pick", cond: op("nat.ge", count(list), nat(1)), yes: itemAt(list, op("nat.sub", count(list), nat(1))), no: none(NAT) });
+  const XS = v("xs");
+  const held = (list: unknown = XS) => ({ s: "let", name: "nat", k: maybe(NAT), value: first(list) });
+  /** The last item, read where the variable `nat` has the first. */
+  const lastBeside = (name: string) => when(last(XS), name, v(name), v("nat"));
+
+  test("a test of the length in a value is whether the first item is present", async () => {
+    const chosen = [ret(when(first(XS), "nat", v("nat"), nat(0)))];
+    const compared = (absent: boolean) => [ret(when(first(XS), "nat", op("nat.gt", v("nat"), nat(2)), { v: "lit", k: { k: "bool" }, value: absent }))];
+    await agree("optional-filled", [
+      ["return xs.length > 0 ? xs[0]! : 0;", chosen],
+      ["return xs.length >= 1 ? xs.at(0)! : 0;", chosen],
+      ["return xs.length !== 0 ? xs[0]! : 0;", chosen],
+      ["return 0 < xs.length ? xs[0]! : 0;", chosen],
+      ["return xs.length === 0 ? 0 : xs[0]!;", chosen],
+      ["return xs.length < 1 ? 0 : xs[0]!;", chosen],
+      ["return xs.length > 0 ? xs[xs.length - 1]! : 0;", [ret(when(first(XS), "nat", lastBeside("nat2"), nat(0)))]],
+      ["return xs.length > 0 ? xs.at(-1)! : 0;", [ret(when(first(XS), "nat", lastBeside("nat2"), nat(0)))]],
+    ]);
+    const { fns: made, problems: refused } = await read(OPTIONAL, "optional-filled-joined", "export function and(xs: Nat[]): boolean { return xs.length > 0 && xs[0]! > 2; }\nexport function or(xs: Nat[]): boolean { return xs.length === 0 || xs[0]! > 2; }\n");
+    expect(refused).toEqual([]);
+    expect(["and", "or"].map((name) => plain(made.find((f) => f.name === name)?.body))).toEqual([compared(false), compared(true)]);
+  }, T);
+
+  test("the test of an `if` is a branch on a variable that holds the first item", async () => {
+    const early = [held(), branch("nat", "none", [ret(nat(0))]), ret(v("nat"))];
+    await agree("optional-filled-if", [
+      ["if (xs.length > 0) return xs[0]!; return 0;", [held(), branch("nat", "some", [ret(v("nat"))]), ret(nat(0))]],
+      ["if (xs.length === 0) return 0; return xs[0]!;", early],
+      ["if (xs.length < 1) return 0; return xs.at(0)!;", early],
+      ["if (xs.length === 0) return 0; return xs[0]! + xs[xs.length - 1]!;", [held(), branch("nat", "none", [ret(nat(0))]), ret(op("nat.add", v("nat"), lastBeside("nat2")))]],
+      ["if (xs.length > 0 && xs[0]! > 2) return xs[0]!; return 0;", [held(), branch("nat", "some", [{ s: "if", cond: op("nat.gt", v("nat"), nat(2)), yes: [ret(v("nat"))], no: [] }]), ret(nat(0))]],
+      ["if (on || xs.length === 0) return 0; return xs[0]!;", [{ s: "if", cond: v("on"), yes: [ret(nat(0))], no: [] }, ...early]],
+      ["if (basket.all.length === 0) return 0; return basket.all[0]!;", [held(field("basket", "all")), ...early.slice(1)]],
+    ]);
+  }, T);
+
+  test("on a value that is known to be present, it is the value", async () => {
+    await agree("optional-present", [
+      ["if (m === undefined) return 0; return m!;", [branch("m", "none", [ret(nat(0))]), ret(v("m"))]],
+      ["return m !== undefined ? m! : 0;", [ret(when(v("m"), "nat", v("nat"), nat(0)))]],
+    ]);
+  }, T);
+
+  test("with no `!` after it, a test of the length counts, and an item is read as one that may be absent", async () => {
+    await agree("optional-counted", [
+      ["return xs.length > 0 ? (xs[0] ?? 7) : 0;", [ret({ v: "pick", cond: op("nat.gt", count(XS), nat(0)), yes: when(first(XS), "nat", v("nat"), nat(7)), no: nat(0) })]],
+    ]);
+  }, T);
+
+  test("is refused where nothing says so, or where the array was set again after the test", async () => {
+    const UNKNOWN = ["a non-null assertion (`!`) isn't translated yet", "test xs.length > 0 (or the value against undefined) first"];
+    const codes = [
+      "return xs[0]!;",
+      "return m!;",
+      "return xs.length > 0 ? ys[0]! : 0;",
+      "return xs.length > 0 ? xs[1]! : 0;",
+      "return xs.length > 0 ? 0 : xs[0]!;",
+      "if (xs.length > 0) { return 1; } return xs[0]!;",
+      "let zs = xs; if (zs.length === 0) return 0; zs = ys; return zs[0]!;",
+      "const zs = [...xs]; if (zs.length === 0) return 0; zs.reverse(); return zs[0]!;",
+      "const zs = [...xs]; if (zs.length === 0) return 0; for (const y of ys) { zs.unshift(y); } return zs[0]!;",
+      "let zs = xs; if (zs.length === 0) return 0; for (const y of ys) { if (y > zs[0]!) return 1; zs = ys; } return 0;",
+    ];
+    expect((await readAll("optional-asserted-refused", codes)).problems.map((p) => [p.problem, p.fix])).toEqual(codes.map(() => UNKNOWN));
+    const { problems: gapped } = await readAll("optional-asserted-gaps", ["return gaps.length > 0 ? gaps[0]! : 0;"]);
+    expect(gapped.map((p) => p.problem)).toEqual(["`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same"]);
+  }, T);
+});
+
 describe("a default in a pattern", () => {
   const PARAMS = "on: boolean, r: Receipt, rs: Receipt[], basket: Basket, loose: Loose, ns: Nat[], pair: [Nat, string | undefined]";
   const functions = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(${PARAMS}): boolean { ${code} }\n`).join("");
@@ -484,7 +567,7 @@ describe("a default in a pattern", () => {
 });
 
 test("every use Bend can't keep is refused, with its fix", async () => {
-  const FIRST = "test for undefined first, then read the field";
+  const FIRST = "test xs.length > 0 (or the value against undefined) first";
   const NAMED = "call a named function declared at the top level of one of your files";
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
   const asCondition = (name: string, absent: string) => `\`${name}\` may be ${absent}, and it is used as a condition, where JavaScript also takes 0, "" and false as absent`;

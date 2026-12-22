@@ -34,8 +34,8 @@ export type Split = { readonly on: string; readonly patterns: readonly Pattern[]
 /** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
 export type PatternsOf = (type: string) => readonly Pattern[] | undefined;
 
-/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` is for a value a goal waits on: its cases too, those of an optional, and an empty list or one with a first item. */
-export type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` is for a value a goal waits on: its cases too, those of an optional, and an empty list or one with a first item. `number` is the Bend type of a `Nat`. */
+export type Ways = { readonly number: string; readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
 
 /** What reads the type a Bend type of one argument is over, such as a list's item; undefined for any other type. `of` is that type over `inner`. */
 function insideOf(of: string, inner: string): (type: string) => string | undefined {
@@ -84,6 +84,7 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const HEAD = { name: "head", read: "[0]" } as const;
   const list = (head: Slot, tail: "bound" | "smaller"): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: tail }] }];
   return {
+    number: nat,
     cases: (type) => byType.get(type),
     choices: (type) => {
       const [inner, item] = [presentIn(type), itemOf(type)];

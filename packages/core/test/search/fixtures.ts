@@ -391,7 +391,20 @@ export const reach = fnOf("reach", { xs: NATS, start: NAT }, NAT, local("at", NA
   s: "each", item: "x", k: NAT, list: v("xs"), at,
   body: [{ s: "if", cond: op("nat.gt", v("x"), v("at")), yes: [{ s: "break", at }], no: [], at }, set("at", op("nat.max", v("at"), v("x")))],
 }, ret(v("at")));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach];
+// `return { ...queue, running: queue.running.filter((j) => !(j.id === id)) };`
+export const dropJob = fnOf("dropJob", { queue: QUEUE, id: STRING }, QUEUE, ret(queueWith({ running: overRunning("filter", op("bool.not", hasJobId)) })));
+/** `<queue>.running.some((j) => j.id === id)`. */
+export const isRunning = (of: Value): Value => ({ v: "over", how: "some", list: { v: "field", of, field: "running", at }, item: "j", k: JOB, body: hasJobId, at });
+
+export const ROWS: K = { k: "array", item: FLAGS };
+/** `<list>.length`. */
+export const rowCount = (list: Value): Value => ({ v: "over", how: "count", list, k: FLAGS, at });
+const countsWhen = (name: string, cond: Value): Stmt => ({ s: "if", cond, yes: [set(name, op("nat.add", v(name), lit(NAT, 1)))], no: [], at });
+// `let first = 0; let second = 0; for (const row of rows) { if (row.a) first++; if (row.b) second++; } return { start: rows.length, end: first + second };`
+export const tally = fnOf("tally", { rows: ROWS }, SLOT, local("first", NAT, lit(NAT, 0)), local("second", NAT, lit(NAT, 0)), {
+  s: "each", item: "row", k: FLAGS, list: v("rows"), at, body: [countsWhen("first", field("row", "a")), countsWhen("second", field("row", "b"))],
+}, ret(record(SLOT, { start: rowCount(v("rows")), end: op("nat.add", v("first"), v("second")) })));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach, dropJob, tally];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

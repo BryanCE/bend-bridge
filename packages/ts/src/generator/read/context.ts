@@ -23,6 +23,9 @@ export type Left = { readonly tags: ReadonlySet<string>; readonly k: K };
 /** The `text` that string variable `of` is known to have at one `end`, by a test of it. */
 export type Affix = { readonly of: string; readonly end: "start" | "end"; readonly text: string };
 
+/** The variable `name`, which the reader made to hold what `read` reads: the first item of an array. That is so until the variable `of`, which the array is or is a field of, is set again. */
+export type First = { readonly of: string; readonly read: Value; readonly name: string };
+
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
  * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with its type, those the app didn't write included:
@@ -32,11 +35,12 @@ export type Affix = { readonly of: string; readonly end: "start" | "end"; readon
  * `left` holds what each optional variable, and each of several plain values, can still be here. Core says that (`leftAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
  * `affixes` holds what each string variable is known to start or end with here (affixes.ts).
+ * `firsts` holds each variable that has an array's first item here, so that a test of the array's length says whether that is present (emptiness.ts).
  * `opened` holds each value, a variable or a field path, that a `?:`, `?.`, `&&` or `||` around this opens, with its name here: an optional one that is present, or a
  * union's, with the `cases` it can be.
  * `trials` holds each test of a union's tag around this that is read as if it said nothing, the outermost first (`readUntold` in narrowing.ts).
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly left: ReadonlyMap<string, Left>; readonly affixes: readonly Affix[]; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly left: ReadonlyMap<string, Left>; readonly affixes: readonly Affix[]; readonly firsts: readonly First[]; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
 
 /**
  * A test of the tag of `of`, a value of the union type `k`, while what follows it is read to see whether it has to say which case `of` is: `needed` turns true
@@ -239,7 +243,7 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), left: new Map(), affixes: [], opened: [], trials: [], law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), left: new Map(), affixes: [], firsts: [], opened: [], trials: [], law });
 
 /** The type variable `name` has here: an optional one that is known to be present has its inner type, and one of several plain values known to be one of them has that one's. */
 export const heldKind = (scope: Scope, name: string): K | undefined => scope.left.get(name)?.k ?? scope.locals.get(name)?.k;

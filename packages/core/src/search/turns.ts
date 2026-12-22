@@ -9,7 +9,7 @@ import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { aloneHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
@@ -80,13 +80,16 @@ function refusedGoals({ answers }: Unproven): readonly Stuck[] {
 export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
   const { law } = open;
   const last = lastAnswer(open)?.outcome;
-  if (last?.kind === "mismatch") yield* loopHelpers(last, (fn) => typeOf(fn, law));
-  for (const goal of refusedGoals(open)) yield* choiceHelpers(goal, law.type);
+  const goals = refusedGoals(open);
+  const printedType = (fn: string): string | undefined => typeOf(fn, law);
+  if (last?.kind === "mismatch") yield* loopHelpers(last, printedType);
+  for (const goal of goals) yield* carriedHelpers(goal, law.type, printedType);
+  for (const goal of goals) yield* choiceHelpers(goal, law.type);
 }
 
 /**
  * The helper laws to try for `open` when nothing else finds it: those that keep every constant a loop carries, then those for a goal stuck on a
- * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives. Where what the law says of a smaller value
+ * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives, then those about a field of a record that a def goes over. Where what the law says of a smaller value
  * brings a call to both sides of the goal, that call is made any value at all before any split, as what `insert` does to a sorted list it does to any list, and so is one the goal says nothing else of. Where the goal has it on both sides as it is, or the fact is put in place of a constant such as `True{}`, that says less, and goes after them.
  */
 export function* lastHelpersFor(context: Context, open: Unproven): Generator<Helper> {
@@ -100,6 +103,7 @@ export function* lastHelpersFor(context: Context, open: Unproven): Generator<Hel
   const general = goals.flatMap((goal) => [...generalHelpers(goal, law, printedType)]);
   yield* general.filter((helper) => helper.early);
   for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
+  for (const goal of goals) yield* aloneHelpers(goal, law, context.ways, printedType);
   yield* general.filter((helper) => !helper.early);
 }
 
@@ -130,7 +134,7 @@ function* helpersIn(context: Context, open: Unproven, { general }: Helper): Gene
   if (isAboutCondition(law)) yield* goals.flatMap((goal) => [...generalHelpers(goal, law, (fn) => context.typeOf(fn, law))]).filter((helper) => helper.early);
   for (const goal of goals) {
     yield* resultHelpers(goal, law.type, splitResultFor(context, law));
-    if (isAboutCondition(law)) yield* aloneHelpers(goal, law.type, context.ways.choices);
+    if (isAboutCondition(law)) yield* aloneHelpers(goal, law, context.ways, (fn) => context.typeOf(fn, law));
   }
 }
 

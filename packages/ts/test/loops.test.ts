@@ -157,7 +157,7 @@ describe("a counted loop", () => {
   });
 });
 
-describe("a loop that counts down", () => {
+describe("a loop that counts down, or by a longer step", () => {
   const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
   const LENGTH = { v: "over", how: "count", list: v("ns"), k: NAT };
   /** The count of rounds up to `to`, each with `i` as its first local and then set as `last`. */
@@ -184,8 +184,31 @@ describe("a loop that counts down", () => {
     for (const [i, [head, loop]] of cases.entries()) expect([head, plain(found.fns.find((f) => f.name === `f${i}`)?.body[1])]).toEqual([head, loop]);
   }, T);
 
+  test("a longer step counts a round for each step it takes to get to the bound", async () => {
+    const by = (amount: unknown, step: number) => op("nat.div_ceil", amount, nat(step));
+    const gone = (step: number) => op("nat.mul", v("j"), nat(step));
+    const cases: readonly (readonly [head: string, loop: unknown])[] = [
+      ["let i = 0; i < ns.length; i += 2", rounds(by(LENGTH, 2), gone(2))],
+      ["let i = 0; i < ns.length; i = i + 2", rounds(by(LENGTH, 2), gone(2))],
+      ["let i = 0; i < a; i += SIZE", rounds(by(v("a"), 5), gone(5))],
+      ["let i = a; i < ns.length; i += 3", rounds(by(op("nat.sub", LENGTH, v("a")), 3), op("nat.add", v("a"), gone(3)))],
+      ["let i = a; i <= ns.length; i += 3", rounds(by(op("nat.sub", op("nat.add", LENGTH, nat(1)), v("a")), 3), op("nat.add", v("a"), gone(3)))],
+      ["let i = a; i > 0; i -= 2", rounds(by(v("a"), 2), op("nat.sub", v("a"), gone(2)))],
+      ["let i = a; i > ns.length; i = i - 2", rounds(by(op("nat.sub", v("a"), LENGTH), 2), op("nat.sub", v("a"), gone(2)))],
+      ["let i = ns.length - 1; i >= 0; i -= 2", rounds(by(LENGTH, 2), op("nat.sub", LENGTH, op("nat.add", gone(2), nat(1))))],
+    ];
+    const found = await read(LOOPS, "loops-step", `const SIZE = 5;\n${listing(cases.map(([head]) => `let last: Nat = 0; for (${head}) last = i; return [last];`))}`);
+    expect(found.problems).toEqual([]);
+    for (const [i, [head, loop]] of cases.entries()) expect([head, plain(found.fns.find((f) => f.name === `f${i}`)?.body[1])]).toEqual([head, loop]);
+  }, T);
+
   test("computes what JavaScript does, with `break` and `continue`, and with no item", async () => {
     const codes = [
+      "const out: Nat[] = []; for (let i = 0; i < ns.length; i += 2) out.push(ns[i] ?? 0); return out;",
+      "const out: Nat[] = []; for (let i = ns.length - 1; i >= 0; i -= 2) out.push(ns[i] ?? 0); return out;",
+      "const out: Nat[] = []; for (let i = a; i <= 9; i += 4) out.push(i); return out;",
+      "const out: Nat[] = []; for (let i = a; i > ns.length; i -= 3) out.push(i); return out;",
+      "const out: Nat[] = []; for (let i = a; i >= ns.length; i -= 3) out.push(i); return out;",
       "const out: Nat[] = []; for (let i = ns.length - 1; i >= 0; i--) out.push(ns[i] ?? 0); return out;",
       "const out: Nat[] = []; for (let i = a; i > 1; i--) { if (i === 4) continue; if (i === 2) break; out.push(i); } return out;",
       "const out: Nat[] = []; for (let i = a; i >= ns.length; i--) out.push(i); return out;",
@@ -197,7 +220,7 @@ describe("a loop that counts down", () => {
     const fnsById = new Map(found.fns.map((f) => [f.id, f]));
     const originals = await importGenerated<Record<string, (...args: readonly unknown[]) => unknown>>(join(WORK, "loops-down-run", "src", "loops.ts"));
     for (const [i, code] of codes.entries())
-      for (const ns of [[], [7, 8, 9]])
+      for (const ns of [[], [7, 8, 9], [7, 8, 9, 10]])
         for (const a of [0, 1, 3, 6]) {
           const args = [ns, [], [], [], undefined, a, false];
           expect([code, args, runHost(fnsById, new Map(), `src/loops.ts#f${i}`, args)]).toEqual([code, args, { kind: "value", value: originals[`f${i}`]?.(...args) }]);
@@ -448,6 +471,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const COUNT_INSTEAD = "write a for loop with a count, or for...of";
   const UNCOUNTED = ["this `while` has no counter that goes up or down by one to a fixed bound", COUNT_UP] as const;
   const COPY_BOUND = "copy the bound into a const before the loop";
+  const LITERAL_STEP = "write the step as a literal, or loop over the rounds with a step of one";
+  const OPEN_STEP = ["a step that is not a literal can be 0, and the loop then never ends", LITERAL_STEP] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["a = 1;", "`a` is a parameter, and it is assigned here", COPY],
     ["const x = a; x = 1;", "`x` is a const, and it is assigned here", COPY],
@@ -465,8 +490,14 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let i = 0; for (i = 0; i < a; i++) {}", "a `for` loop that doesn't declare its index with let isn't translated yet", COUNT_UP],
     ["for (let i = 0; ; i++) {}", "a `for` loop with no condition isn't translated yet", COUNT_UP],
     ["for (let i = 0; i < a; ) {}", "a `for` loop with no update isn't translated yet", COUNT_UP],
-    ["for (let i = 0; i < a; i += 2) {}", "a `for` loop with a step other than one isn't translated yet", COUNT_UP],
-    ["for (let i = a; i > 0; i -= 2) {}", "a `for` loop with a step other than one isn't translated yet", COUNT_UP],
+    ["for (let i = 1; i < a; i *= 2) {}", "a `for` loop with an update that doesn't add to its index or take from it isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i < 9; i += a) {}", ...OPEN_STEP],
+    ["const by = 2; for (let i = 9; i > 0; i -= by) {}", ...OPEN_STEP],
+    ["for (let i = 1; i < a; i += i) {}", ...OPEN_STEP],
+    ["for (let i = 0; i < a; i += 0) {}", "a step of 0 or less never gets to the bound, and the loop then never ends", LITERAL_STEP],
+    ["for (let i = a; i > 0; i -= -2) {}", "a step of 0 or less never gets to the bound, and the loop then never ends", LITERAL_STEP],
+    ["for (let i = 0; i < a; i += 1.5) {}", "a step of `1.5` is no whole number, and a loop counts only with Nat values", "count with a Nat"],
+    ["let n = a; for (let i = n; i < 9; i += 2) { n = 3; }", "the loop's start reads `n`, and the loop assigns to it", "copy the start into a const before the loop"],
     ["for (let i = a; i < 9; i--) {}", "a `for` loop that counts down with a condition other than `i > n` or `i >= n` isn't translated yet", COUNT_UP],
     ["for (let i = a; i !== 0; i--) {}", "a `for` loop that counts down with a condition other than `i > n` or `i >= n` isn't translated yet", COUNT_UP],
     ["for (let i = 0; i > a; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],

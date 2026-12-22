@@ -116,12 +116,13 @@ export type SearchInput = {
  * Every law has a turn, in order. While a turn finds a law, those left open before it have another, which is step 6 alone.
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
- * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
+ * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. Where the loop gives back another type than constants it carries, as a record built once it ends from two counters, the goal gets a helper law
+ * that says it for every value of those, proven by that induction too: `stats(notes).notes == notes.length` reads neither counter. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
  * on a condition an `if` or a `pick` asks for and Bend can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. It is told the law's
  * conditions too, then what the law says of smaller values where that takes none of them, each with the value in place of the condition: one that waited on it computes, and refutes the side where it is false. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
  * closed, get no helper law. A law gets at most three helper
  * laws, those of its helper laws among them, and each has a turn of its own. One about a condition, or about what another call gives, gets helper laws in turn, of the same kind first, then, for one about a condition, those of 2 below, then, for its goals simplest shape first,
- * the goal for each value of a call it is stuck on (3 below), and that goal alone, told nothing, for every value of its variables, by induction on a list a def goes over: what the helper law is told is about the whole list, so it
+ * the goal for each value of a call it is stuck on (3 below), and that goal alone (4 below), by induction on any list a def goes over: what the helper law is told is about the whole list, so it
  * can't do that induction itself. One still not found has a turn that splits further, as below, with the attempts it has left, and helper laws for the goals of that. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
@@ -139,9 +140,11 @@ export type SearchInput = {
  * 3. for a goal stuck on a call Bend can't compute, innermost first, the goal for each value of that call, given that the call has that value: a comparison or another
  *    condition, a union or an optional that a translated def gives and another def waits on, or a list it gives that is read by position. A condition put together with `&&` or `||` that is the whole of what a
  *    call is given is split as one, before the comparisons in it one by one: either value of it lets the call compute
- * 4. those of 2 where the goal has the call on both sides as it is, or where the fact is put in place of a constant such as `True{}`
+ * 4. the goal alone, for a list, a counted loop's `Nat` or a value of a type that has fields of its own type, where a def goes over it and it is a field of a record the proof split: a law about `note.tags` is proven by induction on that
+ * field. It is told the facts in hand that say nothing of what it goes over, and where the goal's sides differ only inside a constructor they share, as in one field of a record, it is about that place alone.
+ * 5. those of 2 where the goal has the call on both sides as it is, or where the fact is put in place of a constant such as `True{}`
  * What a call gives is read from its def's type, computed by Bend where that type is itself a call, as the type of a def that walks a declared type is.
- * None of 2 to 4 is stated while the goal has a truth table, below, not tried yet. One that is found gives the open laws all their turns again.
+ * None of 2 to 5 is stated while the goal has a truth table, below, not tried yet. One that is found gives the open laws all their turns again.
  *
  * After even those, one still open with a goal whose sides are the same but for how they put at most four terms together with `&&`, `||`
  * and `!` gets the helper law that the two are equal whatever those terms are, as one of its three. It is stated only where the

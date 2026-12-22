@@ -1,7 +1,7 @@
 // Laws stuck on a variable or a field: it is split where the goal waits on it, a field below the split of its record.
 import { expect, test } from "bun:test";
 import type { Value } from "../../src/index.ts";
-import { ACCOUNT, ACTION, at, BOOL, canInvite, CARD, computed, describeLabel, field, FLAGS, gate, INVITE, isFlat, label, LABEL, labelText, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_COUPON, MAYBE_NAT, NAT, natLemmas, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, STRING, T, v, when } from "./fixtures.ts";
+import { ACCOUNT, ACTION, at, BOOL, canInvite, CARD, computed, describeLabel, dropJob, field, FLAGS, gate, INVITE, isFlat, isRunning, LABEL, label, labelText, lawWithDefs, LIMIT, listLemmas, lit, make, MAYBE_ACCOUNT, MAYBE_COUPON, MAYBE_NAT, NAT, natLemmas, of, op, PROVEN, QUEUE, reduce, search, seatLimit, seatsOf, seatsOrNone, STRING, stringLemmas, T, v, when } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const no = lit(BOOL, false);
@@ -116,4 +116,20 @@ test("an arm is split at most three times below its parameters", () => {
   expect(search([three.l], LIMIT, three.module).found.map((f) => f.how.on)).toEqual([["flags", "flags.a", "flags.b", "flags.c"]]);
   const four = someFlag("four_flags", ["a", "b", "c", "d"]);
   expect(search([four.l], LIMIT, four.module).open.map((x) => x.law)).toEqual([four.l]);
+}, T);
+
+const [queue, id] = [v("queue"), v("id")];
+const dropped = of(dropJob, queue, id);
+test.each([
+  lawWithDefs("a_dropped_job_is_gone", { queue: QUEUE, id: STRING }, isRunning(dropped), no, [], BOOL),
+  lawWithDefs("dropping_twice_is_dropping_once", { queue: QUEUE, id: STRING }, of(dropJob, dropped, id), dropped, [], QUEUE),
+])("$l.name: a list that is a field gets a helper law of its own, proven by induction on it", ({ l, module }) => {
+  const { found, open } = search([l], LIMIT, module, [...natLemmas, ...stringLemmas, ...listLemmas]);
+  expect(open.map((o) => o.output)).toEqual([]);
+  const alone = found.find((f) => f.how.method === "induction");
+  expect(alone!.helps).toEqual(l);
+  expect(alone!.how.on).toEqual(["queue_running"]);
+  expect(alone!.law.type).not.toContain("Queue");
+  expect(found.at(-1)!.how).toMatchObject({ method: "cases", on: ["queue"] });
+  expect(gate([l], found, module)).toBe(PROVEN);
 }, T);

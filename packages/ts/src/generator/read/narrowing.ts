@@ -23,9 +23,9 @@ export const sameRead = (a: Value, b: Value): boolean => {
 /** Whether `a` and `b` are one value: a name in a callback's pattern is the same one wherever it is written, and any other is one by what it reads. */
 const isOne = (a: Value, b: Value): boolean => a === b || sameRead(a, b);
 
-/** `read` as it is in `scope`: the name it was last opened as, where a `?:`, `?.`, `&&` or `||` around it tests it. */
+/** `read` as it is in `scope`: the name it was last opened as, where a `?:`, `?.`, `&&` or `||` around it tests it, or the variable that holds it. */
 export const openedIn = (scope: Scope, read: Value): Value => {
-  const known = scope.opened.find(({ of }) => isOne(of, read));
+  const known = scope.opened.find(({ of }) => isOne(of, read)) ?? scope.firsts.find((first) => isOne(first.read, read));
   return known ? openedIn(scope, { v: "var", name: known.name, at: read.at }) : read;
 };
 

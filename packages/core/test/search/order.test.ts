@@ -65,8 +65,8 @@ test.each([
 }, T);
 
 test.each([
-  { name: "between 0 and a high end", l: law("clamp_twice_from_zero", { x: NAT, hi: NAT }, of(clamp, of(clamp, x, lit(NAT, 0), hi), lit(NAT, 0), hi), of(clamp, x, lit(NAT, 0), hi), [], NAT), inner: ["N.Nat.lemma.lt_zero", "N.Nat.lemma.gt_self"] },
-  { name: "between any two ends in order", l: law("clamp_twice", inRange, of(clamp, clamped, lo, hi), clamped, [op("nat.le", lo, hi)], NAT), inner: ["N.Nat.fact.lt_not_le", "N.Nat.lemma.gt_self"] },
+  { name: "between 0 and a high end", l: law("clamp_twice_from_zero", { x: NAT, hi: NAT }, of(clamp, of(clamp, x, lit(NAT, 0), hi), lit(NAT, 0), hi), of(clamp, x, lit(NAT, 0), hi), [], NAT), inner: ["N.Nat.lemma.lt_zero", "N.Nat.lemma.gt_self", "N.Nat.fact.gt_not_le"] },
+  { name: "between any two ends in order", l: law("clamp_twice", inRange, of(clamp, clamped, lo, hi), clamped, [op("nat.le", lo, hi)], NAT), inner: ["N.Nat.fact.lt_not_le", "N.Nat.lemma.gt_self", "N.Nat.fact.gt_not_le"] },
 ])("clamping twice $name is clamping once: the inner clamp's conditions are split first, and only in the arm that waits on them", ({ l, inner }) => {
   const found = proofsOf(l);
   expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1.helper1`, l.name], [`${l.name}.helper1`, l.name], [l.name, undefined]]);

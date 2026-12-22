@@ -8,12 +8,13 @@ import type { ArrowFunction, BindingName, CallExpression, CaseOrDefaultClause, E
 import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
 import { tagsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
-import { affixesAfter, whereTold } from "./affixes.ts";
+import { affixesAfter, firstsAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { addToSet, assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets } from "./bindings.ts";
 import { caseNamed, constantIn, fixedIn, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, hold, nameFor, nameIn, type Operand, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
+import { firstHeld, testsFilled } from "./emptiness.ts";
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
@@ -204,9 +205,14 @@ const tagIf = async (cx: Context, st: IfStatement, test: TagTest, k: K, tests: T
   return openedIf(cx, st, test, rest, ret, scope);
 };
 
-/** `st`, with `tests` as its condition. */
+/** `bound`, and then what `run` does. */
+const after = (bound: Stmt, run: Run | undefined): Run | undefined => run && { ...run, stmts: [bound, ...run.stmts] };
+
+/** `st`, with `tests` as its condition. An array that the first tests for being empty has its first item bound before it, where a `!` relies on that. */
 const ifAll = async (cx: Context, st: IfStatement, tests: Tests, ret: K, scope: Scope): Promise<Run | undefined> => {
   const [first, second, ...more] = tests;
+  const held = await firstHeld(cx, first, scope);
+  if (held) return after(held.bound, await ifAll(cx, st, tests, ret, held.scope));
   const presence = await presenceTest(cx, first, scope);
   if (presence && !second) return testedIf(cx, st, { on: presence.on, tags: [presence.tag], when: true }, ret, scope);
   // An `else` runs on both sides of the branch, so one that reads the variable would read two types.
@@ -229,6 +235,8 @@ const isLast = (st: Statement | undefined): boolean => {
 /** `st`, with the one `alternative` as its condition. */
 const ifAlternative = async (cx: Context, st: IfStatement, { e, holds }: Alternative, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (holds) return ifAll(cx, st, joinedBy(e, SyntaxKind.AmpersandAmpersandToken), ret, scope);
+  const held = await firstHeld(cx, e, scope);
+  if (held) return after(held.bound, await ifAlternative(cx, st, { e, holds }, ret, held.scope));
   const presence = await presenceTest(cx, e, scope);
   if (presence) return testedIf(cx, st, { on: presence.on, tags: [presence.tag === "none" ? "some" : "none"], when: true }, ret, scope);
   const test = await tagTest(cx, e, scope);
@@ -248,7 +256,7 @@ const falseAfter = async (cx: Context, st: IfStatement, scope: Scope): Promise<r
   for (const { e } of alternatives) {
     const presence = await presenceTest(cx, e, scope);
     if (presence && (await asksWhetherAbsent(cx, st.thenStatement, presence.written))) return undefined;
-    says ||= presence !== undefined || (await tagTest(cx, e, scope)) !== undefined;
+    says ||= presence !== undefined || (await testsFilled(cx, e)) || (await tagTest(cx, e, scope)) !== undefined;
   }
   return says ? alternatives : undefined;
 };
@@ -256,7 +264,7 @@ const falseAfter = async (cx: Context, st: IfStatement, scope: Scope): Promise<r
 /** The `if` statement `st`. `if (a || b) return x;` is read as `if (a) return x; if (b) return x;` where what `a` or `b` tests is then known after it. */
 const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
   const alternatives = await falseAfter(cx, st, scope);
-  return alternatives ? inOrder(cx, alternatives, (alternative, here) => ifAlternative(cx, st, alternative, ret, here), scope) : ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
+  return alternatives ? inTurn(cx, alternatives, (alternative, here) => ifAlternative(cx, st, alternative, ret, here), scope) : ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
 };
 
 /** What a switch runs from the clause at `from` on: a clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. Undefined where the clause has a `break` before its end (already reported). */
@@ -391,8 +399,8 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   return refuseForm(cx, st, refusalFor(st.kind));
 };
 
-/** What `list` does in order, each part read by `readOne` in the scope the one before it leaves. */
-const inOrder = async <T>(cx: Context, list: readonly T[], readOne: (part: T, here: Scope) => Promise<Run | undefined>, scope: Scope): Promise<Run | undefined> => {
+/** What `list` does in order, each part read by `readOne` in the scope the one before it leaves, and the scope that the last leaves. */
+const inTurn = async <T>(cx: Context, list: readonly T[], readOne: (part: T, here: Scope) => Promise<Run | undefined>, scope: Scope): Promise<Run | undefined> => {
   const out: Stmt[] = [];
   // A tag tested in this list isn't known after it.
   const tested = new Map(scope.tested);
@@ -401,11 +409,17 @@ const inOrder = async <T>(cx: Context, list: readonly T[], readOne: (part: T, he
     const run = await readOne(part, here);
     if (!run) return undefined;
     out.push(...run.stmts);
-    here = { ...run.scope, left: leftAfter(cx, run.stmts, here, run.scope), affixes: affixesAfter(run.stmts, here) };
+    here = { ...run.scope, left: leftAfter(cx, run.stmts, here, run.scope), affixes: affixesAfter(run.stmts, here), firsts: firstsAfter(run.stmts, run.scope.firsts, here) };
   }
   // A variable this list branches on, or sets, may have fewer cases after it than where its tag was tested.
   for (const [name, cases] of scope.tested) if (tested.get(name) !== cases) scope.tested.delete(name);
-  return { stmts: out, scope };
+  return { stmts: out, scope: { ...here, tested: scope.tested } };
+};
+
+/** {@link inTurn}, of a list whose own names end with it. */
+const inOrder = async <T>(cx: Context, list: readonly T[], readOne: (part: T, here: Scope) => Promise<Run | undefined>, scope: Scope): Promise<Run | undefined> => {
+  const run = await inTurn(cx, list, readOne, scope);
+  return run && { ...run, scope };
 };
 
 /** Statements in order. */

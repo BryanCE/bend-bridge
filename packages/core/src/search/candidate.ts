@@ -49,13 +49,14 @@ export const COMPUTE = { t: "lit", text: "{==}" } satisfies Expr;
  * Where an arm is. `matched` has the constructor each matched variable is there, over the names the arm binds, in the order they are
  * matched. `smaller` is the parameter under induction and its smaller values, which the law may be called on: a list's tail, a `Nat`'s
  * predecessor, or each field of a declared type that is of that type, less those the arm splits further. `scope` has the variables
- * Bend still lets the arm match, in binder order, and `origins` every variable bound so far. `openings` counts the splits below the shape's, but for
+ * Bend still lets the arm match, in binder order, `fields` those that are a field of a type with one constructor, such as a record, and `origins` every variable bound so far. `openings` counts the splits below the shape's, but for
  * those of a type with one constructor, such as a record: they add no arm.
  */
 export type Arm = {
   readonly matched: ReadonlyMap<string, Term>;
   readonly smaller: { readonly param: string; readonly values: readonly string[] } | undefined;
   readonly scope: readonly string[];
+  readonly fields: readonly string[];
   readonly origins: ReadonlyMap<string, Origin>;
   readonly openings: number;
 };
@@ -130,6 +131,7 @@ function matchOn(law: BendLaw, { shape, openings }: Matches, reused: ReadonlySet
         // A match uses up the variable it opens, so the law can't be called on it below.
         smaller: smaller.length ? { param: on, values: smaller } : at.smaller && { ...at.smaller, values: at.smaller.values.filter((name) => name !== on) },
         scope: [...binds, ...at.scope.slice(at.scope.indexOf(on) + 1)],
+        fields: patterns.length === 1 ? [...at.fields, ...binds] : at.fields,
         origins: new Map([...at.origins, ...slots.map(({ field, bind }) => [bind, { param, written: written + field.read }] as const)]),
         openings: at.openings + (next.opening && patterns.length > 1 ? 1 : 0),
       };
@@ -138,7 +140,7 @@ function matchOn(law: BendLaw, { shape, openings }: Matches, reused: ReadonlySet
     return { t: "match", on, arms };
   };
   const params = law.params.map((p) => p.name);
-  return inside(shape, { matched: new Map(), smaller: undefined, scope: params, origins: new Map(params.map((name) => [name, { param: name, written: name }])), openings: 0 });
+  return inside(shape, { matched: new Map(), smaller: undefined, scope: params, fields: [], origins: new Map(params.map((name) => [name, { param: name, written: name }])), openings: 0 });
 }
 
 /** The arms of a proof of `law` with these matches, in order. */

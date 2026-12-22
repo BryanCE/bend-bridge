@@ -773,8 +773,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range });
   };
 
-  /** Report each operation in `v`, the bound a counted loop stops before, that might differ here. A difference needs no guard there: below 0 or stopped at it, no round runs. */
+  /** Report each operation in `v`, the bound a counted loop stops before, that might differ here. A difference needs no guard there, nor does one a bound divides and rounds up: below 0 or stopped at it, no round runs. */
   const checkBound = (path: Path, v: Value): void => {
+    const division = roundedUp(path, v);
+    if (division) {
+      checkBound(path, division.divided);
+      check(path, division.by);
+      return;
+    }
     const differences = differencesIn(v);
     check(path, differences.at(-1)?.from ?? v);
     for (const { taken } of [...differences].reverse()) check(path, taken);
@@ -852,11 +858,34 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return from && taken ? [{ from, taken }, ...differencesIn(from)] : [];
   };
 
+  /** What `v` divides and by what, where it is a division rounded up by a number that is not 0 on `path`; undefined for any other value. */
+  const roundedUp = (path: Path, v: Value): { readonly divided: Value; readonly by: Value } | undefined => {
+    const [divided, by] = v.v === "op" && v.op === "nat.div_ceil" ? v.args : [];
+    return divided && by && numberOf(path, by).lo >= 1n ? { divided, by } : undefined;
+  };
+
+  /** `path` where `small` is below `big`, which is no 0 then: one more than `small` is at most `big`. A difference is at most what it takes from, so there `small` is below that too, also with what is taken away added to it. */
+  const strictly = (path: Path, small: Value, big: Value): Path => {
+    const { at } = small;
+    const plus = (a: Value, b: Value): Value => ({ v: "op", op: "nat.add", args: [a, b], at });
+    const one: Value = { v: "lit", k: NAT, value: 1, at };
+    const differences = differencesIn(big);
+    const pairs = [{ less: small, more: big }, ...differences.flatMap(({ from, taken }) => [{ less: small, more: from }, { less: plus(taken, small), more: from }])];
+    const ranges = new Map(path.ranges);
+    for (const { less, more } of pairs) {
+      const key = keyOf(path, less);
+      const range = meet(ranges.get(key) ?? numberOf(path, less), { lo: 0n, hi: numberOf(path, more).hi - 1n });
+      if (range) ranges.set(key, range);
+    }
+    const facts = [...pairs.flatMap(({ less, more }) => [less, plus(less, one)].map((x) => fact(keyOf(path, more), keyOf(path, x)))), ...differences.map(({ from, taken }) => fact(keyOf(path, from), keyOf(path, taken)))];
+    return { ...path, ranges, atLeast: new Set([...path.atLeast, ...facts]) };
+  };
+
   /**
    * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variables hold an item of the
    * list and a position in it, or its variable a number from `from` up to `to`, as those were before the loop. A round runs only where that
-   * number is below `to`: one more than it is at most `to`, and at most what a difference that is `to` takes from, which is then at least
-   * what it takes away. Undefined for a loop that has no round.
+   * number is below `to` ({@link strictly}); and where `to` is a division rounded up, the number times what it divides by is below what it
+   * divides. Undefined for a loop that has no round.
    */
   const entering = (path: Path, s: LoopStmt): ((start: Path) => Path) | undefined => {
     if (s.s === "each") {
@@ -867,16 +896,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const { lo } = numberOf(path, s.from);
     const { hi } = numberOf(path, s.to);
     if (hi <= lo) return undefined;
-    const from = keyOf(path, s.from);
-    const differences = differencesIn(s.to);
-    const above = [s.to, ...differences.map((d) => d.from)].map((x) => keyOf(path, x));
-    const exact = differences.map((d) => fact(keyOf(path, d.from), keyOf(path, d.taken)));
+    const index: Value = { v: "var", name, at: s.at };
+    const division = roundedUp(path, s.to);
     return (start) => {
       const inside = holding(start, name, k, { range: { lo, hi: hi - 1n }, over: NOTHING_OVER });
-      const index: Value = { v: "var", name, at: s.at };
-      const next: Value = { v: "op", op: "nat.add", args: [index, { v: "lit", k: NAT, value: 1, at: s.at }], at: s.at };
-      const below = [index, next].map((x) => keyOf(inside, x));
-      return { ...inside, atLeast: new Set([...inside.atLeast, fact(keyOf(inside, index), from), ...exact, ...above.flatMap((big) => below.map((small) => fact(big, small)))]) };
+      // The ends are what they were before the loop, whatever its rounds set.
+      const own = inside.names.get(name);
+      const counted = strictly({ ...inside, names: own ? new Map(path.names).set(name, own) : path.names }, index, s.to);
+      const { ranges, atLeast } = division ? strictly(counted, { v: "op", op: "nat.mul", args: [index, division.by], at: s.at }, division.divided) : counted;
+      return { ...inside, ranges, atLeast: new Set([...atLeast, fact(keyOf(counted, index), keyOf(path, s.from))]) };
     };
   };
 

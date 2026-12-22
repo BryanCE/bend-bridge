@@ -4,17 +4,18 @@
  * @module
  */
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration, WhileStatement } from "typescript/ast";
-import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
+import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isNumericLiteral, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { OpName, Stmt, Value } from "@bend-bridge/core";
 import { countOf, isOnArray, itemsOf, onlyArgument } from "./arrays.ts";
 import { changedBy } from "./assignments.ts";
 import { ROUND, roundIn, withIndex } from "./callbacks.ts";
+import { constantIn } from "./constants.ts";
 import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
 import { belowNat, leftAfter, natIn } from "./optional.ts";
 import { received } from "./patterns.ts";
 import { setNamed } from "./sets.ts";
-import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, methodIn } from "./syntax.ts";
+import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, negativeIn } from "./syntax.ts";
 
 /** How to write a `for` or `while` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
@@ -43,7 +44,7 @@ const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Pro
 
 /** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
 const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
-  const kept: Scope = { ...scope, affixes: scope.affixes.filter(({ of }) => !assigned.has(of)) };
+  const kept: Scope = { ...scope, affixes: scope.affixes.filter(({ of }) => !assigned.has(of)), firsts: scope.firsts.filter(({ of }) => !assigned.has(of)) };
   if (!scope.left.size) return kept;
   const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
   return { ...kept, left: leftAfter(cx, sets, scope) };
@@ -141,31 +142,65 @@ const oneMore = (v: Value): Value => {
   return of && taken && writtenNat(taken) === 1 ? of : natOp("nat.add", [v, natLit(1, v.at)], v.at);
 };
 
-/** A loop that counts down from `start`, as one over a count of its rounds from 0: what that stops before, the loop's own index in the round `counted`, and what the index is after the loop, undefined where that is -1. */
-type Countdown = { readonly to: Value; readonly indexAt: (counted: Value) => Value; readonly after: Value | undefined };
+/** `of - taken`, or `of` itself where that takes nothing. */
+const less = (of: Value, taken: Value, at: Value["at"]): Value => (writtenNat(taken) === 0 ? of : natOp("nat.sub", [of, taken], at));
+
+/** A loop as one over a count of its rounds from 0: what that stops before, and the loop's own index in the round `counted`. */
+type ByRounds = { readonly to: Value; readonly indexAt: (counted: Value) => Value };
+
+/** How many steps of size `step` it takes to get past `amount`. */
+const stepsIn = (amount: Value, step: number): Value => (step === 1 ? amount : natOp("nat.div_ceil", [amount, natLit(step, amount.at)], amount.at));
+
+/** How far `counted` steps of size `step` go. */
+const gone = (counted: Value, step: number): Value => (step === 1 ? counted : natOp("nat.mul", [counted, natLit(step, counted.at)], counted.at));
+
+/** The loop up from `start` to the bound `last`, which it goes `through` or stops before, by rounds. The difference stops at 0, where JavaScript runs no round. */
+const countup = (start: Value, last: Value, through: boolean, step: number): ByRounds => ({
+  to: stepsIn(less(stopOf(last, through), start, last.at), step),
+  indexAt: (counted) => (writtenNat(start) === 0 ? gone(counted, step) : natOp("nat.add", [start, gone(counted, step)], start.at)),
+});
+
+/** A loop that counts down, by rounds, and what its index is after it where its step is one: undefined where that is -1. */
+type Countdown = ByRounds & { readonly after: Value | undefined };
 
 /**
  * The countdown from `start` to the bound `last`, which it goes `through` or stops before. `start - last` stops at 0, where JavaScript runs no round.
- * Through its bound a loop runs one round more, so its index is one less than what is left of `start + 1`: that is right for a start of -1 too, which runs none.
+ * Through its bound a loop counts from one more, so its index is one less than what is left of `start + 1`: that is right for a start of -1 too, which runs no round.
  */
-const countdown = (start: Value, last: Value, through: boolean): Countdown => {
+const countdown = (start: Value, last: Value, through: boolean, step: number): Countdown => {
   const { at } = last;
   const bound = writtenNat(last);
   // `i >= 3` is `i > 2`.
-  if (through && bound !== undefined && bound > 0) return countdown(start, natLit(bound - 1, at), false);
+  if (through && bound !== undefined && bound > 0) return countdown(start, natLit(bound - 1, at), false, step);
   const top = through ? oneMore(start) : start;
-  const to = bound === 0 ? top : natOp("nat.sub", [top, last], at);
-  const taken = (counted: Value): Value => (through ? natOp("nat.add", [counted, natLit(1, at)], start.at) : counted);
+  const taken = (counted: Value): Value => (through ? natOp("nat.add", [gone(counted, step), natLit(1, at)], start.at) : gone(counted, step));
   const stopped = through ? natOp("nat.sub", [last, natLit(1, at)], at) : last;
-  return { to, indexAt: (counted) => natOp("nat.sub", [top, taken(counted)], start.at), after: bound !== 0 ? natOp("nat.min", [start, stopped], at) : through ? undefined : last };
+  return {
+    to: stepsIn(less(top, last, at), step),
+    indexAt: (counted) => natOp("nat.sub", [top, taken(counted)], start.at),
+    after: bound !== 0 ? natOp("nat.min", [start, stopped], at) : through ? undefined : last,
+  };
 };
 
-/** The rounds of a countdown whose index is `index`, as `inside` has it: a count of them from 0, each of which binds the index first. */
-const downRounds = (cx: Context, loop: Node, index: string, { to, indexAt }: Countdown, inside: Scope): Omit<Count, "assigned"> => {
+/** The loop whose index is `index`, as `inside` has it, over a count of its rounds from 0, each of which binds the index first. */
+const overRounds = (cx: Context, loop: Node, index: string, { to, indexAt }: ByRounds, inside: Scope): Omit<Count, "assigned"> => {
   const at = cx.where(loop);
   const counter = hold(inside, "j", { k: NAT, by: "index" });
   const first: Stmt = { s: "let", name: index, k: NAT, value: indexAt({ v: "var", name: counter.name, at }), at };
   return { loop, index: counter.name, inside: counter.scope, from: natLit(0, at), to, first };
+};
+
+/** How to write a step that bend-ts refuses. */
+const LITERAL_STEP = "write the step as a literal, or loop over the rounds with a step of one";
+
+/** The size of a `for` loop's step, which `size` writes out or names by a constant: one where nothing writes it. Undefined where it is refused, as each that can leave the loop to run for ever is. */
+const stepSize = async (cx: Context, size: Expression | undefined): Promise<number | undefined> => {
+  if (!size) return 1;
+  const literal = literalIn((await constantIn(cx, size))?.literal ?? size);
+  const step = literal && (isNumericLiteral(literal) ? Number(literal.text) : negativeIn(literal));
+  if (step === undefined) return cx.refuse(size, "a step that is not a literal can be 0, and the loop then never ends", LITERAL_STEP);
+  if (step <= 0) return cx.refuse(size, "a step of 0 or less never gets to the bound, and the loop then never ends", LITERAL_STEP);
+  return Number.isSafeInteger(step) ? step : cx.refuse(size, `a step of \`${size.getText()}\` is no whole number, and a loop counts only with Nat values`, "count with a Nat");
 };
 
 /** Whether the index of a counted loop is a Nat, as its declaration says or, with no type written, as the loop counts. */
@@ -177,12 +212,14 @@ const countsNats = async (cx: Context, index: Identifier): Promise<boolean> => {
   return false;
 };
 
-/** `for (let i = from; i < bound; i++) body`, or `for (let i = from; i > bound; i--) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. Nor may what a countdown starts from: each round takes its index from that. */
+/** `for (let i = from; i < bound; i++) body`, or `for (let i = from; i > bound; i--) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. Nor may what a countdown, or a loop with a longer step, starts from: each round takes its index from that. */
 export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
   const head = countingIn(st);
   if (typeof head === "string") return refuseForm(cx, st, { what: head, fix: COUNT_UP });
   const { index, by, bound, through } = head;
   if (!(await countsNats(cx, index))) return undefined;
+  const step = await stepSize(cx, head.size);
+  if (step === undefined) return undefined;
   const from = await natCounted(cx, head.from, scope);
   const declared = from && (await cx.checker.getSymbolAtLocation(index));
   if (!declared) return undefined;
@@ -194,12 +231,11 @@ export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, rea
   const assigned = await assignedIn(cx, [st.statement], scope);
   const changed = reads.flatMap((read) => assigned.get(read) ?? [])[0];
   if (changed) return cx.refuse(bound, `the loop's bound reads \`${changed.text}\`, and the loop assigns to it`, "copy the bound into a const before the loop");
-  if (by === "-") {
-    const moved = readsOf(from).flatMap((read) => assigned.get(read) ?? [])[0];
-    if (moved) return cx.refuse(head.from, `the loop's start reads \`${moved.text}\`, and the loop assigns to it`, "copy the start into a const before the loop");
-    return countRounds(cx, { ...downRounds(cx, st, name, countdown(from, last, through), inside), assigned }, scope, readBody);
-  }
-  return countRounds(cx, { loop: st, index: name, inside, from, to: stopOf(last, through), assigned }, scope, readBody);
+  if (by === "+" && step === 1) return countRounds(cx, { loop: st, index: name, inside, from, to: stopOf(last, through), assigned }, scope, readBody);
+  const moved = readsOf(from).flatMap((read) => assigned.get(read) ?? [])[0];
+  if (moved) return cx.refuse(head.from, `the loop's start reads \`${moved.text}\`, and the loop assigns to it`, "copy the start into a const before the loop");
+  const rounds = by === "+" ? countup(from, last, through, step) : countdown(from, last, through, step);
+  return countRounds(cx, { ...overRounds(cx, st, name, rounds, inside), assigned }, scope, readBody);
 };
 
 /** Refuse `st`, a `while` that nothing says ends. */
@@ -225,11 +261,11 @@ export const whileOf = async (cx: Context, st: WhileStatement, scope: Scope, rea
   const { name, scope: held } = hold(scope, index.text, { k: NAT, by: "index" });
   const inside: Scope = { ...held, names: new Map(held.names).set(symbol.id, name) };
   const at = cx.where(stepped);
-  const down = by === "-" ? countdown(from, last, through) : undefined;
+  const down = by === "-" ? countdown(from, last, through, 1) : undefined;
   const to = stopOf(last, through);
   const after = down ? down.after : natOp("nat.max", [from, to], at);
   if (!after) return cx.refuse(st, `\`${index.text}\` is -1 after this \`while\`, and a Nat can't be`, `write \`for (let ${index.text} = n; ${index.text} >= 0; ${index.text}--)\`, whose index ends with the loop`);
-  const count: Omit<Count, "assigned"> = down ? downRounds(cx, st, name, down, inside) : { loop: st, index: name, inside, from, to };
+  const count: Omit<Count, "assigned"> = down ? overRounds(cx, st, name, down, inside) : { loop: st, index: name, inside, from, to };
   const run = await countRounds(cx, { ...count, assigned }, scope, (each) => readBody(rounds, each));
   return run && { ...run, stmts: [...run.stmts, { s: "set", name: counter, value: { ...after, at }, at }] };
 };

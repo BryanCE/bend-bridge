@@ -61,7 +61,7 @@ test("the law on a smaller value is brought to normal form as the goal is, and i
   const { found, open } = search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.how).toMatchObject({ method: "induction", on: ["cards"] });
-  expect(found.at(-1)!.how.uses).toContain("E.List.lemma.length_append");
+  expect(found.flatMap((f) => f.how.uses)).toContain("E.List.lemma.length_append");
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 

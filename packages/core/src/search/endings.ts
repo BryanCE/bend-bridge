@@ -147,7 +147,7 @@ export function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): Generato
   for (let made = 0; goal.kind === "mismatch" && made < MAX_REWRITES; made++) {
     refused.add(goalOf(goal));
     let deeper: { readonly steps: readonly Step[]; readonly goal: BendOutcome } | undefined;
-    const ways = rewrites(stuckOf(law, goal, computing(steps)));
+    const ways = rewrites(stuckOf(law, goal, computing(steps), arm));
     for (let way = ways.next(goal); !way.done;) {
       const longer: readonly Step[] = [...steps, ...way.value];
       const left: BendOutcome = yield computing(longer);
@@ -353,7 +353,7 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
     yield* settle(goal, stuck.inHand, unreached);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
+      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law, context.ways, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
     }
     yield* normalSteps(goal, stuck.inHand, facts.flatMap((fact) => (fact.kind === "lemma" ? printed(fact.lemma) ?? [] : [])), { facts, sides }, (at, inHand) => settle(at, inHand, inHand));
   };

@@ -6,19 +6,20 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { ConditionalExpression, Expression, Identifier } from "typescript/ast";
-import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
+import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNonNullExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
 import { innerOf, kindOf as typeOf, tagsOf } from "@bend-bridge/core";
 import type { K, Kinds, PlainType, Value } from "@bend-bridge/core";
 import { indexed } from "./arrays.ts";
 import { called } from "./calls.ts";
 import { constantIn, constantValue, memberIn, memberValue, sidesOf, tableIn } from "./constants.ts";
 import { type Context, declOf, eitherIn, heldAs, heldKind, isAll, kindName, type Left, nameIn, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides } from "./context.ts";
+import { asserted, NON_NULL } from "./emptiness.ts";
 import { chained, fieldOf } from "./fields.ts";
 import { listOf, made } from "./literals.ts";
 import { newMap } from "./maps.ts";
 import { casesKnown, toldBy, usedIn } from "./narrowing.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, settled, STRING } from "./operators.ts";
-import { absentIn, forPlace, lifted, misplaced, NON_NULL, noneOf, OPTIONAL_INDEX, refuseTruthiness, widened } from "./optional.ts";
+import { absentIn, forPlace, lifted, misplaced, noneOf, OPTIONAL_INDEX, refuseTruthiness, widened } from "./optional.ts";
 import { newSetIn, setLeaves, setUnheld } from "./sets.ts";
 import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
@@ -109,6 +110,7 @@ const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined
     return want && tuple ? tupleMade(cx, e, want, tuple, scope) : listOf(cx, e, want, scope);
   }
   if (isCallExpression(e)) return called(cx, e, want, scope);
+  if (isNonNullExpression(e)) return asserted(cx, e, want, scope);
   if (isNewExpression(e)) return (await newSetIn(cx, e)) ? cx.refuse(e, ...setUnheld(e)) : newMap(cx, e, want);
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
   if (isNumericLiteral(e)) return { v: "lit", k: want?.k === "num" ? want : NAT, value: Number(e.text), at };

@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import { findProofs, type BendLaw } from "../../src/index.ts";
-import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, LIMIT, lit, lowered, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, PROVEN, reach, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
+import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lawWithDefs, LIMIT, lit, lowered, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, PROVEN, reach, refundedIsFinal, rowCount, ROWS, search, some, stepsWith, T, tally, v } from "./fixtures.ts";
 
 test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
   const refusal = (expected: string, observed: string, note = ""): string =>
@@ -51,7 +51,7 @@ test("a loop that names each item's position gives helper laws for every positio
 describe("about real loops", () => {
   test("the lowered loops have the shapes these laws are about", () => {
     const loops = lowered.defs.map((d) => d.name).filter((name) => /\.(?:for|body)_/.test(name));
-    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e", "reach.body_x", "reach.for_x"]);
+    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e", "reach.body_x", "reach.for_x", "tally.body_row", "tally.for_row"]);
   });
 
   test("a loop that only steps: found by induction on its list, with no helper law", () => {
@@ -132,4 +132,13 @@ test("a loop with a `break` that only raises a number gives at least the first: 
   expect(found[0]!.law.params.at(-1)?.type).toBe("@+start2:Nat -> {Cmp.is_ge(Nat.cmp(P.reach.for_x(xs_tail, start2), start2)) == True{} : Bool}");
   for (const lemma of ["le_trans", "le_max_left"]) expect(found[0]!.how.uses).toContain(`N.Nat.lemma.${lemma}`);
   expect(gate([l], found)).toBe(PROVEN);
+}, T);
+
+test("a law that reads none of the counters a loop carries is stated for every value of both", () => {
+  const { l, module } = lawWithDefs("tally_starts_at_the_length", { rows: ROWS }, { v: "field", of: of(tally, v("rows")), field: "start", at }, rowCount(v("rows")), [], NAT);
+  const { found, open } = search([l], 40, module, natLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "induction"], [l.name, "computation"]]);
+  expect(found[0]!.law.params.map((p) => p.type)).toEqual(["List<&2, T.Flags>", "Nat", "Nat", "List<&2, T.Flags>"]);
+  expect(gate([l], found, module)).toBe(PROVEN);
 }, T);

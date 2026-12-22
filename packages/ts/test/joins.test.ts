@@ -187,7 +187,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const all = entries.concat({ change: i }); return a;", ...SINGLE],
     ["const all = ns.concat(more); return a;", "`more` may be undefined here", "test it in its own if first, e.g. `if (more === undefined) return ...`, and use it after that"],
     ["const all = is.concat(ns); return a;", "`ns` is a Nat[], and it is joined to a Int[]", "make each item a Int first, e.g. `ns.map((x) => x)`"],
-    ["const all = [...ns, a]; return a;", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
+    ["const all = [1]; return a;", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
   ];
   const params = "a: Nat, i: Int, m: Nat | undefined, small: U32, name: string, ns: Nat[], is: Int[], more: Nat[] | undefined, entries: Entry[]";
   const refused = await read(JOINS, "joins-refused", `const same = (n: Nat): Nat => n;\n${cases.map(([code], at) => `export function f${at}(${params}): Nat { ${code} }\n`).join("")}`);

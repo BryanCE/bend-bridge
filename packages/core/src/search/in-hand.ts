@@ -7,7 +7,7 @@ import type { Refusal } from "../bend-failure.ts";
 import { printedLemma, readTerm, replaceTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import type { BendLaw, Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
-import { toldTo, type Computed } from "./candidate.ts";
+import { toldTo, type Arm, type Computed } from "./candidate.ts";
 import { isTranslated, namesIn, readSignature, termsIn, type Call } from "./terms.ts";
 
 /** What using a fact takes: the law's hypotheses, by name, each of which Bend lets a proof use once, and the smaller values the law under proof is called on. */
@@ -46,8 +46,8 @@ export function rewritten(known: Known, by: Lemma & Pick<Known, "facts">): Known
  */
 export type Open = Uses & { readonly over: readonly Param[]; readonly by: Call; readonly at: (values: ReadonlyMap<string, Term>) => Known };
 
-/** A goal Bend refused, and the facts its arm may still use there, those about smaller values first. `open` has those it knows for every value of some variables: `inHand` has each for the values the goal has. */
-export type Stuck = Refusal & { readonly inHand: readonly Known[]; readonly open: readonly Open[] };
+/** A goal Bend refused, and the facts its arm may still use there, those about smaller values first. `open` has those it knows for every value of some variables: `inHand` has each for the values the goal has. `fields` are the arm's, as {@link Arm} has them. */
+export type Stuck = Refusal & Pick<Arm, "fields"> & { readonly inHand: readonly Known[]; readonly open: readonly Open[] };
 
 /** What using all of `uses` takes. */
 export const usesOf = (uses: readonly Uses[]): Uses => ({ hypotheses: uses.flatMap((u) => u.hypotheses), smaller: uses.flatMap((u) => u.smaller) });
@@ -105,8 +105,8 @@ function toldOpen({ name, type }: Param): Open | undefined {
   }));
 }
 
-/** The refused goal of an arm of `law` that ends as `ending` says, with the facts it hasn't used up: what the law says of smaller values, for the values the goal has too, and each hypothesis that says what a condition computes to. */
-export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller, open: assumed }: Computed): Stuck {
+/** The refused goal of an arm of `law`, with `fields`, that ends as `ending` says, with the facts it hasn't used up: what the law says of smaller values, for the values the goal has too, and each hypothesis that says what a condition computes to. */
+export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller, open: assumed }: Computed, { fields }: Pick<Arm, "fields">): Stuck {
   const names = new Set(toldTo(law));
   const told = refused.context.filter(({ name }) => names.has(name));
   const hypotheses = told.flatMap(({ name, type }): Known[] => {
@@ -118,5 +118,5 @@ export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller, open: 
   const open = [...assumed, ...told.flatMap((p) => toldOpen(p) ?? [])].filter(isLeft);
   const known = [...smaller, ...open.flatMap((fact) => instancesOf(fact, refused)), ...hypotheses].filter(isLeft);
   const saying = ({ lhs, rhs }: Known): string => `${showTerm(lhs)} == ${showTerm(rhs)}`;
-  return { ...refused, inHand: known.filter((fact, i) => known.findIndex((other) => saying(other) === saying(fact)) === i), open };
+  return { ...refused, fields, inHand: known.filter((fact, i) => known.findIndex((other) => saying(other) === saying(fact)) === i), open };
 }
