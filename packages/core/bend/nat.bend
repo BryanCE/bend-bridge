@@ -797,6 +797,222 @@ def Nat.lemma.lt_of_le_of_lt(a, b, c, h1, h2):
     case 1n+p 1n+q 0n: h2
     case 1n+p 1n+q 1n+r: Nat.lemma.lt_of_le_of_lt(p, q, r, h1, h2)
 
+# --- division and remainder ----------------------------------------------------
+
+# Base divides by counting: Nat.divmod.go(n, m, d, r) has n left to count, m more
+# before the divisor 1n+m+r is full again, d times full so far, and r since the last.
+# The Nat.lemma.divmod_* laws say what that count comes to from any step of it.
+# A division by 0 doesn't count: it gives 0, and the whole number as the remainder.
+
+# The remainder a count ends with is less than the divisor.
+law Nat.lemma.divmod_mod_le:
+  for +n: Nat
+  for +m: Nat
+  for +d: Nat
+  for +r: Nat
+  {Nat.is_le(Nat.mod.go(Nat.divmod.go(n, m, d, r)), Nat.add(m, r)) == True{} : Bool}
+
+def Nat.lemma.divmod_mod_le(n, m, d, r):
+  match n m:
+    case 0n _: Nat.lemma.le_add_left(r, m)
+    case 1n+p 0n:
+      %Nat.lemma.add_zero(r) : {Nat.is_le(Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n)), _) == True{} : Bool}
+      Nat.lemma.divmod_mod_le(p, r, 1n+d, 0n)
+    case 1n+p 1n+q:
+      %Nat.lemma.add_succ(q, r) : {Nat.is_le(Nat.mod.go(Nat.divmod.go(p, q, d, 1n+r)), _) == True{} : Bool}
+      Nat.lemma.divmod_mod_le(p, q, d, 1n+r)
+
+# The quotient times the divisor, and the remainder, are all that was counted and all that was left to count.
+law Nat.lemma.divmod_sum:
+  for +n: Nat
+  for +m: Nat
+  for +d: Nat
+  for +r: Nat
+  {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(n, m, d, r)), 1n+Nat.add(m, r)), Nat.mod.go(Nat.divmod.go(n, m, d, r))) == Nat.add(Nat.mul(d, 1n+Nat.add(m, r)), Nat.add(n, r)) : Nat}
+
+def Nat.lemma.divmod_sum(n, m, d, r):
+  match n m:
+    case 0n _: {==}
+    case 1n+p 0n:
+      %Nat.lemma.add_comm(1n+Nat.add(p, r), Nat.mul(d, 1n+r)) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, r, 1n+d, 0n)), 1n+r), Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n))) == _ : Nat}
+      %Equal.sym(Nat, Nat.add(Nat.add(p, r), Nat.mul(d, 1n+r)), Nat.add(p, Nat.add(r, Nat.mul(d, 1n+r))), Nat.lemma.add_assoc(p, r, Nat.mul(d, 1n+r))) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, r, 1n+d, 0n)), 1n+r), Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n))) == 1n+_ : Nat}
+      %Nat.lemma.add_comm(Nat.add(r, Nat.mul(d, 1n+r)), p) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, r, 1n+d, 0n)), 1n+r), Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n))) == 1n+_ : Nat}
+      %Nat.lemma.add_zero(p) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, r, 1n+d, 0n)), 1n+r), Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n))) == Nat.add(Nat.mul(1n+d, 1n+r), _) : Nat}
+      %Nat.lemma.add_zero(r) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, r, 1n+d, 0n)), 1n+_), Nat.mod.go(Nat.divmod.go(p, r, 1n+d, 0n))) == Nat.add(Nat.mul(1n+d, 1n+_), Nat.add(p, 0n)) : Nat}
+      Nat.lemma.divmod_sum(p, r, 1n+d, 0n)
+    case 1n+p 1n+q:
+      %Nat.lemma.add_succ(p, r) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, q, d, 1n+r)), 2n+Nat.add(q, r)), Nat.mod.go(Nat.divmod.go(p, q, d, 1n+r))) == Nat.add(Nat.mul(d, 2n+Nat.add(q, r)), _) : Nat}
+      %Nat.lemma.add_succ(q, r) : {Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(p, q, d, 1n+r)), 1n+_), Nat.mod.go(Nat.divmod.go(p, q, d, 1n+r))) == Nat.add(Nat.mul(d, 1n+_), Nat.add(p, 1n+r)) : Nat}
+      Nat.lemma.divmod_sum(p, q, d, 1n+r)
+
+# Counting one whole divisor adds one to the quotient.
+law Nat.lemma.divmod_div_full:
+  for m: Nat
+  for d: Nat
+  for r: Nat
+  {Nat.div.go(Nat.divmod.go(1n+m, m, d, r)) == 1n+d : Nat}
+
+def Nat.lemma.divmod_div_full(m, d, r):
+  match m:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.divmod_div_full(p, d, 1n+r)
+
+# Counting one whole divisor leaves no remainder.
+law Nat.lemma.divmod_mod_full:
+  for m: Nat
+  for d: Nat
+  for r: Nat
+  {Nat.mod.go(Nat.divmod.go(1n+m, m, d, r)) == 0n : Nat}
+
+def Nat.lemma.divmod_mod_full(m, d, r):
+  match m:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.divmod_mod_full(p, d, 1n+r)
+
+# Counting by one adds all that is left to count to the quotient.
+law Nat.lemma.divmod_div_one:
+  for +n: Nat
+  for +d: Nat
+  {Nat.div.go(Nat.divmod.go(n, 0n, d, 0n)) == Nat.add(n, d) : Nat}
+
+def Nat.lemma.divmod_div_one(n, d):
+  match n:
+    case 0n: {==}
+    case 1n+p:
+      %Nat.lemma.add_succ(p, d) : {Nat.div.go(Nat.divmod.go(p, 0n, 1n+d, 0n)) == _ : Nat}
+      Nat.lemma.divmod_div_one(p, 1n+d)
+
+# Counting by one leaves no remainder.
+law Nat.lemma.divmod_mod_one:
+  for n: Nat
+  for d: Nat
+  {Nat.mod.go(Nat.divmod.go(n, 0n, d, 0n)) == 0n : Nat}
+
+def Nat.lemma.divmod_mod_one(n, d):
+  match n:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.divmod_mod_one(p, 1n+d)
+
+law Nat.lemma.mod_zero_left:
+  for b: Nat
+  {Nat.mod(0n, b) == 0n : Nat}
+
+def Nat.lemma.mod_zero_left(b):
+  match b:
+    case 0n: {==}
+    case 1n+q: {==}
+
+law Nat.lemma.div_zero_left:
+  for b: Nat
+  {Nat.div(0n, b) == 0n : Nat}
+
+def Nat.lemma.div_zero_left(b):
+  match b:
+    case 0n: {==}
+    case 1n+q: {==}
+
+law Nat.lemma.div_one:
+  for +a: Nat
+  {Nat.div(a, 1n) == a : Nat}
+
+def Nat.lemma.div_one(a):
+  %Nat.lemma.add_zero(a) : {Nat.div(a, 1n) == _ : Nat}
+  Nat.lemma.divmod_div_one(a, 0n)
+
+law Nat.lemma.mod_one:
+  for a: Nat
+  {Nat.mod(a, 1n) == 0n : Nat}
+
+def Nat.lemma.mod_one(a):
+  Nat.lemma.divmod_mod_one(a, 0n)
+
+law Nat.lemma.mod_self:
+  for a: Nat
+  {Nat.mod(a, a) == 0n : Nat}
+
+def Nat.lemma.mod_self(a):
+  match a:
+    case 0n: {==}
+    case 1n+p: Nat.lemma.divmod_mod_full(p, 0n, 0n)
+
+law Nat.lemma.div_self:
+  for a: Nat
+  for h: {Nat.is_lt(0n, a) == True{} : Bool}
+  {Nat.div(a, a) == 1n : Nat}
+
+def Nat.lemma.div_self(a, h):
+  match a:
+    case 0n:
+      %h : {Nat.div(0n, 0n) == Bool.pick(Nat, _, 1n, 0n) : Nat}
+      {==}
+    case 1n+p: Nat.lemma.divmod_div_full(p, 0n, 0n)
+
+law Nat.lemma.div_ceil_self:
+  for +a: Nat
+  for h: {Nat.is_lt(0n, a) == True{} : Bool}
+  {Nat.div_ceil(a, a) == 1n : Nat}
+
+def Nat.lemma.div_ceil_self(a, h):
+  %Equal.sym(Nat, Nat.mod(a, a), 0n, Nat.lemma.mod_self(a)) : {Nat.add(Nat.div(a, a), Nat.div_ceil.extra(_)) == 1n : Nat}
+  %Equal.sym(Nat, Nat.div(a, a), 1n, Nat.lemma.div_self(a, h)) : {Nat.add(_, 0n) == 1n : Nat}
+  {==}
+
+law Nat.lemma.mod_lt:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_lt(0n, b) == True{} : Bool}
+  {Nat.is_lt(Nat.mod(a, b), b) == True{} : Bool}
+
+def Nat.lemma.mod_lt(a, b, h):
+  match b:
+    case 0n:
+      %h : {Bool.pick(Bool, _, Nat.is_lt(Nat.mod(a, 0n), 0n), True{}) == True{} : Bool}
+      {==}
+    case 1n+q:
+      %Nat.lemma.add_zero(q) : {Nat.is_lt(Nat.mod(a, 1n+q), 1n+_) == True{} : Bool}
+      %Nat.lemma.add_comm(Nat.add(q, 0n), 1n) : {Nat.is_lt(Nat.mod(a, 1n+q), _) == True{} : Bool}
+      Nat.lemma.lt_of_le_of_lt(Nat.mod(a, 1n+q), Nat.add(q, 0n), Nat.add(Nat.add(q, 0n), 1n), Nat.lemma.divmod_mod_le(a, q, 0n, 0n), Nat.lemma.lt_add_succ(Nat.add(q, 0n), 0n))
+
+law Nat.lemma.div_mod:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_lt(0n, b) == True{} : Bool}
+  {Nat.add(Nat.mul(Nat.div(a, b), b), Nat.mod(a, b)) == a : Nat}
+
+def Nat.lemma.div_mod(a, b, h):
+  match b:
+    case 0n: {==}
+    case 1n+q:
+      %Nat.lemma.add_zero(a) : {Nat.add(Nat.mul(Nat.div(a, 1n+q), 1n+q), Nat.mod(a, 1n+q)) == _ : Nat}
+      %Nat.lemma.add_zero(q) : {Nat.add(Nat.mul(Nat.div(a, 1n+q), 1n+_), Nat.mod(a, 1n+q)) == Nat.add(a, 0n) : Nat}
+      Nat.lemma.divmod_sum(a, q, 0n, 0n)
+
+law Nat.lemma.mod_le:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(Nat.mod(a, b), a) == True{} : Bool}
+
+def Nat.lemma.mod_le(a, b):
+  match b:
+    case 0n: Nat.lemma.le_self(a)
+    case 1n+q:
+      %Nat.lemma.div_mod(a, 1n+q, {==}) : {Nat.is_le(Nat.mod(a, 1n+q), _) == True{} : Bool}
+      Nat.lemma.le_add_left(Nat.mod(a, 1n+q), Nat.mul(Nat.div(a, 1n+q), 1n+q))
+
+law Nat.lemma.div_le:
+  for +a: Nat
+  for +b: Nat
+  {Nat.is_le(Nat.div(a, b), a) == True{} : Bool}
+
+def Nat.lemma.div_le(a, b):
+  match b:
+    case 0n: Nat.lemma.zero_le(a)
+    case 1n+q:
+      %Nat.lemma.div_mod(a, 1n+q, {==}) : {Nat.is_le(Nat.div(a, 1n+q), _) == True{} : Bool}
+      %Equal.sym(Nat, Nat.mul(Nat.div(a, 1n+q), 1n+q), Nat.add(Nat.div(a, 1n+q), Nat.mul(Nat.div(a, 1n+q), q)), Nat.lemma.mul_succ(Nat.div(a, 1n+q), q)) : {Nat.is_le(Nat.div(a, 1n+q), Nat.add(_, Nat.mod(a, 1n+q))) == True{} : Bool}
+      %Equal.sym(Nat, Nat.add(Nat.add(Nat.div(a, 1n+q), Nat.mul(Nat.div(a, 1n+q), q)), Nat.mod(a, 1n+q)), Nat.add(Nat.div(a, 1n+q), Nat.add(Nat.mul(Nat.div(a, 1n+q), q), Nat.mod(a, 1n+q))), Nat.lemma.add_assoc(Nat.div(a, 1n+q), Nat.mul(Nat.div(a, 1n+q), q), Nat.mod(a, 1n+q))) : {Nat.is_le(Nat.div(a, 1n+q), _) == True{} : Bool}
+      Nat.lemma.le_add_right(Nat.div(a, 1n+q), Nat.add(Nat.mul(Nat.div(a, 1n+q), q), Nat.mod(a, 1n+q)))
+
 # --- booleans ------------------------------------------------------------------
 
 law Nat.lemma.not_not:

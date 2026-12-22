@@ -62,18 +62,35 @@ const LAWS: Readonly<Record<string, string>> = {
   min_le_right: "Nat.is_le(Nat.min(a, b), b) == True{} : Bool",
   le_max_left: "Nat.is_le(a, Nat.max(a, b)) == True{} : Bool",
   le_max_right: "Nat.is_le(b, Nat.max(a, b)) == True{} : Bool",
+  divmod_mod_le: "Nat.is_le(Nat.mod.go(Nat.divmod.go(n, m, d, r)), Nat.add(m, r)) == True{} : Bool",
+  divmod_sum: "Nat.add(Nat.mul(Nat.div.go(Nat.divmod.go(n, m, d, r)), 1n+Nat.add(m, r)), Nat.mod.go(Nat.divmod.go(n, m, d, r))) == Nat.add(Nat.mul(d, 1n+Nat.add(m, r)), Nat.add(n, r)) : Nat",
+  divmod_div_full: "Nat.div.go(Nat.divmod.go(1n+m, m, d, r)) == 1n+d : Nat",
+  divmod_mod_full: "Nat.mod.go(Nat.divmod.go(1n+m, m, d, r)) == 0n : Nat",
+  divmod_div_one: "Nat.div.go(Nat.divmod.go(n, 0n, d, 0n)) == Nat.add(n, d) : Nat",
+  divmod_mod_one: "Nat.mod.go(Nat.divmod.go(n, 0n, d, 0n)) == 0n : Nat",
+  mod_zero_left: "Nat.mod(0n, b) == 0n : Nat",
+  div_zero_left: "Nat.div(0n, b) == 0n : Nat",
+  div_one: "Nat.div(a, 1n) == a : Nat",
+  mod_one: "Nat.mod(a, 1n) == 0n : Nat",
+  mod_self: "Nat.mod(a, a) == 0n : Nat",
+  mod_le: "Nat.is_le(Nat.mod(a, b), a) == True{} : Bool",
+  div_le: "Nat.is_le(Nat.div(a, b), a) == True{} : Bool",
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
 };
 
-/** Each lemma that needs facts, by its name after `Nat.lemma.`, with the facts it takes, in order, and what it states. */
-const FROM_FACTS: Readonly<Record<string, readonly string[]>> = {
-  le_succ: ["Nat.is_le(a, b)", "Nat.is_le(a, 1n+b)"],
-  lt_succ: ["Nat.is_lt(a, b)", "Nat.is_lt(a, 1n+b)"],
-  le_of_lt: ["Nat.is_lt(a, b)", "Nat.is_le(a, b)"],
-  le_of_eq: ["Nat.is_eq(a, b)", "Nat.is_le(a, b)"],
-  le_trans: ["Nat.is_le(a, b)", "Nat.is_le(b, c)", "Nat.is_le(a, c)"],
-  lt_of_lt_of_le: ["Nat.is_lt(a, b)", "Nat.is_le(b, c)", "Nat.is_lt(a, c)"],
-  lt_of_le_of_lt: ["Nat.is_le(a, b)", "Nat.is_lt(b, c)", "Nat.is_lt(a, c)"],
+/** Each lemma that needs facts, by its name after `Nat.lemma.`: the `facts` it takes to be true, in order, and what it `states`. */
+const FROM_FACTS: Readonly<Record<string, { readonly facts: readonly string[]; readonly states: string }>> = {
+  le_succ: { facts: ["Nat.is_le(a, b)"], states: "Nat.is_le(a, 1n+b) == True{} : Bool" },
+  lt_succ: { facts: ["Nat.is_lt(a, b)"], states: "Nat.is_lt(a, 1n+b) == True{} : Bool" },
+  le_of_lt: { facts: ["Nat.is_lt(a, b)"], states: "Nat.is_le(a, b) == True{} : Bool" },
+  le_of_eq: { facts: ["Nat.is_eq(a, b)"], states: "Nat.is_le(a, b) == True{} : Bool" },
+  le_trans: { facts: ["Nat.is_le(a, b)", "Nat.is_le(b, c)"], states: "Nat.is_le(a, c) == True{} : Bool" },
+  lt_of_lt_of_le: { facts: ["Nat.is_lt(a, b)", "Nat.is_le(b, c)"], states: "Nat.is_lt(a, c) == True{} : Bool" },
+  lt_of_le_of_lt: { facts: ["Nat.is_le(a, b)", "Nat.is_lt(b, c)"], states: "Nat.is_lt(a, c) == True{} : Bool" },
+  div_self: { facts: ["Nat.is_lt(0n, a)"], states: "Nat.div(a, a) == 1n : Nat" },
+  div_ceil_self: { facts: ["Nat.is_lt(0n, a)"], states: "Nat.div_ceil(a, a) == 1n : Nat" },
+  mod_lt: { facts: ["Nat.is_lt(0n, b)"], states: "Nat.is_lt(Nat.mod(a, b), b) == True{} : Bool" },
+  div_mod: { facts: ["Nat.is_lt(0n, b)"], states: "Nat.add(Nat.mul(Nat.div(a, b), b), Nat.mod(a, b)) == a : Nat" },
 };
 
 /** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum, a product, a minimum or a maximum, and those that say a comparison another way. */
@@ -96,22 +113,23 @@ describe("nat.bend", () => {
     expect(source.split("\n", 1)[0]).toBe("# bend-bridge Nat: lemmas about Base's Nat, each proven.");
   });
 
-  const stated = (law: string): string | undefined =>
-    source.split("\n\n").find((block) => block.startsWith(`law ${law}:\n`))?.split("\n").at(-1)?.trim();
+  const linesOf = (law: string): readonly string[] =>
+    source.split("\n\n").find((block) => block.includes(`law ${law}:\n`))?.split("\n").map((line) => line.trim()) ?? [];
 
   test.each(Object.entries(LAWS))("states Nat.lemma.%s", (name, statement) => {
-    expect(stated(`Nat.lemma.${name}`)).toBe(`{${statement}}`);
+    expect(linesOf(`Nat.lemma.${name}`).at(-1)).toBe(`{${statement}}`);
   });
 
-  test.each(Object.entries(FROM_FACTS))("states Nat.lemma.%s, from proofs it takes after its numbers", (name, statements) => {
-    const lines = source.split("\n\n").find((block) => block.includes(`law Nat.lemma.${name}:\n`))?.split("\n").map((line) => line.trim()) ?? [];
+  test.each(Object.entries(FROM_FACTS))("states Nat.lemma.%s, from proofs it takes after its numbers", (name, { facts, states }) => {
+    const lines = linesOf(`Nat.lemma.${name}`);
     const proofs = lines.filter((line) => /^for h\d?: /.test(line));
-    expect([...proofs.map((line) => line.replace(/^for h\d?: /, "")), lines.at(-1)]).toEqual(statements.map((x) => `{${x} == True{} : Bool}`));
+    expect(proofs.map((line) => line.replace(/^for h\d?: /, ""))).toEqual(facts.map((fact) => `{${fact} == True{} : Bool}`));
+    expect(lines.at(-1)).toBe(`{${states}}`);
     expect(lines.slice(-1 - proofs.length, -1)).toEqual(proofs);
   });
 
   test.each(Object.entries(FACTS))("states Nat.fact.%s", (name, statement) => {
-    expect(stated(`Nat.fact.${name}`)).toBe(`{${statement}}`);
+    expect(linesOf(`Nat.fact.${name}`).at(-1)).toBe(`{${statement}}`);
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
