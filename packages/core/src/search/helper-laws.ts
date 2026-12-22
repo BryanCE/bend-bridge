@@ -39,9 +39,6 @@ export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
   return `${types.join(", ")} -> ${placed(printExpr(lhs))} == ${placed(printExpr(rhs))}`;
 }
 
-/** The names in `x` that stand alone: its variables, and the types it passes to a def, as in `List.append(&2, T.Card, xs, ys)`. */
-const namesIn = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
-
 /** The variables among `names` as parameters, with the types they have where a goal was refused. Bend's context has every variable of the goal, so any other name is a type's. */
 function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Param[] {
   const types = new Map(context.map((c) => [c.name, c.type]));
@@ -58,32 +55,6 @@ function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Par
  * position of its first item where the loop names that, or how many rounds are left and the index. A proof splits the first of them. What the loop carries comes after them.
  */
 const LOOPS = [{ def: helperDef("for"), rounds: 1 }, { def: helperDef("forIndex"), rounds: 2 }, { def: helperDef("times"), rounds: 2 }] as const;
-
-/** A def's parameters and result type. */
-type Signature = { readonly params: readonly Param[]; readonly ret: string };
-
-/** One parameter of a printed type: `@events:List<&2, T.Event>`. */
-const PRINTED_PARAM = /^@[+-]?(\w+):(.*)$/s;
-
-/** A def's signature from its type as Bend prints it, `@a:A -> @f:(@_:B -> C) -> D`; undefined for any other text. */
-function readSignature(type: string): Signature | undefined {
-  const parts = [""];
-  let depth = 0;
-  for (const piece of type.split(/( -> |[()])/)) {
-    depth += piece === "(" ? 1 : piece === ")" ? -1 : 0;
-    if (piece === " -> " && depth === 0) parts.push("");
-    else parts.push(parts.pop() + piece);
-  }
-  const ret = parts.pop() ?? "";
-  const params = parts.flatMap((part): Param[] => {
-    const [, name, of] = PRINTED_PARAM.exec(part) ?? [];
-    return name !== undefined && of !== undefined ? [{ name, type: of }] : [];
-  });
-  return params.length === parts.length ? { params, ret } : undefined;
-}
-
-/** The type of a def as Bend prints it; undefined when Bend prints none. */
-type PrintedType = (fn: string) => string | undefined;
 
 /** A loop's def, the parameters it carries from round to round, and the value each of its parameters has where a goal is stuck on it, by parameter name. */
 type StuckLoop = { readonly fn: string; readonly signature: Signature; readonly carries: readonly Param[]; readonly values: ReadonlyMap<string, Term> };

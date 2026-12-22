@@ -1,9 +1,10 @@
 /**
- * What a printed goal is made of: its terms, where its two sides differ, and the defs bend-bridge lifted out of a translated function.
+ * What Bend prints is made of: a goal's terms, where its two sides differ, the defs bend-bridge lifted out of a translated function, and a def's type.
  *
  * @module
  */
 import { childrenOf, showTerm, type Term } from "../bend-read.ts";
+import type { Param } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 
 export type Call = Extract<Term, { t: "call" }>;
@@ -13,6 +14,9 @@ export function* termsIn(x: Term): Generator<Term> {
   yield x;
   for (const term of childrenOf(x)) yield* termsIn(term);
 }
+
+/** The names in `x` that stand alone: its variables, and the types it passes to a def, as in `List.append(&2, T.Card, xs, ys)`. */
+export const namesIn = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
 
 /** What `x` is but for the terms right inside it. */
 function headOf(x: Term): string {
@@ -48,3 +52,29 @@ export const BOOL_DEFS: ReadonlyMap<string, (first: boolean, second: boolean) =>
 export function helperDef(...roles: readonly string[]): RegExp {
   return new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.(?:${roles.join("|")})_\\w+$`);
 }
+
+/** A def's parameters and result type. */
+export type Signature = { readonly params: readonly Param[]; readonly ret: string };
+
+/** One parameter of a printed type: `@events:List<&2, T.Event>`. */
+const PRINTED_PARAM = /^@[+-]?(\w+):(.*)$/s;
+
+/** A def's or a law's signature from its type as Bend prints it, `@a:A -> @f:(@_:B -> C) -> D`; undefined for any other text. */
+export function readSignature(type: string): Signature | undefined {
+  const parts = [""];
+  let depth = 0;
+  for (const piece of type.split(/( -> |[()])/)) {
+    depth += piece === "(" ? 1 : piece === ")" ? -1 : 0;
+    if (piece === " -> " && depth === 0) parts.push("");
+    else parts.push(parts.pop() + piece);
+  }
+  const ret = parts.pop() ?? "";
+  const params = parts.flatMap((part): Param[] => {
+    const [, name, of] = PRINTED_PARAM.exec(part) ?? [];
+    return name !== undefined && of !== undefined ? [{ name, type: of }] : [];
+  });
+  return params.length === parts.length ? { params, ret } : undefined;
+}
+
+/** The type of a def as Bend prints it; undefined when Bend prints none. */
+export type PrintedType = (fn: string) => string | undefined;

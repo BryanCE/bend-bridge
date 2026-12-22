@@ -491,18 +491,15 @@ const holdersOf = (name: string, stmts: readonly Stmt[]): ReadonlySet<string> =>
   return holders;
 };
 
-/** Whether a side of `v` reads the plain value of an `either`: the cases left there can be fewer than its type has, by what was known of `on`. */
-const readsPlain = (v: Cases): boolean => partsOf(v).slice(1).some((side) => readsOf(side).includes(presentOf(v.name)));
+/** Whether `v` reads what only some cases of variable `name` have: a field, the plain value of an `either`, or either of those by the name a `cases` on it gives. */
+const readsByCase = (name: string, v: Value): boolean =>
+  readsIn(v).some((r) => r.name === presentOf(name) || (r.name === name && r.field !== undefined)) ||
+  within(v).some((c) => c.v === "cases" && c.on.v === "var" && c.on.name === name && partsOf(c).slice(1).some((side) => readsByCase(c.name, side)));
 
-/** Whether `stmts` depend on which case variable `name` is: they branch on it, read a field of it or choose by its case a value that reads it plain, by its own name or a local's. `stmts` are {@link direct}. */
+/** Whether `stmts` depend on which case variable `name` is: they branch on it or read it by its case ({@link readsByCase}), by its own name or a local's. `stmts` are {@link direct}. */
 export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
-  const holders = holdersOf(name, stmts);
   const values = valuesOf(stmts);
-  return (
-    [...holders].some((n) => branchesOn(n, stmts)) ||
-    values.flatMap(readsIn).some((r) => r.field !== undefined && holders.has(r.name)) ||
-    values.flatMap(within).some((v) => v.v === "cases" && v.on.v === "var" && holders.has(v.on.name) && readsPlain(v))
-  );
+  return [...holdersOf(name, stmts)].some((n) => branchesOn(n, stmts) || values.some((v) => readsByCase(n, v)));
 };
 
 /** A name bound where it is already visible, and where. */

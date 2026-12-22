@@ -181,6 +181,30 @@ def Nat.fact.gt_not_le(a, b):
     case 1n+p 0n: {==}
     case 1n+p 1n+q: Nat.fact.gt_not_le(p, q)
 
+law Nat.fact.lt_not_le:
+  for a: Nat
+  for b: Nat
+  {Nat.is_lt(a, b) == Bool.not(Nat.is_le(b, a)) : Bool}
+
+def Nat.fact.lt_not_le(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.fact.lt_not_le(p, q)
+
+law Nat.fact.le_not_lt:
+  for a: Nat
+  for b: Nat
+  {Nat.is_le(a, b) == Bool.not(Nat.is_lt(b, a)) : Bool}
+
+def Nat.fact.le_not_lt(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.fact.le_not_lt(p, q)
+
 # --- addition ------------------------------------------------------------------
 
 law Nat.lemma.add_zero:
@@ -581,6 +605,122 @@ def Nat.lemma.le_max_right(a, b):
     case 1n+p 0n: {==}
     case 1n+p 1n+q: Nat.lemma.le_max_right(p, q)
 
+# --- order from facts ----------------------------------------------------------
+
+# Each of these takes proofs after its numbers, and says what follows from them.
+# A fact that is false, as 1n+a <= 0n is, proves any goal.
+law Nat.lemma.le_succ:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_le(a, b) == True{} : Bool}
+  {Nat.is_le(a, 1n+b) == True{} : Bool}
+
+def Nat.lemma.le_succ(a, b, h):
+  match a b:
+    case 0n _: {==}
+    case 1n+p 0n:
+      %h : {Bool.pick(Bool, _, Nat.is_le(p, 0n), True{}) == True{} : Bool}
+      {==}
+    case 1n+p 1n+q: Nat.lemma.le_succ(p, q, h)
+
+law Nat.lemma.lt_succ:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_lt(a, b) == True{} : Bool}
+  {Nat.is_lt(a, 1n+b) == True{} : Bool}
+
+def Nat.lemma.lt_succ(a, b, h):
+  match a b:
+    case 0n _: {==}
+    case 1n+p 0n:
+      %h : {Bool.pick(Bool, _, Nat.is_lt(p, 0n), True{}) == True{} : Bool}
+      {==}
+    case 1n+p 1n+q: Nat.lemma.lt_succ(p, q, h)
+
+law Nat.lemma.le_of_lt:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_lt(a, b) == True{} : Bool}
+  {Nat.is_le(a, b) == True{} : Bool}
+
+def Nat.lemma.le_of_lt(a, b, h):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: h
+    case 1n+p 1n+q: Nat.lemma.le_of_lt(p, q, h)
+
+law Nat.lemma.le_of_eq:
+  for +a: Nat
+  for +b: Nat
+  for h: {Nat.is_eq(a, b) == True{} : Bool}
+  {Nat.is_le(a, b) == True{} : Bool}
+
+def Nat.lemma.le_of_eq(a, b, h):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: h
+    case 1n+p 1n+q: Nat.lemma.le_of_eq(p, q, h)
+
+law Nat.lemma.le_trans:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  for h1: {Nat.is_le(a, b) == True{} : Bool}
+  for h2: {Nat.is_le(b, c) == True{} : Bool}
+  {Nat.is_le(a, c) == True{} : Bool}
+
+def Nat.lemma.le_trans(a, b, c, h1, h2):
+  match a b c:
+    case 0n _ _: Nat.lemma.zero_le(c)
+    case 1n+p 0n _:
+      %h1 : {Bool.pick(Bool, _, Nat.is_le(1n+p, c), True{}) == True{} : Bool}
+      {==}
+    case 1n+p 1n+q 0n: h2
+    case 1n+p 1n+q 1n+r: Nat.lemma.le_trans(p, q, r, h1, h2)
+
+law Nat.lemma.lt_of_lt_of_le:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  for h1: {Nat.is_lt(a, b) == True{} : Bool}
+  for h2: {Nat.is_le(b, c) == True{} : Bool}
+  {Nat.is_lt(a, c) == True{} : Bool}
+
+def Nat.lemma.lt_of_lt_of_le(a, b, c, h1, h2):
+  match a b c:
+    case 0n 0n _:
+      %h1 : {Bool.pick(Bool, _, Nat.is_lt(0n, c), True{}) == True{} : Bool}
+      {==}
+    case 0n 1n+q 0n: h2
+    case 0n 1n+q 1n+r: {==}
+    case 1n+p 0n _:
+      %h1 : {Bool.pick(Bool, _, Nat.is_lt(1n+p, c), True{}) == True{} : Bool}
+      {==}
+    case 1n+p 1n+q 0n: h2
+    case 1n+p 1n+q 1n+r: Nat.lemma.lt_of_lt_of_le(p, q, r, h1, h2)
+
+law Nat.lemma.lt_of_le_of_lt:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  for h1: {Nat.is_le(a, b) == True{} : Bool}
+  for h2: {Nat.is_lt(b, c) == True{} : Bool}
+  {Nat.is_lt(a, c) == True{} : Bool}
+
+def Nat.lemma.lt_of_le_of_lt(a, b, c, h1, h2):
+  match a b c:
+    case 0n 0n 0n: h2
+    case 0n 1n+q 0n: h2
+    case 0n 0n 1n+r: {==}
+    case 0n 1n+q 1n+r: {==}
+    case 1n+p 0n _:
+      %h1 : {Bool.pick(Bool, _, Nat.is_lt(1n+p, c), True{}) == True{} : Bool}
+      {==}
+    case 1n+p 1n+q 0n: h2
+    case 1n+p 1n+q 1n+r: Nat.lemma.lt_of_le_of_lt(p, q, r, h1, h2)
+
 # --- booleans ------------------------------------------------------------------
 
 law Nat.lemma.not_not:
@@ -591,3 +731,23 @@ def Nat.lemma.not_not(b):
   match b:
     case True{}: {==}
     case False{}: {==}
+
+law Nat.fact.false_of_not:
+  for b: Bool
+  for h: {Bool.not(b) == True{} : Bool}
+  {b == False{} : Bool}
+
+def Nat.fact.false_of_not(b, h):
+  match b:
+    case True{}: Equal.sym(Bool, False{}, True{}, h)
+    case False{}: {==}
+
+law Nat.fact.true_of_not:
+  for b: Bool
+  for h: {Bool.not(b) == False{} : Bool}
+  {b == True{} : Bool}
+
+def Nat.fact.true_of_not(b, h):
+  match b:
+    case True{}: {==}
+    case False{}: Equal.sym(Bool, True{}, False{}, h)
