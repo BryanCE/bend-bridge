@@ -376,6 +376,30 @@ export type Kind = "free" | "held" | "sold";
     ]);
   }, T);
 
+  test("in an early return on `a || b` or `!(a && b)`, is known after it", async () => {
+    const pairs: readonly (readonly [code: string, written: string])[] = [
+      ['if (s.kind !== "held" || on) return 0; return s.days;', 'if (s.kind !== "held") return 0; if (on) return 0; return s.days;'],
+      ["if (n > 1 || !r.ok) return 0; return r.seats;", "if (n > 1) return 0; if (!r.ok) return 0; return r.seats;"],
+      ['if (s.kind === "free" || s.kind === "held" || s.cents > n) return 0; return s.cents;', 'if (s.kind === "free") return 0; if (s.kind === "held") return 0; if (s.cents > n) return 0; return s.cents;'],
+      ['if (!(s.kind === "held" && on)) return 0; return s.days;', 'if (s.kind !== "held") return 0; if (!on) return 0; return s.days;'],
+      ["if (!(r.ok && q.ok)) return 0; return r.seats + q.seats;", "if (!r.ok) return 0; if (!q.ok) return 0; return r.seats + q.seats;"],
+    ];
+    const { fns, problems } = await readAll("shapes-tag-early", pairs.flat().map((code) => ["Nat", code] as const));
+    expect(problems).toEqual([]);
+    const bodyOf = (i: number): unknown => plain(fns.find((f) => f.name === `f${i}`)?.body);
+    for (const [i, [code]] of pairs.entries()) expect([code, bodyOf(2 * i)]).toEqual([code, bodyOf(2 * i + 1)]);
+    expect(bodyOf(0)).toEqual([
+      { s: "branch", on: "s", arms: [{ tags: ["held"], body: [] }], otherwise: [ret(zero)] },
+      { s: "if", cond: v("on"), yes: [ret(zero)], no: [] },
+      ret(field("s", "days")),
+    ]);
+    // A plain condition says nothing of the case, so nothing is read twice.
+    const whole = await readAll("shapes-tag-early-plain", [["Nat", "if (on || n > 1) return 0; return 1;"], ["Nat", 'if (s.kind === "free" || s.kind === "held") return 0; return s.cents;']]);
+    expect(whole.problems).toEqual([]);
+    expect(plain(whole.fns.find((f) => f.name === "f0")?.body)).toEqual([{ s: "if", cond: op("bool.or", v("on"), above(v("n"), one)), yes: [ret(zero)], no: [] }, ret(one)]);
+    expect(plain(whole.fns.find((f) => f.name === "f1")?.body)).toEqual([{ s: "branch", on: "s", arms: [{ tags: ["free", "held"], body: [ret(zero)] }], otherwise: [] }, ret(field("s", "cents"))]);
+  }, T);
+
   test("stays the test it is where nothing reads such a field", async () => {
     const [isHeld, ok] = [is(v("s"), "Seat", "held"), is(v("r"), "Result", "true")];
     await agree("shapes-tag-plain", [
@@ -444,18 +468,21 @@ export type Kind = "free" | "held" | "sold";
       ["boolean", "return !r.ok && r.seats > 0;", problem("r", "seats"), OWN_IF],
       ["Nat", 'return s.kind === "held" ? 0 : s.days;', problem("s", "days"), OWN_IF],
       ["Nat", 'const isHeld = s.kind === "held"; return s.kind !== "free" ? (isHeld ? s.days : 0) : 0;', problem("s", "days"), OWN_IF],
-      ["Nat", "if (r.ok || on) return r.seats; return 0;", problem("r", "seats"), OWN_IF],
     ];
     const refused = await readAll("shapes-tag-refused", cases);
     expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , found, fix]) => [found, fix]));
 
     // A read before any test is core's to refuse.
-    const before = await readAll("shapes-tag-before", [["boolean", 'return s.days > 0 && s.kind === "held";'], ["boolean", "return r.seats > 0 && r.ok;"]]);
+    const before = await readAll("shapes-tag-before", [["boolean", 'return s.days > 0 && s.kind === "held";'], ["boolean", "return r.seats > 0 && r.ok;"], ["Nat", "if (r.ok || on) return r.seats; return 0;"]]);
     expect(before.problems).toEqual([]);
     expect(plain(before.fns.find((f) => f.name === "f1")?.body)).toEqual([ret(op("bool.and", above(field("r", "seats")), is(v("r"), "Result", "true")))]);
     const types = await typesOf(join(WORK, "shapes-tag-before", "src", "types.ts"), new Set());
     const { problems } = lowerFunctions(before.fns, declsByName(types), (id) => id.replace(/.*#/, ""));
-    expect(problems.map((p) => [p.problem, p.fix])).toEqual([["s", "days"], ["r", "seats"]].map(([name, part]) => [problem(name!, part!), `branch on ${name}'s tag first, and read the field inside the branch`]));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual([
+      ...[["s", "days"], ["r", "seats"]].map(([name, part]) => [problem(name!, part!), `branch on ${name}'s tag first, and read the field inside the branch`]),
+      // The body is read once more where `r.ok` is false.
+      ["`r.seats` reads the tag (or a field the case doesn't have) as a value", "return a value built from the case's own fields"],
+    ]);
   }, T);
 });
 
@@ -613,6 +640,8 @@ export interface Row { label: Label; note?: Label; size: Size }
       ["string", 'switch (typeof x) { case "string": return x; default: return `#${x}`; }', [branch("x", [["string", [ret(v("x"))]]], [ret(hashed("x"))])]],
       ["string", 'switch (typeof t) { case "string": return t; case "number": return `${t}`; case "boolean": return t ? "y" : "n"; }', [branch("t", [["string", [ret(v("t"))]], ["number", [ret(digits("t"))]], ["boolean", [ret(flagged)]]])]],
       ["string", 'if (typeof t === "string") return t; if (typeof t === "number") return `${t}`; return t ? "y" : "n";', [branch("t", [["string", [ret(v("t"))]]]), branch("t", [["number", [ret(digits("t"))]]]), ret(flagged)]],
+      ["string", 'if (typeof x !== "string" || on) return ""; return x;', [branch("x", [["string", []]], [ret(text(""))]), { s: "if", cond: v("on"), yes: [ret(text(""))], no: [] }, ret(v("x"))]],
+      ["string", 'if (!(typeof x === "string" && x !== "a")) return ""; return x;', [branch("x", [["string", []]], [ret(text(""))]), { s: "if", cond: op("bool.not", op("bool.not", op("string.eq", v("x"), text("a")))), yes: [ret(text(""))], no: [] }, ret(v("x"))]],
       ["Label", 'if (typeof x === "string") return x; return x;', [branch("x", [["string", [ret(wrap("string", v("x")))]]]), ret(wrap("number", v("x")))]],
       ["Nat", 'if (typeof x === "number" && x > 1) return x; return 0;', [branch("x", [["number", [{ s: "if", cond: op("nat.gt", v("x"), one), yes: [ret(v("x"))], no: [] }]]]), ret(zero)]],
       // The `else` runs on both sides, and what `x` is there settles its own test.

@@ -76,6 +76,8 @@ export const LABEL = ref("Label");
 const LEVEL = ref("Level");
 const ADDRESS = ref("Address");
 export const CARD = ref("Card");
+export const SQUAD = ref("Squad");
+const CHANGE = ref("Change");
 export const CARDS: K = { k: "array", item: CARD };
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
@@ -104,6 +106,8 @@ const types: TypeSet = {
     { kind: "record", name: "User", bendName: "User", tsExpr: "App.User", ctor: "User", fields: [{ ts: "name", bend: "name", type: STRING }, { ts: "level", bend: "level", type: LEVEL }, { ts: "address", bend: "address", type: ADDRESS }, { ts: "logins", bend: "logins", type: NAT }] },
     { kind: "enum", name: "Progress", bendName: "Progress", tsExpr: "App.Progress", values: [{ value: "todo", ctor: "Todo" }, { value: "doing", ctor: "Doing" }, { value: "done", ctor: "Finished" }] },
     { kind: "record", name: "Card", bendName: "Card", tsExpr: "App.Card", ctor: "Card", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "title", bend: "title", type: STRING }, { ts: "progress", bend: "progress", type: ref("Progress") }, { ts: "points", bend: "points", type: NAT }] },
+    { kind: "record", name: "Squad", bendName: "Squad", tsExpr: "App.Squad", ctor: "Squad", fields: [{ ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "used", bend: "used", type: NAT }, { ts: "trial", bend: "trial", type: BOOL }] },
+    { kind: "union", name: "Change", bendName: "Change", tsExpr: "App.Change", tagKey: "kind", cases: [{ tag: "upgrade", ctor: "UpgradeTo", fields: [{ ts: "to", bend: "to", type: PLAN }] }, { tag: "addSeats", ctor: "AddSeats", fields: [{ ts: "count", bend: "count", type: NAT }] }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -273,7 +277,20 @@ export const cardCount = (list: Value): Value => ({ v: "over", how: "count", lis
 const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
 // `if (x < lo) return lo; if (x > hi) return hi; return x;`
 export const clamp = fnOf("clamp", { x: NAT, lo: NAT, hi: NAT }, NAT, ifReturns(op("nat.lt", v("x"), v("lo")), v("lo")), ifReturns(op("nat.gt", v("x"), v("hi")), v("hi")), ret(v("x")));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, clamp];
+// `return squad.seats >= squad.used ? squad.seats - squad.used : 0;`
+const freeSeats = picks("freeSeats", { squad: SQUAD }, op("nat.ge", field("squad", "seats"), field("squad", "used")), op("nat.sub", field("squad", "seats"), field("squad", "used")), lit(NAT, 0));
+// `return count <= freeSeats(squad);`
+const canAdd = fnOf("canAdd", { squad: SQUAD, count: NAT }, BOOL, ret(op("nat.le", v("count"), of(freeSeats, v("squad")))));
+/** `{ ...squad, <changed> }`. */
+const squadWith = (changed: Record<string, Value>): Value => record(SQUAD, { ...Object.fromEntries(["plan", "seats", "used", "trial"].map((name) => [name, field("squad", name)])), ...changed });
+// `switch (change.kind) { case "upgrade": return { ...squad, plan: change.to }; case "addSeats": return canAdd(squad, change.count) ? { ...squad, used: Math.min(squad.used + change.count, squad.seats) } : squad; }`
+const change = fnOf("change", { squad: SQUAD, change: CHANGE }, SQUAD, on("change", {
+  upgrade: [ret(squadWith({ plan: field("change", "to") }))],
+  addSeats: [ret({ v: "pick", at, cond: of(canAdd, v("squad"), field("change", "count")), no: v("squad"), yes: squadWith({ used: op("nat.min", op("nat.add", field("squad", "used"), field("change", "count")), field("squad", "seats")) }) })],
+}));
+/** `change(squad, { kind: "addSeats", count }).used`. */
+export const usedAfterAdding: Value = { v: "field", of: of(change, v("squad"), make(CHANGE, "addSeats", { count: v("count") })), field: "used", at };
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, clamp, freeSeats, canAdd, change];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

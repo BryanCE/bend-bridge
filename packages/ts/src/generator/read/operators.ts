@@ -266,7 +266,7 @@ const testCompared = (left: Operand, right: Operand, by: "eq" | "ne", at: Where)
 };
 
 /** `answer`, or its opposite when it is `negated`. */
-const negatedIf = (negated: boolean, answer: Value, at: Where): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
+export const negatedIf = (negated: boolean, answer: Value, at: Where): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
 
 /** Two plain values that `e` compares by `by`, which it writes as `token`. */
 export const related = (cx: Context, e: Expression, token: string, by: Comparison, operands: readonly [Operand, Operand]): Value | undefined => {

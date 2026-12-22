@@ -1,7 +1,7 @@
 // Laws about order: a comparison proven from the facts in hand, by a lemma that needs them.
 import { expect, test } from "bun:test";
 import type { BendLaw, K, Value } from "../../src/index.ts";
-import { BOOL, cardCount, CARDS, clamp, gate, law, LIMIT, lit, NAT, natLemmas, of, op, pointedCards, PROVEN, search, T, v } from "./fixtures.ts";
+import { at, BOOL, cardCount, CARDS, clamp, field, gate, law, lawWithDefs, LIMIT, lit, NAT, natLemmas, of, op, pointedCards, PROVEN, search, SQUAD, T, usedAfterAdding, v } from "./fixtures.ts";
 
 const [a, b, c] = [v("a"), v("b"), v("c")];
 const [x, lo, hi] = [v("x"), v("lo"), v("hi")];
@@ -12,11 +12,11 @@ const clamped = of(clamp, x, lo, hi);
 const inRange = { x: NAT, lo: NAT, hi: NAT };
 
 /** The proofs found for `l`, checked by the gate. */
-const proofsOf = (l: BendLaw) => {
-  const { found, open, refuted } = search([l], LIMIT, undefined, natLemmas);
+const proofsOf = (l: BendLaw, module?: string) => {
+  const { found, open, refuted } = search([l], LIMIT, module, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(refuted).toEqual([]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(gate([l], found, module)).toBe(PROVEN);
   return found;
 };
 
@@ -65,6 +65,17 @@ test.each([
   expect(found.map((f) => f.how.method)).toEqual(["cases", "cases", "computation"]);
   expect(found[0]!.how.uses).toEqual(inner);
   expect(found[0]!.law.params.find((p) => p.name === "e")?.type).toBe("{Cmp.is_gt(Nat.cmp(x, hi)) == b : Bool}");
+}, T);
+
+const inSeats = op("nat.le", field("squad", "used"), field("squad", "seats"));
+const staysInSeats = op("nat.le", usedAfterAdding, field("squad", "seats"));
+const squadAndCount = { squad: SQUAD, count: NAT };
+
+test.each([
+  { name: "in the claim", ...lawWithDefs("adding_never_passes_seats", squadAndCount, { v: "pick", cond: inSeats, yes: staysInSeats, no: lit(BOOL, true), at }, lit(BOOL, true), [], BOOL), helpers: [".helper1.helper1", ".helper1"] },
+  { name: "as the law's own", ...lawWithDefs("adding_stays_in_seats", squadAndCount, staysInSeats, lit(BOOL, true), [inSeats], BOOL), helpers: [".helper1"] },
+])("a condition with another inside it that is asked for nowhere else is split whole, with the law's condition $name", ({ l, module, helpers }) => {
+  expect(proofsOf(l, module).map((f) => f.law.name)).toEqual([...helpers.map((helper) => l.name + helper), l.name]);
 }, T);
 
 test.each([

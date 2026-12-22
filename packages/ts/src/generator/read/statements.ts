@@ -16,12 +16,12 @@ import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, h
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
-import { allOf, settled } from "./operators.ts";
-import { leftAfter, presenceTest, whereKnown } from "./optional.ts";
+import { allOf, negatedIf, settled } from "./operators.ts";
+import { asksWhetherAbsent, leftAfter, presenceTest, whereKnown } from "./optional.ts";
 import { askedPlain, plainNamed } from "./plains.ts";
 import { signatureOf } from "./select.ts";
 import { setMethodRefusal, setNamed } from "./sets.ts";
-import { bare, docOf, joinedBy, leftAt, mentions, methodIn, typeofIn } from "./syntax.ts";
+import { type Alternative, alternativesIn, bare, docOf, joinedBy, leftAt, mentions, methodIn, typeofIn } from "./syntax.ts";
 import { refusalOf } from "./values.ts";
 
 /** The refusal of each statement that isn't translated. A new form adds a row. */
@@ -171,13 +171,18 @@ const openedIf = async (cx: Context, st: IfStatement, test: TagTest, rest: Tests
   return no && branchOn(cx, st, on, [{ tags, run: when ? yes : no }], when ? no : yes, scope);
 };
 
-/** `st` as an `if` on the value of `tests`, or the one side it runs where that value is settled. */
+/** `st` as an `if` on the value `cond`, or the one side it runs where that is settled. */
+const ifOn = async (cx: Context, st: IfStatement, cond: Value, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
+  const answered = settled(cond);
+  if (answered !== undefined) return answered ? stmts(cx, [st.thenStatement], ret, inside) : elseOf(cx, st, ret, inside);
+  const sides = await sidesOfIf(cx, st, ret, inside, inside);
+  return sides && { stmts: [{ s: "if", cond, yes: sides.yes.stmts, no: sides.no.stmts, at: cx.where(st) }], scope };
+};
+
+/** `st` as an `if` on the value of `tests` ({@link ifOn}). */
 const plainIf = async (cx: Context, st: IfStatement, tests: Tests, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
   const cond = await allOf(cx, tests, inside);
-  const answered = cond && settled(cond);
-  if (answered !== undefined) return answered ? stmts(cx, [st.thenStatement], ret, inside) : elseOf(cx, st, ret, inside);
-  const sides = cond && (await sidesOfIf(cx, st, ret, inside, inside));
-  return sides && { stmts: [{ s: "if", cond, yes: sides.yes.stmts, no: sides.no.stmts, at: cx.where(st) }], scope };
+  return cond && ifOn(cx, st, cond, ret, inside, scope);
 };
 
 /** `if (test && rest)`, on the tag of a variable of type `k`, with `tests` for its whole condition: a plain `if`, unless `rest` or the body reads a field that only some of the variable's cases have, or uses a variable that is one of several plain values. */
@@ -204,11 +209,44 @@ const ifAll = async (cx: Context, st: IfStatement, tests: Tests, ret: K, scope: 
   return left && k && second ? tagIf(cx, st, left, k, tests, [second, ...more], ret, scope) : plainIf(cx, st, tests, ret, scope, scope);
 };
 
-/** Whether `st` always ends its function's run, or its round, so nothing after it runs. */
+/** Whether `st` always ends its function's run, its round or its loop, so nothing after it runs. */
 const isLast = (st: Statement | undefined): boolean => {
   if (!st) return false;
   if (isBlock(st)) return isLast(st.statements.at(-1));
-  return isReturnStatement(st) || (isIfStatement(st) && isLast(st.thenStatement) && isLast(st.elseStatement));
+  return isReturnStatement(st) || isContinueStatement(st) || isBreakStatement(st) || (isIfStatement(st) && isLast(st.thenStatement) && isLast(st.elseStatement));
+};
+
+/** `st`, with the one `alternative` as its condition. */
+const ifAlternative = async (cx: Context, st: IfStatement, { e, holds }: Alternative, ret: K, scope: Scope): Promise<Run | undefined> => {
+  if (holds) return ifAll(cx, st, joinedBy(e, SyntaxKind.AmpersandAmpersandToken), ret, scope);
+  const presence = await presenceTest(cx, e, scope);
+  if (presence) return testedIf(cx, st, { on: presence.on, tags: [presence.tag === "none" ? "some" : "none"], when: true }, ret, scope);
+  const test = await tagTest(cx, e, scope);
+  if (test) return testedIf(cx, st, { ...test, when: !test.when }, ret, scope);
+  const read = await cx.read.condition(cx, e, scope);
+  return read && ifOn(cx, st, negatedIf(true, read, cx.where(e)), ret, scope, scope);
+};
+
+/**
+ * The alternatives of `st`'s condition, where all are false after `st` and one of them tests a variable. Undefined where the whole condition is one test of a variable,
+ * and where the body asks again whether a tested variable is absent: read once for each alternative, the body would ask that where it is already known.
+ */
+const falseAfter = async (cx: Context, st: IfStatement, scope: Scope): Promise<readonly Alternative[] | undefined> => {
+  const alternatives = alternativesIn(st.expression);
+  if (st.elseStatement || alternatives.length < 2 || !isLast(st.thenStatement) || (await tagTest(cx, st.expression, scope))) return undefined;
+  let says = false;
+  for (const { e } of alternatives) {
+    const presence = await presenceTest(cx, e, scope);
+    if (presence && (await asksWhetherAbsent(cx, st.thenStatement, presence.written))) return undefined;
+    says ||= presence !== undefined || (await tagTest(cx, e, scope)) !== undefined;
+  }
+  return says ? alternatives : undefined;
+};
+
+/** The `if` statement `st`. `if (a || b) return x;` is read as `if (a) return x; if (b) return x;` where what `a` or `b` tests is then known after it. */
+const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const alternatives = await falseAfter(cx, st, scope);
+  return alternatives ? inOrder(cx, alternatives, (alternative, here) => ifAlternative(cx, st, alternative, ret, here), scope) : ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
 };
 
 /** A switch on a tag. A clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. */
@@ -270,7 +308,7 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return returnOf(cx, st, ret, scope);
   if (isVariableStatement(st)) return lets(cx, st, scope);
-  if (isIfStatement(st)) return ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
+  if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
   if (isForStatement(st)) return countedOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));

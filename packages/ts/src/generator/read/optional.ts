@@ -5,12 +5,12 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { Expression, Node } from "typescript/ast";
-import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
+import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import { casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
 import type { HeldCase, K, PlainType, Stmt, Value } from "@bend-bridge/core";
 import { type Advice, type Context, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
 import { plainsLeft } from "./narrowing.ts";
-import { bare } from "./syntax.ts";
+import { bare, isNamed } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
 type Absent = "undefined" | "null";
@@ -174,6 +174,23 @@ export const absenceTest = async (cx: Context, e: Expression): Promise<AbsenceTe
   const onRight = await absentIn(cx, written.right);
   const sought = onRight ?? (await absentIn(cx, written.left));
   return sought && { ...how, sought, of: onRight ? written.left : written.right };
+};
+
+/** What `n` itself asks the absence of: the `x` of `x ?? y`, of `x?.y` and of a test for absence; undefined for anything else. */
+const askedAbsent = async (cx: Context, n: Node): Promise<Expression | undefined> => {
+  if (isPropertyAccessExpression(n)) return n.questionDotToken && n.expression;
+  if (!isBinaryExpression(n)) return undefined;
+  return n.operatorToken.kind === SyntaxKind.QuestionQuestionToken ? n.left : (await absenceTest(cx, n))?.of;
+};
+
+/** Whether anything in `n` asks if the variable `name` is absent. */
+export const asksWhetherAbsent = async (cx: Context, n: Node, name: string): Promise<boolean> => {
+  const asked = await askedAbsent(cx, n);
+  if (asked && isNamed(asked, name)) return true;
+  const parts: Node[] = [];
+  n.forEachChild((part) => void parts.push(part));
+  for (const part of parts) if (await asksWhetherAbsent(cx, part, name)) return true;
+  return false;
 };
 
 /** Why `test`, of a value of type `k`, is refused; undefined when it tells every absent value from a present one. */

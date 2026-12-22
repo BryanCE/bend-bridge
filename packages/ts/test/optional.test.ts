@@ -211,7 +211,7 @@ describe("a test for absence on the left of `&&` or `||`", () => {
     ["if (have !== undefined && on) { return on; } else { return have === undefined; }", "if (have !== undefined ? on : false) { return on; } else { return have === undefined; }"],
     ['return event !== undefined && event.type === "pay" && event.amountCents > 0;', 'return event !== undefined ? event.type === "pay" ? event.amountCents > 0 : false : false;'],
     ['if (event !== undefined && event.type === "pay" && on) return event.amountCents > 0; return on;', 'if (event !== undefined) { if (event.type === "pay") { if (on) return event.amountCents > 0; } } return on;'],
-    ["if (have === undefined || have > 1) return true; return on;", "if (have === undefined ? true : have > 1) return true; return on;"],
+    ["if (have === undefined || have > 1) { const same = on; } return on;", "if (have === undefined ? true : have > 1) { const same = on; } return on;"],
   ];
   const functions = cases.flatMap(([code, written], i) => [`export function f${i}${signature}: boolean { ${code} }\n`, `export function w${i}${signature}: boolean { ${written} }\n`]).join("");
   const reading = read(OPTIONAL, "optional-connective", functions);
@@ -225,6 +225,67 @@ describe("a test for absence on the left of `&&` or `||`", () => {
   test("the right side is in the present arm, and the absent one has the answer", async () => {
     expect(await bodyOf("f0")).toEqual([ret(when(v("have"), "nat", op("nat.gt", v("nat"), nat(0)), { v: "lit", k: { k: "bool" }, value: false }))]);
     expect(await bodyOf("f14")).toEqual([branch("have", "some", [{ s: "if", cond: op("nat.gt", v("have"), nat(1)), yes: [ret(op("nat.gt", v("have"), nat(2)))], no: [] }]), ret(v("on"))]);
+  }, T);
+});
+
+describe("an early return on `a || b`, or on `!(a && b)`", () => {
+  const PARAMS = "on: boolean, have: Nat | undefined, want: Nat | undefined, memo: string | null, coupon: Coupon | undefined, queue: Queue, ns: Nat[], value?: string | Nat";
+  const QUEUES: Fixture = { ...OPTIONAL, imports: OPTIONAL.imports.replace("Receipt }", "Queue, Receipt }"), types: `${OPTIONAL.types}export interface Queue { waiting: Nat[]; running: Nat[]; limit: Nat }\n` };
+  const readAll = (name: string, ret: string, codes: readonly string[]) =>
+    read(QUEUES, name, `${codes.map((code, i) => `export function f${i}(${PARAMS}): ${ret} { ${code} }\n`).join("")}export function hasRoom(queue: Queue): boolean { return queue.running.length < queue.limit; }\n`);
+  /** Each first form reads as the second does. */
+  const agree = async (name: string, ret: string, pairs: readonly (readonly [code: string, written: string])[]): Promise<void> => {
+    const { fns, problems } = await readAll(name, ret, pairs.flat());
+    expect(problems).toEqual([]);
+    const bodyOf = (i: number): unknown => plain(fns.find((f) => f.name === `f${i}`)?.body);
+    for (const [i, [code]] of pairs.entries()) {
+      expect(bodyOf(2 * i)).toBeDefined();
+      expect([code, bodyOf(2 * i)]).toEqual([code, bodyOf(2 * i + 1)]);
+    }
+  };
+
+  test("is an `if` for each part, so what each tests is known after it", async () => {
+    const rest = "return { ...queue, waiting: rest, running: [...queue.running, next] };";
+    await agree("optional-early-queue", "Queue", [
+      [`const [next, ...rest] = queue.waiting; if (next === undefined || !hasRoom(queue)) return queue; ${rest}`, `const [next, ...rest] = queue.waiting; if (next === undefined) return queue; if (!hasRoom(queue)) return queue; ${rest}`],
+      [`const [next, ...rest] = queue.waiting; if (!hasRoom(queue) || next === undefined) { return queue; } ${rest}`, `const [next, ...rest] = queue.waiting; if (!hasRoom(queue)) return queue; if (next === undefined) return queue; ${rest}`],
+    ]);
+    await agree("optional-early-parts", "Nat", [
+      ["if (have === undefined || have > 1) return 0; return have;", "if (have === undefined) return 0; if (have > 1) return 0; return have;"],
+      ["if (have === undefined || want === undefined || on) return 0; return have + want;", "if (have === undefined) return 0; if (want === undefined) return 0; if (on) return 0; return have + want;"],
+      ['if (memo == null || (have == null || memo === "a")) return 0; return have + memo.length;', 'if (memo == null) return 0; if (have == null) return 0; if (memo === "a") return 0; return have + memo.length;'],
+      ['if (value === undefined || typeof value === "string") return 0; return value;', 'if (value === undefined) return 0; if (typeof value === "string") return 0; return value;'],
+      ["for (const n of ns) { if (have === undefined || n > 1) continue; return have; } return 0;", "for (const n of ns) { if (have === undefined) continue; if (n > 1) continue; return have; } return 0;"],
+      ["for (const n of ns) { if (have === undefined || n > 1) break; return have; } return 0;", "for (const n of ns) { if (have === undefined) break; if (n > 1) break; return have; } return 0;"],
+    ]);
+  }, T);
+
+  test("reads its body once for each part, and a local of the body has one name in all of them", async () => {
+    const { fns, problems } = await readAll("optional-early-local", "Nat", ["if (coupon === undefined || on) { const zero = 0; return zero; } return coupon.percent;"]);
+    expect(problems).toEqual([]);
+    const left = [{ s: "let", name: "zero", k: NAT, value: nat(0) }, ret(v("zero"))];
+    expect(plain(fns.find((f) => f.name === "f0")?.body)).toEqual([branch("coupon", "none", left), { s: "if", cond: v("on"), yes: left, no: [] }, ret(field("coupon", "percent"))]);
+  }, T);
+
+  test("on `!(a && b)`, knows both after it", async () => {
+    await agree("optional-early-not", "Nat", [
+      ["if (!(have !== undefined && on)) return 0; return have;", "if (have === undefined) return 0; if (!on) return 0; return have;"],
+      ["if (!(on && have !== undefined && have > 1)) return 0; return have;", "if (!on) return 0; if (have === undefined) return 0; if (!(have > 1)) return 0; return have;"],
+      ["if (on || !(have !== undefined && !(want === undefined))) return 0; return have + want;", "if (on) return 0; if (have === undefined) return 0; if (want === undefined) return 0; return have + want;"],
+    ]);
+  }, T);
+
+  test("stays one `if` where its body asks again whether the variable is absent", async () => {
+    const { fns, problems } = await readAll("optional-early-asked", "Nat", ["if (have === undefined || on) return have ?? 0; return 1;", "if (have === undefined || on) { return have === undefined ? 0 : have; } return 1;", "if (coupon === undefined || on) { const percent = coupon?.percent; return 0; } return 1;"]);
+    expect(problems).toEqual([]);
+    for (const i of [0, 1, 2]) expect(plain(fns.find((f) => f.name === `f${i}`)?.body)).toMatchObject([{ s: "if", no: [] }, ret(nat(1))]);
+  }, T);
+
+  test("says nothing where its body goes on, or an `else` does", async () => {
+    const refusal = ["`have` may be undefined here", "test it in its own if first, e.g. `if (have === undefined) return ...`, and use it after that"];
+    const codes = ["let n = 0; if (have === undefined || on) { n = 1; } return have;", "let n = 0; if (have === undefined || on) { if (on) return 0; } return have;", "let n = 0; if (have === undefined || on) return 0; else { n = 1; } return have;"];
+    const { problems } = await readAll("optional-early-refused", "Nat", codes);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(codes.map(() => refusal));
   }, T);
 });
 

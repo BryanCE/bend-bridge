@@ -23,6 +23,17 @@ export const joinedBy = (e: Expression, token: SyntaxKind): readonly [Expression
   return isBinaryExpression(written) && written.operatorToken.kind === token ? [...joinedBy(written.left, token), written.right] : [e];
 };
 
+/** A condition: that `e` is true, or, where `holds` is false, that it is false. */
+export type Alternative = { readonly e: Expression; readonly holds: boolean };
+
+/** The conditions that `condition` is true for any one of, from left to right: `a` and `b` for `a || b`, and the opposites of the two for `!(a && b)`. With `holds` false, those it is false for any one of. */
+export const alternativesIn = (condition: Expression, holds = true): readonly Alternative[] => {
+  const e = bare(condition);
+  if (isPrefixUnaryExpression(e) && e.operator === SyntaxKind.ExclamationToken) return alternativesIn(e.operand, !holds);
+  const parts = joinedBy(e, holds ? SyntaxKind.BarBarToken : SyntaxKind.AmpersandAmpersandToken);
+  return parts.length > 1 ? parts.flatMap((part) => alternativesIn(part, holds)) : [{ e, holds }];
+};
+
 /** What `typeof x` asks about, the `x`; undefined for any other expression. */
 export const typeofIn = (e: Expression): Expression | undefined => {
   const asks = bare(e);
@@ -147,7 +158,7 @@ const isOne = (e: Expression): boolean => {
 };
 
 /** Whether `e` reads the variable `name`. */
-const isNamed = (e: Expression, name: string): boolean => {
+export const isNamed = (e: Expression, name: string): boolean => {
   const read = bare(e);
   return isIdentifier(read) && read.text === name;
 };
