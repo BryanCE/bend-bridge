@@ -353,7 +353,7 @@ describe("a local Set", () => {
       ["U32", "m", U32, held(U32, "u32", op("u32.eq", v("u32"), v("m")))],
       ["Int", "i", INT, held(INT, "int", op("int.eq", v("int"), v("i")))],
       ["Int", "n", INT, held(INT, "int", op("int.eq", v("int"), op("int.from_nat", v("n"))))],
-      ["boolean", "on", BOOL, held(BOOL, "boolean", { v: "pick", cond: v("boolean"), yes: v("on"), no: op("bool.not", v("on")) })],
+      ["boolean", "on", BOOL, held(BOOL, "boolean", op("bool.or", op("bool.and", v("boolean"), v("on")), op("bool.and", op("bool.not", v("boolean")), op("bool.not", v("on")))))],
       ["Size", "size", SIZE, held(SIZE, "size2", op("string.eq", written(SIZE, "size2", "size3", ["large", "small"]), written(SIZE, "size", "size4", ["large", "small"])))],
       ["Size", '"small"', SIZE, held(SIZE, "size2", tag(v("size2"), SIZE, "small"))],
       ["Level", "level", LEVEL, held(LEVEL, "level2", op("string.eq", written(LEVEL, "level2", "level3", ["free", "pro"]), written(LEVEL, "level", "level4", ["free", "pro"])))],
