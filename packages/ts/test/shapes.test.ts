@@ -56,6 +56,12 @@ export function charge(order: Bill, fee: Nat): Bill {
   return order;
 }
 export function narrowed(line: Paid): Bill { return { ...line }; }
+export function copied(bill: Bill): Bill { const next = { ...bill }; return next; }
+export function copied_written(bill: Bill): Bill { const next: Bill = { ...bill }; return next; }
+export function replaced(bill: Bill, id: string): Bill { const next = { ...bill, id }; return next; }
+export function replaced_written(bill: Bill, id: string): Bill { const next: Bill = { ...bill, id }; return next; }
+export function whole(id: string, totalCents: Nat): Bill { const next = { totalCents, id }; return next; }
+export function whole_written(id: string, totalCents: Nat): Bill { const next: Bill = { totalCents, id }; return next; }
 export function local(item: Line): boolean { const { priceCents, qty } = item; return priceCents > qty; }
 export function renamed(item: Line): Nat { const { priceCents: price } = item; return price; }
 export function parameter({ priceCents, qty }: Line, line: Nat): boolean { return priceCents > qty && qty > line; }
@@ -119,6 +125,11 @@ describe("what is read", () => {
     expect(plain(fn("delay")?.body[0])).toMatchObject({ s: "branch", arms: [{ tags: ["shipped"], body: [ret(make("Shipment", { days: v("days") }, "shipped"))] }] });
   });
 
+  test("an object with no declared type is of the one declared type its structure equals", () => {
+    expect(body("replaced")).toEqual([{ s: "let", name: "next", k: ref("Bill"), value: make("Bill", { id: v("id"), totalCents: field("bill", "totalCents") }) }, ret(v("next"))]);
+    for (const name of ["copied", "replaced", "whole"]) expect(body(name)).toEqual(body(`${name}_written`));
+  });
+
   test("a pattern is one let per name, each a field read", () => {
     const over = op("nat.gt", v("priceCents"), v("qty"));
     expect(body("local")).toEqual([taken("priceCents", NAT, "item"), taken("qty", NAT, "item"), ret(over)]);
@@ -176,6 +187,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const WRITE_IT = "write the field in the literal";
   const NAME_IT = "name the value and read its fields";
   const PARAMETER = "pass it in as a parameter";
+  const UNTYPED = ["this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)"] as const;
   const notLiteral = (name: string) => `\`${name}\` is a top-level constant, and its value isn't a number, string or boolean literal`;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["const x: Paid = { ...bill }; return on;", "`bill` has no field size, and this object needs it", WRITE_IT],
@@ -185,6 +197,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const x: Shipment = { ...state }; return on;", "`state` doesn't say which case of Shipment this object is", 'write the case, e.g. `status: "paid"`'],
     ['const x: Shipment = { ...state, status: "shipped" }; return on;', "`state` has no field days, and this object needs it", WRITE_IT],
     ['if (state.status === "placed" && on) { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
+    ['const next = { ...bill, note: "a" }; return on;', ...UNTYPED],
+    ["const next = { ...point }; return on;", ...UNTYPED],
+    ["const next = { ...bill }; next.id = next.id; return on;", "`next.id` is a field, and it is assigned here", "build a new object: { ...next, id: ... }"],
     ["const { qty = 0 } = line; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
     ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ['const { bill: { id = "x" } } = line; return on;', "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
@@ -200,8 +215,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return now > COPIED;", notLiteral("COPIED"), PARAMETER],
     ["return now > OBJECT.most;", notLiteral("OBJECT"), PARAMETER],
   ];
-  const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[], parcel: Parcel";
-  const constants = "const CALLED = Math.max(1, 2);\nconst FIRST = 1;\nconst COPIED = FIRST;\nconst OBJECT = { most: 3 };\nexport interface Wrong { id: string; totalCents: U32 }\n";
+  const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[], parcel: Parcel, point: Point, offset: Offset";
+  const constants = "const CALLED = Math.max(1, 2);\nconst FIRST = 1;\nconst COPIED = FIRST;\nconst OBJECT = { most: 3 };\nexport interface Wrong { id: string; totalCents: U32 }\nexport interface Point { x: Nat; y: Nat }\nexport interface Offset { x: Nat; y: Nat }\n";
   const functions = cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`);
   const parameter = "export function parameter({ bill: { id = \"x\" } }: Line): string { return id; }\n";
   const refused = await read({ ...SHAPES, imports: SHAPES.imports + constants }, "shapes-refused", functions.join("") + parameter);

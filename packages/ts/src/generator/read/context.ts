@@ -114,6 +114,8 @@ export type Context = Given & {
   readonly kindOfType: (type: Type, label: string, mentionedBy: string, site?: Site) => Promise<K | undefined>;
   /** The type at `n`. `label` says what `n` is, and `mentionedBy` what uses its type, when that is more than `n` itself; `site` names one written in place. */
   readonly kindAt: (n: Node, label: string, mentionedBy?: string, site?: Site) => Promise<K | undefined>;
+  /** The declared type whose structure `n` has; undefined, with nothing reported, when no one type is. */
+  readonly kindLike: (n: Node) => Promise<K | undefined>;
   /** The functions the app selected, by their symbols' ids, in the order they are found. */
   readonly selected: Map<number, Found>;
   /** The app functions a selected one calls, at any depth, by id, in the order they are first called. */
@@ -153,6 +155,10 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, gi
     },
     kindOfType,
     kindAt: async (n, label, mentionedBy = label, site) => kindOfType(await checker.getTypeAtLocation(n), `${where(n)} ${label}`, mentionedBy, site),
+    kindLike: async (n) => {
+      const r = await kOf.read(await checker.getTypeAtLocation(n), where(n), n.getText(), undefined);
+      return "k" in r ? r.k : undefined;
+    },
     selected: new Map(),
     helpers: new Map(),
     signatures: new Map(),

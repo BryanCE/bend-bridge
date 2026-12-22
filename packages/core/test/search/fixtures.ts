@@ -3,7 +3,6 @@ import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { presentOf } from "../../src/host-ir.ts";
 import type { How } from "../../src/find-proof.ts";
@@ -21,6 +20,7 @@ import {
   INT_BEND_PATH,
   lowerFunctions,
   lowerLaws,
+  NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   proveLaws,
@@ -30,13 +30,13 @@ import {
   type HostLaw,
   type K,
   type Stmt,
+  type TranslationImports,
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
 
 export const T = { timeout: 120_000 };
 export const LIMIT = 20;
-const NAT_BEND_PATH = fileURLToPath(new URL("../../bend/nat.bend", import.meta.url));
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
 export const intLemmas = lemmasOf(readFileSync(INT_BEND_PATH, "utf8"), INT_ALIAS);
 /** No proofs from an earlier search. */

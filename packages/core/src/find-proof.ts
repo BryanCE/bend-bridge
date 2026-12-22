@@ -87,6 +87,9 @@ export type SearchInput = {
  *
  * Where several lemmas or laws apply to a goal, each is tried on it before a rewrite is added after the first.
  *
+ * In steps 5 and 6, after those, a goal whose sides are the same but for the order and the grouping of the terms of some sums or products
+ * (`Nat` sums and products, `Int` sums) has them all sorted at once. A goal whose terms differ has no such attempt.
+ *
  * An induction arm calls the law on its first smaller value, passing the law's hypotheses on. When Bend refuses that, its goal is rewritten
  * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm
  * like any other: `{==}`, then the rewrites below. A type that refers to itself only through a list, an optional field or another

@@ -286,16 +286,17 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
   return read && lifted({ value: read, k: needed }, k).value;
 };
 
-/** An object literal: each field its type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. */
+/** An object literal: each field its type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. Where its place expects no type, it is of the declared type its structure equals. */
 const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  if (want?.k !== "ref") return cx.refuse(e, "this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)");
+  const type = want ?? (await cx.kindLike(e));
+  if (type?.k !== "ref") return cx.refuse(e, "this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)");
   const entries = entriesOf(cx, e);
-  const d = cx.decls.get(want.name);
+  const d = cx.decls.get(type.name);
   const tagKey = d?.kind === "union" ? d.tagKey : undefined;
-  const which = entries && (tagKey === undefined ? { tag: undefined } : await caseMade(cx, e, entries, want.name, tagKey));
+  const which = entries && (tagKey === undefined ? { tag: undefined } : await caseMade(cx, e, entries, type.name, tagKey));
   if (!which) return undefined;
   const { spread, written } = entries;
-  const declared = fieldsOfCase(cx, want, which.tag);
+  const declared = fieldsOfCase(cx, type, which.tag);
   const fields = new Map<string, Value>();
   if (spread) {
     const from = plainOnly(cx, spread, await operand(cx, spread, undefined, scope), scope);
@@ -315,7 +316,7 @@ const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined
   }
   const at = cx.where(e);
   for (const [name, k] of declared) if (!fields.has(name) && k.k === "maybe" && k.style !== "null") fields.set(name, { v: "none", k, at });
-  return { v: "make", type: want, tag: which.tag, fields, at };
+  return { v: "make", type, tag: which.tag, fields, at };
 };
 
 /** The two sides of `e`, as two values of one type, each read in its own scope. */
