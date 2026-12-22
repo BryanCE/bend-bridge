@@ -6,11 +6,12 @@
 import { basename } from "node:path";
 import { SymbolFlags } from "typescript/async";
 import type { Symbol as TsSymbol } from "typescript/async";
-import type { ArrowFunction, Expression, VariableDeclaration, VariableStatement } from "typescript/ast";
+import type { ArrowFunction, CallExpression, Expression, VariableStatement } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isVariableStatement } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { HostLaw, K, Value } from "@bend-bridge/core";
 import type { DeclaredLaw } from "../read-functions.ts";
+import type { Exported } from "../read-types.ts";
 import { isLawsFile } from "../select.ts";
 import { type Advice, bind, type Context, emptyScope, kindName, type Scope } from "./context.ts";
 import { mixing } from "./operators.ts";
@@ -72,15 +73,11 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
   return why ? cx.refuse(claim.lhs, ...why) : { given, lhs, rhs, k };
 };
 
-/** The law that `d`, declared by `st` in `file`, is; undefined when it is none, or is refused. */
-const lawIn = async (cx: Context, d: VariableDeclaration, st: VariableStatement, file: string): Promise<DeclaredLaw | undefined> => {
-  const init = d.initializer;
-  if (!init || !isCallExpression(init) || !(await fromRuntime(cx, init.expression, "law"))) return undefined;
-  if (!isIdentifier(d.name) || !isExported(st)) return cx.refuse(d, "a law must be exported under its own name", "write `export const law_name = law(...)`");
-  const name = d.name.text;
+/** The law that `init`, a call of `law` which `st` exports as `name` from `file`, declares; undefined when it is refused. */
+const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement, { file, name }: Exported): Promise<DeclaredLaw | undefined> => {
   const besideItsSource = isLawsFile(file) && cx.isAppFile(file.replace(/\.laws\.ts$/, ".ts"));
   const stem = stemOf(file);
-  if (!besideItsSource) cx.refuse(d, `law ${name} is declared in ${cx.show(file)}; laws live in ${stem}.laws.ts beside ${stem}.ts`, "move it to a .laws.ts file beside the function it is about");
+  if (!besideItsSource) cx.refuse(st, `law ${name} is declared in ${cx.show(file)}; laws live in ${stem}.laws.ts beside ${stem}.ts`, "move it to a .laws.ts file beside the function it is about");
   const arrow = init.arguments[0];
   if (!arrow || !isArrowFunction(arrow)) return cx.refuse(init, `law ${name} doesn't take an arrow function`, "write `law((a: Nat) => eq(lhs, rhs))`");
   const nodes = await claimIn(cx, returnedBy(arrow));
@@ -90,16 +87,28 @@ const lawIn = async (cx: Context, d: VariableDeclaration, st: VariableStatement,
   return claim && { name, doc: docOf(st), params: opening.params, ...claim, at: cx.where(st), file };
 };
 
-/** Every law of the app's: `export const name = law((params) => eq(lhs, rhs))`, or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file. */
-export const readLaws = async (cx: Context): Promise<readonly DeclaredLaw[]> => {
+/**
+ * Every law of the app's, and the export each law it declares is, a refused one's too. A law is `export const name = law((params) => eq(lhs, rhs))`,
+ * or the `eq` inside `implies(when, () => ...)`, all imported from the runtime, in the laws file beside a source file.
+ */
+export const readLaws = async (cx: Context): Promise<{ readonly laws: readonly DeclaredLaw[]; readonly lawExports: readonly Exported[] }> => {
   const laws: DeclaredLaw[] = [];
+  const lawExports: Exported[] = [];
   for (const file of cx.appFiles)
     for (const st of file.statements) {
       if (!isVariableStatement(st)) continue;
       for (const d of st.declarationList.declarations) {
-        const law = await lawIn(cx, d, st, file.fileName);
+        const init = d.initializer;
+        if (!init || !isCallExpression(init) || !(await fromRuntime(cx, init.expression, "law"))) continue;
+        if (!isIdentifier(d.name) || !isExported(st)) {
+          cx.refuse(d, "a law must be exported under its own name", "write `export const law_name = law(...)`");
+          continue;
+        }
+        const exported: Exported = { file: file.fileName, name: d.name.text };
+        lawExports.push(exported);
+        const law = await lawFrom(cx, init, st, exported);
         if (law) laws.push(law);
       }
     }
-  return laws;
+  return { laws, lawExports };
 };

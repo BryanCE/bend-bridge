@@ -590,7 +590,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
 /** Every input a build's proof depends on: the config, the types, the hand-written Bend, every source file the types, functions and laws depend on, and the developer's own proofs when there are any. */
 const lockInputs = (files: Files, cfg: Config, configPath: string, app: AppReading, paths: TranslationPaths): string[] => {
   const p = (x: string) => resolve(dirname(configPath), x);
-  const translated = app.frontend.targets.length > 0 || app.frontend.laws.length > 0;
+  const translated = app.frontend.targets.length > 0 || app.frontend.lawExports.length > 0;
   return [configPath, ...(cfg.types === undefined ? [] : [p(cfg.types)]), ...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend)), ...app.sources, ...(translated && files.read(paths.proofs) !== undefined ? [paths.proofs] : [])];
 };
 
@@ -634,6 +634,6 @@ async function readApp(files: Files, root: string, typesFile: string | undefined
     const reading = await readTypes(project, typesFile, baseNames);
     const frontend = await readFunctions(project, reading.kOf, reading.decls, runtime, show, prove);
     const types = reading.finish();
-    return { types, frontend, sources: await reading.filesBehind([...frontend.targets, ...frontend.laws]) };
+    return { types, frontend, sources: await reading.filesBehind([...frontend.targets, ...frontend.lawExports]) };
   });
 }

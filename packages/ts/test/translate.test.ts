@@ -148,39 +148,38 @@ describe("a law that needs a helper law", () => {
 /** What a proofs file of the example imports, with the generated files in `folder`. */
 const importsFrom = (folder: string): string[] => ["import Base", `import ${folder}/types.bend as T`, `import ${folder}/int.bend as BendBridgeInt`, `import ${folder}/proven-ts.bend as P`, `import ${folder}/nat.bend as N`, `import ${folder}/laws-ts.bend as L`];
 const IMPORTS = importsFrom(".");
-/** The constructors of the example's two unions: each name, and how many fields it has. */
-const STATES = { Pending: 0, Paid: 1, Refunded: 1, Failed: 0 };
-const EVENTS = { Pay: 1, Refund: 0, Decline: 0 };
-
-/** A Bend proof that matches each variable in turn, nested, every arm by computation. */
-const splitOn = ([first, ...rest]: readonly (readonly [string, Record<string, number>])[], indent: string): string[] => {
-  if (!first) return [`${indent}{==}`];
-  const [name, ctors] = first;
-  return [`${indent}match ${name}:`, ...Object.entries(ctors).flatMap(([ctor, fields]) => [`${indent}  case T.${ctor}{${fields ? `${name}_n` : ""}}:`, ...splitOn(rest, `${indent}    `)])];
-};
 
 /** The generated files under src/. */
 const srcSide = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([k]) => k.startsWith("src/")));
 
-/** Add a law with three parameters, which the proof search doesn't reach. */
-const addThreeParameterLaw = (dir: string): void => {
-  const laws = join(dir, "src/payments.laws.ts");
-  edit(laws, 'import { step } from "./payments.ts";\n', 'import { step } from "./payments.ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";\n');
-  appendFileSync(laws, "\nexport const repeat_changes_nothing = law((s: PaymentState, e1: PaymentEvent, e2: PaymentEvent) =>\n  eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2)),\n);\n");
-};
-/** The hand proof of that law. */
-const THREE_PARAMETER_PROOF = ["def L.repeat_changes_nothing(s, e1, e2):", ...splitOn([["s", STATES], ["e1", EVENTS], ["e2", EVENTS]], "  ")];
+/** Add a law that is true and that the proof search leaves open: it takes five rewrites with the Nat lemmas, and one arm gets at most three. */
+const addOpenLaw = (dir: string): void =>
+  appendFileSync(join(dir, "src/payments.laws.ts"), [
+    "",
+    "export const refund_regroups_a_sum = law((a: Nat, b: Nat, c: Nat, d: Nat) =>",
+    '  eq(step({ status: "paid", amountCents: a + b + (c + d) }, { type: "refund" }), { status: "refunded", amountCents: a + c + (b + d) }),',
+    ");",
+    "",
+  ].join("\n"));
+/** The hand proof of that law: group both sums to the right, then swap b and c. */
+const HAND_PROOF = [
+  "def L.refund_regroups_a_sum(a, b, c, d):",
+  "  %Equal.sym(Nat, Nat.add(Nat.add(a, b), Nat.add(c, d)), Nat.add(a, Nat.add(b, Nat.add(c, d))), N.Nat.lemma.add_assoc(a, b, Nat.add(c, d))) : {T.Refunded{_} == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}",
+  "  %Equal.sym(Nat, Nat.add(Nat.add(a, c), Nat.add(b, d)), Nat.add(a, Nat.add(c, Nat.add(b, d))), N.Nat.lemma.add_assoc(a, c, Nat.add(b, d))) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{_} : T.PaymentState}",
+  "  %N.Nat.fact.add_left_comm(b, c, d) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{Nat.add(a, _)} : T.PaymentState}",
+  "  {==}",
+];
 
 describe("the default folders", () => {
   test("a hand proof in bend/proofs.bend is found, with the generated files under bend-ts/", () => {
     const dir = workCopy("default-proofs");
     onlyTypesConfig(dir);
-    addThreeParameterLaw(dir);
+    addOpenLaw(dir);
     const imports = importsFrom("../bend-ts");
     const open = build(dir);
     expect(open.out).toContain(`  bend/proofs.bend doesn't exist yet; start it with:\n${imports.map((l) => `    ${l}`).join("\n")}`);
     expect(open.code).toBe(1);
-    writeFileSync(join(dir, "bend/proofs.bend"), [...imports, "", ...THREE_PARAMETER_PROOF, ""].join("\n"));
+    writeFileSync(join(dir, "bend/proofs.bend"), [...imports, "", ...HAND_PROOF, ""].join("\n"));
     const proven = build(dir);
     expect(proven.out).toContain(": 2 found by bend-ts, 1 from bend/proofs.bend");
     expect(proven.out).toContain("proven by your proof in bend/proofs.bend");
@@ -223,7 +222,7 @@ describe("the bridge stops", () => {
     const { dir } = built("refused");
     edit(join(dir, "src/payments.ts"), "  switch (state.status) {", "  while (false) {}\n  switch (state.status) {");
     const r = build(dir);
-    expect(r.out).toMatch(/- src\/payments\.ts:\d+\n {6}a `while` loop isn't translated yet\n {6}fix: recurse on a value that shrinks each step/);
+    expect(r.out).toMatch(/- src\/payments\.ts:\d+\n {6}a `while` loop isn't translated yet\n {6}fix: write a for loop with a count, or for\.\.\.of/);
     expect(r.code).toBe(1);
   }, T);
 
@@ -237,21 +236,21 @@ describe("the bridge stops", () => {
 
   test("a law the search can't prove prints its statement and stub, and a hand proof of it builds", () => {
     const { dir, before } = built("hand-proof");
-    addThreeParameterLaw(dir);
+    addOpenLaw(dir);
     const open = build(dir);
     expect(open.out).toContain("[4] proving 3 law(s) with Bend");
-    expect(open.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
-    expect(open.out).toContain("bend-ts couldn't find a proof for: repeat_changes_nothing");
-    expect(open.out).toContain("    # law repeat_changes_nothing:\n    #   for +s: T.PaymentState\n");
-    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.repeat_changes_nothing(s, e1, e2):\n      {==}");
+    expect(open.out).toContain(": 2 found by bend-ts (2 from the last build), 0 from bend/proofs.bend");
+    expect(open.out).toContain("bend-ts couldn't find a proof for: refund_regroups_a_sum");
+    expect(open.out).toContain("    # law refund_regroups_a_sum:\n    #   for +a: Nat\n");
+    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.refund_regroups_a_sum(a, b, c, d):\n      {==}");
     expect(open.out).toContain(`  bend/proofs.bend doesn't exist yet; start it with:\n${IMPORTS.map((l) => `    ${l}`).join("\n")}`);
     expect(open.code).toBe(1);
     expect(srcSide(generated(dir))).toEqual(srcSide(before));
 
-    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", ...THREE_PARAMETER_PROOF, ""].join("\n"));
+    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", ...HAND_PROOF, ""].join("\n"));
     const proven = build(dir);
-    expect(proven.out).toContain(": 2 found by bend-ts, 1 from bend/proofs.bend");
-    expect(proven.out).toMatch(/ {4}repeat_changes_nothing \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
+    expect(proven.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
+    expect(proven.out).toMatch(/ {4}refund_regroups_a_sum \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
     expect(proven.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(proven.code).toBe(0);
   }, T);
@@ -318,9 +317,10 @@ describe("the bridge stops", () => {
 
   test("a wrong hand proof stops the build at the gate, before any TS is written", () => {
     const { dir, before } = built("bad-proof");
-    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.refund_returns_the_amount(a):", "  L.first_pay_wins(a, a)", ""].join("\n"));
+    addOpenLaw(dir);
+    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.refund_regroups_a_sum(a, b, c, d):", "  L.first_pay_wins(a, b)", ""].join("\n"));
     const r = build(dir);
-    expect(r.out).toContain(": 1 found by bend-ts, 1 from bend/proofs.bend");
+    expect(r.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
     expect(r.out).toContain("some laws in bend/check-ts.bend are not proven; the build stops here");
     expect(r.code).toBe(1);
     expect(srcSide(generated(dir))).toEqual(srcSide(before));

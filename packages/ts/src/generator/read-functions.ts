@@ -10,7 +10,7 @@
  */
 import type { Symbol as TsSymbol } from "typescript/async";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
-import type { KindOf } from "./read-types.ts";
+import type { Exported, KindOf } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
 import { contextFor, type Found } from "./read/context.ts";
 import { readLaws } from "./read/laws.ts";
@@ -40,6 +40,8 @@ export type Frontend = {
   /** The targets and the helpers, as host functions. */
   readonly fns: readonly HostFn[];
   readonly laws: readonly DeclaredLaw[];
+  /** Every law the app declares, a refused one too: a build depends on what each mentions, whether or not it could be read. */
+  readonly lawExports: readonly Exported[];
   readonly problems: readonly Problem[];
 };
 
@@ -66,8 +68,8 @@ export async function readFunctions(project: TsProject, kOf: KindOf, decls: Read
       const fn = await readFunction(cx, f);
       if (fn) fns.push(fn);
     }
-  const laws = await readLaws(cx);
+  const { laws, lawExports } = await readLaws(cx);
   reportRanges(cx, fns, laws);
   const targetsOf = (list: Iterable<Found>): Target[] => [...list].map((f) => f.target);
-  return { targets: targetsOf(cx.selected.values()), helpers: targetsOf(cx.helpers.values()), fns, laws, problems: cx.problems };
+  return { targets: targetsOf(cx.selected.values()), helpers: targetsOf(cx.helpers.values()), fns, laws, lawExports, problems: cx.problems };
 }

@@ -590,7 +590,7 @@ describe("with the bend binary", () => {
     test.each([
       { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.lemma.le_not_gt"] },
       { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
-      { name: "the lower of two is at most the first", l: law("lower_is_at_most_a", twoNats, op("nat.le", of(lower, v("a"), v("b")), v("a")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
+      { name: "the lower of two is at most the first", l: law("lower_is_at_most_x", { x: NAT, y: NAT }, op("nat.le", of(lower, v("x"), v("y")), v("x")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
     ])("a law true on one side only because of what the condition says is found: $name", ({ l, uses }) => {
       const { found, open } = searchWith(l);
       expect(open).toEqual([]);
@@ -616,8 +616,8 @@ describe("with the bend binary", () => {
       const [helper] = searchWith(noneOfItem).found;
       expect(printExpr(helper!.law.lhs)).toMatch(/^P\.lineTotal\.if_item\(b, /);
       expect(printExpr(helper!.law.rhs)).toBe("0n");
-      // Induction on the price proves the side that multiplies by zero, before any lemma is tried.
-      expect(helper!.how).toEqual({ method: "induction", on: ["b", "price"], uses: [] });
+      // No induction on the price: the condition is about this price, so what it says can't be passed on to a smaller one.
+      expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses: ["N.Nat.lemma.mul_zero"] });
     }, T);
 
     test.each([

@@ -161,7 +161,7 @@ describe("host IR -> Bend", () => {
     expect(code(found)).toEqual([...imports, "import ./payments-laws.bend as L", "", `# proof: ${JSON.stringify(record)}`, "def L.first_pay_wins(a, b):", "  {==}", ""]);
     expect(code(entry)).toEqual(["import Base", "import ./payments-found.bend as Found", "import ./payments-proofs.bend as Own", ""]);
     expect(code(emitProofsEntry("./payments-found.bend", undefined))).toEqual(["import Base", "import ./payments-found.bend as Found", ""]);
-    expect(code(attempt)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", ...statement, "", "def first_pay_wins(a, b):", "  {==}", ""]);
+    expect(code(attempt)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", "law L.first_pay_wins:", ...statement.slice(1), "", "def L.first_pay_wins(a, b):", "  {==}", ""]);
     expect(proofStub(law!, TRANSLATION_ALIASES.laws)).toEqual(["def L.first_pay_wins(a, b):", "  {==}"]);
   });
 
@@ -1317,7 +1317,7 @@ describe("host IR -> Bend", () => {
             "def adds(left, i, c):",
             "  match left:",
             "    case 0n: {==}",
-            "    case 1n+p:",
+            "    case 1n++p:",
             "      %N.Nat.lemma.add_succ(p, c) : {P.countTo.count_i(p, 1n+i, 1n+c) == _ : Nat}",
             "      adds(p, 1n+i, 1n+c)",
             "",
