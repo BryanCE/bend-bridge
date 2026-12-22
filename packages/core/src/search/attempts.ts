@@ -27,7 +27,7 @@ export type Pass = { readonly rewrites: Rewrites; readonly choices?: PatternsOf 
 export type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined; readonly stuck: Stuck | undefined; readonly shape: number; readonly at: string | undefined; readonly closed: readonly string[] };
 
 /** An arm that is only `{==}`. */
-const BARE: Computed = { by: "computation", steps: [], smaller: [] };
+const BARE: Computed = { by: "computation", steps: [], smaller: [], open: [] };
 
 /** An arm being settled: how it ends now, the endings left to try, and Bend's refusals of its goal so far: before any rewrite first, then after those it tried. */
 type Unsettled = { readonly arm: Arm; readonly left: ReturnType<typeof endingsOf>; readonly goals: Refusal[]; ending: Ending };

@@ -96,14 +96,16 @@ export type SearchInput = {
  * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm
  * like any other: `{==}`, then the rewrites below. A type that refers to itself only through a list, an optional field or another
  * declared type gets no induction.
- * Where its goal is the loop the law is about, it also calls the law on the values the next round has, such as a counted loop's next index.
+ * It may call the law on a smaller value with any values for the other parameters, and tries, beside those it has, the ones its goal gives the loop, or another def, that the law is about, once its splits are made:
+ * the next round's, such as a counted loop's next index. That is the whole proof where the goal is that loop, and else one more fact in hand: `loop(rest, max(at, x)) >= max(at, x)` gives `loop(rest, max(at, x)) >= at`.
+ * Where the goal has the loop short of those values, as `loop(rest)` handed to the body, a helper law about a condition is told what the law says of the rest for every value of them, as they come only on one side of its split.
  * An arm whose `{==}` is refused where one of the law's conditions is false is closed by refuting that hypothesis. Where Bend can't
  * compute a condition, the arm's goal is rewritten with what the hypothesis says of it, at every place the goal has that condition; in
  * steps 5 and 6, also after up to two lemmas that bring the goal to have it.
  *
  * Every comparison of two `Nat`s in an arm's goal, whether it is all of a side or a part of it, as in `a < b && c < d`, is settled where it can be (`search/order.ts`): by a fact in hand (an induction hypothesis,
  * a condition a split kept, one of the law's conditions), however either is spelled, as `low <= high` makes `low > high` false, else in steps 5 and 6 by a lemma, from as many facts as it takes, as `a <= b` gives
- * `a <= 1n+b` and nothing need be known for `min(a, b) <= a`. The goal is rewritten with what all of them compute to, in one attempt, and computed again. Each fact is read as Bend computes it in that arm: a condition
+ * `a <= 1n+b` and nothing need be known for `min(a, b) <= a`. What such a lemma takes may itself be by one, as `at <= max(at, x)` is. The goal is rewritten with what all of them compute to, in one attempt, and computed again. Each fact is read as Bend computes it in that arm: a condition
  * `!isEmpty(slot)` says `start < end` once `slot` is split.
  *
  * An arm whose `{==}` is refused with two sides that can never be equal, where every condition is true, shows the law is false:
@@ -118,7 +120,7 @@ export type SearchInput = {
  * closed, get no helper law. A law gets at most three helper
  * laws, those of its helper laws among them, and each has a turn of its own. One about a condition, or about what another call gives, gets helper laws in turn, of the same kind first, then, for one about a condition, those of 2 below, then, for its goals simplest shape first,
  * the goal for each value of a call it is stuck on (3 below), and that goal alone, told nothing, for every value of its variables, by induction on a list a def goes over: what the helper law is told is about the whole list, so it
- * can't do that induction itself. One still not found has a turn that splits further, as below, with the attempts it has left. One that is found is a law like the others, and the open laws have their turns again; one that
+ * can't do that induction itself. One still not found has a turn that splits further, as below, with the attempts it has left, and helper laws for the goals of that. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
  * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try

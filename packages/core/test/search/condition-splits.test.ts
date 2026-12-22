@@ -39,7 +39,7 @@ test.each([
   { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.fact.gt_not_le"] },
   { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.fact.lt_not_le"] },
   { name: "the lower of two is at most the first", l: law("lower_is_at_most_x", { x: NAT, y: NAT }, op("nat.le", of(lower, v("x"), v("y")), v("x")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
-  { name: "the higher of two is at least the second, as `x > y` gives `x >= y`", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL), uses: ["N.Nat.lemma.ge_flip", "N.Nat.lemma.le_of_lt", "N.Nat.lemma.ge_self"] },
+  { name: "the higher of two is at least the second, as `x > y` gives `x >= y`", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL), uses: ["N.Nat.lemma.ge_flip", "N.Nat.lemma.le_of_lt", "N.Nat.lemma.gt_flip", "N.Nat.lemma.ge_self"] },
 ])("a law true on one side only because of what the condition says is found: $name", ({ l, uses }) => {
   const { found, open } = searchWith(l);
   expect(open).toEqual([]);

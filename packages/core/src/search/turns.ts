@@ -136,7 +136,7 @@ function* helpersIn(context: Context, open: Unproven, { general }: Helper): Gene
 
 /**
  * Try `helpers` for `open`, as many as it has left; whether one was found. They are stated for the goals of `stuck`: `open`, or a helper law of
- * its own. One about a condition, or told no fact, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is. One still not found has a turn that splits further.
+ * its own. One about a condition, or told no fact, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is. One still not found has a turn that splits further, and helper laws for the goals of that.
  */
 export function help(context: Context, open: Unproven, helpers: Iterable<Helper>, stuck: Unproven = open): boolean {
   const { found, stated, ways } = context;
@@ -149,9 +149,11 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     open.helpers++;
     const named: BendLaw = { ...helper.law, name: helperName(stuck.law, found) };
     const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
-    if (prove(context, tried) === true) return true;
-    while (help(context, open, helpersIn(context, tried, helper), tried)) if (prove(context, tried) === true) return true;
-    if (prove(context, tried, true) === true) return true;
+    for (const deeper of [false, true]) {
+      const isFound = (): boolean => prove(context, tried) === true || (deeper && prove(context, tried, true) === true);
+      if (isFound()) return true;
+      while (help(context, open, helpersIn(context, tried, helper), tried)) if (isFound()) return true;
+    }
   }
   return false;
 }

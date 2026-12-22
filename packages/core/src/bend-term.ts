@@ -82,8 +82,14 @@ export const printDef = (d: BendDef): string[] => [
 export const hypothesesOf = (given: readonly unknown[]): readonly string[] => given.map((_, i) => `h${i + 1}`);
 
 /**
+ * Whether a parameter is a function, as `@+at:Nat -> {...}` is: a proof for every value of `at`. Bend refuses `+` on one: only data can be used many times, and a function isn't data.
+ * An equality is data, whatever its sides hold, so an arrow after its `{` doesn't count.
+ */
+const isFunction = ({ type }: Param): boolean => /^[^{]* -> /.test(type);
+
+/**
  * A law as Bend source lines, open: its proof is a def headed by {@link proofHead}.
- * Every variable is reusable (`+`): the proof, not the statement, decides how often it is used.
+ * Every variable but a function is reusable (`+`): the proof, not the statement, decides how often it is used.
  * Each condition is a hypothesis: a value the proof takes, which says the condition is true.
  */
 export const printLaw = (l: BendLaw): string[] => {
@@ -91,7 +97,7 @@ export const printLaw = (l: BendLaw): string[] => {
   return [
     ...comments(l.doc),
     `law ${l.name}:`,
-    ...l.params.map((p) => `  for +${p.name}: ${p.type}`),
+    ...l.params.map((p) => `  for ${isFunction(p) ? "" : "+"}${p.name}: ${p.type}`),
     ...l.given.map((when, i) => `  for ${hypotheses[i]}: {${printExpr(when)} == True{} : Bool}`),
     `  {${printExpr(l.lhs)} == ${printExpr(l.rhs)} : ${l.type}}`,
   ];

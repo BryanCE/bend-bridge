@@ -6,13 +6,15 @@
 import type { BendOutcome, Refusal } from "../bend-failure.ts";
 import { printedLemma, readTerm, replaceTerm, rewriteWith, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
 import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
+import { freshName } from "../lower-host.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
-import { flipped, NO_USES, stuckOf, type Known, type Stuck } from "./in-hand.ts";
+import { flipped, givenTo, NO_USES, openFact, stuckOf, type Known, type Open, type Stuck } from "./in-hand.ts";
 import { saysWhether, settlingsOf, type Rewrite } from "./order.ts";
 import { simplifying } from "./simplify.ts";
 import { hasSum, nextSorting } from "./sums.ts";
+import { isTranslated, termsIn } from "./terms.ts";
 
 /**
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
@@ -42,11 +44,7 @@ function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly va
   const loop = readTerm(printExpr(law.lhs));
   const goal = printedLemma(law.name, expected)?.lhs;
   if (loop?.t !== "call" || goal?.t !== "call" || goal.fn !== loop.fn) return undefined;
-  const params = new Set(law.params.map((p) => p.name));
-  const given = new Map(loop.args.flatMap((x, i): (readonly [string, Term])[] => {
-    const next = goal.args[i];
-    return x.t === "var" && params.has(x.name) && next ? [[x.name, next]] : [];
-  }));
+  const given = givenTo(loop, goal, new Set(law.params.map((p) => p.name))) ?? new Map<string, Term>();
   const left = given.get(smaller?.param ?? "");
   const [first] = smaller?.values ?? [];
   if (first === undefined || left?.t !== "var" || !smaller?.values.includes(left.name)) return undefined;
@@ -54,26 +52,47 @@ function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly va
   return calledWith(left.name, given) === calledWith(first, new Map()) ? undefined : { value: left.name, given };
 }
 
+/** What the law says of an arm's smaller values, and of each for every value of the law's parameters that the arm doesn't match. */
+type Smaller = Pick<Computed, "smaller" | "open">;
+
 /**
  * What `law` says of each of an arm's smaller values. `refused` is Bend's refusal of the law on the first of them as the whole proof: it
  * has what the law says there, as Bend prints it.
  */
-function smallerFacts(law: BendLaw, arm: Arm, { observed }: Refusal): readonly Known[] {
+function smallerFacts(law: BendLaw, arm: Arm, { observed, context }: Refusal): Smaller {
   const values = arm.smaller?.values ?? [];
   const [first] = values;
   const told = printedLemma(law.name, observed);
-  if (first === undefined || !told) return [];
-  return values.flatMap((value): Known[] => {
-    const at = new Map<string, Term>([[first, { t: "var", name: value }]]);
-    const call = printExpr(onSmaller(law, arm, value, new Map()));
+  if (first === undefined || !told) return { smaller: [], open: [] };
+  const known = (value: string, given: ReadonlyMap<string, Term>): Known => {
+    const at = new Map<string, Term>([...given, [first, { t: "var", name: value }]]);
+    const call = printExpr(onSmaller(law, arm, value, given));
     const [lhs, rhs] = [substitute(told.lhs, at), substitute(told.rhs, at)];
     // A side that is a variable is in most goals, so the law is used from its other side: `tree == mirror(mirror(tree))` right to left.
     // The law on a smaller value is passed every hypothesis.
     const uses = { hypotheses: hypothesesOf(law.given), smaller: [value] };
     const plain: Known = { ...told, ...uses, name: call, lhs, rhs };
-    const known = lhs.t === "var" ? flipped(plain) : plain;
-    return known.lhs.t === "var" ? [] : [known];
+    return lhs.t === "var" ? flipped(plain) : plain;
+  };
+  const names = new Set([...context.map((c) => c.name), ...law.params.map((p) => p.name)]);
+  // A law with facts to be told says nothing of other values until those facts are known there.
+  const others = toldTo(law).length > 0 ? [] : law.params.filter((p) => p.name !== arm.smaller?.param && !arm.matched.has(p.name));
+  const open = values.flatMap((value): Open[] => {
+    const carried = loopIn(told, others.map((p) => p.name));
+    const over = others.filter((p) => carried.has(p.name)).map((p) => ({ from: p.name, name: freshName(p.name, names), type: p.type }));
+    const fact = openFact(over, (at) => known(value, new Map(over.map((p) => [p.from, at.get(p.name) ?? { t: "var", name: p.name }]))));
+    return fact ? [fact] : [];
   });
+  return { smaller: values.map((value) => known(value, new Map())).filter((fact) => fact.lhs.t !== "var"), open };
+}
+
+/** Those of `names` that the first call of a translated def in what `told` says, the outermost that takes any, takes as they are: what a loop carries. */
+function loopIn({ lhs, rhs }: Lemma, names: readonly string[]): ReadonlySet<string> {
+  for (const x of [lhs, rhs].flatMap((side) => [...termsIn(side)])) {
+    const taken = x.t === "call" && isTranslated(x) ? names.filter((name) => x.args.some((arg) => arg.t === "var" && arg.name === name)) : [];
+    if (taken.length > 0) return new Set(taken);
+  }
+  return new Set();
 }
 
 /**
@@ -106,23 +125,23 @@ function inductionSteps(law: BendLaw, facts: readonly Known[], { expected }: Ref
  */
 export function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): Generator<Ending, undefined, BendOutcome> {
   let steps: readonly Step[] = [];
-  let smaller: readonly Known[] = [];
-  const computing = (made: readonly Step[]): Computed => ({ by: "computation", steps: made, smaller });
+  let facts: Smaller = { smaller: [], open: [] };
+  const computing = (made: readonly Step[]): Computed => ({ by: "computation", steps: made, ...facts });
   const [value] = arm.smaller?.values ?? [];
   if (value !== undefined) {
     const as = yield { by: "smaller", value, given: new Map() };
     if (as.kind !== "wrong-proof") return undefined;
     const next = nextRound(law, arm, as);
     if (next && (yield { by: "smaller", ...next }).kind !== "wrong-proof") return undefined;
-    smaller = smallerFacts(law, arm, as);
-    steps = inductionSteps(law, smaller, as);
+    facts = smallerFacts(law, arm, as);
+    steps = inductionSteps(law, facts.smaller, as);
   }
   const refused = new Set<string>();
   let goal: BendOutcome = yield computing(steps);
   // Bend refuses the rewrites themselves where the law on a smaller value isn't about the goal, as when a condition isn't known to hold there.
   if (steps.length > 0 && goal.kind !== "mismatch") {
     steps = [];
-    smaller = [];
+    facts = { smaller: [], open: [] };
     goal = yield computing(steps);
   }
   for (let made = 0; goal.kind === "mismatch" && made < MAX_REWRITES; made++) {
@@ -177,7 +196,7 @@ function settleWith(name: string, { law, args, from, to, around, uses, first, pr
   const made = first && assume(first, goal);
   const stated = made?.goal ?? goal;
   const call = `${name}(${args.join(", ")})`;
-  return [...(first && made ? [{ line: made.line, hypotheses: first.hypotheses, smaller: first.smaller }] : []), { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${proofFrom?.(call) ?? call}) : {${showTerm(around)} == ${showTerm(stated.rhs)} : ${goal.type}}`, fact: name, ...uses }];
+  return [...(first && made ? [{ line: made.line, hypotheses: first.hypotheses, smaller: first.smaller }] : []), { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${proofFrom?.(call) ?? call}) : {${showTerm(around)} == ${showTerm(stated.rhs)} : ${goal.type}}`, facts: [name], ...uses }];
 }
 
 /** The steps that sort the terms of every sum the two sides of `goal` differ in, with the lemmas in `facts`; none where they differ in any other way. */
@@ -187,7 +206,7 @@ function sortingSteps(goal: Goal, facts: readonly Fact[]): readonly Step[] {
   for (let next = nextSorting(sorted, facts); next; next = nextSorting(sorted, facts)) {
     const made = assume(next.known, sorted);
     if (!made) break;
-    steps.push({ line: made.line, fact: next.fact, ...NO_USES });
+    steps.push({ line: made.line, facts: [next.fact], ...NO_USES });
     sorted = made.goal;
   }
   return steps;
@@ -209,7 +228,7 @@ function* normalSteps(goal: Goal, lemmas: readonly Lemma[], { facts, sides }: Re
     const simpler = [...simplifying(at, lemmas, sides)];
     const normal = simpler.at(-1)?.goal ?? at;
     const sorting = sortingSteps(normal, facts);
-    const made = [...simpler.map(({ line, fact }): Step => ({ line, fact, ...NO_USES })), ...sorting];
+    const made = [...simpler.map(({ line, fact }): Step => ({ line, facts: [fact], ...NO_USES })), ...sorting];
     const isClosed = sorting.length > 0 || showTerm(normal.lhs) === showTerm(normal.rhs);
     if (made.length === 0 || (!isClosed && !hasSum(normal))) return;
     steps = [...steps, ...made];
@@ -221,11 +240,11 @@ function* normalSteps(goal: Goal, lemmas: readonly Lemma[], { facts, sides }: Re
 /** The steps that rewrite `goal` with each of `rewrites` that it still has a place for, one after another. */
 function settlingSteps(goal: Goal, rewrites: readonly Rewrite[]): readonly Step[] {
   let left = goal;
-  return rewrites.flatMap(({ fact, ...known }): Step[] => {
+  return rewrites.flatMap(({ facts, ...known }): Step[] => {
     const made = assume(known, left);
     if (!made) return [];
     left = made.goal;
-    return [{ line: made.line, ...(fact !== undefined && { fact }), hypotheses: known.hypotheses, smaller: known.smaller }];
+    return [{ line: made.line, facts, hypotheses: known.hypotheses, smaller: known.smaller }];
   });
 }
 
@@ -279,7 +298,7 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
     if (!known) return;
     for (const side of sides) {
       const next = rewriteWith(known, goal, side);
-      if (next) yield { step: { line: next.line, fact: lemma.name, ...NO_USES }, goal: next.goal };
+      if (next) yield { step: { line: next.line, facts: [lemma.name], ...NO_USES }, goal: next.goal };
     }
   };
   const onward = function* (goal: Goal): Generator<Rewritten> {

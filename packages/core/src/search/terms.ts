@@ -51,6 +51,9 @@ export const BOOL_DEFS: ReadonlyMap<string, (first: boolean, second: boolean) =>
   ["Bool.not", (first) => !first],
 ]);
 
+/** Whether `x` calls a translated def. */
+export const isTranslated = ({ fn }: Call): boolean => fn.startsWith(`${TRANSLATION_ALIASES.module}.`);
+
 /** The name of a def lifted out of a translated function for one of `roles`, as `lowerFunctions` names it: `P.f.<role>_x`. */
 export function helperDef(...roles: readonly string[]): RegExp {
   return new RegExp(`^${TRANSLATION_ALIASES.module}\\.\\w+(?:\\.\\w+)*\\.(?:${roles.join("|")})_\\w+$`);

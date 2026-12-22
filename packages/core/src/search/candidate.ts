@@ -8,7 +8,7 @@ import { hypothesesOf, printTail, type BendLaw, type Expr, type Param, type Tail
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { How } from "../find-proof.ts";
 import { freshName } from "../lower-host.ts";
-import type { Known, Uses } from "./in-hand.ts";
+import type { Known, Open, Uses } from "./in-hand.ts";
 import type { Shape, Split } from "./shapes.ts";
 
 /** The name a law goes by in a proof, its own included. */
@@ -23,18 +23,18 @@ export type Opening = Split & Origin & { readonly under: ReadonlyMap<string, Ter
 /** Every match a proof makes. */
 export type Matches = { readonly shape: Shape; readonly openings: readonly Opening[] };
 
-/** A `%` line that rewrites a goal, and what it rewrites with: the lemma or law `fact`, by the name a proof has for it, or a fact in hand alone. A lemma or a helper law may take facts in hand too. */
-export type Step = Uses & { readonly line: string; readonly fact?: string };
+/** A `%` line that rewrites a goal, and what it rewrites with: the lemmas or laws `facts`, by the name a proof has for each, or a fact in hand alone. A lemma or a helper law may take facts in hand too. */
+export type Step = Uses & { readonly line: string; readonly facts?: readonly string[] };
 
 /**
  * How one arm is proven: by the law on the smaller value `value`, or by computation, after rewriting its goal with each of `steps`.
  * `given` has what the law is called with for its other parameters; one it lacks is what the arm knows of it. `smaller` has what the law
- * says of the arm's smaller values, whichever of it the steps use.
+ * says of the arm's smaller values, whichever of it the steps use, and `open` the same for any values of the law's other parameters.
  */
 export type Ending = { readonly by: "smaller"; readonly value: string; readonly given: ReadonlyMap<string, Term> } | Computed;
 
 /** An ending by computation. */
-export type Computed = { readonly by: "computation"; readonly steps: readonly Step[]; readonly smaller: readonly Known[] };
+export type Computed = { readonly by: "computation"; readonly steps: readonly Step[]; readonly smaller: readonly Known[]; readonly open: readonly Open[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
 type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
@@ -77,8 +77,8 @@ function printedForm(ctor: string, binds: readonly string[]): Term {
   return ctor === "Con" && first && second ? { t: "cons", head: first, tail: second } : { t: "ctor", ctor, args };
 }
 
-/** Whether a parameter is a proof of an equality, as a helper law about a condition takes one. */
-export const isEquation = ({ type }: Param): boolean => type.startsWith("{");
+/** Whether a parameter is a proof of an equality, as a helper law about a condition takes one, or of one for every value of some variables, `@+at:Nat -> {...}`. */
+export const isEquation = ({ type }: Param): boolean => /^(?:@[^{}@]* -> )*\{/.test(type);
 
 /** Whether `law` is a helper law about a condition or another call's result: it alone is told, as a parameter, what that equals. */
 export const isAboutCondition = ({ params }: BendLaw): boolean => params.some(isEquation);
@@ -163,7 +163,7 @@ function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly End
   return {
     method: endings.some((e) => e.by === "smaller" || usesSmaller(e)) ? "induction" : split.length ? "cases" : "computation",
     on: [...new Set(law.params.flatMap((p) => split.filter((s) => s.param === p.name).map((s) => s.written)))],
-    uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => (step.fact === undefined ? [] : [step.fact])))],
+    uses: [...new Set(endings.flatMap(stepsOf).flatMap((step) => step.facts ?? []))],
   };
 }
 

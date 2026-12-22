@@ -5,10 +5,9 @@
  */
 import type { Refusal } from "../bend-failure.ts";
 import { natOf, printedLemma, readTerm, type Term } from "../bend-read.ts";
-import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { Arm, Opening } from "./candidate.ts";
 import { ofList, type Pattern, type PatternsOf } from "./shapes.ts";
-import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
+import { BOOL_DEFS, helperDef, isTranslated, termsIn, type Call } from "./terms.ts";
 
 /** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. Opening a type with one constructor isn't counted. */
 const MAX_OPENINGS = 3;
@@ -18,9 +17,6 @@ const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when", "cases");
 
 /** Base's defs on an optional, or on a list it reads by position, that a translated value calls. Each takes a quantity and a type, then the value it matches. */
 const MATCHES_THIRD: ReadonlySet<string> = new Set(["Maybe.default", "Maybe.or", "List.get", "List.drop", "List.take"]);
-
-/** Whether `x` calls a translated def. */
-export const isTranslated = ({ fn }: Call): boolean => fn.startsWith(`${TRANSLATION_ALIASES.module}.`);
 
 /** The list `x` is the length of; undefined for any other term. */
 const measured = (x: Term): Term | undefined => (x.t === "call" && x.fn === "List.length" ? x.args[2] : undefined);

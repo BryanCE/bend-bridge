@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import { findProofs, type BendLaw } from "../../src/index.ts";
-import { addEach, amountIsKept, at, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lit, lowered, NAT, natLemmas, NO_EARLIER, none, of, onlyPays, PROVEN, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
+import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, LIMIT, lit, lowered, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, PROVEN, reach, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
 
 test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
   const refusal = (expected: string, observed: string, note = ""): string =>
@@ -51,7 +51,7 @@ test("a loop that names each item's position gives helper laws for every positio
 describe("about real loops", () => {
   test("the lowered loops have the shapes these laws are about", () => {
     const loops = lowered.defs.map((d) => d.name).filter((name) => /\.(?:for|body)_/.test(name));
-    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e"]);
+    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e", "reach.body_x", "reach.for_x"]);
   });
 
   test("a loop that only steps: found by induction on its list, with no helper law", () => {
@@ -123,3 +123,13 @@ describe("about real loops", () => {
     }, T);
   });
 });
+
+test("a loop with a `break` that only raises a number gives at least the first: the helper law about the `break` is told what the law says of the rest from any number", () => {
+  const l = law("reach_is_no_less", { xs: NATS, start: NAT }, op("nat.ge", of(reach, v("xs"), v("start")), v("start")), lit(BOOL, true), [], BOOL);
+  const { found, open } = search([l], LIMIT, undefined, natLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "cases"], [l.name, "induction"]]);
+  expect(found[0]!.law.params.at(-1)?.type).toBe("@+start2:Nat -> {Cmp.is_ge(Nat.cmp(P.reach.for_x(xs_tail, start2), start2)) == True{} : Bool}");
+  for (const lemma of ["le_trans", "le_max_left"]) expect(found[0]!.how.uses).toContain(`N.Nat.lemma.${lemma}`);
+  expect(gate([l], found)).toBe(PROVEN);
+}, T);

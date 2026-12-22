@@ -383,7 +383,12 @@ export const contains = fnOf("contains", { outer: SLOT, inner: SLOT }, BOOL, ret
 export const spanOf = fnOf("spanOf", twoSlots, SLOT, ret(record(SLOT, { start: op("nat.min", field("a", "start"), field("b", "start")), end: op("nat.max", field("a", "end"), field("b", "end")) })));
 // `return freshestFirst(jobs.filter((job) => job.id === id));`
 export const freshestOf = fnOf("freshestOf", { jobs: JOBS, id: STRING }, JOBS, ret(of(freshestFirst, { v: "over", how: "filter", list: v("jobs"), item: "job", k: JOB, body: op("string.eq", field("job", "id"), v("id")), at })));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf];
+// `let at = start; for (const x of xs) { if (x > at) break; at = Math.max(at, x); } return at;`
+export const reach = fnOf("reach", { xs: NATS, start: NAT }, NAT, local("at", NAT, v("start")), {
+  s: "each", item: "x", k: NAT, list: v("xs"), at,
+  body: [{ s: "if", cond: op("nat.gt", v("x"), v("at")), yes: [{ s: "break", at }], no: [], at }, set("at", op("nat.max", v("at"), v("x")))],
+}, ret(v("at")));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

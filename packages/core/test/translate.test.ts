@@ -30,6 +30,7 @@ import {
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
   compileModule,
+  type BendLaw,
   type HostFn,
   type HostLaw,
   type K,
@@ -319,6 +320,24 @@ describe("host IR -> Bend", () => {
       ]);
       expect(proofStub(law, TRANSLATION_ALIASES.laws)[0]).toBe("def L.refund_returns(state, h12, h1, h2):");
     });
+
+    test("every parameter but a function is reusable, as Bend refuses `+` on one", () => {
+      const law: BendLaw = {
+        doc: [], name: "holds_at_two", given: [], lhs: { t: "lit", text: "Nat.is_le(2n, n)" }, rhs: { t: "lit", text: "True{}" }, type: "Bool",
+        params: [{ name: "n", type: "Nat" }, { name: "e", type: "{n == 2n : Nat}" }, { name: "s", type: "@+at:Nat -> {Nat.is_le(at, n) == True{} : Bool}" }],
+      };
+      expect(printLaw(law).slice(1, -1)).toEqual(["  for +n: Nat", "  for +e: {n == 2n : Nat}", "  for s: @+at:Nat -> {Nat.is_le(at, n) == True{} : Bool}"]);
+
+      const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+      const file = join(mkdtempSync(join(tmpdir(), "bend-bridge-function-")), "law.bend");
+      const prove = (statement: readonly string[]) => {
+        writeFileSync(file, ["import Base", "", ...statement, "", "def holds_at_two(n, e, s):", "  s(2n)", ""].join("\n"));
+        return proveLaws(nodeFiles(process.platform), bend, file);
+      };
+      const r = prove(printLaw(law));
+      expect(r.ok ? "" : r.output).toBe("");
+      expect(prove(printLaw(law).map((line) => line.replace("for s:", "for +s:"))).ok).toBe(false);
+    }, T);
 
     test("a problem in a condition is reported, and the law is left out", () => {
       const r = lowerLaws([{ ...refundReturns, given: [of(isPaid, v("gone"))] }], sigs, decls, nameOf);

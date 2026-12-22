@@ -8,11 +8,11 @@ import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, 
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
 import { COMPUTE, isAboutCondition, isEquation } from "./candidate.ts";
-import { flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
-import { awaited, getsFurther, isTranslated, listsGoneOver } from "./openings.ts";
+import { awaitingValues, fitTogether, flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
+import { awaited, getsFurther, listsGoneOver } from "./openings.ts";
 import { comparedIn, tighterThan } from "./order.ts";
 import type { Pattern, PatternsOf } from "./shapes.ts";
-import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
+import { BOOL_DEFS, differencesBetween, helperDef, isTranslated, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /**
  * A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them.
@@ -163,13 +163,14 @@ type Asked = { readonly call: Call; readonly gives: string };
 /**
  * The helper law about the call `c`, a condition or another, of a refused goal of Bend type `type`: the goal with a variable `b` in place of `c`, for
  * every value of that and of the goal's other variables, given that `c` equals `b`, and each fact in
- * `told`, with `b` in place of `c` there too. The goal is the helper law at `c`, which equals itself.
+ * `told`, with `b` in place of `c` there too, and each open fact whose values the goal waits on, for every value. The goal is the helper law at `c`, which equals itself.
  *
  * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there. A fact that waited on `c` computes there as the goal does, and may be false.
  */
-function helperOn({ call: c, gives }: Asked, [expected, observed]: readonly [Term, Term], refused: Refusal, told: readonly Known[], type: string): GoalHelper {
-  const names = new Set([expected, observed, ...told.flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
-  const free = typedIn(refused, names);
+function helperOn({ call: c, gives }: Asked, [expected, observed]: readonly [Term, Term], stuck: Stuck, told: readonly Known[], type: string): GoalHelper {
+  const open = awaitingValues(stuck).filter((fact) => fitTogether([...told, fact])).map((fact) => ({ ...fact, says: fact.at(new Map()) }));
+  const names = new Set([expected, observed, ...[...told, ...open.map(({ says }) => says)].flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
+  const free = typedIn(stuck, names);
   const taken = new Set(names);
   const fresh = (base: string): string => {
     const name = freshName(base, taken);
@@ -178,10 +179,12 @@ function helperOn({ call: c, gives }: Asked, [expected, observed]: readonly [Ter
   };
   const splits = fresh("b");
   const over = (side: Term): string => showTerm(replaceTerm(side, c, { t: "var", name: splits }));
-  const facts = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : ${gives}}` }, ...told.map((known): Param => ({ name: fresh("s"), type: `{${over(known.lhs)} == ${over(known.rhs)} : ${known.type}}` }))];
+  const equation = (known: Known): string => `{${over(known.lhs)} == ${over(known.rhs)} : ${known.type}}`;
+  const facts = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : ${gives}}` }, ...told.map((known): Param => ({ name: fresh("s"), type: equation(known) })),
+    ...open.map(({ over: every, says }): Param => ({ name: fresh("s"), type: `${every.map((p) => `@+${p.name}:${p.type} -> `).join("")}${equation(says)}` }))];
   return {
     law: { doc: [], params: [{ name: splits, type: gives }, ...free, ...facts], given: [], lhs: { t: "lit", text: over(expected) }, rhs: { t: "lit", text: over(observed) }, type }, splits: { on: splits },
-    args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...told.map((known) => known.name)], from: expected, to: observed, around: HOLE, uses: usesOf(told),
+    args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...told.map((known) => known.name), ...open.map(({ over: every, says }) => `${every.map((p) => `${p.name} => `).join("")}${says.name}`)], from: expected, to: observed, around: HOLE, uses: usesOf([...told, ...open]),
   };
 }
 

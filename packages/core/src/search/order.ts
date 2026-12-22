@@ -9,8 +9,8 @@ import { isEquation } from "./candidate.ts";
 import { fitTogether, NO_USES, together, usesOf, type Known, type Uses } from "./in-hand.ts";
 import { NAT_LAWS, readSignature, termsIn, type PrintedType } from "./terms.ts";
 
-/** An equality to rewrite a goal with, the lemma or law it is by, by name, where there is one, and what it takes. */
-export type Rewrite = Known & { readonly fact: string | undefined };
+/** An equality to rewrite a goal with, the lemmas and laws it is by, by name, and what it takes. */
+export type Rewrite = Known & { readonly facts: readonly string[] };
 
 /** A comparison of two Nats as Bend prints it, and whether it holds. */
 type Comparison = { readonly def: string; readonly a: Term; readonly b: Term; readonly holds: boolean };
@@ -67,8 +67,8 @@ function comparisonIn({ lhs, rhs }: Pick<Goal, "lhs" | "rhs">): Comparison | und
   return right !== undefined ? readComparison(lhs, right) : left !== undefined ? readComparison(rhs, left) : undefined;
 }
 
-/** The term that proves a comparison the lemmas are about, the lemma or law it is by, by name, where there is one, and what it takes. */
-type Proof = Uses & { readonly proof: string; readonly fact: string | undefined };
+/** The term that proves a comparison the lemmas are about, the lemmas and laws it is by, by name, and what it takes. */
+type Proof = Uses & { readonly proof: string; readonly facts: readonly string[] };
 
 /** A fact as the lemmas say it: what it says holds, and the proof of that. */
 type Given = Proof & { readonly says: Term };
@@ -88,10 +88,10 @@ function givenBy(known: Known): Given | undefined {
   const { says, spelling } = plain;
   const { hypotheses, smaller } = known;
   const printed = unwrapped(known.lhs, holds, known.name);
-  if (!spelling) return { says, proof: printed, fact: undefined, hypotheses, smaller };
+  if (!spelling) return { says, proof: printed, facts: [], hypotheses, smaller };
   const [from, to, value] = [spelling.lhs, spelling.rhs, bool(comparison.holds)].map(showTerm);
   const proof = `Equal.trans(Bool, ${to}, ${from}, ${value}, Equal.sym(Bool, ${from}, ${to}, ${spelling.name}), ${printed})`;
-  return { says, proof: unwrapped(spelling.rhs, comparison.holds, proof), fact: spelling.law, hypotheses, smaller };
+  return { says, proof: unwrapped(spelling.rhs, comparison.holds, proof), facts: [spelling.law], hypotheses, smaller };
 }
 
 /** Every way to take `n` of `items`, in every order. */
@@ -110,11 +110,11 @@ function* callsOf(lemma: string, statement: string, says: Term, holds: boolean, 
   const values = params.filter((p) => !isEquation(p)).map((p) => p.name);
   // Read as a rewrite, the lemma takes what it claims and needs to the values it is about there.
   const about: Lemma = { name: lemma, params: values, lhs: all([claim, ...needs].map((x) => x.lhs)), rhs: all(values.map((name) => ({ t: "var", name }))), type: "Bool" };
-  for (const facts of takes(given, needs.length)) {
-    const found = fitTogether(facts) ? rewriteWith(about, { lhs: all([says, ...facts.map((f) => f.says)]), rhs: TRUE, type: "Bool" }, "lhs") : undefined;
+  for (const taken of takes(given, needs.length)) {
+    const found = fitTogether(taken) ? rewriteWith(about, { lhs: all([says, ...taken.map((f) => f.says)]), rhs: TRUE, type: "Bool" }, "lhs") : undefined;
     if (!found) continue;
-    const args = new Map([...values.map((name, i) => [name, childrenOf(found.goal.lhs).map(showTerm)[i] ?? name] as const), ...needs.map(({ name }, i) => [name, facts[i]?.proof ?? name] as const)]);
-    yield { proof: `${lemma}(${params.map((p) => args.get(p.name) ?? p.name).join(", ")})`, fact: lemma, ...usesOf(facts) };
+    const args = new Map([...values.map((name, i) => [name, childrenOf(found.goal.lhs).map(showTerm)[i] ?? name] as const), ...needs.map(({ name }, i) => [name, taken[i]?.proof ?? name] as const)]);
+    yield { proof: `${lemma}(${params.map((p) => args.get(p.name) ?? p.name).join(", ")})`, facts: [lemma, ...taken.flatMap((f) => f.facts)], ...usesOf(taken) };
   }
 }
 
@@ -127,6 +127,9 @@ const LARGER_BOUND: ReadonlyMap<string, string> = new Map([["Cmp.is_le", `${NAT_
 /** A comparison that gives another, `a <= n+c` for `a <= n+b` where `c <= b` is a fact: what each says, the proof of the other from one of it, the rewrite that says a goal as the lemmas do, where it isn't, and what the fact takes. */
 export type Tighter = Uses & { readonly says: Term; readonly gives: Term; readonly proofFrom: (proof: string) => string; readonly spelling: Known | undefined };
 
+/** The two numbers a comparison the lemmas are about is of. */
+const numbersIn = (says: Term): readonly [Term, Term] | undefined => comparedIn({ lhs: says, rhs: TRUE, type: "Bool" });
+
 /** The two numbers a goal's comparison is of; undefined for any other goal. */
 export function comparedIn(goal: Goal): readonly [Term, Term] | undefined {
   const comparison = comparisonIn(goal);
@@ -137,14 +140,14 @@ export function comparedIn(goal: Goal): readonly [Term, Term] | undefined {
 export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Tighter> {
   const comparison = comparisonIn(goal);
   const plain = comparison && plainOf(comparison);
-  const compared = plain && comparedIn({ ...goal, lhs: plain.says, rhs: TRUE });
+  const compared = plain && numbersIn(plain.says);
   const def = plain?.says.t === "call" ? plain.says.fn : "";
   const lemma = LARGER_BOUND.get(def);
   if (!plain || !compared || lemma === undefined) return;
   const [a, b] = compared;
   const larger = b.t === "succ" ? b.rest : b;
   for (const fact of inHand.flatMap((known) => givenBy(known) ?? [])) {
-    const [least, most] = comparedIn({ ...goal, lhs: fact.says, rhs: TRUE }) ?? [];
+    const [least, most] = numbersIn(fact.says) ?? [];
     if (!least || !most || fact.says.t !== "call" || fact.says.fn !== "Cmp.is_le" || showTerm(most) !== showTerm(larger)) continue;
     const nearer = replaceTerm(b, most, least);
     yield {
@@ -157,6 +160,25 @@ export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Ti
 /** What an order step may use: the facts in hand, those of them the goal isn't rewritten with already, and the lemmas that say something holds, or doesn't, by name. */
 export type Order = { readonly inHand: readonly Known[]; readonly unreached: readonly Known[]; readonly lemmas: readonly string[] };
 
+/**
+ * What lemmas say of the numbers between a fact of `given` and `says`, from no fact: for `a <= c`, that `a <= b` where `b <= c` is a fact, or that `b <= c` where `a <= b` is.
+ * `at <= max(at, x)` takes `at <= next` from what a loop says of `next`, its value at `max(at, x)`.
+ */
+function betweenOf(says: Term, given: readonly Given[], lemmas: readonly string[], printedType: PrintedType): readonly Given[] {
+  const numbers = numbersIn(says);
+  if (!numbers) return [];
+  const [a, c] = numbers.map(showTerm);
+  const steps = given.flatMap((fact): Term[] => {
+    const [from, to] = numbersIn(fact.says) ?? [];
+    if (!from || !to) return [];
+    return showTerm(to) === c && showTerm(from) !== a ? [compare("Cmp.is_le", numbers[0], from)] : showTerm(from) === a && showTerm(to) !== c ? [compare("Cmp.is_le", to, numbers[1])] : [];
+  });
+  return steps.flatMap((step): Given[] => {
+    for (const lemma of lemmas) for (const proof of callsOf(lemma, printedType(lemma) ?? "", step, true, [])) return [{ ...proof, says: step }];
+    return [];
+  });
+}
+
 /** The ways to prove `says`, first the one to prefer, up to one Bend can't refuse: what the law says of a smaller value may need a condition that isn't known to hold there. */
 function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType: PrintedType): readonly Proof[] {
   const givenIn = (known: readonly Known[]): readonly Given[] => known.flatMap((fact) => givenBy(fact) ?? []);
@@ -164,6 +186,8 @@ function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType:
   const ways = function* (): Generator<Proof> {
     yield* givenIn(unreached).filter((fact) => showTerm(fact.says) === showTerm(says));
     for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, true, given);
+    const between = betweenOf(says, given, lemmas, printedType);
+    if (between.length > 0) for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, true, [...given, ...between]);
   };
   const proofs: Proof[] = [];
   for (const proof of ways()) {
@@ -217,7 +241,7 @@ export function* settlingsOf(goal: Goal, order: Order, printedType: PrintedType)
       return proof ? [{ ...claim, ...proof }] : [];
     });
     yield [...said, ...together(ways).flatMap(({ says, spellings, proof, ...by }): Rewrite[] => [
-      ...spellings.map(({ law, ...known }) => ({ ...known, fact: law, ...NO_USES })),
+      ...spellings.map(({ law, ...known }) => ({ ...known, facts: [law], ...NO_USES })),
       { name: proof, params: [], lhs: says, rhs: TRUE, type: "Bool", ...by },
     ])];
   }
