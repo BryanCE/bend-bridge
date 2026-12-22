@@ -47,37 +47,17 @@ def List.lemma.length_append(A, xs, ys):
       %List.lemma.length_append(A, rest, ys) : {1n+List.length(&2, A, List.append(&2, A, rest, ys)) == 1n+_ : Nat}
       {==}
 
-law List.fact.length_with_last:
+law List.lemma.append_has_items:
   for -A: Data
   for xs: List<&2, A>
-  for +x: A
-  {List.length(&2, A, List.append(&2, A, xs, Con{x, Nil{}})) == 1n+List.length(&2, A, xs) : Nat}
+  for x: A
+  for ys: List<&2, A>
+  {Cmp.is_gt(Nat.cmp(List.length(&2, A, List.append(&2, A, xs, Con{x, ys})), 0n)) == True{} : Bool}
 
-def List.fact.length_with_last(A, xs, x):
+def List.lemma.append_has_items(A, xs, x, ys):
   match xs:
     case Nil{}: {==}
-    case Con{y, +rest}:
-      %List.fact.length_with_last(A, rest, x) : {1n+List.length(&2, A, List.append(&2, A, rest, Con{x, Nil{}})) == 1n+_ : Nat}
-      {==}
-
-law List.fact.less_none:
-  for n: Nat
-  {Nat.sub(n, 0n) == n : Nat}
-
-def List.fact.less_none(n):
-  match n:
-    case 0n: {==}
-    case 1n+p: {==}
-
-law List.lemma.length_before_last:
-  for -A: Data
-  for +xs: List<&2, A>
-  for +x: A
-  {Nat.sub(List.length(&2, A, List.append(&2, A, xs, Con{x, Nil{}})), 1n) == List.length(&2, A, xs) : Nat}
-
-def List.lemma.length_before_last(A, xs, x):
-  %Equal.sym(Nat, List.length(&2, A, List.append(&2, A, xs, Con{x, Nil{}})), 1n+List.length(&2, A, xs), List.fact.length_with_last(A, xs, x)) : {Nat.sub(_, 1n) == List.length(&2, A, xs) : Nat}
-  List.fact.less_none(List.length(&2, A, xs))
+    case Con{y, rest}: {==}
 
 # --- by position ----------------------------------------------------------------
 

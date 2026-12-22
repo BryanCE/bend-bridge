@@ -18,33 +18,9 @@ compares the translation with the original. `examples/access` is the test bed, a
 - **Laws.** Laws live only in `<file>.laws.ts`. `implies(condition, () => eq(...))` states a law with a
   condition, and Bend gets the condition as a hypothesis. A law that calls an unselected function fails
   and names the function and its file.
-- **What the TS reader takes.** `switch` and `if` on a tag, `if` on a condition, `const` and `let`,
-  assignment, `for...of` over an array, its `entries()` or its `keys()`, `forEach`, counted loops
-  (`for (let i = a; i < b; i++)` with a bound the body leaves alone, and a `while (i < b)` whose last
-  statement is `i++` and that has no `break` or `continue` of its own), `break` and `continue` in a `for`
-  or `for...of`, `x++`, field reads and property chains
-  (`order.customer.name`, `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), a
-  tag test that narrows inside `? :`, `&&` and `||`, unions tagged by a string or a boolean field, a
-  union of plain values (`string | Nat`) narrowed by `typeof`, two tags compared with `===`, string
-  enums, object and array literals, object spread, `[first, ...rest]`, tuples, object and array patterns
-  to any depth, a field set or a `push` on a fresh local copy, top-level constants (a literal, a list, a
-  lookup table), calls between translated functions, a function that calls itself over a list of its
-  own children, generic functions and generic type aliases (one translation per concrete use), default
-  and optional parameters, a default in a pattern, types written inline in a signature, a local `Set` of
-  strings or numbers, array methods (`some`, `every`, `filter`, `map`, `find`, `findIndex`,
-  `indexOf`, `reduce`, `includes`, `length`, `slice`, `concat`, `join`, `flat`, `flatMap`,
-  `toReversed`, `toSorted` and `[...xs].sort` by number keys), an item by
-  position (`xs[i]`, `xs[xs.length - 1]`, when TypeScript types it with `undefined`), record lookups
-  and record literals (`stock[sku]`, `{ ...stock, [sku]: n }`), optional values (`T | undefined`,
-  `null`, `??`, `?.`, a test for absence, also on the left of `&&` and `||`), template literals, string
-  concat, a number in text, `startsWith`, `endsWith`, `includes`, `trim`, `split` and `length` on
-  strings, a prefix or suffix cut off after the test for it (`s.startsWith("#") ? s.slice(1) : s`),
-  two booleans compared, a pattern as a callback's parameter,
-  comparisons on `Nat`, `U32`, `Int` and strings, `&&`, `||`, `!`, `Nat` arithmetic (`+`, `-`, `*`, `%`,
-  `Math.floor(a / b)`, `Math.ceil(a / b)`, `Math.min`, `Math.max`, `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`,
-  `Math.abs`). It refuses what JavaScript means differently, with the fix. The reader is one file per
-  concern under `packages/ts/src/generator/read/`, and core's `kindOf` is the one owner of a host
-  value's type.
+- **What the TS reader takes.** The forms it translates, and those it refuses with the fix, are in the tables of
+  `packages/ts/README.md`. The reader is one file per concern under `packages/ts/src/generator/read/`, and
+  core's `kindOf` is the one owner of a host value's type.
 - **Number ranges.** core `ranges.ts` walks every function and law. A subtraction that can go below zero
   and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused. A local a
   loop only adds a fixed step to is bounded by the loop's rounds, so a counter over a list passes.
@@ -81,7 +57,7 @@ compares the translation with the original. `examples/access` is the test bed, a
 
 The translator (core `lower-host.ts`) owns the rules every frontend shares. The TS frontend
 (`read-functions.ts`) only reads TypeScript into the host IR and refuses what JavaScript means
-differently. What is in progress and what comes next is under "Order".
+differently. What comes next is under "To build, in order".
 
 ## The design
 
@@ -109,39 +85,14 @@ A build that passes says: **the Bend translation is proven to obey the laws, and
 original TS on every input it was compared on.** It never says "your TS is proven": JS and Bend differ
 (binary64 rounding, UTF-16 strings, object identity), and no theorem connects them yet. Every binding,
 report and README line uses that wording, and shows the resolved TS statement, the Bend proposition, its
-assumptions and what is trusted (the translator, the codecs, Bend), side by side. (P1 #2)
+assumptions and what is trusted (the translator, the codecs, Bend), side by side.
 
-## The first slice: one real export, end to end
+## What every form must guarantee
 
-P1's verdict: pilot one pure function and carry it all the way to production before widening the subset.
-Slice 1 takes the example's state machine, `step(state, event)`, exported from
-`examples/payments/src/payments.ts`:
+Every new lowering ships with its refusal test, a semantic test (TS in, expected Bend out, Bend compiles) and
+a comparison test.
 
-1. **Select** `step`, by its tag or its file in `bend-ts.json`. A no-write readiness scan follows its resolved
-   dependencies in the app's real tsconfig and lists what blocks it, as the shortest path from the export.
-2. **Run its laws in TS first.** `first_pay_wins` runs as a property test against the original, with
-   values generated from the type IR (plus the project's fixtures), shrunk and printed with a replay seed.
-   This works on day one, before any Bend is written.
-3. **Translate** `step` to generated Bend; refusals name where, why and the fix.
-4. **Prove** the exact statements, with proofs bend-ts finds or the developer's own, checked by Bend and
-   `--verdict`.
-5. **Compare** the staged candidate against the original in an isolated runner, on the same generated
-   and fixture inputs, including the law's own TS predicate on both.
-6. **Leave the app alone.** It keeps importing and running the original `step`.
-7. **Stay fresh.** A fingerprint of the resolved sources, laws, proofs, config, tools and outputs; the app's
-   build fails when any of them changed since the last bend-ts build.
-8. **Prove it catches mistakes.** The slice's own tests include a deliberately broken transition (the law
-   must fail in TS and in Bend), and a `step` that returns its input unchanged (coverage must reject it).
-
-Then `replay` (a loop with an early exit, and an induction proof with a recipe), then bounded `quote`,
-optional grants and ledger updates. Every new lowering ships with its refusal test, a semantic test (TS
-in, expected Bend out, Bend compiles) and a comparison test.
-
-## What the slices must guarantee
-
-These are P1's findings, grouped by cause. Each is built once and used by every slice.
-
-**The law is tied to the code that runs** (P1 #1, #16, #17).
+**The law is tied to the code that runs**.
 - The original runs, and the comparison ties it to the proven translation. The report says so.
 - The codecs the comparison uses are generated from the original's resolved signature. Optional
   arguments and defaults follow JS call semantics, or are refused. Overloads, assertion signatures and
@@ -150,7 +101,7 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
   with import-time effects (a database client, live config) is refused with its import trace, or its pure
   dependency closure is extracted.
 
-**Every target has a relevant, proved law** (P1 #4, #8, #12).
+**Every target has a relevant, proved law**.
 - Laws are registered against target IDs, checked by resolved symbol. The report shows each target as
   directly covered, covered only through helpers, or uncovered, and a required target with no law fails
   the build.
@@ -160,19 +111,19 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
 - Statements, generated proofs and the developer's own proofs are separate files. A proof is
   `def Laws.name(..)`, which Bend checks against the law it imports.
 
-**What runs is what was checked** (P1 #5, partly built in R4).
-- R4 already stages compiles and writes every TS-side file only after every proof and compile passed.
+**What runs is what was checked**.
+- Every TS-side file is written only after every proof and compile passed.
 - The build writes the fingerprint (`bend-ts.lock.json`) and promotes the whole staged bundle. Still to
   build: blocking the dependents of a refused target while unaffected targets keep their diagnostics. The
   last good bundle is kept for rollback, never as evidence about the current source.
 
-**A stop is never agreement** (P1 #3, partly built in R4).
-- R4 fixed `bind`: only Bend's own stops become `BendRuntimeError`; any other throw goes up unchanged.
+**A stop is never agreement**.
+- `bind`: only Bend's own stops become `BendRuntimeError`; any other throw goes up unchanged.
 - A candidate that stops where the TS returned fails the comparison by default. Stops are reported by
   cause; every target needs successful cases. Proved range conditions, or an explicit partial domain
   with tested errors, keep the conditional theorem apart from a no-stop guarantee.
 
-**A useful result before the first proof** (P1 #13, #14).
+**A useful result before the first proof**.
 - Per-target status: refused, counterexample, sampled only, proof open, proved, compared, deployed.
   Sampled-only code is never exported as proven.
 - Checked recipes for reflexivity, finite switches, list induction and common fold and Int lemmas. A TS
@@ -180,7 +131,7 @@ These are P1's findings, grouped by cause. Each is built once and used by every 
   and hypotheses. Helper names stay stable across unrelated edits. An AI may write proofs, against
   fixed statements, through the normal kernel check.
 
-**Scope comes from the selected signatures** (P1 #15). The type root is the selected exports and their
+**Scope comes from the selected signatures**. The type root is the selected exports and their
 laws, not one types file. Private helpers stay internal. Generic pure helpers are specialized at their
 concrete uses; open boundaries and unbounded specialization are refused.
 
@@ -195,42 +146,9 @@ refusals; lower in small passes, each removing one feature, into ANF with explic
 join point, marking variables used more than once with `+`. Bend requires this structure anyway: `match`
 takes only parameters, and termination is structural, read left to right.
 
-**The first subset.**
-- Accepted:
-  - `const`/`let` and assignment to locals.
-  - `if`/`else`, `?:`, `!`, and `&&`/`||` as lazy operand selection (they return an operand, not a
-    boolean: `limit || fallback` is a number), with JS truthiness modeled, or restricted to booleans.
-  - `?.` and `??` on `T | null | undefined`, lowered to lazy `Maybe` matches that read the receiver
-    once. A function that tells missing, `undefined` and `null` apart needs those as separate cases (a
-    tagged patch), since the codec maps all three to `None`. (P1 #6)
-  - `switch` on a union tag or a literal union, and `x.kind === "a"` narrowing.
-  - `return` anywhere.
-  - Field reads (own data only, as the runtime reads them), object and array literals, and spreads of a
-    fixed-shape record, applied in overwrite order. Open or dynamic spreads are refused. (P1 #7)
-  - Fixed tuple destructuring; `Map.get`/`has` as explicit `Maybe`; a fresh-local `set` or own-key
-    record update as state passing. Order-sensitive iteration and arbitrary prototype lookups are
-    refused. (P1 #18)
-  - `===`/`!==` on primitives and tags.
-  - Calls to other translated functions, and to a fixed table of built-ins with Bend equivalents (`length`,
-    and `map`/`filter`/`some`/`every`/`find`/`reduce` with pure callbacks, resolved statically). `some` and
-    `every` keep their short-circuit order; `find` returns `Maybe`; `reduce` needs a seed or a non-empty
-    list. (P1 #20)
-  - Date only as validated milliseconds; `now` is a parameter, never a live clock read. (P1 #21)
-  - `for...of` over an array, and a counted loop whose bound and induction variable never change in the
-    body, each with `break`/`continue`. Indexed reads are fused into traversals or need bounds evidence.
-    (P1 #19)
-- Refused, each with a fix:
-  - A `while` that isn't a counted loop, `do...while`, `for...in`.
-  - `throw`/`try`, `async`, classes and `this`.
-  - In-place change of a parameter or an aliased value (aliases are tracked through nested fields,
-    captures and calls: `{...ledger}` still shares `balances`).
-  - Code that observes object identity (`next === prior` on objects) or relies on undeclared extra fields:
-    the domain is plain immutable data, and the binding returns fresh structural values. (P1 #7)
-  - Closures used as values.
-  - Recursion that isn't structural on a matched parameter, and mutual recursion (Bend forbids it).
-  - `F32` arithmetic.
-- **Later:** any other `while`, with a developer-written decreasing measure (`// @decreases expr`), compiled to recursion
-  on fuel, with "the measure shrinks" as a generated law (hax's `while_loop`).
+**Outside the subset**, each refused with a fix: a `while` that isn't a counted loop, `do...while`, `for...in`, `async`,
+classes and `this`, a change to a parameter or an aliased value, code that observes object identity, and
+`F32` arithmetic.
 
 **Loops** (Aeneas): a loop becomes `f.loop0(shrinking, ...carried)`, where `carried` is every local the body
 assigns, and the code after the loop is its base case. `break`/`continue`/`return` inside it return a
@@ -238,7 +156,7 @@ generated `Step` value (`Continue{state}`, `Break{state}`, `Return{value}`; hax'
 loops work.
 
 **Builders**: `out.push(x)` in a loop becomes prepend plus one reverse, never append-per-step on a linked
-list (quadratic). Repeated scans are flagged, and work is bounded at the boundary. (P1 #22)
+list (quadratic). Repeated scans are flagged, and work is bounded at the boundary.
 
 **Mutation** (hax, ariadne): locals are rebound. `xs.push(a)` and `r.f = v` are accepted only on a fresh local
 nothing else refers to, where they become a rebuilt value. Everything else is refused.
@@ -250,98 +168,52 @@ past it, a continuation def.
 must be closed). A callback that captures locals becomes a generated recursive def that takes them as
 extra parameters.
 
-**Numbers**: prove Bend's meaning, and refuse every TS form whose JS meaning differs. All arithmetic is
-refused until bend-ts checks number ranges; these rules apply from then.
+**Numbers**: prove Bend's meaning, and refuse every TS form whose JS meaning differs.
 - `Nat` `+` and `*` are fine: past 2^48−1 Bend stops, and that surfaces as `BendRuntimeError`.
 - Bounds and non-zero facts are tracked on the current version of each operand, across assignments,
-  calls, joins and loops: a guard stops counting once its operand is reassigned (P1 #10's
-  `if (a >= b) { b += 1; return a - b; }`).
+  calls, joins and loops: a guard stops counting once its operand is reassigned, as in
+  `if (a >= b) { b += 1; return a - b; }`.
 - `Nat` `a - b` is accepted only where that tracking proves `a >= b` (`Nat.sub` stops at 0, JS goes
   negative). The fix it suggests: use `Int`, or guard the subtraction.
 - Every intermediate result must be exact in both: `Math.floor(cents * 90 / 100)` overflows Bend at
   `cents = 2^42` even though the final price fits.
-- `Math.floor(a / b)` is accepted on `Nat` with `b` proved non-zero. `%` is its own operation (JS's is
-  signed and can be negative); only `Nat` remainder is accepted. Signed division and remainder are
-  refused until int.bend has them.
+- `Math.floor(a / b)` is accepted on `Nat` with `b` proved non-zero. `%` is its own
+  operation, because JavaScript's is signed.
 - A `U32` wrap is accepted only where JS computes it exactly: `(a + b) >>> 0` is, `(a * b) >>> 0` is not
   (the product rounds in binary64 first), so multiplication needs `Math.imul`.
 - Kinds never mix implicitly. Plain `number` gets a preflight report: every numeric decision the code
   needs (cents or ratio, which rounding), with per-field kind mappings that don't edit shared types.
   Rounding helpers have a specified rule, with tie and negative tests; arbitrary binary64 math and
-  decimal libraries are refused. (P1 #9)
+  decimal libraries are refused.
 - These range rules apply to laws and helpers too, not only to exported functions: a law like
-  `p * p + 1 !== p * p` is false in JS at `p = 2^27`. (P1 #2)
+  `p * p + 1 !== p * p` is false in JS at `p = 2^27`.
 
 **Strings**: a Bend `String` is read by code point, not by UTF-16 unit (checked in the compiled `.mjs`).
 The runtime refuses text with a lone surrogate both ways, in every field, item and map key, so every
 string a translated function sees is well formed, and string literals are checked the same way at
 translation. On well-formed text, `===`, `+`, `startsWith`, `endsWith` and `includes` (with no offset
-argument) mean the same in both and are accepted. `[...s].length` is Bend's length. Plain `.length`,
-indexing, `slice`, `charCodeAt`, offset arguments, locale operations and regexes count or depend on UTF-16
-units or locale, so they are refused; the fix is to normalize outside the proven core. (P1 #11)
+argument) mean the same in both and are accepted. `[...s].length` is Bend's length. Offsets, locale
+operations and regexes count or depend on UTF-16 units or locale, so they are refused.
 
-## Order
+## To build, in order
 
-1. Done: the R3 and R4 review fixes (docs/reviews/), since the translator sits on the type reader, the
-   codecs, the Bend reader and the build.
-2. Done: research on how existing translators do this (docs/research/ts-to-bend-translation.md), folded
-   in above. WebResearch/02 covers Creusot, Verus and Prusti, and WebResearch/07 translation validation.
-3. Done: the product review (docs/reviews/P1-report.md), folded in above.
-4. Done: slice 1, `step`, end to end (docs/slices/S1-step.md), and the direct tie: the app runs the
-   original and the build finds the proofs.
-5. Done: `const`, `let`, `if` on a condition, comparisons, loops over arrays, a TypeScript runner for the
-   host IR, mutants for the "changes no law catches" report, the `Nat` lemma library, number ranges with
-   `Nat` arithmetic, zero config, and laws with conditions.
-6. Done: property chains, `cond ? a : b`, tag tests as values, object spread, destructuring and module
-   constants in the reader; laws take every value a function takes; the reading comparison; `Int` ops with
-   an `Int` lemma library; array methods, `Math.min`, `Math.max` and string concat in core.
-7. Done: the reader for array methods, `Math.min`, `Math.max`, template literals, `Int`, optional
-   values, `[first, ...rest]`, `break`, `continue` and counted loops; the reader split by concern
-   (`read/`); the condition split, the field split and proof reuse in the search.
-8. Done: array methods lower to plain recursion, so a law about one method applied to another
-   (`allDone(completeAll(tasks))`) proves by induction; the search is one file per step under
-   `packages/core/src/search/`, with helper laws for counted loops, induction on the developer's own
-   recursive types, goals that are only boolean algebra, sums with their terms reordered, and splits on
-   optional values.
-9. Done in the reader: optional chaining, inline types in a signature, string and boolean tags, string
-   enums, default and optional parameters, nested patterns, `xs[i]`, array patterns, `slice`, `find`,
-   `reduce`, string methods, record lookups, constant tables, tuples, `concat`, `join`, `push` and field
-   sets on a fresh local copy, `forEach`, `Math.abs`, `reverse`, `findIndex`, and narrowing inside
-   `? :`, `&&` and `||`, numbers in text, `flat`, `flatMap`, the index in loops and callbacks, a `while`
-   that counts, generic functions and type aliases (one translation per concrete use), recursion through
-   a list of children, `Math.ceil`, `sort`, `trim`, `split`, a string's length, a local `Set`, and a
-   default in a pattern. Inputs that bound a counted loop are drawn small. Twelve untuned trial modules
-   build end to end with every law found by bend-ts.
-10. Done: a union of plain values told apart by `typeof`, a variable narrowed twice, narrowing after an
-    early return on `a || b`, a spread literal held in a local, a pattern as a callback parameter, an
-    optional compared with a value, two booleans compared; in the search, a split on a condition, a
-    list or a call's result that a goal is stuck on, list lemmas for lengths, order lemmas that need a
-    fact, used on a comparison anywhere in a goal, a helper law stated by generalising a stuck call,
-    lemmas that simplify applied before a sum is sorted, a two-part filter condition split whole, and
-    the hypothesis used at the values a loop carries on. Nineteen untuned trial modules build from
-    scratch with every law found, 172 laws in all.
-    Since then: string lemmas, a hypothesis brought to normal form, induction on a list that is a field
-    and loops that carry two counters in the search, and a known prefix or suffix cut from a string in
-    the reader. The trial modules have not been built again since.
-11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
-    build. It refuses today, which refuses `price * qty` and every running total in a loop.
-12. Open: what a `throw` means for a law. It is refused today.
-13. N1: host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`,
-    `map.style` and `readonly` move to the frontend's own tables; unions become plain named cases, and
-    each frontend owns how a case is told apart.
-14. N3: join points in core. A large continuation becomes a lifted def behind one size limit, instead of
-    a copy in each arm.
-15. `quote`, grants and the ledger, each lowering with its three tests.
-16. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so
-    bend-ts generates it.
-17. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated
-    function does what the host IR says for every input.
-18. N6: run the laws' TS predicates on the candidate too. The Bend proof covers the candidate, and
-    agreement on generated inputs ties it to the original.
-19. The product review again, on the built slices.
-20. Beyond the first subset: typed errors, then classes with private state, then `await` on outside
-    services, where the service's answer is an input and the law holds for any answer.
-21. N7: Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and
-    `go/types`, Python with `ast` and mypy.
-22. N8, open: the marker name. It is `@bend-ts` today. The proposal is `@bend`, with `//bend:prove` in Go
-    and `@bend.prove` in Python.
+1. Numbers up to the machine's limit. A law whose result can pass 2^53 - 1 is proven for every input that stays
+   within it, and the build prints that condition beside the law. `price * qty` and a running total build.
+2. `throw`. A function that can throw returns an outcome in Bend, `Threw{}` or `Returned{value}`, and a law can say
+   that a call throws. `try`, `catch` and `finally` stay refused.
+3. Host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`, `map.style` and
+   `readonly` move to the frontend's own tables; unions become plain named cases, and each frontend owns how a
+   case is told apart.
+4. Join points in core. A large continuation becomes a lifted def behind one size limit, instead of a copy in
+   each arm.
+5. `quote`, grants and the ledger, each lowering with its three tests.
+6. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so bend-ts
+   generates it.
+7. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated function
+   does what the host IR says for every input.
+8. The laws' TS predicates run on the candidate too.
+9. Classes with private state, then `await` on outside services, where the service's answer is an input and the
+   law holds for any answer.
+10. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
+11. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
+    Python with `ast` and mypy. Each language's tool and tag have their own name: `bend-ts`, `bend-go`.

@@ -10,7 +10,7 @@ const LEMMAS: Readonly<Record<string, string>> = {
   append_nil: "List.append(&2, A, xs, Nil{}) == xs : List<&2, A>",
   append_assoc: "List.append(&2, A, List.append(&2, A, xs, ys), zs) == List.append(&2, A, xs, List.append(&2, A, ys, zs)) : List<&2, A>",
   length_append: "List.length(&2, A, List.append(&2, A, xs, ys)) == Nat.add(List.length(&2, A, xs), List.length(&2, A, ys)) : Nat",
-  length_before_last: "Nat.sub(List.length(&2, A, List.append(&2, A, xs, Con{x, Nil{}})), 1n) == List.length(&2, A, xs) : Nat",
+  append_has_items: "Cmp.is_gt(Nat.cmp(List.length(&2, A, List.append(&2, A, xs, Con{x, ys})), 0n)) == True{} : Bool",
   drop_zero: "List.drop(&2, A, xs, 0n) == xs : List<&2, A>",
   take_zero: "List.take(&2, A, xs, 0n) == Nil{} : List<&2, A>",
   take_append_drop: "List.append(&2, A, List.take(&2, A, xs, n), List.drop(&2, A, xs, n)) == xs : List<&2, A>",
