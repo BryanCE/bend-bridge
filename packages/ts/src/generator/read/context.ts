@@ -239,12 +239,15 @@ export const membersAt = async (cx: Context, n: Node): Promise<readonly Type[]> 
   return type.isUnionType() ? await type.getTypes() : [type];
 };
 
-/** Whether each type `e` can have there, where it is present, has one of `flags`. */
-export const isAll = async (cx: Context, e: Expression, flags: TypeFlags): Promise<boolean> => {
-  const type = await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(e));
-  const members = type.isUnionType() ? await type.getTypes() : [type];
-  return members.every((t) => (t.flags & flags) !== 0);
+/** Whether `type` has one of `flags`, as each member of a union does. A brand is an intersection, and has those of any part of it: a `Nat` is a number. */
+const hasFlags = async (type: Type, flags: TypeFlags): Promise<boolean> => {
+  if (!type.isUnionType() && !type.isIntersectionType()) return (type.flags & flags) !== 0;
+  const parts = await Promise.all((await type.getTypes()).map((part) => hasFlags(part, flags)));
+  return type.isUnionType() ? parts.every(Boolean) : parts.some(Boolean);
 };
+
+/** Whether each type `e` can have there, where it is present, has one of `flags`. */
+export const isAll = async (cx: Context, e: Expression, flags: TypeFlags): Promise<boolean> => hasFlags(await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(e)), flags);
 
 /** The tags (field `tagKey`) that the object `e` can have there, by TypeScript's narrowing. */
 export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promise<ReadonlySet<string>> => {
