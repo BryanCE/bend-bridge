@@ -211,7 +211,7 @@ test("every use Bend can't keep is refused, with its fix", async () => {
     ["const p = c?.percent + 1; return on;", "`c?.percent` may be undefined here", IN_CONST],
     ["const p = c?.label.length; return on;", "`c?.label` may be undefined here", IN_CONST],
     ['const p = event?.type === "cancel"; return on;', "`event?.type` is a union's tag, and it is read here as a value", "test what it is read from for undefined first, then compare the tag against a literal"],
-    ["const p = maybes?.reduce((a, b) => a); return on;", "`reduce` on an array isn't translated yet", "write a for...of loop"],
+    ["const p = maybes?.reduce((a, b) => a); return on;", "reduce without a start value throws on an empty array", "pass the start value as the second argument"],
     ["const p = y === undefined ? 0 : y; return on;", "`y` is a Nat, which is never undefined", "remove the test"],
     ["const p = both === undefined ? on : on; return on;", "`both` can be null or undefined, and this tests only for undefined", "write `both == null`"],
     ["const p = x === undefined ? x + 1 : 0; return on;", "`x` may be undefined here", ownIf("x")],
