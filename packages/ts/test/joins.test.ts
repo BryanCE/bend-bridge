@@ -215,7 +215,7 @@ test("a function that computes with an Int builds when no type says Int", () => 
 test("a function that returns undefined builds where null is allowed too: the two are one absent value", () => {
   const b = built(
     "joins-nullish",
-    `export interface Quota { limit?: Nat | null }
+    `export interface Quota { limit?: Nat | null | undefined }
 /** @bend-ts */
 export function limit(n: Nat): Nat | null | undefined { if (n > 100) return undefined; return n; }
 /** @bend-ts */
