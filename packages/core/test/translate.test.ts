@@ -149,12 +149,16 @@ describe("host IR -> Bend", () => {
     const statement = ["law first_pay_wins:", "  for +a: Nat", "  for +b: Nat", "  {P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b}) == T.Paid{a} : T.PaymentState}"];
     const statements = emitLawStatements(laws, "../src/payments.laws.ts", "./payments-ts.bend", o);
     const found = emitFoundProofs([{ law: law!, body: ["  {==}"], how: { method: "computation", on: [], uses: [] } }], "./payments-laws.bend", "./payments-ts.bend", o);
+    const record = {
+      law: { name: "first_pay_wins", params: [{ name: "a", type: "Nat" }, { name: "b", type: "Nat" }], given: [], lhs: "P.step(P.step(T.Pending{}, T.Pay{a}), T.Pay{b})", rhs: "T.Paid{a}", type: "T.PaymentState" },
+      how: { method: "computation", on: [], uses: [] },
+    };
     const entry = emitProofsEntry("./payments-found.bend", "./payments-proofs.bend");
     const attempt = emitAttempt(law!, ["  {==}"], "./payments-ts.bend", o);
     for (const text of [statements, found, entry, attempt]) expect(text.startsWith(`${TRANSLATED_MARK} `)).toBe(true);
     const code = (text: string) => text.split("\n").slice(1);
     expect(code(statements)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", ...statement, ""]);
-    expect(code(found)).toEqual([...imports, "import ./payments-laws.bend as L", "", "def L.first_pay_wins(a, b):", "  {==}", ""]);
+    expect(code(found)).toEqual([...imports, "import ./payments-laws.bend as L", "", `# proof: ${JSON.stringify(record)}`, "def L.first_pay_wins(a, b):", "  {==}", ""]);
     expect(code(entry)).toEqual(["import Base", "import ./payments-found.bend as Found", "import ./payments-proofs.bend as Own", ""]);
     expect(code(emitProofsEntry("./payments-found.bend", undefined))).toEqual(["import Base", "import ./payments-found.bend as Found", ""]);
     expect(code(attempt)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", ...statement, "", "def first_pay_wins(a, b):", "  {==}", ""]);
@@ -1237,10 +1241,11 @@ describe("host IR -> Bend", () => {
             "    case Zero{}: c",
             "    case Succ{rest}: countTo.count_i(rest, Succ{i}, Nat.add(1n, c))",
             "",
-            "def countTo(n: Nat) -> Nat:",
-            "  countTo.count_i(n, 0n, 0n)",
+            "# countTo, after its local c.",
+            "def countTo.let_c(c: Nat, n: Nat) -> Nat:",
+            "  countTo.count_i(n, 0n, c)",
           ].join("\n"));
-          expect(module).toContain("  between.count_i(Nat.sub(b, a), a, 0n)");
+          expect(module).toContain("  between.count_i(Nat.sub(b, a), a, last)");
           expect([0, 1, 7, 100_000].map((n) => run("countTo", n))).toEqual([0, 1, 7, 100_000]);
           expect([[2, 5], [5, 5], [5, 2], [0, 100_000]].map(([a, b]) => run("between", a, b))).toEqual([4, 0, 0, 99_999]);
         }, T);
@@ -1248,7 +1253,7 @@ describe("host IR -> Bend", () => {
         test("one counts what a condition on the index holds for, into a local that stops at a limit", async () => {
           const third = op("nat.eq", op("nat.mod", v("i"), nat(3)), nat(0));
           const { module, run } = await agreed(fn("thirds", N, NAT, local("hits", NAT, nat(0)), count("i", nat(0), v("n"), iff(op("bool.and", third, op("nat.lt", v("hits"), nat(1000))), [oneMore("hits")])), ret(v("hits"))));
-          expect(helpers(module, "thirds")).toEqual(["thirds.if_i_hits", "thirds.body_i", "thirds.count_i"]);
+          expect(helpers(module, "thirds")).toEqual(["thirds.if_i_hits", "thirds.body_i", "thirds.count_i", "thirds.let_hits"]);
           expect([0, 1, 3, 10, 100_000].map((n) => run("thirds", n))).toEqual([0, 1, 1, 4, 1000]);
         }, T);
 

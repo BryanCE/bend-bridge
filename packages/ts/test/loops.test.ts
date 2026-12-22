@@ -1,4 +1,4 @@
-// How `let`, assignment, `for...of` and array literals read into the host IR, in functions and in laws,
+// How `let`, assignment, `for...of`, counted loops and array literals read into the host IR, in functions and in laws,
 // and which forms of them are refused because Bend can't keep what JavaScript means by them.
 import { describe, expect, test } from "bun:test";
 import type { Stmt } from "@bend-bridge/core";
@@ -58,6 +58,13 @@ export function in_order(order: Order): boolean {
   for (const item of order.items) if (item.qty === 0) return false;
   return true;
 }
+export function below(n: Nat): Nat { let last: Nat = 0; for (let i = 0; i < n; i++) { last = i; } return last; }
+export function between(a: Nat, b: Nat): Nat { let last: Nat = 0; for (let i: Nat = a; i < b; i += 1) last = i; return last; }
+export function through(n: Nat): Nat { let last: Nat = 0; for (let i = 1; (i <= n); ++i) { last = i; } return last; }
+export function each_index(ns: Nat[]): Nat { let last: Nat = 0; for (let i = 0; i < ns.length; i++) { last = i; } return last; }
+export function until_ten(n: Nat): Nat { let last: Nat = 0; for (let i = 0; i < n; i++) { if (i === 5) continue; if (i > 10) break; last = i; } return last; }
+export function grid(i: Nat, n: Nat): Nat { let last = i; for (let i = 0; i < n; i++) for (let j = i; j < n; j++) last = j; return last; }
+export function copied(n: Nat): Nat { let left = n; const rounds = left; for (let i = left; i < rounds; i++) { left = i; } return left; }
 `,
   `import { eq, law, type Nat } from "@bend-bridge/ts";
 import { pays, none, replay } from "./loops.ts";
@@ -115,6 +122,39 @@ describe("what is read", () => {
   });
 });
 
+describe("a counted loop", () => {
+  const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
+  const setLast = (name: string) => ({ s: "set", name: "last", value: v(name) });
+  const count = (index: string, from: unknown, to: unknown, ...inside: unknown[]) => ({ s: "count", index, from, to, body: inside });
+  const loopIn = (name: string) => plain(body(name).find((s) => s.s === "count"));
+
+  test("each way to write the update reads the same, from any start", () => {
+    expect(loopIn("below")).toEqual(count("i", nat(0), v("n"), setLast("i")));
+    expect(loopIn("between")).toEqual(count("i", v("a"), v("b"), setLast("i")));
+  });
+
+  test("`<=` goes up to one more than the bound", () => {
+    expect(loopIn("through")).toEqual(count("i", nat(1), op("nat.add", v("n"), nat(1)), setLast("i")));
+  });
+
+  test("a bound that is an array's length", () => {
+    expect(loopIn("each_index")).toEqual(count("i", nat(0), { v: "over", how: "count", list: v("ns"), k: NAT }, setLast("i")));
+  });
+
+  test("break and continue", () => {
+    const when = (cond: unknown, s: string) => ({ s: "if", cond, yes: [{ s }], no: [] });
+    expect(loopIn("until_ten")).toEqual(count("i", nat(0), v("n"), when(op("nat.eq", v("i"), nat(5)), "continue"), when(op("nat.gt", v("i"), nat(10)), "break"), setLast("i")));
+  });
+
+  test("a loop in a loop, whose index shadows a parameter", () => {
+    expect(loopIn("grid")).toEqual(count("i2", nat(0), v("n"), count("j", v("i2"), v("n"), setLast("j"))));
+  });
+
+  test("a loop may assign to the local it starts from, and to one its bound was copied from", () => {
+    expect(loopIn("copied")).toEqual(count("i", v("left"), v("rounds"), { s: "set", name: "left", value: v("i") }));
+  });
+});
+
 describe("laws", () => {
   const lawOf = (name: string) => {
     const found = laws.find((l) => l.name === name);
@@ -140,6 +180,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const COPY = "copy it into a let local first";
   const END_CASE = "end the case with its `break` or `return`";
   const CONST_HEAD = ["a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`"] as const;
+  const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
+  const COUNT_INSTEAD = "write a for loop with a count, or for...of";
+  const COPY_BOUND = "copy the bound into a const before the loop";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["a = 1;", "`a` is a parameter, and it is assigned here", COPY],
     ["const x = a; x = 1;", "`x` is a const, and it is assigned here", COPY],
@@ -153,7 +196,25 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let x = a; const y = x++;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
     ["let on = true; on &&= false;", "this operator (`&&=`) isn't translated yet", "write an `if` with a plain assignment inside it"],
     ["step(state, other);", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],
-    ["for (let i = 0; i < 3; i++) {}", "a `for` loop isn't translated yet", "loop over an array with `for (const x of xs)`"],
+    ["for (;;) {}", "a `for` loop with no start isn't translated yet", COUNT_UP],
+    ["let i = 0; for (i = 0; i < a; i++) {}", "a `for` loop that doesn't declare its index with let isn't translated yet", COUNT_UP],
+    ["for (let i = 0; ; i++) {}", "a `for` loop with no condition isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i < a; ) {}", "a `for` loop with no update isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i < a; i += 2) {}", "a `for` loop with a step other than one isn't translated yet", COUNT_UP],
+    ["for (let i = a; i > 0; i--) {}", "a `for` loop that counts down isn't translated yet", COUNT_UP],
+    ["for (let i = 0, n = a; i < n; i++) {}", "a `for` loop with more than one variable isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i !== a; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],
+    ["for (let i = 0; a > i; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i < a - i; i++) {}", "a `for` loop whose bound reads `i` isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i < small; i++) {}", "`small` is a U32, and a loop counts only with Nat values", "count with a Nat"],
+    ["for (let i: U32 = 0; i < a; i++) {}", "`i` is a U32, and a loop counts only with Nat values", "count with a Nat"],
+    ["let n = a; for (let i = 0; i < n; i++) { n = 3; }", "the loop's bound reads `n`, and the loop assigns to it", COPY_BOUND],
+    ["let es = events; for (let i = 0; i < es.length; i++) { for (const e of events) { es = [e]; } }", "the loop's bound reads `es`, and the loop assigns to it", COPY_BOUND],
+    ["for (let i = 0; i < a; i++) { i = 3; }", "the loop's own update is the only place `i` changes", COPY],
+    ["for (let i = 0; i < a; i++) { i++; }", "the loop's own update is the only place `i` changes", COPY],
+    ["for (let i = 0; i < events.length; i++) { if (events[i] === other) return true; }", "indexing (`x[i]`) isn't translated yet", "loop over the array with for...of"],
+    ["while (a > 1) {}", "a `while` loop isn't translated yet", COUNT_INSTEAD],
+    ["do {} while (a > 1);", "a `do...while` loop isn't translated yet", COUNT_INSTEAD],
     ["for (let e of events) {}", ...CONST_HEAD],
     ["let e = other; for (e of events) {}", ...CONST_HEAD],
     ["for (const { type } of events) {}", "a pattern takes apart a PaymentEvent here, and only a record can be", "name the value and read its fields"],

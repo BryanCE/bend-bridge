@@ -4,8 +4,8 @@
  * @module
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, Expression, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
-import { isAsExpression, isBlock, isCallExpression, isConstTypeReference, isExportDeclaration, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral } from "typescript/ast/is";
+import type { ArrowFunction, Expression, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
+import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -47,11 +47,53 @@ export const objectIn = (e: Expression): Expression => {
   return isPropertyAccessExpression(read) ? read.expression : read;
 };
 
-/** What `x++`, `++x`, `x--` or `--x` changes by 1, and which way; undefined for any other expression. */
-export const stepIn = (e: Expression): { readonly target: Expression; readonly by: "+" | "-" } | undefined => {
+/** What a step changes by 1, and which way. */
+type Step = { readonly target: Expression; readonly by: "+" | "-" };
+
+/** The step `x++`, `++x`, `x--` or `--x` is; undefined for any other expression. */
+export const stepIn = (e: Expression): Step | undefined => {
   if (!isPostfixUnaryExpression(e) && !isPrefixUnaryExpression(e)) return undefined;
   if (e.operator === SyntaxKind.PlusPlusToken) return { target: e.operand, by: "+" };
   return e.operator === SyntaxKind.MinusMinusToken ? { target: e.operand, by: "-" } : undefined;
+};
+
+/** The step `x += 1` or `x -= 1` is; undefined for any other expression. */
+const longStepIn = (e: Expression): Step | undefined => {
+  if (!isBinaryExpression(e)) return undefined;
+  const amount = bare(e.right);
+  if (!isNumericLiteral(amount) || Number(amount.text) !== 1) return undefined;
+  if (e.operatorToken.kind === SyntaxKind.PlusEqualsToken) return { target: e.left, by: "+" };
+  return e.operatorToken.kind === SyntaxKind.MinusEqualsToken ? { target: e.left, by: "-" } : undefined;
+};
+
+/** What the head of a counted loop writes: its index, the value that starts at, and its bound, which is itself counted when the loop goes `through` it (`i <= b`). */
+type Counting = { readonly index: Identifier; readonly from: Expression; readonly bound: Expression; readonly through: boolean };
+
+/** The index `st` declares and the value it starts at; or what the loop is called, when it declares anything else. */
+const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | "from"> | string => {
+  if (!head) return "a `for` loop with no start";
+  if (!isVariableDeclarationList(head) || declaredBy(head) !== "let") return "a `for` loop that doesn't declare its index with let";
+  const [only, ...others] = head.declarations;
+  if (others.length) return "a `for` loop with more than one variable";
+  if (!only || !isIdentifier(only.name)) return "a `for` loop that takes a value apart";
+  return only.initializer ? { index: only.name, from: only.initializer } : "a `for` loop with no start";
+};
+
+/** The head of `st`, when that is `let i = a; i < b; i++` or its like; or what the loop is called, when it is any other. */
+export const countingIn = (st: ForStatement): Counting | string => {
+  const start = startIn(st);
+  if (typeof start === "string") return start;
+  if (!st.condition) return "a `for` loop with no condition";
+  if (!st.incrementor) return "a `for` loop with no update";
+  const isIndex = (e: Expression): boolean => { const read = bare(e); return isIdentifier(read) && read.text === start.index.text; };
+  const update = bare(st.incrementor);
+  const step = stepIn(update) ?? longStepIn(update);
+  if (!step || !isIndex(step.target)) return "a `for` loop with a step other than one";
+  if (step.by === "-") return "a `for` loop that counts down";
+  const test = bare(st.condition);
+  const token = isBinaryExpression(test) && isIndex(test.left) ? test.operatorToken.kind : undefined;
+  if (!isBinaryExpression(test) || (token !== SyntaxKind.LessThanToken && token !== SyntaxKind.LessThanEqualsToken)) return "a `for` loop with a condition other than `i < n` or `i <= n`";
+  return { ...start, bound: test.right, through: token === SyntaxKind.LessThanEqualsToken };
 };
 
 /** What `arrow` returns, when that is all it does. */

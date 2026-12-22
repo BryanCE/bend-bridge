@@ -13,8 +13,8 @@ import type { Target } from "../read-functions.ts";
 import type { KindOf } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 
-/** A variable's type, and how it was declared. */
-export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" };
+/** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. */
+export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index" };
 
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).

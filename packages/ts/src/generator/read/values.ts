@@ -27,7 +27,7 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.FunctionExpression, { what: "a function value", fix: "write a named function and call it" }],
   [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
   [SyntaxKind.NonNullExpression, NON_NULL],
-  [SyntaxKind.ElementAccessExpression, { what: "indexing (`x[i]`)", fix: "read a named field, or loop over the array with `for (const x of xs)`" }],
+  [SyntaxKind.ElementAccessExpression, { what: "indexing (`x[i]`)", fix: "loop over the array with for...of" }],
   [SyntaxKind.AwaitExpression, { what: "`await`", fix: "await in TypeScript and pass the resolved value in" }],
 ]);
 
@@ -40,7 +40,7 @@ export const refusalOf = (e: Expression): Refusal | undefined => {
 
 const BOOL: K = { k: "bool" };
 
-const NAT: K = { k: "num", bend: "Nat" };
+export const NAT: K = { k: "num", bend: "Nat" };
 
 /** The `a / b` that is all a call is given; undefined for any other call. */
 const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {

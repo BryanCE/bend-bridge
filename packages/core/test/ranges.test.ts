@@ -369,12 +369,11 @@ describe("loops", () => {
       expect(g(local("n", "a"), count(0, "n", set("n", op("nat.sub", "n", "i"))), ret("n"))).toEqual([guard("nat.sub", "n", "i")]);
     });
 
-    test("a local it adds to may exceed; one that stops at a limit doesn't, nor one a `break` leaves", () => {
+    test("a local it adds to may exceed; one that stops at a limit doesn't, nor one a `break` stops there", () => {
       const large = op("nat.gt", "total", 1000);
-      const twice = ret(op("nat.mul", "total", 2));
       expect(g(total, count(0, "a", oneMore), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)]);
-      expect(g(total, count(0, "a", iff(op("nat.le", "total", 1000), [oneMore])), twice)).toEqual([]);
-      expect(g(total, count(0, "a", iff(large, [{ s: "break", at }]), oneMore), twice)).toEqual([]);
+      expect(g(total, count(0, "a", iff(op("nat.le", "total", 1000), [oneMore])), ret("total"))).toEqual([]);
+      expect(g(total, count(0, "a", iff(large, [{ s: "break", at }]), oneMore), ret("total"))).toEqual([]);
     });
 
     test("its ends are checked, once each", () => {

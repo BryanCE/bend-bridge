@@ -175,7 +175,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const one = ns.find((n) => n > 1); return on;", "`find` on an array isn't translated yet", LOOP],
     ["const sorted = ns.sort(); return on;", "`sort` on an array isn't translated yet", OUTSIDE],
     ["ns.push(1); return on;", "`push` on an array isn't translated yet", OUTSIDE],
-    ["return ns[0] === 1;", "indexing (`x[i]`) isn't translated yet", "read a named field, or loop over the array with `for (const x of xs)`"],
+    ["return ns[0] === 1;", "indexing (`x[i]`) isn't translated yet", "loop over the array with for...of"],
     ["return ns.includes(1, 2);", "`includes` is translated only with one argument, and it is given 2", "write `xs.includes(x)`"],
     ["return roles.includes(role);", "`includes` compares two values of the union type Role", "compare each against a literal"],
     ["return Math.min(a, b, 1) > 0;", "Math.min is translated only as Math.min(a, b), and it is given 3 argument(s)", nested("Math.min")],

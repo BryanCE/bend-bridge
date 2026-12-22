@@ -138,6 +138,14 @@ const applyCoupon = fnOf("applyCoupon", { total: NAT, coupon: COUPON }, NAT, on(
 }), ret(v("total")));
 // `return a > b ? a : b;`
 const higher = fnOf("higher", { a: NAT, b: NAT }, NAT, ret({ v: "pick", cond: op("nat.gt", v("a"), v("b")), yes: v("a"), no: v("b"), at }));
+/** `return cond ? yes : no;` */
+const picks = (name: string, params: Record<string, K>, cond: Value, yes: Value, no: Value): HostFn => fnOf(name, params, NAT, ret({ v: "pick", cond, yes, no, at }));
+const seats = { seats: NAT };
+const twoNats = { a: NAT, b: NAT };
+const capped = picks("capped", seats, op("nat.gt", v("seats"), lit(NAT, 3)), lit(NAT, 3), v("seats"));
+const cappedFlipped = picks("cappedFlipped", seats, op("nat.lt", lit(NAT, 3), v("seats")), lit(NAT, 3), v("seats"));
+const lower = picks("lower", twoNats, op("nat.lt", v("a"), v("b")), v("a"), v("b"));
+const oneInOrder = picks("oneInOrder", twoNats, op("nat.le", v("a"), v("b")), lit(NAT, 1), lit(NAT, 2));
 const seatLimit = fnOf("seatLimit", { plan: PLAN }, NAT, on("plan", { free: [ret(lit(NAT, 3))], team: [ret(lit(NAT, 20))], business: [ret(lit(NAT, 100))] }));
 /** `{ ...account, <changed> }`. */
 const accountWith = (changed: Record<string, Value>): Value => ({ v: "make", type: ACCOUNT, tag: undefined, fields: new Map([...["id", "plan", "seats", "suspended"].map((name) => [name, field("account", name)] as const), ...Object.entries(changed)]), at });
@@ -149,7 +157,7 @@ const reduce = fnOf("reduce", { account: ACCOUNT, action: ACTION }, ACCOUNT, { s
 }));
 // `return !account.suspended && account.seats < seatLimit(account.plan);`
 const canInvite = fnOf("canInvite", { account: ACCOUNT }, BOOL, ret(op("bool.and", op("bool.not", field("account", "suspended")), op("nat.lt", field("account", "seats"), { v: "call", fn: seatLimit.id, args: [field("account", "plan")], at }))));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, lineTotal, applyCoupon, higher, seatLimit, reduce, canInvite];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
@@ -568,9 +576,39 @@ describe("with the bend binary", () => {
       expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1`, l.name], [l.name, undefined]]);
       const [helper, proof] = found;
       expect(helper!.law.params[0]).toEqual({ name: "b", type: "Bool" });
-      expect(helper!.law.params.slice(1).map((p) => p.name).toSorted()).toEqual([...others]);
+      expect(helper!.law.params.slice(1, -1).map((p) => p.name).toSorted()).toEqual([...others]);
+      const told = helper!.law.params.at(-1);
+      expect(told?.name).toBe("e");
+      expect(told?.type).toMatch(/^\{.* == b : Bool\}$/);
       expect(helper!.how.on[0]).toBe("b");
       expect(proof!.how.uses).toContain(`L.${l.name}.helper1`);
+      expect(gate([l], found)).toBe(PROVEN);
+    }, T);
+
+    const atMostThree = (name: string, fn: HostFn) => law(name, seats, op("nat.le", of(fn, v("seats")), lit(NAT, 3)), yes, [], BOOL);
+
+    test.each([
+      { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.lemma.le_not_gt"] },
+      { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
+      { name: "the lower of two is at most the first", l: law("lower_is_at_most_a", twoNats, op("nat.le", of(lower, v("a"), v("b")), v("a")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
+    ])("a law true on one side only because of what the condition says is found: $name", ({ l, uses }) => {
+      const { found, open } = searchWith(l);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.law.name)).toEqual([`${l.name}.helper1`, l.name]);
+      const [helper, proof] = found;
+      expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses });
+      expect(stepsWith(proof!.body, `L.${l.name}.helper1`)).toBe(1);
+      expect(proof!.body.join("\n")).toContain(", {==})) : {_ == True{} : Bool}");
+      expect(gate([l], found)).toBe(PROVEN);
+    }, T);
+
+    test("a law's own condition says what the same condition in its goal computes to", () => {
+      const l = law("in_order_gives_one", twoNats, of(oneInOrder, v("a"), v("b")), lit(NAT, 1), [op("nat.le", v("a"), v("b"))], NAT);
+      const { found, open } = searchWith(l);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.how)).toEqual([computed]);
+      expect(found[0]!.body).toHaveLength(2);
+      expect(found[0]!.body[0]).toMatch(/^ {2}%Equal\.sym\(Bool, .*, True\{\}, h1\) : \{P\.oneInOrder\.pick_\w+\(_\) == 1n : Nat\}$/);
       expect(gate([l], found)).toBe(PROVEN);
     }, T);
 
@@ -584,7 +622,8 @@ describe("with the bend binary", () => {
 
     test.each([
       { why: "is false", l: law("flat_takes_all", { total: NAT, amount: NAT }, of(applyCoupon, v("total"), flat), lit(NAT, 0), [], NAT) },
-      { why: "holds only because of what the condition says", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL) },
+      { why: "is false on the side where its condition is", l: law("at_most_two", seats, op("nat.le", of(capped, v("seats")), lit(NAT, 2)), yes, [], BOOL) },
+      { why: "needs `x > y` to give `x >= y`, which no lemma says", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL) },
     ])("a law that $why stays open, inside the limit of its own turn and its helper laws'", ({ l }) => {
       const { found, refuted, open, attempts } = searchWith(l);
       expect(found).toEqual([]);

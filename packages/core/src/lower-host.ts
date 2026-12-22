@@ -565,7 +565,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
 
   /** Write the def for `role`, with a name no other def of this function has; `bodyOf` gets that name. */
   const define = (role: Role, on: string, params: readonly { readonly name: string; readonly type: string }[], bodyOf: (own: string) => Tail): string => {
-    const base = `${name}.${role}_${on}`;
+    const base = `${name}.${ROLES[role].word ?? role}_${on}`;
     let own = base;
     for (let i = 2; helpers.some((h) => h.name === own); i++) own = `${base}${i}`;
     helpers.push({ doc: [docOf(role, on)], name: own, params: params.map((p) => ({ name: p.name, type: p.type })), ret, body: bodyOf(own) });

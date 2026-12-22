@@ -4,31 +4,35 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, Identifier, IfStatement, Node, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
-import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
-import { innerOf } from "@bend-bridge/core";
+import type { BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, ForStatement, Identifier, IfStatement, Node, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
+import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
+import { innerOf, readsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, itemsOf, noMethod } from "./arrays.ts";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic, tagReadBy, tagTest } from "./operators.ts";
-import { belowNat, forPlace, leavesWhenAbsent, lifted, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
+import { belowNat, forPlace, leavesWhenAbsent, lifted, plainOnly, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
 import { signatureOf } from "./select.ts";
-import { bare, declaredBy, docOf, isConst, methodIn, stepIn } from "./syntax.ts";
-import { refusalOf, unknownName } from "./values.ts";
+import { bare, countingIn, declaredBy, docOf, isConst, methodIn, stepIn } from "./syntax.ts";
+import { NAT, refusalOf, unknownName } from "./values.ts";
+
+const COUNT_INSTEAD = "write a for loop with a count, or for...of";
 
 /** The refusal of each statement that isn't translated. A new form adds a row. */
 const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.ExpressionStatement, { what: "a statement with no result (a call or `void`)", fix: "Bend is pure: compute a value, and return it or assign it to a `let` local" }],
-  [SyntaxKind.ForStatement, { what: "a `for` loop", fix: "loop over an array with `for (const x of xs)`" }],
   [SyntaxKind.ForInStatement, { what: "a `for...in` loop", fix: "iterate a Map or Record outside the proven function" }],
-  [SyntaxKind.WhileStatement, { what: "a `while` loop", fix: "recurse on a value that shrinks each step" }],
-  [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: "recurse on a value that shrinks each step" }],
+  [SyntaxKind.WhileStatement, { what: "a `while` loop", fix: COUNT_INSTEAD }],
+  [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: COUNT_INSTEAD }],
   // A labelled `break` or `continue` is always inside one of these.
   [SyntaxKind.LabeledStatement, { what: "a labelled loop, `break` or `continue`", fix: "return from the function, or move the inner loop into its own function" }],
   [SyntaxKind.ThrowStatement, { what: "`throw`", fix: "return a union case for the error instead (e.g. `{ status: \"failed\" }`)" }],
   [SyntaxKind.TryStatement, { what: "`try`", fix: "keep error handling in TypeScript, outside the proven function" }],
 ]);
+
+/** How to write a `for` loop bend-ts refuses. */
+const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
 
 /** How to write a pattern bend-ts refuses. */
 const NAME_THE_VALUE = "name the value and read its fields";
@@ -49,7 +53,7 @@ const takenBy = ({ name, propertyName, dotDotDotToken, initializer }: BindingEle
 const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDefaultClause(parent) || ((isBlock(parent) || isIfStatement(parent)) && leavesSwitch(parent));
 
 /** Why a statement of `st`'s kind is refused. */
-const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for...of, and switch on a tag" };
+const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for, for...of, and switch on a tag" };
 
 /** Statements as they are read, and the names in scope after them. Which of those are present there is for {@link stmts} to say. */
 type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
@@ -127,6 +131,7 @@ const unassignable = async (cx: Context, target: Expression, scope: Scope): Prom
   if (!isIdentifier(target)) return cx.refuse(target, "destructuring isn't translated yet", "assign one local at a time");
   const name = await nameIn(cx, target, scope);
   const local = name === undefined ? undefined : scope.locals.get(name);
+  if (local?.by === "index") return cx.refuse(target, `the loop's own update is the only place \`${text}\` changes`, "copy it into a let local first");
   return local ? cx.refuse(target, `\`${text}\` is a ${local.by}, and it is assigned here`, "copy it into a let local first") : unknownName(cx, target);
 };
 
@@ -152,9 +157,8 @@ const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignment | un
   return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (_, k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** `scope` as each round of loop `st` finds it: a round starts with what the one before it set, which is known here only from the names `st` assigns to. */
-const inRound = async (cx: Context, st: ForOfStatement, scope: Scope): Promise<Scope> => {
-  if (!scope.present.size) return scope;
+/** Each variable of `scope` that the body of loop `st` assigns to, by its name in the IR, with a place that does. */
+const assignedIn = async (cx: Context, st: ForOfStatement | ForStatement, scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
     const assignment = isExpressionStatement(n) ? assignmentIn(cx, bare(n.expression), scope) : undefined;
@@ -162,13 +166,19 @@ const inRound = async (cx: Context, st: ForOfStatement, scope: Scope): Promise<S
     if (target && isIdentifier(target)) targets.push(target);
     n.forEachChild(visit);
   };
-  visit(st);
-  const sets: Stmt[] = [];
+  visit(st.statement);
+  const assigned = new Map<string, Identifier>();
   for (const target of targets) {
     const name = await nameIn(cx, target, scope);
-    const at = cx.where(target);
-    if (name !== undefined) sets.push({ s: "set", name, value: { v: "var", name, at }, at });
+    if (name !== undefined) assigned.set(name, target);
   }
+  return assigned;
+};
+
+/** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
+const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
+  if (!scope.present.size) return scope;
+  const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
   return { ...scope, present: presentAfter(cx, sets, scope) };
 };
 
@@ -214,9 +224,50 @@ const eachOf = async (cx: Context, st: ForOfStatement, ret: K, scope: Scope): Pr
   const items = await itemsOf(cx, st.expression, scope);
   if (!items) return undefined;
   const { list, item: k } = items;
-  const item = await received(cx, d.name, k, "const", await inRound(cx, st, scope));
+  const item = await received(cx, d.name, k, "const", inRound(cx, await assignedIn(cx, st, scope), scope));
   const body = item && (await stmts(cx, [st.statement], ret, item.scope));
   return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(st) }], scope };
+};
+
+/** `e` read as a Nat, the only number a loop counts with. */
+const countOf = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {
+  const read = plainOnly(cx, e, await cx.read.operand(cx, e, NAT, scope), scope);
+  if (!read) return undefined;
+  if (kindName(read.k) === kindName(NAT)) return read.value;
+  const text = bare(e).getText();
+  return cx.refuse(e, ...(belowNat(text, read.k, NAT) ?? [`\`${text}\` is a ${kindName(read.k)}, and a loop counts only with Nat values`, "count with a Nat"]));
+};
+
+/** Whether the index of a counted loop is a Nat, as its declaration says or, with no type written, as the loop counts. */
+const countsNats = async (cx: Context, index: Identifier): Promise<boolean> => {
+  if (!isVariableDeclaration(index.parent) || !index.parent.type) return true;
+  const k = await cx.kindAt(index, `let ${index.text}`);
+  if (!k || kindName(k) === kindName(NAT)) return k !== undefined;
+  cx.refuse(index, `\`${index.text}\` is a ${kindName(k)}, and a loop counts only with Nat values`, "count with a Nat");
+  return false;
+};
+
+/** `for (let i = from; i < bound; i++) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. */
+const countedOf = async (cx: Context, st: ForStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const head = countingIn(st);
+  if (typeof head === "string") return refuseForm(cx, st, { what: head, fix: COUNT_UP });
+  const { index, bound, through } = head;
+  if (!(await countsNats(cx, index))) return undefined;
+  const from = await countOf(cx, head.from, scope);
+  const declared = from && (await cx.checker.getSymbolAtLocation(index));
+  if (!declared) return undefined;
+  const { name, scope: inside } = bind(scope, declared, index.text, { k: NAT, by: "index" });
+  const last = await countOf(cx, bound, inside);
+  if (!last) return undefined;
+  const reads = readsOf(last);
+  if (reads.includes(name)) return refuseForm(cx, st, { what: `a \`for\` loop whose bound reads \`${index.text}\``, fix: COUNT_UP });
+  const assigned = await assignedIn(cx, st, scope);
+  const changed = reads.flatMap((read) => assigned.get(read) ?? [])[0];
+  if (changed) return cx.refuse(bound, `the loop's bound reads \`${changed.text}\`, and the loop assigns to it`, "copy the bound into a const before the loop");
+  const at = cx.where(bound);
+  const to: Value = through ? { v: "op", op: "nat.add", args: [last, { v: "lit", k: NAT, value: 1, at }], at } : last;
+  const body = await stmts(cx, [st.statement], ret, inRound(cx, assigned, inside));
+  return body && { stmts: [{ s: "count", index: name, from, to, body: body.stmts, at: cx.where(st) }], scope };
 };
 
 /** Both sides of `st`, each read in its own scope. */
@@ -299,6 +350,7 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, ret, scope);
+  if (isForStatement(st)) return countedOf(cx, st, ret, scope);
   if (isExpressionStatement(st)) return setOf(cx, st, scope);
   if (isBreakStatement(st) && leavesSwitch(st)) return cx.refuse(st, ...EARLY_BREAK);
   if (isBreakStatement(st) || isContinueStatement(st)) return { stmts: [{ s: isBreakStatement(st) ? "break" : "continue", at: cx.where(st) }], scope };
