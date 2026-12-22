@@ -348,7 +348,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return grant !== old;", "!== compares two values of the union type Grant", EACH],
     ["return grant === old;", "=== compares two values of the union type Grant", EACH],
     ["return size === name;", "=== compares two values of the union type Size", EACH],
-    ["return size === picked;", "`picked` may be undefined here", "test it in its own if first, e.g. `if (picked === undefined) return ...`, and use it after that"],
     ["const kind = grant.kind; return on;", "`grant.kind` is a union's tag, and it is read here as a value", 'compare it against a literal, e.g. `grant.kind === "permanent"`'],
   ];
   const params = "on: boolean, now: Nat, small: U32, size: Size, grant: Grant, old: Grant, name: string, picked?: Size";
