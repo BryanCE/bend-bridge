@@ -272,13 +272,13 @@ export const lazy = <T, B>(get: () => Codec<T, B>): Codec<T, B> =>
     (b, at) => get().decode(b, at),
   );
 
-/** TS string literal union `"a" | "b"` <-> Bend constructors with no fields. */
+/** TS string literal union `"a" | "b"`, or an enum of strings, <-> Bend constructors with no fields. */
 export const enumOf =
   <T extends string, B extends Ctor>() =>
   <const S extends Readonly<Record<T, B["$"]>>>(
     spec: S &
       ([Exclude<B["$"], S[keyof S]>] extends [never] ? unknown : { "ERROR: these Bend constructors have no TS value": Exclude<B["$"], S[keyof S]> }) &
-      Stale<Exclude<keyof S, T>, "these values are"> &
+      Stale<Exclude<keyof S, `${T}`>, "these values are"> &
       Stale<Exclude<T, keyof S>, "these TS values have no Bend constructor; the type is wider than this spec">,
   ): Codec<T, B> => {
     const toCtor = spec as unknown as Record<string, string>;
@@ -444,7 +444,7 @@ const fieldsOf = (v: unknown, at: At): object => (typeof v !== "object" || v ===
  */
 export const union =
   <T, B extends Ctor>() =>
-  <K extends keyof T & string, const S extends UnionSpec<T, B, K>>(tagKey: K, spec: S & Covered<B, S> & Stale<Exclude<keyof S, T[K]>, "these tags are"> & Stale<{ [V in keyof S]: Exclude<FieldKeys<S[V]>, keyof Variant<T, K, V>> }[keyof S], "these fields are">): Codec<T, B> => {
+  <K extends keyof T & string, const S extends UnionSpec<T, B, K>>(tagKey: K, spec: S & Covered<B, S> & Stale<Exclude<keyof S, `${T[K] & string}`>, "these tags are"> & Stale<{ [V in keyof S]: Exclude<FieldKeys<S[V]>, keyof Variant<T, K, V>> }[keyof S], "these fields are">): Codec<T, B> => {
     const cases = spec as unknown as Record<string, RuntimeCase>;
     const byCtor = new Map<string, [string, RuntimeCase]>();
     for (const [tag, c] of Object.entries(cases)) {

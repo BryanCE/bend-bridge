@@ -173,7 +173,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const { bill: { id } } = line; return on;", "a nested pattern isn't translated yet", NAME_IT],
     ["const { qty = 0 } = line; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
     ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
-    ["const [first] = lines; return on;", "an array pattern isn't translated yet", "bind one name at a time"],
+    ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array can be", NAME_IT],
     ["const { status } = state; return on;", "a pattern takes apart a Shipment here, and only a record can be", NAME_IT],
     ["for (const { qty = 0 } of lines) return on; return on;", "a default in a pattern (`qty = 0`) isn't translated yet", NAME_IT],
     ["return now > CALLED;", notLiteral("CALLED"), PARAMETER],

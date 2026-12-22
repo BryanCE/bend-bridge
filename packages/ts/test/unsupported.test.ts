@@ -4,8 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bendBaseNames } from "@bend-bridge/core";
-import { typesOf } from "./read.ts";
-import { BEND, build, WORK, workCopy } from "./helpers.ts";
+import { readProject, typesOf } from "./read.ts";
+import { BEND, build, edit, WORK, workCopy } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
 const r = await typesOf(join(FIXTURE, "src", "types.ts"), bendBaseNames(BEND, FIXTURE));
@@ -69,6 +69,24 @@ test("a type TS itself can't resolve is reported, not guessed", async () => {
     ["A.n", "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)"],
   ]);
 });
+
+test("an item by position is refused where TypeScript hides that it can be absent", async () => {
+  const dir = workCopy("unchecked-index");
+  edit(join(dir, "tsconfig.json"), '"noEmit": true,', '"noEmit": true, "noUncheckedIndexedAccess": false,');
+  const functions = [
+    "by_index(ns: Nat[]): Nat { return ns[0]; }",
+    "by_test(ns: Nat[]): Nat { return ns[0] === undefined ? 0 : ns[0]; }",
+    "by_pattern(ns: Nat[]): Nat { const [first] = ns; return first; }",
+    // The rest is always there, and \`at\` always says it may give undefined.
+    "the_rest(ns: Nat[]): Nat[] { const [...rest] = ns; return rest; }",
+    "by_method(ns: Nat[]): Nat | undefined { return ns.at(0); }",
+  ];
+  writeFileSync(join(dir, "src", "indexed.ts"), `import type { Nat } from "@bend-bridge/ts";\n${functions.map((f) => `/** @bend-ts */\nexport function ${f}\n`).join("")}`);
+  const { fns, problems } = await readProject(dir);
+  const hidden = (read: string, line: number) => ({ where: `src/indexed.ts:${line}`, problem: `\`${read}\` can be undefined, and TypeScript doesn't say so here`, fix: "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of" });
+  expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7)]);
+  expect(fns.map((f) => f.name)).toEqual(["the_rest", "by_method", "step"]);
+}, 60_000);
 
 test("arithmetic that can pass what JavaScript holds exactly is refused", () => {
   const dir = workCopy("arithmetic");

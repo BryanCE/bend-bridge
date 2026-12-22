@@ -212,7 +212,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let es = events; for (let i = 0; i < es.length; i++) { for (const e of events) { es = [e]; } }", "the loop's bound reads `es`, and the loop assigns to it", COPY_BOUND],
     ["for (let i = 0; i < a; i++) { i = 3; }", "the loop's own update is the only place `i` changes", COPY],
     ["for (let i = 0; i < a; i++) { i++; }", "the loop's own update is the only place `i` changes", COPY],
-    ["for (let i = 0; i < events.length; i++) { if (events[i] === other) return true; }", "indexing (`x[i]`) isn't translated yet", "loop over the array with for...of"],
+    ["for (let i = 0; i < events.length; i++) { if (events[i] === other) return true; }", "=== compares two values of the union type PaymentEvent", "compare each against a literal"],
     ["while (a > 1) {}", "a `while` loop isn't translated yet", COUNT_INSTEAD],
     ["do {} while (a > 1);", "a `do...while` loop isn't translated yet", COUNT_INSTEAD],
     ["for (let e of events) {}", ...CONST_HEAD],
