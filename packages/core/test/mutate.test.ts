@@ -265,7 +265,7 @@ describe("mutants of loops", () => {
     const params = { stock, a: text, b: text, event: EVENT };
     const read = fn("read", { ...params, other: found }, found, ret({ v: "lookup", map: v("stock"), key, at }));
     const put = fn("put", params, stock, ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key, value: v("event") }], at }));
-    expect(changes(read)).toEqual([swap, "returns undefined where it returned a value read by key", "returns other where it returned a value read by key"]);
+    expect(changes(read)).toEqual([swap, "returns undefined where it returned a value read by key", "returns event where it returned a value read by key", "returns other where it returned a value read by key"]);
     expect(changes(put)).toEqual([swap, "returns stock where it returned a map"]);
     const [swapped] = mutantsOf(put, decls);
     expect(swapped?.fn.body).toEqual([ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key: { ...key, yes: v("b"), no: v("a") }, value: v("event") }], at })]);

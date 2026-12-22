@@ -210,7 +210,7 @@ export const three = (on: boolean): boolean => rest(on);
     expect(f.problems).toEqual([
       { where: at("const called"), ...computed },
       { where: at("const copied"), ...computed },
-      { where: at("const rest"), problem: "only required parameters are translated (no rest, optional or default)", fix },
+      { where: at("const rest"), problem: "a rest parameter isn't translated yet", fix: "take an array as a plain parameter" },
     ]);
   }, T);
 

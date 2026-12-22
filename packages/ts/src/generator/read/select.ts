@@ -149,7 +149,7 @@ const readSignature = async (cx: Context, { written: { fn, st }, target: { name,
   if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
   const params: Param[] = [];
   for (const p of fn.parameters) {
-    if (p.dotDotDotToken) { cx.refuse(p, "only required parameters are translated (no rest, optional or default)", "take the value as a plain parameter"); continue; }
+    if (p.dotDotDotToken) { cx.refuse(p, "a rest parameter isn't translated yet", "take an array as a plain parameter"); continue; }
     const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() });
     const param = k && (await paramOf(cx, p, k));
     if (param) params.push(param);
