@@ -14,7 +14,7 @@ import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
 const MAX_OPENINGS = 3;
 
 /** The lifted defs that match their first argument. */
-const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when");
+const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when", "cases");
 
 /** Base's defs on an optional that a translated value calls. Each takes a quantity and a type, then the optional it matches. */
 const MATCHES_OPTIONAL: ReadonlySet<string> = new Set(["Maybe.default", "Maybe.or"]);
