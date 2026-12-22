@@ -7,13 +7,13 @@ import { SymbolFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { ArrayLiteralExpression, BinaryExpression, CallExpression, ConditionalExpression, Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
 import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
-import { bendTypeOf, innerOf, OPS, overKind } from "@bend-bridge/core";
+import { bendTypeOf, innerOf, OPS, optionalOf, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { indexed, isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
 import { constantIn, memberIn, memberValue, sidesOf, textOf } from "./constants.ts";
 import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, type Operand, type Param, refuseForm, type Refusal, type Scope, type Sides, type Signature, tagsOf } from "./context.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
-import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, orUndefined, plainOnly, refuseOptional, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
+import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, plainOnly, refuseOptional, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { bare, chainIn, type Link, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
@@ -227,7 +227,7 @@ const chained = async (cx: Context, e: Expression, [link, ...rest]: readonly Lin
     const k = value && (await kindOf(cx, value, e, inside));
     if (!k) return undefined;
     const read = want ? widened({ value, k }, want) : { value, k };
-    const absent = orUndefined(innerOf(read.k));
+    const absent = optionalOf(innerOf(read.k));
     const some = lifted(read, absent);
     return { some: some.value, none: { v: "none", k: eitherKind(some.k, absent), at: cx.where(e) } };
   });
@@ -427,7 +427,7 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
     case "join": return { k: "array", item: v.k };
     case "at": {
       const list = await kindOf(cx, v.list, objectIn(e), scope);
-      return list?.k === "array" ? orUndefined(list.item) : undefined;
+      return list?.k === "array" ? optionalOf(list.item) : undefined;
     }
     case "slice": return kindOf(cx, v.list, objectIn(e), scope);
     case "call": return cx.signatures.get(v.fn)?.ret;

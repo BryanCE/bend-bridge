@@ -186,6 +186,66 @@ export const upgrades = law((u: User) => implies(u.level !== ${pro}, () => eq(${
   expect(plain(local.fns.find((f) => f.name === "held")?.body)).toEqual([{ s: "let", name: "level", k: LEVEL, value: { v: "make", type: LEVEL, tag: "pro", fields: {} } }, ret(v("level"))]);
 }, T);
 
+test("a call that leaves an argument out reads as the call that writes it out", async () => {
+  const functions = (written: boolean): string => {
+    const arg = (text: string): string => (written ? text : "");
+    return `
+const EXTRA = 3;
+const NO_NOTE = "none";
+export function seats(size: Size, extra: Nat = 0): Nat { return size === "large" ? extra + 1 : extra; }
+export function sized(on: boolean, size: Size = "small", extra: Nat = EXTRA, note: string = NO_NOTE): Nat { return on ? seats(size, extra) : 0; }
+export function shifted(by: Int = -1): Int { return by; }
+export function limited(limit: Nat | null = null): Nat { return limit ?? 1; }
+export function capped(cap: Nat | undefined = 5): Nat { return cap; }
+export function noted(total: Nat, off?: Nat): Nat { return off === undefined ? total : off; }
+export function calls(size: Size, given: Nat): Nat[] {
+  return [seats(size${arg(", 0")}), seats(size, given), sized(true${arg(', "small", 3, "none"')}), sized(true, size, given, "x"), limited(${arg("null")}), limited(given), capped(${arg("5")}), capped(given), noted(given${arg(", undefined")}), noted(given, 2)];
+}
+export function shifts(): Int[] { return [shifted(${arg("-1")}), shifted(2)]; }
+`;
+  };
+  const claim = (written: boolean): string => {
+    const seats = `seats(s${written ? ", 0" : ""})`;
+    return `import { eq, implies, law, type Nat } from "@bend-bridge/ts";
+import type { Size } from "./types.ts";
+import { noted, seats } from "./values.ts";
+export const left_out = law((s: Size, a: Nat) => implies(${seats} > a, () => eq(noted(a${written ? ", undefined" : ""}), ${seats})));
+`;
+  };
+  const readWith = (name: string, written: boolean) =>
+    read({ ...VALUES, imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Size } from "./types.ts";\n' }, name, functions(written), claim(written));
+  const [short, long] = [await readWith("values-left-out", false), await readWith("values-written-out", true)];
+  expect([short.problems, long.problems]).toEqual([[], []]);
+  expect(short.fns.map((f) => f.name)).toEqual(["step", "seats", "sized", "shifted", "limited", "capped", "noted", "calls", "shifts"]);
+  expect(plain(short.fns)).toEqual(plain(long.fns));
+  const claims = ({ laws }: typeof short): unknown => plain(laws.filter((l) => l.name === "left_out").map(({ given, lhs, rhs }) => ({ given, lhs, rhs })));
+  const none = { v: "none", k: { k: "maybe", inner: NAT, style: "undefined" } };
+  const seats = call("seats", v("s"), nat(0));
+  expect(claims(short)).toEqual([{ given: [op("nat.gt", seats, v("a"))], lhs: call("noted", v("a"), none), rhs: seats }]);
+  expect(claims(long)).toEqual(claims(short));
+  const kinds = (name: string): unknown => short.fns.find((f) => f.name === name)?.params.map((p) => p.k);
+  expect(kinds("seats")).toEqual([ref("Size"), NAT]);
+  expect(kinds("capped")).toEqual([NAT]);
+  expect(kinds("noted")).toEqual([NAT, { k: "maybe", inner: NAT, style: "undefined" }]);
+}, T);
+
+test("`undefined` where a parameter has a default is refused, in a function and in a law", async () => {
+  const { problems } = await read(
+    VALUES,
+    "values-undefined-default",
+    `export function seats(size: Size, extra: Nat = 0): Nat { return extra; }
+export function limited(limit: Nat | null = null): Nat { return limit ?? 1; }
+export function f0(size: Size): Nat { return seats(size, undefined); }
+export function f1(off?: Nat): Nat { return seats("small", off); }
+export function f2(off?: Nat): Nat { return limited(off); }
+`,
+    'import { eq, law } from "@bend-bridge/ts";\nimport type { Size } from "./types.ts";\nimport { seats } from "./values.ts";\nexport const passes = law((s: Size) => eq(seats(s, undefined), 0));\n',
+  );
+  const passed = ["`undefined` is passed for extra, and JavaScript takes its default there", "leave the argument out, or pass a value"];
+  const maybe = ["`off` may be undefined here", "test it in its own if first, e.g. `if (off === undefined) return ...`, and use it after that"];
+  expect(problems.map((p) => [p.problem, p.fix])).toEqual([passed, maybe, maybe, passed]);
+}, T);
+
 test("every form Bend can't keep is refused, with its fix", async () => {
   const EACH = "compare each against a literal";
   const LOOSE = ["`grant.expiresAt` is read where grant's case isn't known", "test the tag in its own if first, and put the rest inside it"] as const;

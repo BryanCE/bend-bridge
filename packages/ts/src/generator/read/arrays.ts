@@ -7,17 +7,18 @@ import { TypeFlags } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import type { CallExpression, ElementAccessExpression, Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
 import { isArrowFunction, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
+import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, type Operand, refuseForm, type Scope } from "./context.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
-import { natIn, openedIn, orUndefined, plainOnly, widened } from "./optional.ts";
+import { forPlace, lifted, natIn, openedIn, plainOnly, widened } from "./optional.ts";
 import { bare, negativeIn, returnedBy } from "./syntax.ts";
 
 /** The array methods that read as an `over` of the same name. */
-type CallbackMethod = "some" | "every" | "filter" | "map";
+type CallbackMethod = "some" | "every" | "filter" | "find" | "map";
 
-const isCallbackMethod = (name: string): name is CallbackMethod => name === "some" || name === "every" || name === "filter" || name === "map";
+const isCallbackMethod = (name: string): name is CallbackMethod => name === "some" || name === "every" || name === "filter" || name === "find" || name === "map";
 
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
@@ -26,28 +27,38 @@ const isPositionMethod = (name: string): name is PositionMethod => name === "at"
 
 const WRITE_CALLBACK = "write the callback as (x) => <expression>";
 
+const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
+
+const WRITE_LOOP = "write a for...of loop";
+
 const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
 export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
-/** The array methods a loop does the work of. */
-const LOOPED: ReadonlySet<string> = new Set(["reduce", "find", "forEach"]);
-
 /** Why array method `name` is refused; undefined for one that is translated. */
-export const noMethod = (name: string): Advice | undefined => name === "includes" || isCallbackMethod(name) || isPositionMethod(name) ? undefined : [`\`${name}\` on an array isn't translated yet`, LOOPED.has(name) ? "write a for...of loop" : PASS_RESULT];
+export const noMethod = (name: string): Advice | undefined => name === "includes" || name === "reduce" || isCallbackMethod(name) || isPositionMethod(name) ? undefined : [`\`${name}\` on an array isn't translated yet`, name === "forEach" ? WRITE_LOOP : PASS_RESULT];
 
-/** What an array method's callback names its item, and the expression it gives for it; or what the callback is called, when it is any other kind. */
-const callbackIn = (e: Expression): { readonly item: Identifier; readonly gives: Expression } | string => {
+const INDEX_PARAMETER = "a callback with an index parameter";
+
+/** What an array method's callback names its parameters, and the expression it gives for them; or what the callback is called, when it is any other kind. */
+const callbackIn = (e: Expression): { readonly names: readonly Identifier[]; readonly gives: Expression } | string => {
   const written = bare(e);
   if (isIdentifier(written) || isPropertyAccessExpression(written)) return `a function passed by name (\`${written.getText()}\`)`;
   if (!isArrowFunction(written)) return "a callback that isn't an arrow function";
   if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return "an async callback";
-  const [param, ...more] = written.parameters;
-  if (!param) return "a callback that doesn't take the item";
-  if (more.length) return "a callback with an index parameter";
-  if (!isIdentifier(param.name) || param.dotDotDotToken || param.questionToken || param.initializer) return "a callback parameter that isn't a plain name";
+  const names: Identifier[] = [];
+  for (const { name, dotDotDotToken, questionToken, initializer } of written.parameters) {
+    if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return "a callback parameter that isn't a plain name";
+    names.push(name);
+  }
   const gives = returnedBy(written);
-  return gives ? { item: param.name, gives } : "a callback with more than a `return` in its body";
+  return gives ? { names, gives } : "a callback with more than a `return` in its body";
+};
+
+/** Callback parameter `name`, of type `k`, as a variable of its own. */
+const bindParameter = async (cx: Context, name: Identifier, k: K, scope: Scope): Promise<ReturnType<typeof bind> | undefined> => {
+  const symbol = await cx.checker.getSymbolAtLocation(name);
+  return symbol && bind(scope, symbol, name.text, { k, by: "parameter" });
 };
 
 /** Whether `method` is one of an array's, which may be absent. */
@@ -76,7 +87,7 @@ const positionIn = async (cx: Context, e: Expression, scope: Scope): Promise<Val
 const itemAt = (cx: Context, read: Node, { list, item }: Items, index: Value): Operand | undefined =>
   item.k === "maybe"
     ? cx.refuse(read, `\`${read.getText()}\` reads an item that may itself be absent, so an absent item and a position past the end look the same`, "put the optional value in a record, and make a list of those")
-    : { value: { v: "at", list, index, at: cx.where(read) }, k: orUndefined(item) };
+    : { value: { v: "at", list, index, at: cx.where(read) }, k: optionalOf(item) };
 
 /** Every place in the top-level statement around `read` that reads by the same text as it does. */
 const sameReads = (read: Node): readonly Node[] => {
@@ -130,10 +141,13 @@ const byPosition = async (cx: Context, e: CallExpression, how: PositionMethod, i
 /** `xs.some((x) => cond)` and its like: `callback`'s expression, with its parameter as the item. */
 const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, callback: Expression, { list, item: k }: Items, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const read = callbackIn(callback);
-  if (typeof read === "string") return cx.refuse(callback, `${read} isn't translated yet`, WRITE_CALLBACK);
-  const symbol = await cx.checker.getSymbolAtLocation(read.item);
-  if (!symbol) return undefined;
-  const { name: item, scope: inside } = bind(scope, symbol, read.item.text, { k, by: "parameter" });
+  if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_CALLBACK });
+  const [named, ...more] = read.names;
+  if (!named) return refuseForm(cx, callback, { what: "a callback that doesn't take the item", fix: WRITE_CALLBACK });
+  if (more.length) return refuseForm(cx, callback, { what: INDEX_PARAMETER, fix: WRITE_CALLBACK });
+  const bound = await bindParameter(cx, named, k, scope);
+  if (!bound) return undefined;
+  const { name: item, scope: inside } = bound;
   const at = cx.where(e);
   if (how === "map") {
     const body = await cx.read.value(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
@@ -142,6 +156,38 @@ const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, cal
   }
   const body = await cx.read.condition(cx, read.gives, inside);
   return body && { v: "over", how, list, item, k, body, at };
+};
+
+/** What `gives`, a `reduce` callback's expression, makes of the running value, which has the type `to` of the start value. TypeScript takes any number for a running value that starts as one. */
+const nextIn = async (cx: Context, gives: Expression, to: K, inside: Scope): Promise<Value | undefined> => {
+  const read = forPlace(cx, gives, await cx.read.operand(cx, gives, to, inside), to, inside);
+  if (!read) return undefined;
+  const { value, k } = lifted(read, to);
+  const given = innerOf(k);
+  return given.k === "num" && kindName(given) !== kindName(innerOf(to))
+    ? cx.refuse(gives, `\`reduce\` starts from a ${kindName(to)}, and its callback gives a ${kindName(k)}`, `hold the start value in a const with its type, e.g. \`const start: ${kindName(k)} = ...\``)
+    : value;
+};
+
+/** `xs.reduce((acc, x) => next, start)`: the last value of `acc`, which has the type of `start`. */
+const folded = async (cx: Context, e: CallExpression, of: () => Promise<Items | undefined>, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const [callback, start, ...more] = e.arguments;
+  if (!callback || more.length) return cx.refuse(e, `\`reduce\` is translated only with a callback and a start value, and it is given ${e.arguments.length} argument(s)`, "write `xs.reduce((acc, x) => <expression>, start)`");
+  if (!start) return cx.refuse(e, "reduce without a start value throws on an empty array", "pass the start value as the second argument");
+  const read = callbackIn(callback);
+  if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_REDUCER });
+  const [running, named, ...others] = read.names;
+  if (!running || !named) return refuseForm(cx, callback, { what: "a callback that doesn't take the running value and the item", fix: WRITE_REDUCER });
+  if (others.length) return refuseForm(cx, callback, { what: INDEX_PARAMETER, fix: WRITE_LOOP });
+  const items = await of();
+  const from = items && (await cx.read.operand(cx, start, want, scope));
+  if (!from) return undefined;
+  const { list, item: k } = items;
+  const { value: init, k: to } = from;
+  const acc = await bindParameter(cx, running, to, scope);
+  const item = acc && (await bindParameter(cx, named, k, acc.scope));
+  const body = item && (await nextIn(cx, read.gives, to, item.scope));
+  return body && { v: "over", how: "fold", list, item: item.name, k, acc: acc.name, init, to, body, at: cx.where(e) };
 };
 
 /** `xs.includes(sought)`: whether some item equals it. */
@@ -177,6 +223,7 @@ const overItems = async (cx: Context, e: CallExpression, method: PropertyAccessE
     const items = await of();
     return items && byPosition(cx, e, name, items, scope);
   }
+  if (name === "reduce") return folded(cx, e, of, want, scope);
   const [only, ...more] = e.arguments;
   if (!only || more.length) return cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, name === "includes" ? "write `xs.includes(x)`" : WRITE_CALLBACK);
   const items = await of();

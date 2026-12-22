@@ -57,10 +57,10 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
 /** `list` as an array; `what` names it when it isn't one. */
 const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
 
-/** What `map`, an object or a `Map`, holds by key. An object has only its own keys: `toString` isn't in `{}`. */
-const entriesOf = (map: unknown, at: string): ReadonlyMap<unknown, unknown> => {
-  if (map instanceof Map) return map;
-  return typeof map === "object" && map !== null ? new Map(Object.entries(map)) : stuck(`the value read as a map isn't one (${at})`);
+/** What `map`, an object or a `Map`, holds by key, as a `Map` of its own. An object has only its own keys: `toString` isn't in `{}`. */
+const entriesOf = (map: unknown, at: string): Map<string, unknown> => {
+  if (map instanceof Map) return new Map<string, unknown>(map);
+  return typeof map === "object" && map !== null ? new Map<string, unknown>(Object.entries(map)) : stuck(`the value read as a map isn't one (${at})`);
 };
 
 /** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
@@ -88,8 +88,8 @@ function* folded(value: Fold, vars: ReadonlyMap<string, unknown>, decls: Readonl
 
 /** The map `value` builds, in the shape its type has in the app. */
 function* mapped(value: Extract<Value, { v: "entries" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
-  const entries = new Map(value.base && entriesOf(yield* evaluate(value.base, vars, decls), value.at));
-  for (const entry of value.entries) entries.set(yield* evaluate(entry.key, vars, decls), yield* evaluate(entry.value, vars, decls));
+  const entries = value.base ? entriesOf(yield* evaluate(value.base, vars, decls), value.at) : new Map<string, unknown>();
+  for (const entry of value.entries) entries.set(String(yield* evaluate(entry.key, vars, decls)), yield* evaluate(entry.value, vars, decls));
   return value.k.k === "map" && value.k.style === "map" ? entries : Object.fromEntries(entries);
 }
 
@@ -165,7 +165,7 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     }
     case "lookup": {
       const map = entriesOf(yield* evaluate(value.map, vars, decls), value.at);
-      return map.get(yield* evaluate(value.key, vars, decls));
+      return map.get(String(yield* evaluate(value.key, vars, decls)));
     }
     case "entries":
       return yield* mapped(value, vars, decls);

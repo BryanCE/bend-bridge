@@ -1,7 +1,7 @@
 // Laws stuck on a variable or a field: it is split where the goal waits on it, a field below the split of its record.
 import { expect, test } from "bun:test";
 import type { Value } from "../../src/index.ts";
-import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, INVITE, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_NAT, NAT, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, T, v, when } from "./fixtures.ts";
+import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, INVITE, isFlat, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_COUPON, MAYBE_NAT, NAT, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, T, v, when } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const no = lit(BOOL, false);
@@ -50,6 +50,7 @@ test.each([
 const sameSeats = lawWithDefs("same_seats", { account: MAYBE_ACCOUNT }, of(seatsOf, v("account")), of(seatsOrNone, v("account")), [], NAT);
 const inviterSeats = lawWithDefs("inviter_seats", { invite: INVITE }, of(seatsOf, field("invite", "from")), of(seatsOrNone, field("invite", "from")), [], NAT);
 const addsNothing = lawWithDefs("adds_nothing", { n: MAYBE_NAT }, when(v("n"), "x", v("x"), lit(NAT, 0)), when(v("n"), "x", op("nat.add", lit(NAT, 0), v("x")), lit(NAT, 0)), [], NAT);
+const flatOrNot = lawWithDefs("flat_or_not", { coupon: MAYBE_COUPON }, op("bool.or", of(isFlat, v("coupon")), op("bool.not", of(isFlat, v("coupon")))), yes, [], BOOL);
 
 test("two ways to read an optional record agree: the optional is split, and its record opened", () => {
   const { l, module } = sameSeats;
@@ -71,6 +72,7 @@ test("two ways to read an optional record agree: the optional is split, and its 
 
 test.each([
   { name: "an optional field is split below its record", ...inviterSeats, on: ["invite", "invite.from"] },
+  { name: "an optional union is split, then the union in it, where one def matches both", ...flatOrNot, on: ["coupon"] },
   { name: "an optional that only falls back is split: Base's def waits on it", ...addsNothing, on: ["n"] },
 ])("$name", ({ l, module, on }) => {
   const { found, open } = search([l], LIMIT, module);

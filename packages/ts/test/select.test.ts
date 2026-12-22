@@ -185,6 +185,48 @@ describe("what a selected function calls", () => {
   }, T);
 });
 
+describe("a parameter a call can leave out", () => {
+  test("a computed default and a rest parameter are refused once, however many calls there are", async () => {
+    const { dir, payments } = withSettle("param-refused");
+    appendFileSync(
+      payments,
+      `
+const start = (): boolean => true;
+const called = (on: boolean = start()): boolean => on;
+const copied = (on: boolean, also: boolean = on): boolean => also;
+const rest = (...all: boolean[]): boolean => true;
+/** @bend-ts */
+export const one = (on: boolean): boolean => called() || called(on);
+/** @bend-ts */
+export const two = (on: boolean): boolean => copied(on) || copied(on, on);
+/** @bend-ts */
+export const three = (on: boolean): boolean => rest(on);
+`,
+    );
+    const f = await readProject(dir);
+    const at = (text: string): string => `src/payments.ts:${lineOf(payments, text)}`;
+    const fix = "take the value as a plain parameter";
+    const computed = { problem: "a default that is computed isn't translated yet", fix };
+    expect(f.problems).toEqual([
+      { where: at("const called"), ...computed },
+      { where: at("const copied"), ...computed },
+      { where: at("const rest"), problem: "only required parameters are translated (no rest, optional or default)", fix },
+    ]);
+  }, T);
+
+  test("a default can name a constant of the file the function is in, or of another", async () => {
+    const { dir, payments } = withSettle("param-constant");
+    writeFileSync(join(dir, "src", "flags.ts"), "export const OFF = false;\n");
+    writeFileSync(join(dir, "src", "fees.ts"), 'import { OFF } from "./flags.ts";\nconst ON = true;\nexport const either = (a: boolean = ON, b: boolean = OFF): boolean => a || b;\n');
+    appendFileSync(payments, '\nimport { either } from "./fees.ts";\n/** @bend-ts */\nexport const fee = (on: boolean): boolean => either() || either(on);\n');
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    const lit = (value: boolean) => ({ v: "lit", k: { k: "bool" }, value });
+    const either = (...args: unknown[]) => ({ v: "call", fn: "src/fees.ts#either", args });
+    expect(f.fns.find((x) => x.name === "fee")?.body).toMatchObject([{ s: "return", value: { v: "op", op: "bool.or", args: [either(lit(true), lit(false)), either({ v: "var", name: "on" }, lit(false))] } }]);
+  }, T);
+});
+
 describe("which laws are accepted", () => {
   const LAW = '\nexport const settle_keeps = law((s: PaymentState) => eq(settle(s), s));\n';
 

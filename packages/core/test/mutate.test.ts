@@ -256,6 +256,21 @@ describe("mutants of loops", () => {
     expect(refused([itemAt, part].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
+  test("a value read by key and a map are changed only in their parts", () => {
+    const stock: K = { k: "map", value: EVENT, style: "record", helper: "map_of" };
+    const text: K = { k: "string" };
+    const found: K = { k: "maybe", inner: EVENT, style: "undefined" };
+    const swap = "picks the other side of the condition";
+    const key: Value = { v: "pick", cond: bool(true), yes: v("a"), no: v("b"), at };
+    const params = { stock, a: text, b: text, event: EVENT };
+    const read = fn("read", { ...params, other: found }, found, ret({ v: "lookup", map: v("stock"), key, at }));
+    const put = fn("put", params, stock, ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key, value: v("event") }], at }));
+    expect(changes(read)).toEqual([swap, "returns undefined where it returned a value read by key", "returns other where it returned a value read by key"]);
+    expect(changes(put)).toEqual([swap, "returns stock where it returned a map"]);
+    const [swapped] = mutantsOf(put, decls);
+    expect(swapped?.fn.body).toEqual([ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key: { ...key, yes: v("b"), no: v("a") }, value: v("event") }], at })]);
+  });
+
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
   const oneMore: Value = { v: "op", op: "nat.add", args: [v("c"), nat(1)], at };
   const counting = (to: Value, value: Value = oneMore): HostFn =>

@@ -5,7 +5,7 @@ import { declsByName } from "../src/emit-bend.ts";
 import type { HostFn, Stmt, Value } from "../src/host-ir.ts";
 import type { K, TypeSet } from "../src/ir.ts";
 import type { OpName } from "../src/ops.ts";
-import { evalHost, runHost } from "../src/run-host.ts";
+import { evalHost, runHost, type HostRun } from "../src/run-host.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
@@ -227,6 +227,24 @@ describe("host IR, run in TypeScript", () => {
     expect([0, 2, 3, 2 ** 48 - 1].map((i) => item(i))).toEqual([4, 6, undefined, undefined].map((value) => ({ kind: "value", value })));
     expect([part(0), part(2), part(3), part(4), part(0, 0), part(0, 2), part(1, 2), part(1, 9)]).toEqual([[4, 5, 6], [6], [], [], [], [4, 5], [5], [5, 6]].map((value) => ({ kind: "value", value })));
     expect(item(0, v("x"))).toEqual({ kind: "stuck", why: "the list isn't an array (payments.ts)" });
+  });
+
+  test("a map has only its own keys, and a built one is of its type's shape, a later entry winning", () => {
+    const mapOf = (style: "record" | "map"): K => ({ k: "map", value: NAT, style, helper: "map_of" });
+    const vars = new Map<string, unknown>([["stock", { a: 1, b: 2 }], ["sizes", new Map([["a", 1]])], ["x", 3]]);
+    const run = (value: Value) => evalHost(fns(), decls, value, vars);
+    const read = (map: string, key: string) => run({ v: "lookup", map: v(map), key: lit(STRING, key), at });
+    const built = (style: "record" | "map", entries: [string, number][], base?: string) =>
+      run({ v: "entries", k: mapOf(style), entries: entries.map(([key, n]) => ({ key: lit(STRING, key), value: lit(NAT, n) })), ...(base !== undefined && { base: v(base) }), at });
+    const gives = (value: unknown): HostRun => ({ kind: "value", value });
+    expect(["a", "c", "toString", "constructor", "__proto__"].map((key) => read("stock", key))).toEqual([1, undefined, undefined, undefined, undefined].map(gives));
+    expect(["a", "size"].map((key) => read("sizes", key))).toEqual([1, undefined].map(gives));
+    expect([built("record", []), built("record", [["a", 1], ["a", 2]]), built("record", [["b", 9], ["c", 3]], "stock")]).toEqual([{}, { a: 2 }, { a: 1, b: 9, c: 3 }].map(gives));
+    expect([built("map", []), built("map", [["a", 5], ["b", 2]], "sizes")]).toEqual([new Map(), new Map([["a", 5], ["b", 2]])].map(gives));
+    expect(vars.get("sizes")).toEqual(new Map([["a", 1]]));
+    const own = built("record", [["__proto__", 1]]);
+    expect(own.kind === "value" && Object.entries(own.value ?? {})).toEqual([["__proto__", 1]]);
+    expect(read("x", "a")).toEqual({ kind: "stuck", why: "the value read as a map isn't one (payments.ts)" });
   });
 
   test("a list literal is an array of its items", () => {

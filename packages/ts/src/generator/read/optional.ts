@@ -68,9 +68,6 @@ export const eitherKind = (a: K, b: K): K => (a.k === "maybe" && b.k === "maybe"
 /** Whether `of` may be absent. */
 export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
 
-/** `inner`, or `undefined` where there is none: what JavaScript gives for a position past an array's end, and for a chain that stops at a `?.`. */
-export const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
-
 /** `k` without `undefined`: a parameter with a default is never that, whatever its type says. */
 export const neverUndefined = (k: K): K => (k.k !== "maybe" || k.style === "null" ? k : k.style === "undefined" ? k.inner : { ...k, style: "null" });
 

@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lemmasOf } from "../../src/bend-read.ts";
+import { presentOf } from "../../src/host-ir.ts";
 import type { How } from "../../src/find-proof.ts";
 import type { OpName } from "../../src/ops.ts";
 import {
@@ -54,6 +55,7 @@ const PLAN = ref("Plan");
 export const ACCOUNT = ref("Account");
 export const MAYBE_ACCOUNT: K = { k: "maybe", inner: ACCOUNT, style: "undefined" };
 export const MAYBE_NAT: K = { k: "maybe", inner: NAT, style: "undefined" };
+export const MAYBE_COUPON: K = { k: "maybe", inner: COUPON, style: "undefined" };
 export const INVITE = ref("Invite");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
@@ -162,6 +164,11 @@ export const lineTotal = fnOf("lineTotal", { item: ITEM }, NAT, {
 export const applyCoupon = fnOf("applyCoupon", { total: NAT, coupon: COUPON }, NAT, on("coupon", {
   flat: [ret({ v: "pick", cond: op("nat.gt", field("coupon", "amountCents"), v("total")), yes: lit(NAT, 0), no: op("nat.sub", v("total"), field("coupon", "amountCents")), at })],
 }), ret(v("total")));
+// `if (coupon === undefined) return false; switch (coupon.kind) { case "flat": return true; case "none": return false; }`
+export const isFlat = fnOf("isFlat", { coupon: MAYBE_COUPON }, BOOL, on("coupon", {
+  some: [on(presentOf("coupon"), { flat: [ret(lit(BOOL, true))], none: [ret(lit(BOOL, false))] })],
+  none: [ret(lit(BOOL, false))],
+}));
 /** `return cond ? yes : no;` */
 const picks = (name: string, params: Record<string, K>, cond: Value, yes: Value, no: Value): HostFn => fnOf(name, params, NAT, ret({ v: "pick", cond, yes, no, at }));
 export const seats = { seats: NAT };
@@ -201,7 +208,7 @@ export const hasLabel = fnOf("hasLabel", { tree: TREE, label: STRING }, BOOL, on
   leaf: [ret(lit(BOOL, false))],
   node: [ret(op("bool.or", op("bool.or", op("string.eq", field("tree", "label"), v("label")), again("hasLabel", field("tree", "left"), v("label"))), again("hasLabel", field("tree", "right"), v("label"))))],
 }));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

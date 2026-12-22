@@ -9,6 +9,7 @@ import { runHost } from "../src/run-host.ts";
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
 const STATE: K = { k: "ref", name: "State" };
+const STOCK: K = { k: "map", value: NAT, style: "record", helper: "map_of_nat" };
 const at = "orders.ts:1";
 const n: Value = { v: "var", name: "n", at };
 const lit = (k: K, value: string | number | boolean): Value => ({ v: "lit", k, value, at });
@@ -35,6 +36,9 @@ const values: readonly Value[] = [
   { v: "at", list: { v: "var", name: "ns", at }, index: n, at },
   { v: "slice", list: { v: "var", name: "ns", at }, from: n, at },
   { v: "slice", list: { v: "var", name: "ns", at }, from: lit(NAT, 0), to: n, at },
+  { v: "lookup", map: { v: "var", name: "stock", at }, key: lit({ k: "string" }, "$map"), at },
+  { v: "entries", k: STOCK, entries: [], at },
+  { v: "entries", k: STOCK, base: { v: "var", name: "stock", at }, entries: [{ key: lit({ k: "string" }, "__proto__"), value: n }, { key: lit({ k: "string" }, "a"), value: lit(NAT, 1) }], at },
   lit({ k: "string" }, "a \"quote\"\n\u2028 é 😀"),
   lit(BOOL, false),
 ];

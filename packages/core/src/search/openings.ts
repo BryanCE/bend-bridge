@@ -26,6 +26,9 @@ function awaited({ fn, args }: Call): readonly Term[] {
   return fn.startsWith(`${TRANSLATION_ALIASES.module}.`) ? args : [];
 }
 
+/** The value inside a present optional, which a def that matches the optional matches next; any other term is itself. */
+const present = (x: Term): Term => (x.t === "ctor" && x.ctor === "Some" ? x.args[0] ?? x : x);
+
 /**
  * The variables a refused goal may be waiting on, in the order they appear in the expected side, then the observed, then in each of the
  * law's conditions: `{account_suspended == False{}}` computes no further, but a condition may, and be false or say what the goal needs.
@@ -35,7 +38,7 @@ function* waitsOn({ expected, observed, context }: Refusal): Generator<string> {
   for (const side of [readTerm(expected), readTerm(observed), ...conditions]) {
     for (const at of side ? termsIn(side) : []) {
       if (at.t !== "call") continue;
-      for (const arg of awaited(at)) if (arg.t === "var") yield arg.name;
+      for (const arg of awaited(at).map(present)) if (arg.t === "var") yield arg.name;
     }
   }
 }

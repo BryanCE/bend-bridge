@@ -533,6 +533,42 @@ describe("a list read by position", () => {
   });
 });
 
+describe("a map read and built by key", () => {
+  const mapOf = (value: K, style: "record" | "map" = "record"): K => ({ k: "map", value, style, helper: "map_of" });
+  const STOCK = mapOf(NAT);
+  const read = (map: Operand, key: Operand): Value => ({ v: "lookup", map: v(map), key: v(key), at });
+  const built = (entries: [Operand, Operand][], base?: Operand, k = STOCK): Value => ({ v: "entries", k, entries: entries.map(([key, value]) => ({ key: v(key), value: v(value) })), ...(base !== undefined && { base: v(base) }), at });
+  const orZero = (of: Value): Value => ({ v: "when", of, name: "there", some: v("there"), none: v(0), at });
+  const g = (...body: Stmt[]) => check(fn("f", { stock: STOCK, small: mapOf(U32), sizes: mapOf(NAT, "map"), sku: { k: "string" }, other: { k: "string" }, a: NAT, b: NAT }, body));
+
+  test("the map, the key, the base, and each entry's key and value are checked", () => {
+    const less = op("nat.sub", "a", "b");
+    const picked = pick(op("nat.gt", less, 0), "sku", "other");
+    const found = [guard("nat.sub", "a", "b")];
+    for (const value of [read("stock", picked), read(built([["sku", less]]), "sku"), built([[picked, "a"]]), built([["sku", less]]), built([], built([["sku", less]]))]) expect(g(ret(value))).toEqual(found);
+    expect(g(ret(read("stock", "sku")))).toEqual([]);
+  });
+
+  test("a value read has the range of the map's values, those set and those of the base", () => {
+    const times = (map: Value | string, n: number) => g(ret(op("nat.mul", orZero(read(map, "sku")), n)));
+    expect(times("small", 2 ** 21)).toEqual([]);
+    expect(times("stock", 2 ** 21)).toEqual([exceeds("f", "nat.mul", NAT_TOP * 2n ** 21n)]);
+    const wide = op("nat.mul", "a", 32);
+    for (const map of [built([["sku", wide]]), built([["sku", "a"], ["other", wide]], "stock"), built([["other", "a"]], built([["sku", wide]]))]) expect(times(map, 2)).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+  });
+
+  test("both are spelled as the host does, and are one value only for the same map and key", () => {
+    const less = (map: Operand, key: Operand) => op("nat.sub", orZero(read(map, key)), "b");
+    const spelled = (map: Operand) => g(ret(less(map, "sku"))).map((x) => (x.kind === "needs-guard" ? x.guard : x.kind));
+    expect(["stock", "sizes", built([]), built([["sku", "a"]], "stock"), built([], undefined, mapOf(NAT, "map"))].map(spelled)).toEqual([
+      ["(stock[sku] ?? 0) >= b"], ["(sizes.get(sku) ?? 0) >= b"], ["({}[sku] ?? 0) >= b"], ["({ ... }[sku] ?? 0) >= b"], ["(new Map(...).get(sku) ?? 0) >= b"],
+    ]);
+    const guarded = (map: Operand, key: Operand) => g(iff(op("nat.ge", orZero(read(map, key)), "b"), [ret(less("stock", "sku"))]), ret(0));
+    expect(guarded("stock", "sku")).toEqual([]);
+    expect([guarded("stock", "other"), guarded("sizes", "sku"), guarded(built([["sku", "a"]], "stock"), "sku")].map((found) => found.length)).toEqual([1, 1, 1]);
+  });
+});
+
 describe("an Int goes below zero", () => {
   const BALANCE: K = { k: "ref", name: "Balance" };
   const withBalance = new Map(decls).set("Balance", { kind: "record", name: "Balance", bendName: "Balance", tsExpr: "App.Balance", ctor: "Balance", fields: [{ ts: "cents", bend: "cents", type: INT }] });

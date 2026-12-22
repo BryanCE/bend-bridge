@@ -23,6 +23,7 @@ const int = (value: number) => ({ v: "lit", k: INT, value });
 const text = (value: string) => ({ v: "lit", k: STRING, value });
 const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
 const over = (how: string, list: unknown, item: string, k: unknown, body: unknown) => ({ v: "over", how, list, item, k, body });
+const orUndefined = (inner: unknown) => ({ k: "maybe", inner, style: "undefined" });
 const count = (list: unknown, k: unknown) => ({ v: "over", how: "count", list, k });
 
 const { fns, laws, problems } = await read(
@@ -42,6 +43,18 @@ export function has_owner(roles: Role[]): boolean { return roles.includes("owner
 export function shadows(n: Nat, rows: Nat[][]): boolean { return rows.some((n) => n.every((n) => n > 1)) && n > 2; }
 export function shadows_local(ns: Nat[]): boolean { const most: Nat = 9; if (ns.some((most) => most > 1)) return true; return most > 2; }
 export function reads_local(ns: Nat[]): boolean { let least: Nat = 1; least = 2; return ns.some((n) => n < least); }
+export function free_line(lines: LineItem[]): LineItem | undefined { return lines.find((line) => line.priceCents === 0); }
+export function first_above(ns: Nat[], least: Nat): Nat { return ns.find((n) => { return n > least; }) ?? 0; }
+export function free_sku(lines: LineItem[]): string | undefined { return lines.find((line) => line.priceCents === 0)?.sku; }
+export function found(lines: LineItem[]): Nat { const line = lines.find((line) => line.qty > 0); if (line === undefined) return 0; return line.qty; }
+export function most(ns: Nat[]): Nat { return ns.reduce((acc, n) => Math.max(acc, n), 0); }
+export function most_sold(lines: LineItem[], least: Nat): Nat { return lines.reduce((acc, line) => { return Math.max(acc, line.qty); }, least); }
+export function last_int(is: Int[]): Int { return is.reduce((acc, i) => i, 0); }
+export function int_of_nats(ns: Nat[]): Int { return ns.reduce((acc, n) => n, -1); }
+export function all_skus(lines: LineItem[]): string { return lines.reduce((acc, line) => acc + line.sku, ""); }
+export function turned(ns: Nat[]): Nat[] { return ns.reduce<Nat[]>((acc, n) => [n, ...acc], []); }
+export function last_of(ns: Nat[]): Nat | undefined { return ns.reduce<Nat | undefined>((acc, n) => n, undefined); }
+export function shadows_acc(acc: Nat, n: Nat, ns: Nat[]): boolean { return ns.reduce((acc, n) => Math.min(acc, n), acc) > n; }
 export function item_at(ns: Nat[], i: Nat): Nat | undefined { return ns[i]; }
 export function item_by_method(ns: readonly Nat[], i: Nat): Nat | undefined { return ns.at(i + 1); }
 export function or_zero(ns: Nat[]): Nat { return ns[0] ?? 0; }
@@ -72,7 +85,7 @@ export function moved(a: Int): Int { let at = a; at++; at -= 2; return at; }
 const LOWEST = -500;
 `,
   `import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { above, after, change, full, lower } from "./methods.ts";
+import { above, after, change, full, lower, most } from "./methods.ts";
 export const counts = law((ns: Nat[]) => eq(ns.length, above(ns, 0).length));
 export const bounded = law((ns: Nat[], most: Nat) => implies(ns.every((n) => n > most), () => eq(ns.map((n) => n + 1), ns.map((n) => n + 1))));
 export const lowest = law((a: Nat, b: Nat) => eq(Math.min(a, b), lower(a, b)));
@@ -80,6 +93,8 @@ export const joins = law((a: string, b: string) => eq(a + " " + b, full(a, b)));
 export const signed = law((a: Int) => eq(-a, change(0, a)));
 export const same_item = law((ns: Nat[], i: Nat) => eq(ns[i], ns.at(i)));
 export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)));
+export const same_most = law((ns: Nat[]) => eq(ns.reduce((acc, n) => Math.max(acc, n), 0), most(ns)));
+export const same_found = law((ns: Nat[]) => eq(ns.find((n) => n > 1), ns.find((n) => n > 1)));
 export const below = law((a: Int) => implies(a === -1, () => eq(-1, a)));
 `,
 );
@@ -132,10 +147,52 @@ describe("array methods", () => {
   });
 });
 
+describe("find and reduce", () => {
+  const fold = (list: unknown, k: unknown, init: unknown, to: unknown, body: unknown, [acc, item]: readonly [string, string]) => ({ v: "over", how: "fold", list, item, k, acc, init, to, body });
+
+  test("find: the first item the callback holds for, as an optional value", () => {
+    const free = over("find", v("lines"), "line", LINE, op("nat.eq", field("line", "priceCents"), nat(0)));
+    expect(returned("free_line")).toEqual(free);
+    expect(returned("first_above")).toEqual({ v: "when", of: over("find", v("ns"), "n", NAT, op("nat.gt", v("n"), v("least"))), name: "nat", some: v("nat"), none: nat(0) });
+    expect(returned("free_sku")).toEqual({ v: "when", of: free, name: "lineItem", some: { v: "some", value: field("lineItem", "sku"), k: orUndefined(STRING) }, none: { v: "none", k: orUndefined(STRING) } });
+  });
+
+  test("a const holds what find gives, and a test opens it", () => {
+    expect(plain(fns.find((f) => f.name === "found")?.body)).toEqual([
+      { s: "let", name: "line2", k: orUndefined(LINE), value: over("find", v("lines"), "line", LINE, op("nat.gt", field("line", "qty"), nat(0))) },
+      { s: "branch", on: "line2", arms: [{ tags: ["none"], body: [{ s: "return", value: nat(0) }] }], otherwise: [] },
+      { s: "return", value: field("line2", "qty") },
+    ]);
+  });
+
+  test("reduce: a fold of the start value's type, from an expression or a single return", () => {
+    expect(returned("most")).toEqual(fold(v("ns"), NAT, nat(0), NAT, op("nat.max", v("acc"), v("n")), ["acc", "n"]));
+    expect(returned("most_sold")).toEqual(fold(v("lines"), LINE, v("least"), NAT, op("nat.max", v("acc"), field("line", "qty")), ["acc", "line"]));
+    expect(returned("all_skus")).toEqual(fold(v("lines"), LINE, text(""), STRING, op("string.concat", v("acc"), field("line", "sku")), ["acc", "line"]));
+  });
+
+  test("the start value takes the type its place expects, and the callback gives that type", () => {
+    expect(returned("last_int")).toEqual(fold(v("is"), INT, int(0), INT, v("i"), ["acc", "i"]));
+    expect(returned("int_of_nats")).toEqual(fold(v("ns"), NAT, int(-1), INT, op("int.from_nat", v("n")), ["acc", "n"]));
+    const joined = { v: "join", k: NAT, parts: [{ v: "list", k: NAT, items: [v("n")] }, v("acc")] };
+    expect(returned("turned")).toEqual(fold(v("ns"), NAT, { v: "list", k: NAT, items: [] }, { k: "array", item: NAT }, joined, ["acc", "n"]));
+    const some = { v: "some", value: v("n"), k: orUndefined(NAT) };
+    expect(returned("last_of")).toEqual(fold(v("ns"), NAT, { v: "none", k: orUndefined(NAT) }, orUndefined(NAT), some, ["acc", "n"]));
+  });
+
+  test("a running value and an item that shadow parameters get names of their own, and the start value reads the parameter", () => {
+    expect(returned("shadows_acc")).toEqual(op("nat.gt", fold(v("ns"), NAT, v("acc"), NAT, op("nat.min", v("acc2"), v("n2")), ["acc2", "n2"]), v("n")));
+  });
+
+  test("a law takes the same forms", () => {
+    expect(lawOf("same_most")).toMatchObject({ lhs: fold(v("ns"), NAT, nat(0), NAT, op("nat.max", v("acc"), v("n")), ["acc", "n"]), k: NAT });
+    expect(lawOf("same_found")).toMatchObject({ lhs: over("find", v("ns"), "n", NAT, op("nat.gt", v("n"), nat(1))), k: orUndefined(NAT) });
+  });
+});
+
 describe("items by position", () => {
   const LINES = { k: "array", item: LINE };
   const NATS = { k: "array", item: NAT };
-  const orUndefined = (inner: unknown) => ({ k: "maybe", inner, style: "undefined" });
   const itemAt = (list: unknown, index: unknown) => ({ v: "at", list, index });
   const part = (list: unknown, from: unknown, to?: unknown) => ({ v: "slice", list, from, ...(to !== undefined && { to }) });
   const bound = (name: string, k: unknown, value: unknown) => ({ s: "let", name, k, value });
@@ -222,6 +279,7 @@ test("a law's sides and conditions take the same forms, and the law has their ty
 
 test("every form Bend can't keep is refused, with its fix", async () => {
   const WRITE = "write the callback as (x) => <expression>";
+  const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
   const OUTSIDE = "compute it outside the proven function and pass the result in";
   const CONVERT = "convert it outside the proven function";
   const LOOP = "write a for...of loop";
@@ -240,8 +298,22 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.some(() => on);", "a callback that doesn't take the item isn't translated yet", WRITE],
     ["return lines.some(({ qty }) => qty > 1);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
     ["return ns.some((n) => n);", "`n` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
-    ["return ns.reduce((sum, n) => sum + n, 0) > 1;", "`reduce` on an array isn't translated yet", LOOP],
-    ["const one = ns.find((n) => n > 1); return on;", "`find` on an array isn't translated yet", LOOP],
+    ["return ns.reduce((acc, n) => Math.max(acc, n)) > 1;", "reduce without a start value throws on an empty array", "pass the start value as the second argument"],
+    ["return ns.reduce((acc, n, i) => i, 0) > 1;", "a callback with an index parameter isn't translated yet", LOOP],
+    ["return ns.reduce((acc, n, i, all) => all.length, 0) > 1;", "a callback with an index parameter isn't translated yet", LOOP],
+    ["return ns.reduce((acc) => acc, 0) > 1;", "a callback that doesn't take the running value and the item isn't translated yet", WRITE_REDUCER],
+    ["return ns.reduce((acc, n) => { const next = Math.max(acc, n); return next; }, 0) > 1;", "a callback with more than a `return` in its body isn't translated yet", WRITE_REDUCER],
+    ["return ns.reduce(larger, 0) > 1;", "a function passed by name (`larger`) isn't translated yet", WRITE_REDUCER],
+    ["return ns.reduce((acc, n) => Math.max(acc, n), 0, 1) > 1;", "`reduce` is translated only with a callback and a start value, and it is given 3 argument(s)", "write `xs.reduce((acc, x) => <expression>, start)`"],
+    ["return ns.reduce((acc, n) => small, 0) > 1;", "`reduce` starts from a Nat, and its callback gives a U32", "hold the start value in a const with its type, e.g. `const start: U32 = ...`"],
+    ["return ns.reduce((acc, n) => ns[0], 0) > 1;", "`ns[0]` may be undefined here", IN_CONST],
+    ["const one = ns.find((n, i) => i > 1); return on;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["return ns.find((n) => n > 1) === 2;", "`ns.find((n) => n > 1)` may be undefined here", IN_CONST],
+    ["const one = ns.findIndex((n) => n > 1); return on;", "`findIndex` on an array isn't translated yet", OUTSIDE],
+    ["const last = ns.reduceRight((acc, n) => n, 0); return on;", "`reduceRight` on an array isn't translated yet", OUTSIDE],
+    ["const all = rows.flatMap((row) => row); return on;", "`flatMap` on an array isn't translated yet", OUTSIDE],
+    ["const turned = ns.reverse(); return on;", "`reverse` on an array isn't translated yet", OUTSIDE],
+    ["ns.forEach((n) => n); return on;", "`forEach` on an array isn't translated yet", LOOP],
     ["const sorted = ns.sort(); return on;", "`sort` on an array isn't translated yet", OUTSIDE],
     ["ns.push(1); return on;", "`push` on an array isn't translated yet", OUTSIDE],
     ["return ns[0] === 1;", "`ns[0]` may be undefined here", IN_CONST],
@@ -275,7 +347,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
   ];
   const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[], gaps: (Nat | undefined)[], rows: Nat[][], pair: Pair, team: Team";
-  const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
+  const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\nconst larger = (a: Nat, b: Nat): Nat => Math.max(a, b);\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
