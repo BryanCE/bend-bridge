@@ -30,7 +30,8 @@ const goalOf = ({ expected, observed }: Refusal): string => `${expected} == ${ob
 
 /**
  * What a law about a loop is called with to prove an arm's goal, where the goal is that loop on a smaller value: that value, and the next round's
- * value of each parameter the loop takes, such as `1n+i` for a counted loop's index. Undefined for any other law or goal.
+ * value of each parameter the loop takes, such as `1n+i` for a counted loop's index. Undefined for any other law or goal,
+ * and where the next round changes nothing: Bend refused that call already.
  */
 function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly value: string; readonly given: ReadonlyMap<string, Term> } | undefined {
   const { smaller } = arm;

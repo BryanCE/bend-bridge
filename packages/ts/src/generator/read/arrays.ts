@@ -8,9 +8,9 @@ import type { CallExpression, Expression, Identifier, PropertyAccessExpression }
 import { isArrowFunction, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, refuseForm, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, type Operand, type Scope } from "./context.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
-import { OPTIONAL_READ, plainOnly, widened } from "./optional.ts";
+import { plainOnly, widened } from "./optional.ts";
 import { bare, returnedBy } from "./syntax.ts";
 
 /** The array methods that read as an `over` of the same name. */
@@ -42,18 +42,20 @@ const callbackIn = (e: Expression): { readonly item: Identifier; readonly gives:
   return gives ? { item: param.name, gives } : "a callback with more than a `return` in its body";
 };
 
-/** Whether `method` is one of an array's. */
-export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await cx.checker.getTypeAtLocation(method.expression));
+/** Whether `method` is one of an array's, which may be absent. */
+export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(method.expression)));
 
 /** An array, and the type of its items. */
 type Items = { readonly list: Value; readonly item: K };
 
+/** `read`, which `e` writes, as an array to go over. */
+const itemsIn = (cx: Context, e: Expression, { k, value: list }: Operand): Items | undefined =>
+  k.k === "array" ? { list, item: k.item } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array can be looped over`, "loop over an array, or build one in TypeScript and pass it in");
+
 /** `e` read as an array to go over. */
 export const itemsOf = async (cx: Context, e: Expression, scope: Scope): Promise<Items | undefined> => {
   const read = plainOnly(cx, e, await cx.read.operand(cx, e, undefined, scope), scope);
-  if (!read) return undefined;
-  const { k, value: list } = read;
-  return k.k === "array" ? { list, item: k.item } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array can be looped over`, "loop over an array, or build one in TypeScript and pass it in");
+  return read && itemsIn(cx, e, read);
 };
 
 /** `xs.some((x) => cond)` and its like: `callback`'s expression, with its parameter as the item. */
@@ -97,15 +99,22 @@ const included = async (cx: Context, e: CallExpression, sought: Expression, { li
   });
 };
 
-/** A call of an array's `method`. */
-export const overArray = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+/** A call of an array's `method`, on the array `of` gives. */
+const overItems = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: () => Promise<Items | undefined>, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const name = method.name.text;
-  if (method.questionDotToken || e.questionDotToken) return refuseForm(cx, e, OPTIONAL_READ);
   const why = noMethod(name);
   if (why) return cx.refuse(e, ...why);
   const [only, ...more] = e.arguments;
   if (!only || more.length) return cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, name === "includes" ? "write `xs.includes(x)`" : WRITE_CALLBACK);
-  const items = await itemsOf(cx, method.expression, scope);
+  const items = await of();
   if (!items) return undefined;
   return isCallbackMethod(name) ? overEach(cx, e, name, only, items, want, scope) : included(cx, e, only, items, scope);
 };
+
+/** A call of an array's `method`. */
+export const overArray = (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> =>
+  overItems(cx, e, method, () => itemsOf(cx, method.expression, scope), want, scope);
+
+/** A call of an array's `method`, on `of`, which was read before it. */
+export const overRead = (cx: Context, e: CallExpression, method: PropertyAccessExpression, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> =>
+  overItems(cx, e, method, async () => itemsIn(cx, method.expression, of), want, scope);

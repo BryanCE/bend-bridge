@@ -4,11 +4,11 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { Expression } from "typescript/ast";
+import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
 import { armOf, innerOf, opened, presentOf, readsOf, tagsOf } from "@bend-bridge/core";
 import type { K, Stmt, Value } from "@bend-bridge/core";
-import { type Advice, type Context, heldKind, kindName, nameIn, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, heldKind, hold, kindName, nameFor, nameIn, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
 import { bare } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
@@ -16,11 +16,14 @@ type Absent = "undefined" | "null";
 
 type Optional = Extract<K, { k: "maybe" }>;
 
-const TEST_FIRST = "test for undefined first, then read the field";
+/** A value of an optional type. */
+type Openable = Operand & { readonly k: Optional };
 
-export const OPTIONAL_READ: Refusal = { what: "`?.`", fix: TEST_FIRST };
+export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: "test for undefined first, then read the field" };
 
-export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: TEST_FIRST };
+export const OPTIONAL_CALL: Refusal = { what: "an optional call (`f?.()`)", fix: "call a named function declared at the top level of one of your files" };
+
+export const OPTIONAL_INDEX: Refusal = { what: "optional indexing (`x?.[i]`)", fix: "test the array for undefined first, then loop over it with for...of" };
 
 /** The absent value `e` writes out; undefined for any other expression. */
 export const absentIn = async (cx: Context, e: Expression): Promise<Absent | undefined> => {
@@ -61,6 +64,27 @@ export const alike = ([a, b]: readonly [Operand, Operand]): readonly [Operand, O
 
 /** The type of a value that is one of type `a` or one of type `b`, which differ at most in how they spell absent. */
 export const eitherKind = (a: K, b: K): K => (a.k === "maybe" && b.k === "maybe" && a.style !== b.style ? { ...a, style: "nullish" } : a);
+
+/** Whether `of` may be absent. */
+export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
+
+/** Whether `a` and `b` read the same variable, or the same field path of one. */
+const sameRead = (a: Value, b: Value): boolean => (a.v === "field" && b.v === "field" ? a.field === b.field && sameRead(a.of, b.of) : a.v === "var" && b.v === "var" && a.name === b.name);
+
+/** `read` as it is in `scope`: its inner value, where a `?:` or `?.` around it shows it is present. */
+export const openedIn = (scope: Scope, read: Value): Value => {
+  const known = scope.opened.find(({ of }) => sameRead(of, read));
+  return known ? { v: "var", name: known.name, at: read.at } : read;
+};
+
+/** What `e` gives where `of` is present, and where it is absent. `arms` reads both, given the inner value of `of` and the scope where every read of `of` is that value. */
+export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Scope, arms: (inner: Operand, inside: Scope) => Promise<{ readonly some: Value; readonly none: Value } | undefined>): Promise<Value | undefined> => {
+  const { inner: k } = of.k;
+  const at = cx.where(e);
+  const { name, scope: held } = hold(scope, nameFor(k), { k, by: "const" });
+  const read = await arms({ value: { v: "var", name, at }, k }, { ...held, opened: [...scope.opened, { of: of.value, name }] });
+  return read && { v: "when", of: of.value, name, ...read, at };
+};
 
 /** What an optional value is where it is absent, as a message says it. */
 const spelled = ({ style }: Optional): string => (style === "nullish" ? "null or undefined" : style);
@@ -120,21 +144,27 @@ export const absenceTest = async (cx: Context, e: Expression): Promise<AbsenceTe
 };
 
 /** Why `test`, of a value of type `k`, is refused; undefined when it tells every absent value from a present one. */
-const misses = ({ of, sought, absent, loose }: AbsenceTest, k: K): Advice | undefined => {
+const misses = ({ of, sought, absent, loose }: AbsenceTest, k: Optional): Advice | undefined => {
   const text = bare(of).getText();
-  if (k.k !== "maybe") return [`\`${text}\` is a ${kindName(k)}, which is never ${sought}`, "remove the test"];
   return loose || k.style === sought ? undefined : [`\`${text}\` can be ${spelled(k)}, and this tests only for ${sought}`, `write \`${testOf(text, k, absent ? "=" : "!")}\``];
 };
 
 /** The tag of an optional value that `test` is true of. */
 const tagSought = ({ absent }: AbsenceTest): "none" | "some" => (absent ? "none" : "some");
 
-/** `test`, which `e` writes, as a boolean value. */
-export const absenceValue = async (cx: Context, e: Expression, test: AbsenceTest, scope: Scope): Promise<Value | undefined> => {
+/** The optional value that `test`, which `e` writes, tests. */
+export const testedBy = async (cx: Context, e: Expression, test: AbsenceTest, scope: Scope): Promise<Openable | undefined> => {
   const read = await cx.read.operand(cx, test.of, undefined, scope);
   if (!read) return undefined;
+  if (!isOpenable(read)) return cx.refuse(e, `\`${bare(test.of).getText()}\` is a ${kindName(read.k)}, which is never ${test.sought}`, "remove the test");
   const why = misses(test, read.k);
-  return why ? cx.refuse(e, ...why) : { v: "is", of: read.value, type: read.k, tags: [tagSought(test)], at: cx.where(e) };
+  return why ? cx.refuse(e, ...why) : read;
+};
+
+/** `test`, which `e` writes, as a boolean value. */
+export const absenceValue = async (cx: Context, e: Expression, test: AbsenceTest, scope: Scope): Promise<Value | undefined> => {
+  const read = await testedBy(cx, e, test, scope);
+  return read && { v: "is", of: read.value, type: read.k, tags: [tagSought(test)], at: cx.where(e) };
 };
 
 /** The optional variable that the whole of condition `e` tests, and the tag it is true of; undefined for any other condition, and for a test that is refused as a value. */
@@ -144,7 +174,7 @@ export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Pr
   const read = bare(test.of);
   const on = isIdentifier(read) ? await nameIn(cx, read, scope) : undefined;
   const k = on === undefined ? undefined : heldKind(scope, on);
-  return on !== undefined && k && !misses(test, k) ? { on, tag: tagSought(test) } : undefined;
+  return on !== undefined && k?.k === "maybe" && !misses(test, k) ? { on, tag: tagSought(test) } : undefined;
 };
 
 /** What follows `stmts` in the form core opens them to: it goes into the `some` arm of a branch that only that arm goes on from. */

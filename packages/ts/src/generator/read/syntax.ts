@@ -4,8 +4,8 @@
  * @module
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, Expression, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
-import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
+import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
+import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -40,6 +40,28 @@ export const literalIn = (e: Expression): Expression | undefined => {
 
 /** The `xs.name` that `xs.name(...)` calls; undefined for any other expression. */
 export const methodIn = (e: Expression): PropertyAccessExpression | undefined => (isCallExpression(e) && isPropertyAccessExpression(e.expression) ? e.expression : undefined);
+
+/** One link of a chain, which `e` writes: the field `access` reads, or the `call` of the method it names. */
+export type Link = { readonly e: Expression; readonly access: PropertyAccessExpression; readonly call: CallExpression | undefined };
+
+/** A chain with a `?.` in it: the value before its first `?.`, and each link from there on, in order. */
+type Chain = { readonly base: Expression; readonly links: readonly Link[] };
+
+/** The link `e` ends with; undefined when it ends with no field and no method, or calls one by `?.()`. */
+const linkIn = (e: Expression): Link | undefined => {
+  if (isPropertyAccessExpression(e)) return { e, access: e, call: undefined };
+  const access = methodIn(e);
+  return access && isCallExpression(e) && !e.questionDotToken ? { e, access, call: e } : undefined;
+};
+
+/** The chain `e` is, such as `a?.b.c`; undefined for any other expression. Parentheses end a chain. */
+export const chainIn = (e: Expression): Chain | undefined => {
+  const link = isOptionalChain(e) ? linkIn(e) : undefined;
+  if (!link) return undefined;
+  const base = link.access.expression;
+  const before = chainIn(base);
+  return before ? { base: before.base, links: [...before.links, link] } : { base, links: [link] };
+};
 
 /** What `e` reads a field of; `e` itself when it reads none. */
 export const objectIn = (e: Expression): Expression => {

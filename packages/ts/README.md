@@ -162,8 +162,9 @@ You trust these parts, and nothing proves them:
 | strings: `===`, `!==`, `+`, templates | `` `${first} ${last}` `` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 
-A function that a selected function calls is translated with it and needs no tag. Export every type
-your functions use, because the generated code names it.
+A function that a selected function calls is translated with it and needs no tag. Export every named
+type your functions use, because the generated code names it. A type written inline in a signature,
+such as `status: "open" | "closed"`, needs no name.
 
 What it refuses, it refuses with the file, the line and a fix. The usual ones:
 
@@ -178,7 +179,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
-| `while`, a `for` that doesn't count up by one, `xs[0]`, `reduce`, `find`, `?.`, `as`, changing a field in place, generics, optional parameters, a type written inline in a signature | Not translated yet. | The message gives a fix for each. |
+| `while`, a `for` that doesn't count up by one, `xs[0]`, `reduce`, `find`, `?.`, `as`, changing a field in place, generics, optional parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 

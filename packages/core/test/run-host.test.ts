@@ -219,6 +219,16 @@ describe("host IR, run in TypeScript", () => {
     expect(joined(v("xs"), v("x"))).toEqual({ kind: "stuck", why: "a list joined to others isn't an array (payments.ts)" });
   });
 
+  test("an item read by position is absent past the end, and part of a list ends with the list", () => {
+    const nat = (n: number): Value => lit(NAT, n);
+    const read = (value: Value) => evalHost(fns(), decls, value, new Map<string, unknown>([["xs", [4, 5, 6]], ["x", 3]]));
+    const item = (index: number, list = v("xs")) => read({ v: "at", list, index: nat(index), at });
+    const part = (from: number, to?: number) => read({ v: "slice", list: v("xs"), from: nat(from), ...(to !== undefined && { to: nat(to) }), at });
+    expect([0, 2, 3, 2 ** 48 - 1].map((i) => item(i))).toEqual([4, 6, undefined, undefined].map((value) => ({ kind: "value", value })));
+    expect([part(0), part(2), part(3), part(4), part(0, 0), part(0, 2), part(1, 2), part(1, 9)]).toEqual([[4, 5, 6], [6], [], [], [], [4, 5], [5], [5, 6]].map((value) => ({ kind: "value", value })));
+    expect(item(0, v("x"))).toEqual({ kind: "stuck", why: "the list isn't an array (payments.ts)" });
+  });
+
   test("a list literal is an array of its items", () => {
     const paidThenRefunded = call("replay", list(EVENT, pay, refund), make(STATE, "pending"));
     expect(evalHost(fns(step, replay), decls, paidThenRefunded, new Map())).toEqual({ kind: "value", value: { status: "refunded", amountCents: 5 } });

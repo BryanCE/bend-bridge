@@ -30,6 +30,9 @@ const values: readonly Value[] = [
   { v: "over", how: "some", list: { v: "var", name: "ns", at }, item: "x", k: NAT, body: lit(BOOL, true), at },
   { v: "over", how: "map", list: { v: "var", name: "ns", at }, item: "x", k: NAT, to: BOOL, body: lit(BOOL, true), at },
   { v: "over", how: "count", list: { v: "var", name: "ns", at }, k: NAT, at },
+  { v: "at", list: { v: "var", name: "ns", at }, index: n, at },
+  { v: "slice", list: { v: "var", name: "ns", at }, from: n, at },
+  { v: "slice", list: { v: "var", name: "ns", at }, from: lit(NAT, 0), to: n, at },
   lit({ k: "string" }, "a \"quote\"\n\u2028 é 😀"),
   lit(BOOL, false),
 ];

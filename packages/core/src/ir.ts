@@ -36,6 +36,7 @@ export type Field = { readonly ts: string; readonly bend: string; readonly type:
  * (renamed when it would collide with Bend's Base library), and `tsExpr` how
  * generated host code refers to the type. The first name in `tsExpr` is the module that exports
  * the type it starts from: the app's types file, or the source file `declaredIn` when that is set.
+ * A type written inline in a signature has no module: its `tsExpr` is `$inPlace ` and the type's text.
  */
 export type Decl =
   | {

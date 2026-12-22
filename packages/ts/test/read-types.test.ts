@@ -142,7 +142,7 @@ describe("a type written in place", () => {
   const names = (types: TypeSet): string[] => types.decls.map((d) => d.name).sort();
   const ref = (name: string): K => ({ k: "ref", name });
   /** A declaration as Bend sees it, under one name for every type. */
-  const unnamed = (d: Decl | undefined): string => JSON.stringify({ ...d, tsExpr: "", declaredIn: "" }).replaceAll(d?.name ?? "", "X");
+  const unnamed = (d: Decl | undefined): string => JSON.stringify({ ...d, tsExpr: undefined, declaredIn: undefined }).replaceAll(d?.name ?? "", "X");
 
   test("a union of string literals reads as its named twin does, but for the name", async () => {
     const inline = await reached("inline-union", { "src/app.ts": '/** @bend-ts */\nexport function badge(status: "open" | "closed"): boolean { return status === "open"; }\n' });

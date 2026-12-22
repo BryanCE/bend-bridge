@@ -9,8 +9,8 @@ import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUn
 import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, heldKind, hold, kindName, membersAt, nameFor, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { absenceTest, absenceValue, alike, bothPlain, lifted, plainOnly, refuseOptional, widened } from "./optional.ts";
+import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, whenPresent, widened } from "./optional.ts";
 import { bare, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
@@ -150,16 +150,14 @@ const connected = async (cx: Context, e: Expression, op: OpName, operands: reado
 const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promise<Value | undefined> => {
   const of = await cx.read.operand(cx, e.left, undefined, scope);
   if (!of) return undefined;
-  if (of.k.k !== "maybe") return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
-  const read = await cx.read.operand(cx, e.right, of.k.inner, scope);
-  if (!read) return undefined;
-  const { inner } = of.k;
-  const none = widened(read, inner);
-  const why = unlikeSides("??", inner, none.k);
-  if (why) return cx.refuse(e, ...why);
-  const at = cx.where(e);
-  const { name } = hold(scope, nameFor(inner), { k: inner, by: "const" });
-  return { v: "when", of: of.value, name, some: lifted({ value: { v: "var", name, at }, k: inner }, none.k).value, none: none.value, at };
+  if (!isOpenable(of)) return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
+  return whenPresent(cx, e, of, scope, async (inner) => {
+    const read = await cx.read.operand(cx, e.right, inner.k, scope);
+    if (!read) return undefined;
+    const none = widened(read, inner.k);
+    const why = unlikeSides("??", inner.k, none.k);
+    return why ? cx.refuse(e, ...why) : { some: lifted(inner, none.k).value, none: none.value };
+  });
 };
 
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */

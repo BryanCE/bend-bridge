@@ -463,6 +463,47 @@ describe("values computed from every item of a list", () => {
   });
 });
 
+describe("a list read by position", () => {
+  const item = (list: Operand, index: Operand): Value => ({ v: "at", list: v(list), index: v(index), at });
+  const part = (list: Operand, from: Operand, to?: Operand): Value => ({ v: "slice", list: v(list), from: v(from), ...(to !== undefined && { to: v(to) }), at });
+  const orZero = (of: Value): Value => ({ v: "when", of, name: "there", some: v("there"), none: v(0), at });
+  const g = (...body: Stmt[]) => check(fn("f", { xs: NATS, small: { k: "array", item: U32 }, a: NAT, b: NAT }, body, NATS));
+
+  test("`xs.slice(a, b)` asks that b - a stays at zero or above, and the guard clears it", () => {
+    expect(g(ret(part("xs", "a", "b")))).toEqual([guard("nat.sub", "b", "a")]);
+    expect(g(iff(op("nat.le", "a", "b"), [ret(part("xs", "a", "b"))]), ret("xs"))).toEqual([]);
+    expect(g(ret(part("xs", 2, 1)))).toEqual([guard("nat.sub", "1", "2")]);
+  });
+
+  test("a slice with no end, from 0, or between two known positions needs no guard", () => {
+    for (const value of [part("xs", "a"), part("xs", 0, "a"), part("xs", 1, 2)]) expect(g(ret(value))).toEqual([]);
+  });
+
+  test("the list and each position are checked", () => {
+    const less = op("nat.sub", "a", "b");
+    const found = [guard("nat.sub", "a", "b")];
+    for (const value of [item("xs", less), item(part("xs", less), 0), part("xs", less), part("xs", 0, less)]) expect(g(ret(value))).toEqual(found);
+  });
+
+  test("an item has the range of the list's items, through a slice too, and any position needs no guard", () => {
+    expect(g(ret(item("xs", "a")))).toEqual([]);
+    expect(g(ret(op("nat.mul", orZero(item("small", "a")), 2 ** 21)))).toEqual([]);
+    expect(g(ret(op("nat.mul", orZero(item(part("xs", 1), "a")), 2 ** 21)))).toEqual([exceeds("f", "nat.mul", NAT_TOP * 2n ** 21n)]);
+    const wide: Value = { v: "over", how: "map", list: v("xs"), item: "x", k: NAT, to: NAT, body: op("nat.mul", "x", 32), at };
+    expect(g(ret(op("nat.mul", orZero(item(part(wide, 1), "a")), 2)))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+  });
+
+  test("both are spelled as the host does, and are one value only for the same list and positions", () => {
+    const first = orZero(item("xs", "a"));
+    expect(g(ret(op("nat.sub", first, "b")))).toEqual([guard("nat.sub", "(xs[a] ?? 0)", "b")].map((x) => ({ ...x, left: "xs[a] ?? 0" })));
+    expect(g(iff(op("nat.ge", first, "b"), [ret(op("nat.sub", first, "b"))]), ret(0))).toEqual([]);
+    expect(g(iff(op("nat.ge", orZero(item("xs", "b")), "b"), [ret(op("nat.sub", first, "b"))]), ret(0))).toHaveLength(1);
+    const size = (list: Value): Value => ({ v: "over", how: "count", list, k: NAT, at });
+    expect(g(ret(op("nat.sub", size(part("xs", 1, 2)), 1)))).toEqual([guard("nat.sub", "xs.slice(1, 2).length", "1")]);
+    expect(g(ret(op("nat.sub", size(part("xs", 1)), 1)))).toEqual([guard("nat.sub", "xs.slice(1).length", "1")]);
+  });
+});
+
 describe("an Int goes below zero", () => {
   const BALANCE: K = { k: "ref", name: "Balance" };
   const withBalance = new Map(decls).set("Balance", { kind: "record", name: "Balance", bendName: "Balance", tsExpr: "App.Balance", ctor: "Balance", fields: [{ ts: "cents", bend: "cents", type: INT }] });

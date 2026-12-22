@@ -1050,6 +1050,71 @@ describe("host IR -> Bend", () => {
       }, T);
     });
 
+    describe("a list read by position", () => {
+      const ITEM: K = { k: "ref", name: "Item" };
+      const ITEMS: K = { k: "array", item: ITEM };
+      const NATS: K = { k: "array", item: NAT };
+      const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+      const itemAt = (list: Value, index: Value): Value => ({ v: "at", list, index, at });
+      const part = (list: Value, from: Value, to?: Value): Value => ({ v: "slice", list, from, ...(to && { to }), at });
+      const three = [4, 5, 6];
+
+      test("the item at a position, absent past the end", async () => {
+        const { module, run } = await agreed(
+          fn("get", { xs: NATS, i: NAT }, orUndefined(NAT), ret(itemAt(v("xs"), v("i")))),
+          fn("getItem", { items: ITEMS, i: NAT }, orUndefined(ITEM), ret(itemAt(v("items"), v("i")))),
+          fn("orZero", { xs: NATS, i: NAT }, NAT, ret({ v: "when", of: itemAt(v("xs"), v("i")), name: "there", some: v("there"), none: nat(0), at })),
+          fn("next", { xs: NATS, i: NAT }, NAT, ret({ v: "when", of: itemAt(v("xs"), v("i")), name: "there", some: op("nat.add", v("there"), nat(1)), none: nat(0), at })),
+        );
+        expect(module).toContain("def get(xs: List<&2, Nat>, i: Nat) -> Maybe<&2, Nat>:\n  List.get(&2, Nat, xs, i)");
+        expect(module).toContain("  List.get(&2, T.Item, items, i)");
+        expect(module).toContain("  Maybe.default(&2, Nat, List.get(&2, Nat, xs, i), 0n)");
+        expect([0, 2, 3].map((i) => run("get", three, i))).toEqual([4, 6, undefined]);
+        expect([0, 2, 3].map((i) => run("orZero", three, i))).toEqual([4, 6, 0]);
+        expect([0, 2, 3].map((i) => run("next", three, i))).toEqual([5, 7, 0]);
+        expect(run("get", [], 0)).toBeUndefined();
+        const item = { sku: "a", qty: 1, priceCents: 2 };
+        expect([run("getItem", [item], 0), run("getItem", [item], 1)]).toEqual([item, undefined]);
+      }, T);
+
+      test("part of a list, up to the end or to a position", async () => {
+        const { module, run } = await agreed(
+          fn("from", { xs: NATS, a: NAT }, NATS, ret(part(v("xs"), v("a")))),
+          fn("between", { xs: NATS, a: NAT, b: NAT }, NATS, ret(part(v("xs"), v("a"), v("b")))),
+          fn("first", { xs: NATS, b: NAT }, NATS, ret(part(v("xs"), nat(0), v("b")))),
+          fn("nested", { xs: NATS, a: NAT }, orUndefined(NAT), ret(itemAt(part(v("xs"), v("a")), nat(0)))),
+        );
+        expect(module).toContain("  List.drop(&2, Nat, xs, a)");
+        expect(module).toContain("  List.take(&2, Nat, List.drop(&2, Nat, xs, a), Nat.sub(b, a))");
+        expect(module).toContain("  List.take(&2, Nat, List.drop(&2, Nat, xs, 0n), b)");
+        expect([0, 2, 3, 4].map((a) => run("from", three, a))).toEqual([[4, 5, 6], [6], [], []]);
+        expect([[0, 0], [0, 2], [1, 2], [2, 3], [3, 3], [1, 9]].map(([a, b]) => run("between", three, a, b))).toEqual([[], [4, 5], [5], [6], [], [5, 6]]);
+        expect([0, 2, 3].map((b) => run("first", three, b))).toEqual([[], [4, 5], [4, 5, 6]]);
+        expect([0, 2, 3].map((a) => run("nested", three, a))).toEqual([4, 6, undefined]);
+      }, T);
+
+      test("a position that needs a def of its own is computed once", () => {
+        const start: Value = { v: "pick", cond: op("nat.gt", v("a"), nat(1)), yes: nat(1), no: v("a"), at };
+        const { defs, problems } = lower(fn("f", { xs: NATS, a: NAT, b: NAT }, NATS, ret(part(v("xs"), start, v("b")))));
+        expect(problems).toEqual([]);
+        expect(defs.map((d) => d.name)).toEqual(["f.pick_a", "f"]);
+      });
+
+      test("in a law, both are written in the law itself", () => {
+        const law: HostLaw = { name: "first", doc: [], at, k: orUndefined(NAT), params: [{ name: "xs", k: NATS }, { name: "n", k: NAT }], given: [], lhs: itemAt(part(v("xs"), v("n")), nat(0)), rhs: itemAt(v("xs"), v("n")) };
+        const { laws, defs, problems } = lowerLaws([law], new Map(), hostDecls, () => undefined);
+        expect([problems, defs]).toEqual([[], []]);
+        expect(printLaw(laws[0]!).at(-1)).toBe("  {List.get(&2, Nat, List.drop(&2, Nat, xs, n), 0n) == List.get(&2, Nat, xs, n) : Maybe<&2, Nat>}");
+      });
+
+      test("a value that isn't a list, an unknown one, and a list whose items may be absent are refused", () => {
+        const problems = (k: K, list = v("xs")) => lower(fn("f", { xs: k, i: NAT }, orUndefined(NAT), ret(itemAt(list, v("i"))))).problems.map((p) => p.problem);
+        expect(problems(NAT)).toEqual(["the value read by position here isn't a list"]);
+        expect(problems(NATS, v("ys"))).toEqual(["`ys` isn't a parameter or local of this function"]);
+        expect(problems({ k: "array", item: orUndefined(NAT) })).toEqual(["an item that may be absent is read by position, so an absent item and a position past the end look the same"]);
+      });
+    });
+
     describe("loops and lists", () => {
       const EVENTS: K = { k: "array", item: EVENT };
       const COUNT: K = { k: "ref", name: "Count" };

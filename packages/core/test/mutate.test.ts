@@ -245,6 +245,17 @@ describe("mutants of loops", () => {
     expect(changes(events2(picked, v("other")))[0]).toBe("picks the other side of the condition");
   });
 
+  test("an item read by position and part of a list are changed only in their parts", () => {
+    const index: Value = { v: "pick", cond: bool(true), yes: v("n"), no: v("m"), at };
+    const swap = "picks the other side of the condition";
+    const item: K = { k: "maybe", inner: EVENT, style: "undefined" };
+    const itemAt = fn("itemAt", { events, n: NAT, m: NAT, other: item }, item, ret({ v: "at", list: v("events"), index, at }));
+    const part = fn("part", { events, n: NAT, m: NAT }, events, ret({ v: "slice", list: v("events"), from: index, to: index, at }));
+    expect(changes(itemAt)).toEqual([swap, "returns undefined where it returned an item read by position", "returns other where it returned an item read by position"]);
+    expect(changes(part)).toEqual([swap, swap, "returns events where it returned part of a list"]);
+    expect(refused([itemAt, part].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
+
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
   const oneMore: Value = { v: "op", op: "nat.add", args: [v("c"), nat(1)], at };
   const counting = (to: Value, value: Value = oneMore): HostFn =>
