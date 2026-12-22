@@ -446,7 +446,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const CONST_HEAD = ["a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`"] as const;
   const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
   const COUNT_INSTEAD = "write a for loop with a count, or for...of";
-  const UNCOUNTED = ["this `while` has no counter that goes up by one to a fixed bound", COUNT_UP] as const;
+  const UNCOUNTED = ["this `while` has no counter that goes up or down by one to a fixed bound", COUNT_UP] as const;
   const COPY_BOUND = "copy the bound into a const before the loop";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["a = 1;", "`a` is a parameter, and it is assigned here", COPY],

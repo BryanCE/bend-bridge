@@ -203,7 +203,7 @@ export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, rea
 };
 
 /** Refuse `st`, a `while` that nothing says ends. */
-const uncounted = (cx: Context, st: WhileStatement): undefined => cx.refuse(st, "this `while` has no counter that goes up by one to a fixed bound", COUNT_UP);
+const uncounted = (cx: Context, st: WhileStatement): undefined => cx.refuse(st, "this `while` has no counter that goes up or down by one to a fixed bound", COUNT_UP);
 
 /**
  * `while (i < bound) { ...; i++; }` or `while (i > bound) { ...; i--; }`, on a `let` local: the counted loop from what `i` is, whose index each round reads

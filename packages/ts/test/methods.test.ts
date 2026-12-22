@@ -239,7 +239,7 @@ describe("an array literal where its place expects no type", () => {
       ["Nat[]", "return [a, b].filter((n) => n > 1);", [ret(over("filter", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
       ["boolean", "return [a, b].some((n) => n > 1);", [ret(over("some", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
       ["boolean", "return [a, b].every((n) => n > 1);", [ret(over("every", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
-      ["boolean", "for (const n of [a, b]) { if (n > 1) return true; } return false;", [{ s: "each", item: "n", k: NAT, list: AB, body: [{ s: "if", cond: op("nat.gt", v("n"), nat(1)), body: [ret({ v: "lit", k: { k: "bool" }, value: true })], otherwise: [] }] }, ret({ v: "lit", k: { k: "bool" }, value: false })]],
+      ["boolean", "for (const n of [a, b]) { if (n > 1) return true; } return false;", [{ s: "each", item: "n", k: NAT, list: AB, body: [{ s: "if", cond: op("nat.gt", v("n"), nat(1)), yes: [ret({ v: "lit", k: { k: "bool" }, value: true })], no: [] }] }, ret({ v: "lit", k: { k: "bool" }, value: false })]],
       ["Nat", "return [a, ...ns, b].length;", [ret(count(join(NAT, list(NAT, v("a")), v("ns"), list(NAT, v("b"))), NAT))]],
       ["Nat", "return [{ sku: name, priceCents: a, qty: b }].length;", [ret(count(list(LINE, { v: "make", type: LINE, fields: { sku: v("name"), priceCents: v("a"), qty: v("b") } }), LINE))]],
       ["Nat", "return [...ns].length;", [ret(count(join(NAT, v("ns")), NAT))]],

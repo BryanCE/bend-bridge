@@ -311,6 +311,18 @@ describe("host IR, run in TypeScript", () => {
     expect(evalHost(fns(step, replay), decls, paidThenRefunded, new Map())).toEqual({ kind: "value", value: { status: "refunded", amountCents: 5 } });
   });
 
+  test("an operation JavaScript throws a RangeError for is stuck, and any other error is thrown on", () => {
+    const repeated = fn("repeated", { s: STRING, a: NAT, b: NAT }, STRING, ret({ v: "op", op: "string.repeat", args: [v("s"), { v: "op", op: "nat.sub", args: [v("a"), v("b")], at }], at }));
+    const run = (...args: readonly unknown[]) => runHost(fns(repeated), decls, "repeated", args);
+    expect(run("ab", 3, 1)).toEqual({ kind: "value", value: "abab" });
+    // The engine words the rest of the reason.
+    for (const [a, b] of [[1, 3], [2 ** 48, 0]] as const) {
+      const ended = run("ab", a, b);
+      expect(ended.kind === "stuck" ? ended.why : ended.kind).toStartWith("`string.repeat` has no answer in JavaScript: ");
+    }
+    expect(() => run("ab", Symbol("a"), 1)).toThrow(TypeError);
+  });
+
   test("a function calling itself forever is stuck", () => {
     const loop = fn("loop", { n: NAT }, NAT, ret(call("loop", v("n"))));
     expect(runHost(fns(loop), decls, "loop", [0])).toEqual({ kind: "stuck", why: "more than 10000 calls deep, at `loop`" });

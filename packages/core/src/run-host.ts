@@ -9,7 +9,7 @@
 import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Sort, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { casesOfType } from "./lower-host.ts";
-import { OPS } from "./ops.ts";
+import { OPS, type OpName } from "./ops.ts";
 
 /** The result of running a host function: its value, or why it has none. */
 export type HostRun = { readonly kind: "value"; readonly value: unknown } | { readonly kind: "stuck"; readonly why: string };
@@ -55,6 +55,16 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
       return tag;
   }
 }
+
+/** What operation `op` gives for `args`. JavaScript throws a `RangeError` where it has no answer for them, as `repeat` does for a count below zero: the run has no value there. */
+const operated = (op: OpName, args: readonly unknown[], at: string): unknown => {
+  try {
+    return OPS[op].js(...args);
+  } catch (error) {
+    if (error instanceof RangeError) return stuck(`\`${op}\` has no answer in JavaScript: ${error.message} (${at})`);
+    throw error;
+  }
+};
 
 /** `list` as an array; `what` names it when it isn't one. */
 const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
@@ -224,7 +234,7 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     case "lit":
       return value.value;
     case "op":
-      return OPS[value.op].js(...(yield* evaluateAll(value.args, vars, decls)));
+      return operated(value.op, yield* evaluateAll(value.args, vars, decls), value.at);
   }
 }
 
