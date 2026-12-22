@@ -45,6 +45,7 @@ describe("a term as text", () => {
     "(a <> xs) <> ys",
     "[a] <> ys",
     "List.append(&2, T.LineItem, xs, 1n <> a)",
+    "Bool.pick(List<&2, List<&2, T.LineItem>>, Nat.is_le(a, b), xs, ys)",
   ])("%s reads and shows as itself", (text) => {
     expect(showTerm(read(text))).toBe(text);
   });
@@ -55,7 +56,7 @@ describe("a term as text", () => {
     expect(read("f(\"s\")")).toEqual({ t: "call", fn: "f", args: [{ t: "lit", text: "\"s\"" }] });
   });
 
-  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "(a, b)", "(x + 1 : U32)", "List<&2, Nat>"])("%p isn't read", (text) => {
+  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "(a, b)", "(x + 1 : U32)", "List<&2, Nat", "List<&2 Nat>"])("%p isn't read", (text) => {
     expect(readTerm(text)).toBeUndefined();
   });
 });

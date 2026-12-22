@@ -92,7 +92,8 @@ const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined
   if (isIdentifier(e)) {
     const name = await nameIn(cx, e, scope);
     if (!name) return unknownName(cx, e);
-    return scope.locals.get(name)?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : usedIn(cx, scope, { v: "var", name, at });
+    const local = scope.locals.get(name);
+    return local?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : usedIn(cx, scope, local?.part ?? { v: "var", name, at });
   }
   if (isPropertyAccessExpression(e)) {
     const member = await memberIn(cx, e);

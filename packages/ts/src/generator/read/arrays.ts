@@ -3,19 +3,20 @@
  *
  * @module
  */
-import { TypeFlags } from "typescript/async";
-import type { CallExpression, ElementAccessExpression, Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrayLiteralExpression, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isSourceFile } from "typescript/ast/is";
-import { innerOf, optionalOf } from "@bend-bridge/core";
+import type { CallExpression, ElementAccessExpression, Expression, Node, PropertyAccessExpression } from "typescript/ast";
+import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
-import { bindParameter, type CallbackForm, callbackIn, NO_ITEM, withIndex } from "./callbacks.ts";
+import { type CallbackForm, callbackIn, NO_ITEM, withIndex } from "./callbacks.ts";
 import { textOf } from "./constants.ts";
-import { type Advice, type Context, declOf, hold, kindName, membersAt, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
+import { itemAt, type Items, saidAbsent } from "./items.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, equality, noComparison, pickedBy, related, unlike } from "./operators.ts";
 import { sameRead, usedIn } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
+import { receivedInPlace } from "./patterns.ts";
 import { ordered } from "./sorting.ts";
 import { refuseByUnits, textsJoined } from "./strings.ts";
 import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
@@ -27,9 +28,9 @@ type CallbackMethod = "some" | "every" | "filter" | "find" | "findIndex" | "map"
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
 
-const ITEM_CALLBACK: CallbackForm = { most: 2, fix: "write the callback as (x) => <expression>" };
+const ITEM_CALLBACK: CallbackForm = { takes: ["item", "index"], fix: "write the callback as (x) => <expression>" };
 
-const REDUCER: CallbackForm = { most: 3, fix: "write the callback as (acc, x) => <expression>" };
+const REDUCER: CallbackForm = { takes: ["running", "item", "index"], fix: "write the callback as (acc, x) => <expression>" };
 
 const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
@@ -38,9 +39,6 @@ const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it:
 
 /** Whether `method` is one of an array's, which may be absent. */
 export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await presentTypeAt(cx, method.expression));
-
-/** An array, and the type of its items. */
-export type Items = { readonly list: Value; readonly item: K };
 
 /** A call of an array's method: the call, the array it is of, which is read when it is asked for, and the type its place expects. */
 type MethodCall = { readonly e: CallExpression; readonly of: () => Promise<Items | undefined>; readonly want: K | undefined; readonly scope: Scope };
@@ -72,12 +70,6 @@ const positionIn = async (cx: Context, e: Expression, scope: Scope): Promise<Val
     ? natIn(cx, e, scope, (text, k) => [`\`${text}\` is a ${kindName(k)}, and a position in an array is a Nat`, WHOLE_POSITIONS])
     : cx.refuse(e, `\`${bare(e).getText()}\` is a negative position`, WHOLE_POSITIONS);
 
-/** The item at position `index`, which `read` writes: absent past the array's end. */
-export const itemAt = (cx: Context, read: Node, { list, item }: Items, index: Value): Operand | undefined =>
-  item.k === "maybe"
-    ? cx.refuse(read, `\`${read.getText()}\` reads an item that may itself be absent, so an absent item and a position past the end look the same`, "put the optional value in a record, and make a list of those")
-    : { value: { v: "at", list, index, at: cx.where(read) }, k: optionalOf(item) };
-
 /** How many items an array has, as `n` asks. */
 export const countOf = (cx: Context, n: Node, { list, item }: Items): Value => ({ v: "over", how: "count", list, k: item, at: cx.where(n) });
 
@@ -99,32 +91,6 @@ const fromEnd = (cx: Context, read: Expression, items: Items, back: number): Ope
   const reaches = there && related(cx, read, ">=", "ge", [count, places]);
   const none = reaches && noneOf(cx, read, "undefined", there.k);
   return none && { value: pickedBy(cx, read, reaches, [there, { value: none, k: there.k }]), k: there.k };
-};
-
-/** Every place in the top-level statement around `read` that reads by the same text as it does. */
-const sameReads = (read: Node): readonly Node[] => {
-  let top = read;
-  while (top.parent && !isSourceFile(top.parent)) top = top.parent;
-  const text = read.getText();
-  const found: Node[] = [read];
-  const visit = (n: Node): void => {
-    if (isElementAccessExpression(n) && n !== read && n.getText() === text) found.push(n);
-    n.forEachChild(visit);
-  };
-  visit(top);
-  return found;
-};
-
-/** Refuse `read`, an `xs[i]`, a `stock[key]` or a name a pattern gives an item, unless TypeScript says it can be undefined: there, or at the test that narrows it there. */
-const saidAbsent = async (cx: Context, read: Node, of: Operand): Promise<Operand | undefined> => {
-  for (const n of sameReads(read)) if ((await membersAt(cx, n)).some((t) => (t.flags & TypeFlags.Undefined) !== 0)) return of;
-  return cx.refuse(read, `\`${read.getText()}\` can be undefined, and TypeScript doesn't say so here`, `turn on noUncheckedIndexedAccess in your tsconfig${of.value.v === "lookup" ? "" : ", or loop over the array with for...of"}`);
-};
-
-/** The item that `name`, in an array pattern, takes at position `index`, with no default for one that is absent. */
-export const itemNamed = async (cx: Context, name: Identifier, items: Items, index: Value): Promise<Operand | undefined> => {
-  const read = itemAt(cx, name, items, index);
-  return read && saidAbsent(cx, name, read);
 };
 
 /** What `e` reads of `of`, the value before its brackets: an array's or a tuple's item by position, or a `Record`'s value by key. */
@@ -186,10 +152,10 @@ const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want
   const { list, item: k } = items;
   const read = callbackIn(callback, ITEM_CALLBACK);
   if ("what" in read) return refuseForm(cx, callback, read);
-  const [named, index] = read.names;
+  const [named] = read.items;
   if (!named) return refuseForm(cx, callback, { what: NO_ITEM, fix: ITEM_CALLBACK.fix });
-  const item = await bindParameter(cx, named, k, scope);
-  const bound = item && (await withIndex(cx, item, k, index, "parameter"));
+  const item = await receivedInPlace(cx, named, k, scope);
+  const bound = item && (await withIndex(cx, item, k, read.index, "parameter"));
   if (!bound) return undefined;
   const { names, scope: inside } = bound;
   const at = cx.where(e);
@@ -241,15 +207,15 @@ const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   if (!start) return cx.refuse(e, "reduce without a start value throws on an empty array", "pass the start value as the second argument");
   const read = callbackIn(callback, REDUCER);
   if ("what" in read) return refuseForm(cx, callback, read);
-  const [running, named, index] = read.names;
+  const { running, items: [named], index } = read;
   if (!running || !named) return refuseForm(cx, callback, { what: "a callback that doesn't take the running value and the item", fix: REDUCER.fix });
   const items = await of();
   const from = items && (await cx.read.operand(cx, start, want, scope));
   if (!from) return undefined;
   const { list, item: k } = items;
   const { value: init, k: to } = from;
-  const acc = await bindParameter(cx, running, to, scope);
-  const item = acc && (await bindParameter(cx, named, k, acc.scope));
+  const acc = await receivedInPlace(cx, running, to, scope);
+  const item = acc && (await receivedInPlace(cx, named, k, acc.scope));
   const bound = item && (await withIndex(cx, item, k, index, "parameter"));
   const body = bound && (await nextIn(cx, read.gives, to, bound.scope));
   return body && { v: "over", how: "fold", list, ...bound.names, acc: acc.name, init, to, body, at: cx.where(e) };

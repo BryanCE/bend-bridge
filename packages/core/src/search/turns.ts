@@ -9,7 +9,7 @@ import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, constantHelpers, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { choiceHelpers, claimOf, constantHelpers, generalHelpers, isConstant, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
@@ -86,7 +86,8 @@ export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Help
 
 /**
  * The helper laws to try for `open` when nothing else finds it: those that keep every constant a loop carries, then those for a goal stuck on a
- * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives.
+ * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives. Where what the law says of a smaller value
+ * brings a call to both sides of the goal, that call is made any value at all before any split, as what `insert` does to a sorted list it does to any list. Where the goal has it on both sides as it is, or the fact is put in place of a constant such as `True{}`, that says less, and goes after them.
  */
 export function* lastHelpersFor(context: Context, open: Unproven): Generator<Helper> {
   const { stated, typeOf } = context;
@@ -96,7 +97,11 @@ export function* lastHelpersFor(context: Context, open: Unproven): Generator<Hel
   for (const goal of goals) yield* constantHelpers(goal, printedType);
   // A truth table settles its goal whole, so one not tried yet goes before a split on any condition in it.
   if (goals.flatMap(tableHelpers).some((table) => !stated.has(claimOf(table.law)))) return;
+  const general = goals.flatMap((goal) => [...generalHelpers(goal, law.type, printedType)]);
+  const linked = general.filter(({ first }) => first && !isConstant(first.lhs));
+  yield* linked;
   for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
+  yield* general.filter((helper) => !linked.includes(helper));
 }
 
 /** The helper laws to try for `open` when not even those find it: those for a goal with nothing left but `&&`, `||` and `!` put together differently. */
@@ -104,23 +109,30 @@ export function* tableHelpersFor(open: Unproven): Generator<Helper> {
   for (const goal of refusedGoals(open)) yield* tableHelpers(goal);
 }
 
-/** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. The result a law about one is split on may be an optional or a list. */
+/** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. The result a law is about may be an optional or a list, and is split as one where there is no induction on it. */
 function helperShapes(named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] {
   if (splits === "every") return [splitsBy(named, ways.cases)];
-  const asked = isAboutCondition(named) ? named.params.find((p) => p.name === splits.on)?.type : undefined;
-  const cases: Ways["cases"] = (type) => (type === asked ? ways.choices : ways.cases)(type);
+  const on = named.params.find((p) => p.name === splits.on)?.type;
+  const inducted = on !== undefined && ways.inductions.some((way) => way(on));
+  const cases: Ways["cases"] = (type) => (type === on && (isAboutCondition(named) || !inducted) ? ways.choices : ways.cases)(type);
   return shapesOf(named, { ...ways, cases }).filter((shape) => shape.some((split) => split.on === splits.on));
 }
 
-/** The helper laws for the goals of `open`, itself a helper law about a condition, that are stuck on an `if` or a `pick`: one side of its split may ask for another condition. None for any other helper law: they would use up the number its law's own have. */
-function* choicesIn(open: Unproven): Generator<Helper> {
-  if (!isAboutCondition(open.law)) return;
-  for (const goal of refusedGoals(open)) yield* choiceHelpers(goal, open.law.type);
+/**
+ * The helper laws for the goals of `open`, itself the helper law `helper`: for one about a condition, those stuck on an `if` or a `pick`, as one side of its split may ask for another condition,
+ * and for one about any value of a call, those stuck on any condition. None for any other helper law: they would use up the number its law's own have.
+ */
+function* helpersIn(context: Context, open: Unproven, { general }: Helper): Generator<Helper> {
+  const { law } = open;
+  if (!general && !isAboutCondition(law)) return;
+  const goals = refusedGoals(open);
+  for (const goal of goals) yield* choiceHelpers(goal, law.type);
+  if (general) for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
 }
 
 /**
  * Try `helpers` for `open`, as many as it has left; whether one was found. They are stated for the goals of `stuck`: `open`, or a helper law of
- * its own. A helper law about a condition that isn't found gets helper laws in turn, out of the same number, and another turn after each that is.
+ * its own. One about a condition, or about any value of a call, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is.
  */
 export function help(context: Context, open: Unproven, helpers: Iterable<Helper>, stuck: Unproven = open): boolean {
   const { found, stated, ways } = context;
@@ -134,7 +146,7 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     const named: BendLaw = { ...helper.law, name: helperName(stuck.law, found) };
     const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
     if (prove(context, tried) === true) return true;
-    while (help(context, open, choicesIn(tried), tried)) if (prove(context, tried) === true) return true;
+    while (help(context, open, helpersIn(context, tried, helper), tried)) if (prove(context, tried) === true) return true;
   }
   return false;
 }

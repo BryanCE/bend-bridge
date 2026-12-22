@@ -10,53 +10,61 @@ import type { K, Stmt } from "@bend-bridge/core";
 import { bind, type Context, type Local, NAT, type Refusal, type Scope } from "./context.ts";
 import { bare, returnedBy } from "./syntax.ts";
 
-/** How a method's callback is written: the `most` parameters it can take before the array itself, and the fix for one that is written any other way. */
-export type CallbackForm = { readonly most: number; readonly fix: string };
+/** What a callback is given: an item of the array, the item's position, or the value a `reduce` has so far. */
+type Given = "item" | "index" | "running";
 
-export const ROUND: CallbackForm = { most: 2, fix: "write a for...of loop" };
+/** How a method's callback is written: what it `takes` before the array itself, in order, and the fix for one that is written any other way. */
+export type CallbackForm = { readonly takes: readonly Given[]; readonly fix: string };
+
+export const ROUND: CallbackForm = { takes: ["item", "index"], fix: "write a for...of loop" };
 
 export const NO_ITEM = "a callback that doesn't take the item";
 
-const NO_PLAIN_NAME = "a callback parameter that isn't a plain name";
+/** What a callback names what it is given. An item can be taken apart by a pattern. */
+type Parameters = { readonly items: readonly BindingName[]; readonly index: Identifier | undefined; readonly running: Identifier | undefined };
 
 /** The arrow function that `e`, an array method's callback, writes; or why the callback is refused, when it isn't one of the `form` its method takes. */
-const arrowIn = (e: Expression, { most, fix }: CallbackForm): ArrowFunction | Refusal => {
+const arrowIn = (e: Expression, { takes, fix }: CallbackForm): ArrowFunction | Refusal => {
   const written = bare(e);
   if (isIdentifier(written) || isPropertyAccessExpression(written)) return { what: `a function passed by name (\`${written.getText()}\`)`, fix };
   if (!isArrowFunction(written)) return { what: "a callback that isn't an arrow function", fix };
   if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return { what: "an async callback", fix };
-  return written.parameters.length > most ? { what: "a callback that takes the array itself", fix: "read the array by its own name" } : written;
+  if (written.parameters.length > takes.length) return { what: "a callback that takes the array itself", fix: "read the array by its own name" };
+  const isPlain = written.parameters.every((p) => !p.dotDotDotToken && !p.questionToken && !p.initializer);
+  return isPlain ? written : { what: "a callback parameter that is optional, or takes the rest of them,", fix };
+};
+
+/** What `written`, a callback of this form, names its parameters; or why one is refused. */
+const parametersOf = (written: ArrowFunction, { takes, fix }: CallbackForm): Parameters | Refusal => {
+  const items: BindingName[] = [];
+  const named: { index?: Identifier; running?: Identifier } = {};
+  for (const [i, { name }] of written.parameters.entries()) {
+    const given = takes[i];
+    if (given === undefined || given === "item") items.push(name);
+    else if (isIdentifier(name)) named[given] = name;
+    else return given === "index" ? { what: "a callback parameter that isn't a plain name", fix } : { what: "a pattern in place of `reduce`'s running value", fix: "name the running value, and read its parts from that" };
+  }
+  return { items, index: named.index, running: named.running };
 };
 
 /** What `e`, the callback of a `forEach`, names or takes apart as its item, what it names the item's position, if it takes that, and the body it runs for each; or why the callback is refused. */
 export const roundIn = (e: Expression): { readonly item: BindingName; readonly index: Identifier | undefined; readonly body: ArrowFunction["body"] } | Refusal => {
-  const { fix } = ROUND;
   const written = arrowIn(e, ROUND);
   if ("what" in written) return written;
-  if (written.parameters.some((p) => p.dotDotDotToken !== undefined || p.questionToken !== undefined || p.initializer !== undefined)) return { what: "a callback parameter that is optional, or takes the rest of them,", fix };
-  const [item, index] = written.parameters.map((p) => p.name);
-  if (!item) return { what: NO_ITEM, fix };
-  return index && !isIdentifier(index) ? { what: NO_PLAIN_NAME, fix } : { item, index, body: written.body };
+  const named = parametersOf(written, ROUND);
+  if ("what" in named) return named;
+  const [item] = named.items;
+  return item ? { item, index: named.index, body: written.body } : { what: NO_ITEM, fix: ROUND.fix };
 };
 
 /** What an array method's callback names its parameters, and the expression it gives for them; or why the callback is refused, when it isn't one of the `form` the method takes. */
-export const callbackIn = (e: Expression, form: CallbackForm): { readonly names: readonly Identifier[]; readonly gives: Expression } | Refusal => {
-  const { fix } = form;
+export const callbackIn = (e: Expression, form: CallbackForm): (Parameters & { readonly gives: Expression }) | Refusal => {
   const written = arrowIn(e, form);
   if ("what" in written) return written;
-  const names: Identifier[] = [];
-  for (const { name, dotDotDotToken, questionToken, initializer } of written.parameters) {
-    if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return { what: NO_PLAIN_NAME, fix };
-    names.push(name);
-  }
+  const named = parametersOf(written, form);
+  if ("what" in named) return named;
   const gives = returnedBy(written);
-  return gives ? { names, gives } : { what: "a callback with more than a `return` in its body", fix };
-};
-
-/** Callback parameter `name`, of type `k`, as a variable of its own. */
-export const bindParameter = async (cx: Context, name: Identifier, k: K, scope: Scope): Promise<ReturnType<typeof bind> | undefined> => {
-  const symbol = await cx.checker.getSymbolAtLocation(name);
-  return symbol && bind(scope, symbol, name.text, { k, by: "parameter" });
+  return gives ? { ...named, gives } : { what: "a callback with more than a `return` in its body", fix: form.fix };
 };
 
 /** The names what is run for each item of a list has for one: for the item, of type `k`, and for its position, where that has a name. */

@@ -9,15 +9,16 @@ import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
-import { NO_USES, stuckOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
+import { flipped, NO_USES, stuckOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
 import { derivationsOf, settlingsOf } from "./order.ts";
-import { nextSorting } from "./sums.ts";
+import { simplifying } from "./simplify.ts";
+import { hasSum, nextSorting } from "./sums.ts";
 
 /**
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
- * one step, or several made at once. `stuck` is that goal, with the facts in hand there.
+ * one step, or several made at once. `stuck` is that goal, with the facts in hand there. Each `yield` resumes with what Bend says of the arm after those steps.
  */
-export type Rewrites = (stuck: Stuck) => Iterable<readonly Step[]>;
+export type Rewrites = (stuck: Stuck) => Generator<readonly Step[], void, BendOutcome>;
 
 /** The most rewrites in one arm. Steps made at once, to reach a hypothesis or to sort a sum, count as one. */
 const MAX_REWRITES = 3;
@@ -69,7 +70,8 @@ function smallerFacts(law: BendLaw, arm: Arm, { observed }: Refusal): readonly K
     // A side that is a variable is in most goals, so the law is used from its other side: `tree == mirror(mirror(tree))` right to left.
     // The law on a smaller value is passed every hypothesis.
     const uses = { hypotheses: hypothesesOf(law.given), smaller: [value] };
-    const known: Known = lhs.t === "var" ? { ...told, ...uses, name: `Equal.sym(${told.type}, ${showTerm(lhs)}, ${showTerm(rhs)}, ${call})`, lhs: rhs, rhs: lhs } : { ...told, ...uses, name: call, lhs, rhs };
+    const plain: Known = { ...told, ...uses, name: call, lhs, rhs };
+    const known = lhs.t === "var" ? flipped(plain) : plain;
     return known.lhs.t === "var" ? [] : [known];
   });
 }
@@ -126,10 +128,12 @@ export function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): Generato
   for (let made = 0; goal.kind === "mismatch" && made < MAX_REWRITES; made++) {
     refused.add(goalOf(goal));
     let deeper: { readonly steps: readonly Step[]; readonly goal: BendOutcome } | undefined;
-    for (const more of rewrites(stuckOf(law, goal, computing(steps)))) {
-      const longer: readonly Step[] = [...steps, ...more];
+    const ways = rewrites(stuckOf(law, goal, computing(steps)));
+    for (let way = ways.next(goal); !way.done;) {
+      const longer: readonly Step[] = [...steps, ...way.value];
       const left: BendOutcome = yield computing(longer);
       if (left.kind === "mismatch" && !refused.has(goalOf(left))) deeper ??= { steps: longer, goal: left };
+      way = ways.next(left);
     }
     if (!deeper) return undefined;
     ({ steps, goal } = deeper);
@@ -168,9 +172,11 @@ function assume({ name, lhs, rhs, type }: Lemma, goal: Goal): { readonly line: s
   };
 }
 
-/** The step that rewrites the left side of `goal` with the found helper law `name`, which `helper` states for it. */
-function settleWith(name: string, { law, args, from, to, around, uses }: GoalHelper, goal: Goal): Step {
-  return { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${name}(${args.join(", ")})) : {${showTerm(around)} == ${showTerm(goal.rhs)} : ${goal.type}}`, fact: name, ...uses };
+/** The steps that rewrite the left side of `goal` with the found helper law `name`, which `helper` states for it, once the goal is as it says. */
+function settleWith(name: string, { law, args, from, to, around, uses, first }: GoalHelper, goal: Goal): readonly Step[] {
+  const made = first && assume(first, goal);
+  const stated = made?.goal ?? goal;
+  return [...(first && made ? [{ line: made.line, hypotheses: first.hypotheses, smaller: first.smaller }] : []), { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${name}(${args.join(", ")})) : {${showTerm(around)} == ${showTerm(stated.rhs)} : ${goal.type}}`, fact: name, ...uses }];
 }
 
 /** The steps that sort the terms of every sum the two sides of `goal` differ in, with the lemmas in `facts`; none where they differ in any other way. */
@@ -184,6 +190,31 @@ function sortingSteps(goal: Goal, facts: readonly Fact[]): readonly Step[] {
     sorted = made.goal;
   }
   return steps;
+}
+
+/** The goal a refusal is of, for a law of Bend type `type`; undefined when a side is text {@link readTerm} doesn't cover. */
+function goalIn({ expected, observed }: Refusal, type: string): Goal | undefined {
+  const [lhs, rhs] = [readTerm(expected), readTerm(observed)];
+  return lhs && rhs && { lhs, rhs, type };
+}
+
+/**
+ * The ways to close `goal` by its normal form: the steps that bring the sides there that `by` rewrites, with `lemmas`, its own as Bend prints them, and then sort its sums, all at once. Where Bend computes further after those
+ * and still refuses, as it does `[x].length`, the same again on the goal it then has. None where the normal form neither closes the goal nor has a sum to sort: each lemma alone is tried there anyway.
+ */
+function* normalSteps(goal: Goal, lemmas: readonly Lemma[], { facts, sides }: Rewriting): Generator<readonly Step[], void, BendOutcome> {
+  let steps: readonly Step[] = [];
+  for (let at: Goal | undefined = goal; at;) {
+    const simpler = [...simplifying(at, lemmas, sides)];
+    const normal = simpler.at(-1)?.goal ?? at;
+    const sorting = sortingSteps(normal, facts);
+    const made = [...simpler.map(({ line, fact }): Step => ({ line, fact, ...NO_USES })), ...sorting];
+    const isClosed = sorting.length > 0 || showTerm(normal.lhs) === showTerm(normal.rhs);
+    if (made.length === 0 || (!isClosed && !hasSum(normal))) return;
+    steps = [...steps, ...made];
+    const left: BendOutcome = yield steps;
+    at = left.kind === "mismatch" ? goalIn(left, goal.type) : undefined;
+  }
 }
 
 /** The steps that rewrite `goal` with each of `rewrites`, one after another, which `lemma` gives with what `uses` takes. */
@@ -233,16 +264,19 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
 
 /**
  * The ways to rewrite a refused goal of `law`: with each of its hypotheses that says what a condition computes to, however either is spelled, then one for each fact
- * that applies and each side it applies to, then the steps that sort the terms of its sums, all at once, then those that prove a comparison from the facts in hand. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
+ * that applies and each side it applies to, then the steps to its normal form, which sort the terms of its sums too, all at once, then those that prove a comparison from the facts in hand. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
  * asked for when a goal first gets to it.
  */
 function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
   const printedType = (name: string): string | undefined => context.typeOf(name, law);
   const splitResult = splitResultFor(context, law);
   const implications = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : []));
+  const printed = ({ name }: Lemma): Lemma | undefined => {
+    const statement = printedType(name);
+    return statement === undefined ? undefined : printedLemma(name, statement);
+  };
   const withLemma = function* (lemma: Lemma, goal: Goal): Generator<Rewritten> {
-    const statement = printedType(lemma.name);
-    const known = statement === undefined ? undefined : printedLemma(lemma.name, statement);
+    const known = printed(lemma);
     if (!known) return;
     for (const side of sides) {
       const next = rewriteWith(known, goal, side);
@@ -253,18 +287,15 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
     for (const fact of facts) if (fact.kind === "lemma") yield* withLemma(fact.lemma, goal);
   };
   return function* (stuck) {
-    const lhs = readTerm(stuck.expected);
-    const rhs = readTerm(stuck.observed);
-    if (!lhs || !rhs) return;
-    const goal: Goal = { lhs, rhs, type: law.type };
+    const goal = goalIn(stuck, law.type);
+    if (!goal) return;
     const unreached = yield* bridges(goal, stuck.inHand.filter((known) => known.smaller.length === 0), onward);
     for (const { lemma, rewrites, ...uses } of settlingsOf(goal, unreached)) yield derivedSteps(goal, rewrites, lemma, uses);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type, splitResult)) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];
+      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
     }
-    const sorting = sortingSteps(goal, facts);
-    if (sorting.length > 0) yield sorting;
+    yield* normalSteps(goal, facts.flatMap((fact) => (fact.kind === "lemma" ? printed(fact.lemma) ?? [] : [])), { facts, sides });
     for (const { lemma, rewrites, ...uses } of derivationsOf(goal, stuck.inHand, implications, printedType)) yield derivedSteps(goal, rewrites, lemma, uses);
   };
 }
@@ -273,8 +304,9 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
 export function rewritesFor(context: Context, law: BendLaw, by: Rewriting): Rewrites {
   const refute = refutationOf(law);
   const rewrites = rewritesWith(context, law, by);
-  return (stuck) => {
+  return function* (stuck) {
     const refutation = refute(stuck);
-    return refutation ? [[refutation]] : rewrites(stuck);
+    if (refutation) yield [refutation];
+    else yield* rewrites(stuck);
   };
 }

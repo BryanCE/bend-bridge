@@ -47,6 +47,30 @@ def List.lemma.length_append(A, xs, ys):
       %List.lemma.length_append(A, rest, ys) : {1n+List.length(&2, A, List.append(&2, A, rest, ys)) == 1n+_ : Nat}
       {==}
 
+# --- by position ----------------------------------------------------------------
+
+# Base looks at the list before the number, so a list it can't see is stuck even at 0.
+
+law List.lemma.drop_zero:
+  for -A: Data
+  for xs: List<&2, A>
+  {List.drop(&2, A, xs, 0n) == xs : List<&2, A>}
+
+def List.lemma.drop_zero(A, xs):
+  match xs:
+    case Nil{}: {==}
+    case Con{x, rest}: {==}
+
+law List.lemma.take_zero:
+  for -A: Data
+  for xs: List<&2, A>
+  {List.take(&2, A, xs, 0n) == Nil{} : List<&2, A>}
+
+def List.lemma.take_zero(A, xs):
+  match xs:
+    case Nil{}: {==}
+    case Con{x, rest}: {==}
+
 # --- reversing -----------------------------------------------------------------
 
 # List.reverse moves the items one by one onto `acc`. Reversing what that makes

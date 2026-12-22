@@ -60,11 +60,12 @@ function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): Type
 function factOf({ law, helps }: FoundProof): readonly Fact[] {
   if (law.given.length > 0) return [];
   const name = provenName(law);
+  const stated: readonly Fact[] = helps ? [{ kind: "stated", name, claim: claimOf(law) }] : [];
   // A helper law about a condition holds where it is told what that equals, and one about `&&`, `||` and `!` is over Bools alone. One about a loop splits its rounds, never a Bool.
-  if (helps && (isAboutCondition(law) || law.params.every((p) => p.type === "Bool"))) return [{ kind: "stated", name, claim: claimOf(law) }];
+  if (helps && (isAboutCondition(law) || law.params.every((p) => p.type === "Bool"))) return stated;
   const lhs = readTerm(printExpr(law.lhs));
   const rhs = readTerm(printExpr(law.rhs));
-  return lhs && rhs ? [{ kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : [];
+  return lhs && rhs ? [...stated, { kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : stated;
 }
 
 /** What each call in the goals of `law` gives, where a proof can split it. */

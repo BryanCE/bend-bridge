@@ -166,6 +166,8 @@ You trust these parts, and nothing proves them:
 | the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
 | a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
+| an item taken apart by a pattern in a callback of `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap`, `reduce`, `forEach`, `sort` and `toSorted`, with defaults | `log.filter(({ allowed }) => !allowed)`, `users.toSorted(({ age: a }, { age: b }) => a - b)` |
+| `===` and `!==` between a value that may be absent and one that never is: a string, a number or a string literal | `roleOf(doc, id) === "editor"`, `user.nickname !== name` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)`, `Math.ceil(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |

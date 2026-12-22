@@ -289,6 +289,72 @@ describe("an early return on `a || b`, or on `!(a && b)`", () => {
   }, T);
 });
 
+describe("an optional value compared with one that is never absent", () => {
+  const COMPARED: Fixture = { ...OPTIONAL, imports: OPTIONAL.imports.replace("Receipt }", "Receipt, Role }"), types: `${OPTIONAL.types}export type Role = "owner" | "editor";\n` };
+  const PARAMS = "role: Role | undefined, own: Role, have: Nat | undefined, want: Nat, gap: Int, memo: string | null, both: string | null | undefined, name: string, ns: Nat[], receipt: Receipt";
+  const HELPER = "export function roleOf(name: string): Role | undefined { return undefined; }\n";
+  const ROLE = { k: "ref", name: "Role" };
+  const bool = (value: boolean) => ({ v: "lit", k: { k: "bool" }, value });
+  const present = (of: unknown, inner: string, same: unknown) => when(of, inner, same, bool(false));
+  const owner = is(v("role2"), ROLE, "owner");
+  /** The text of the tag that `on` is, which goes by `inner` in each case. */
+  const written = (on: string, inner: string) => ({ v: "cases", on: v(on), name: inner, type: ROLE, arms: [{ tags: ["editor"], value: text("editor") }], otherwise: text("owner") });
+  const cases: readonly (readonly [code: string, value: unknown])[] = [
+    ['role === "owner"', present(v("role"), "role2", owner)],
+    ['"owner" === role', present(v("role"), "role2", owner)],
+    ['role !== "owner"', op("bool.not", present(v("role"), "role2", owner))],
+    ['roleOf(name) === "editor"', present(call("roleOf", v("name")), "role2", is(v("role2"), ROLE, "editor"))],
+    ["role === own", present(v("role"), "role2", op("string.eq", written("role2", "role3"), written("own", "role4")))],
+    ["own === role", present(v("role"), "role2", op("string.eq", written("own", "role3"), written("role2", "role4")))],
+    ["have === 1", present(v("have"), "nat", op("nat.eq", v("nat"), nat(1)))],
+    ["want === have", present(v("have"), "nat", op("nat.eq", v("want"), v("nat")))],
+    ["want !== have", op("bool.not", present(v("have"), "nat", op("nat.eq", v("want"), v("nat"))))],
+    ["gap === have", present(v("have"), "nat", op("int.eq", v("gap"), op("int.from_nat", v("nat"))))],
+    ['memo === "a"', present(v("memo"), "string", op("string.eq", v("string"), text("a")))],
+    ["name === both", present(v("both"), "string", op("string.eq", v("name"), v("string")))],
+    ["receipt.note !== name", op("bool.not", present(field("receipt", "note"), "string", op("string.eq", v("string"), v("name"))))],
+    ["ns[0] === want", present({ v: "at", list: v("ns"), index: nat(0) }, "nat", op("nat.eq", v("nat"), v("want")))],
+    ["have === (have ?? 0)", present(v("have"), "nat", op("nat.eq", v("nat"), when(v("have"), "nat2", v("nat2"), nat(0))))],
+  ];
+
+  test("is false where it is absent, and else compares the value", async () => {
+    const { fns, problems } = await read(COMPARED, "optional-compared", `${HELPER}${cases.map(([code], i) => `export function f${i}(${PARAMS}): boolean { return ${code}; }\n`).join("")}`);
+    expect(problems).toEqual([]);
+    for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);
+  }, T);
+
+  test("reads the same as an `if`, in a law, and as the condition of `implies`", async () => {
+    const { fns, laws, problems } = await read(
+      COMPARED,
+      "optional-compared-law",
+      `${HELPER}export function can(name: string): boolean { if (roleOf(name) === "owner") return true; return false; }\n`,
+      'import { eq, implies, law } from "@bend-bridge/ts";\nimport { can, roleOf } from "./optional.ts";\nexport const owners = law((name: string) => implies(roleOf(name) === "owner", () => eq(can(name), true)));\nexport const same = law((name: string) => eq(can(name), roleOf(name) === "owner"));\n',
+    );
+    expect(problems).toEqual([]);
+    const test = present(call("roleOf", v("name")), "role", is(v("role"), ROLE, "owner"));
+    expect(plain(fns.find((f) => f.name === "can")?.body)).toEqual([{ s: "if", cond: test, yes: [ret(bool(true))], no: [] }, ret(bool(false))]);
+    expect(plain(laws.find((l) => l.name === "owners"))).toMatchObject({ given: [test] });
+    expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ rhs: test });
+  }, T);
+
+  test("two that may both be absent, an order, and a record or a list are refused", async () => {
+    const EACH = "test each for undefined first";
+    const absent = (name: string) => [`\`${name}\` may be undefined here`, `test it in its own if first, e.g. \`if (${name} === undefined) return ...\`, and use it after that`] as const;
+    const refusals: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["have === other", "`have === other` compares two values that may both be absent", EACH],
+      ["role !== second", "`role !== second` compares two values that may both be absent", EACH],
+      ["have < 1", ...absent("have")],
+      ["1 < have", ...absent("have")],
+      ["coupon === plainCoupon", ...absent("coupon")],
+      ["plainCoupon === coupon", ...absent("coupon")],
+      ["list === ns", ...absent("list")],
+    ];
+    const params = "role: Role | undefined, second: Role | undefined, have: Nat | undefined, other: Nat | undefined, coupon: Coupon | undefined, plainCoupon: Coupon, list: Nat[] | undefined, ns: Nat[]";
+    const refused = await read(COMPARED, "optional-compared-refused", refusals.map(([code], i) => `export function f${i}(${params}): boolean { return ${code}; }\n`).join(""));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(refusals.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+});
+
 describe("`?.`", () => {
   const signature = "(coupon: Coupon | undefined, basket: Basket | undefined, held: Coupon | null, codes: Nat[] | undefined, total: Nat, sought: Int)";
   const percent = when(v("coupon"), "coupon2", some(field("coupon2", "percent"), NAT), none(NAT));

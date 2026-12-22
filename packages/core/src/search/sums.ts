@@ -7,7 +7,7 @@ import { natOf, showTerm, type Goal, type Lemma, type Term } from "../bend-read.
 import { INT_ALIAS } from "../emit-bend.ts";
 import { OPS } from "../ops.ts";
 import type { Fact } from "./context.ts";
-import { differencesBetween, NAT_LAWS } from "./terms.ts";
+import { differencesBetween, NAT_LAWS, termsIn } from "./terms.ts";
 
 /** An operator whose terms may be grouped and ordered in any way: its def, the Bend type it is over, and the facts that say so, as a proof names them. */
 type Operator = {
@@ -30,6 +30,12 @@ const OPERATORS: readonly Operator[] = [
   { def: OPS["nat.mul"].bend, type: "Nat", assoc: `${NAT_LAWS}.lemma.mul_assoc`, comm: `${NAT_LAWS}.lemma.mul_comm`, leftComm: `${NAT_LAWS}.fact.mul_left_comm`, counts: false },
   { def: OPS["int.add"].bend, type: INT, assoc: `${INT}.lemma.add_assoc`, comm: `${INT}.lemma.add_comm`, leftComm: `${INT}.fact.add_left_comm`, counts: false },
 ];
+
+/** Whether `def` is an operator whose terms are sorted here. */
+export const isSummed = (def: string): boolean => OPERATORS.some((operator) => operator.def === def);
+
+/** Whether a side of `goal` has a sum or a product in it. */
+export const hasSum = ({ lhs, rhs }: Goal): boolean => [lhs, rhs].some((side) => [...termsIn(side)].some((at) => at.t === "call" && isSummed(at.fn)));
 
 /** What the operator is on in `x`; undefined where `x` is one term of it. */
 function operandsOf({ def, counts }: Operator, x: Term): readonly [Term, Term] | undefined {

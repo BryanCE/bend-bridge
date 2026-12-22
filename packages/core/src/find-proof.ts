@@ -87,8 +87,10 @@ export type SearchInput = {
  *
  * Where several lemmas or laws apply to a goal, each is tried on it before a rewrite is added after the first.
  *
- * In steps 5 and 6, after those, a goal whose sides are the same but for the order and the grouping of the terms of some sums or products
- * (`Nat` sums and products, `Int` sums) has them all sorted at once. A goal whose terms differ has no such attempt.
+ * In steps 5 and 6, after those, a goal is brought to normal form in one attempt: each lemma or law that only simplifies, leaving less to compute (`search/simplify.ts`), is used
+ * wherever it applies on the sides that step rewrites, until none does. Then, where its sides are the same but for the order and the grouping of the terms of some sums or products
+ * (`Nat` sums and products, `Int` sums), those are all sorted, in that same attempt. Where Bend computes further after it and still refuses, the goal it then has is brought there too.
+ * A goal that this neither closes nor leaves with a sum or a product has no such attempt.
  *
  * An induction arm calls the law on its first smaller value, passing the law's hypotheses on. When Bend refuses that, its goal is rewritten
  * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm
@@ -110,17 +112,25 @@ export type SearchInput = {
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
  * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
- * on a condition it can't compute, wherever in the goal the condition sits, innermost first: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
+ * on a condition an `if` or a `pick` asks for and Bend can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
  * closed, get no helper law. A law gets at most three helper
- * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
+ * laws, those of its helper laws among them, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
  * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try
- * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union, a set of string literals, an optional or a record, and each side has all its endings again,
- * up to three such splits deep, the opening of a record not counted. While one of these turns finds a law, the open laws have all their turns again.
+ * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union, a set of string literals, an optional, a record or a list, and each side has all its endings again,
+ * up to three such splits deep, the opening of a record not counted. A list is split into empty and one with a first item, where it is read by position or its length is compared with a
+ * number written out; never where a loop goes over it, which leaves the loop waiting on the rest. While one of these turns finds a law, the open laws have all their turns again.
  *
- * Last, when none of that finds a law, one still open with a goal stuck on a loop that carries two or more constants gets the helper law
- * "the loop from `c` gives `c`" with all of them kept, as one of its three. One that is found gives the open laws all their turns again.
+ * When none of that finds a law, one still open gets the last kinds of helper law, out of its three, in this order:
+ * 1. for a goal stuck on a loop that carries two or more constants, "the loop from `c` gives `c`" with all of them kept
+ * 2. for an induction arm's goal where a translated def is given a call, such as `insert(x, sort(rest))`, that goal for any value in place of the call, proven by
+ *    induction on it or a split of it. The call must be on both sides, which a rewrite with one fact in hand, read either way, may bring about. What it says is
+ *    `insert(x, ys).length == 1 + ys.length` for every list `ys`. A condition its own proof is stuck on gets a helper law too
+ * 3. for a goal stuck on a call Bend can't compute, innermost first, the goal for each value of that call, given that the call has that value: a comparison or another
+ *    condition, a union or an optional that a translated def gives and another def waits on, or a list it gives that is read by position
+ * 4. those of 2 where the goal has the call on both sides as it is, or where the fact is put in place of a constant such as `True{}`
+ * None of 2 to 4 is stated while the goal has a truth table, below, not tried yet. One that is found gives the open laws all their turns again.
  *
  * After even those, one still open with a goal whose sides are the same but for how they put at most four terms together with `&&`, `||`
  * and `!` gets the helper law that the two are equal whatever those terms are, as one of its three. It is stated only where the

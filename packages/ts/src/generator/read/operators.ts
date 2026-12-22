@@ -185,7 +185,7 @@ export const equality = (cx: Context, k: K): Equality | undefined => {
   if (k.k === "bool") return (left, right, e) => ({ v: "pick", cond: left, yes: right, no: { v: "op", op: "bool.not", args: [right], at: cx.where(e) }, at: cx.where(e) });
   const how = comparing(k, "eq");
   if (how) return (left, right, e) => ({ v: "op", op: how.op, args: [left, right], at: cx.where(e) });
-  if (declOf(cx, k)?.kind !== "enum") return undefined;
+  if (!isEnum(cx, k)) return undefined;
   // A tag that is written out names the one case to test for.
   return (left, right, e, scope) =>
     right.v === "make" && right.tag !== undefined ? { v: "is", of: left, type: k, tags: [right.tag], at: cx.where(e) } : sameText(cx, e, [{ value: left, k }, { value: right, k }], scope);
@@ -243,8 +243,14 @@ const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   return orElse(cx, e, "??", of, e.right, scope);
 };
 
+/** What one side of a comparison is compared by: the value `of`, of type `k`, or its `tag`. */
+type Compared = { readonly of: Value; readonly k: K; readonly tag: boolean };
+
+/** Whether `k` is a set of string literals. */
+const isEnum = (cx: Context, k: K): boolean => declOf(cx, k)?.kind === "enum";
+
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */
-export const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<{ readonly of: Value; readonly k: K; readonly tag: boolean } | undefined> => {
+export const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<Compared | undefined> => {
   if (v.v === "field") {
     const owner = await cx.read.kindOf(cx, v.of, objectIn(e), scope);
     if (!owner) return undefined;
@@ -252,7 +258,7 @@ export const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Sc
     if (d?.kind === "union" && d.tagKey === v.field) return { of: v.of, k: owner, tag: true };
   }
   const k = await cx.read.kindOf(cx, v, e, scope);
-  return k && { of: v, k, tag: declOf(cx, k)?.kind === "enum" };
+  return k && { of: v, k, tag: isEnum(cx, k) };
 };
 
 /** Whether two booleans are equal, or are not by `ne`, where one of them is a tag test: that test or its opposite, by what the other is. Undefined for any other two values. */
@@ -328,16 +334,56 @@ const areOneSet = (cx: Context, a: K, b: K): boolean => {
   return tags.length === others.length && tags.every((tag) => others.includes(tag));
 };
 
-/** Whether two tags are one, as `e` compares them ({@link sameText}). `first` is the tag that the typed one of `sides` is. */
-const tagsCompared = async (cx: Context, e: BinaryExpression, sides: Sides, first: Operand, scope: Scope): Promise<Value | undefined> => {
-  const read = await cx.read.value(cx, sides.other, undefined, scope);
-  const by = read && (await comparedBy(cx, read, sides.other, scope));
-  if (!by) return undefined;
-  const second: Operand = { value: by.of, k: by.k };
-  if (second.k.k === "maybe") return refuseOptional(cx, sides.other, second.k, scope);
-  if (!by.tag || !areOneSet(cx, first.k, second.k)) return cx.refuse(e, ...noLiteral(e.operatorToken.getText(), first.k));
-  return sameText(cx, e, sides.swapped ? [second, first] : [first, second], scope);
+/** `side`, which `written` writes, compared by what `answer` gives where it is present. JavaScript never finds an absent value equal to one that is there. A `side` that is never absent is compared `by` the comparison itself, and one that has no comparison where it is present is refused. */
+const wherePresent = async (cx: Context, e: Expression, written: Expression, side: Compared, by: "eq" | "ne", scope: Scope, answer: (plain: Compared, by: "eq" | "ne") => Value | undefined | Promise<Value | undefined>): Promise<Value | undefined> => {
+  const of: Operand = { value: side.of, k: side.k };
+  if (!isOpenable(of)) return answer(side, by);
+  const { inner } = of.k;
+  if (!isEnum(cx, inner) && !comparing(inner, "eq")) return refuseOptional(cx, written, of.k, scope);
+  const at = cx.where(e);
+  const same = await whenPresent(cx, e, of, scope, async ({ value, k }) => {
+    const some = await answer({ of: value, k, tag: isEnum(cx, k) }, "eq");
+    return some && { some, none: { v: "lit", k: BOOL, value: false, at } };
+  });
+  return same && negatedIf(by === "ne", same, at);
 };
+
+/** What the other of `sides` is compared by, beside the plain value `first`. */
+const besides = async (cx: Context, { other }: Sides, first: Compared, scope: Scope): Promise<Compared | undefined> => {
+  if (!first.tag) {
+    const read = await cx.read.operand(cx, other, first.k, scope);
+    return read && { of: read.value, k: read.k, tag: false };
+  }
+  const read = await cx.read.value(cx, other, undefined, scope);
+  return read && comparedBy(cx, read, other, scope);
+};
+
+/** Whether `first`, the typed one of `sides`, and `second` are equal, or are not by `ne`: two plain values, or two tags of one set. */
+const plainsEqual = (cx: Context, e: BinaryExpression, by: "eq" | "ne", sides: Sides, first: Compared, second: Compared, scope: Scope): Value | undefined => {
+  const token = e.operatorToken.getText();
+  const [one, other]: readonly [Operand, Operand] = [{ value: first.of, k: first.k }, { value: second.of, k: second.k }];
+  const written = sides.swapped ? ([other, one] as const) : ([one, other] as const);
+  if (!first.tag) return plainOnly(cx, sides.other, other, scope) && related(cx, e, token, by, written);
+  if (!second.tag || !areOneSet(cx, first.k, second.k)) return cx.refuse(e, ...noLiteral(token, first.k));
+  const same = sameText(cx, e, written, scope);
+  return same && negatedIf(by === "ne", same, cx.where(e));
+};
+
+/** Whether `first`, the typed one of `sides`, equals the other, or doesn't by `ne`. Either can be absent, and not both. */
+const equalTo = (cx: Context, e: BinaryExpression, by: "eq" | "ne", sides: Sides, first: Compared, scope: Scope): Promise<Value | undefined> =>
+  wherePresent(cx, e, sides.typed, first, by, scope, async (plain, how) => {
+    const token = e.operatorToken.getText();
+    const { of: value, k } = plain;
+    if (eitherIn(cx, k)) return refuseSeveral(cx, sides.typed, { value, k }, scope);
+    if (!plain.tag && declOf(cx, k)?.kind === "union") return cx.refuse(e, ...noLiteral(token, k));
+    const at = cx.where(e);
+    const named = plain.tag ? await caseNamed(cx, sides.other) : undefined;
+    if (named !== undefined) return negatedIf(how === "ne", await tagIs(cx, objectIn(sides.typed), { value, k }, named, at, scope), at);
+    const second = await besides(cx, sides, plain, scope);
+    if (!second) return undefined;
+    if (second.k.k === "maybe" && first.k.k === "maybe") return cx.refuse(e, `\`${e.getText()}\` compares two values that may both be absent`, "test each for undefined first");
+    return wherePresent(cx, e, sides.other, second, how, scope, (other, asked) => plainsEqual(cx, e, asked, sides, plain, other, scope));
+  });
 
 /** A comparison of two values of one type, of a tag with a literal or another tag, or of a `typeof` with a literal. */
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
@@ -348,26 +394,20 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
     const text = plainOnly(cx, empty.of, await cx.read.operand(cx, empty.of, undefined, scope), scope);
     return text && related(cx, e, token, empty.by, [text, { value: { v: "lit", k: STRING, value: "", at }, k: STRING }]);
   }
+  const equality = by === "eq" || by === "ne" ? by : undefined;
   const sides = await sidesOf(cx, e.left, e.right);
-  const asked = by === "eq" || by === "ne" ? typeofIn(sides.typed) : undefined;
+  const asked = equality && typeofIn(sides.typed);
   if (asked) {
     const test = await plainTest(cx, e, asked, sides.other, scope);
     const is = test && settled(test);
     return is === undefined ? test && negatedIf(by === "ne", test, at) : { v: "lit", k: BOOL, value: is === (by === "eq"), at };
   }
   const typed = await cx.read.value(cx, sides.typed, undefined, scope);
-  const subject = typed && (await comparedBy(cx, typed, sides.typed, scope));
-  if (!subject) return undefined;
-  const { of, k, tag } = subject;
-  if (k.k === "maybe") return refuseOptional(cx, sides.typed, k, scope);
-  if (eitherIn(cx, k)) return refuseSeveral(cx, sides.typed, { value: of, k }, scope);
-  if ((by === "eq" || by === "ne") && (tag || declOf(cx, k)?.kind === "union")) {
-    if (!tag) return cx.refuse(e, ...noLiteral(token, k));
-    const named = await caseNamed(cx, sides.other);
-    const same = named === undefined ? await tagsCompared(cx, e, sides, { value: of, k }, scope) : await tagIs(cx, objectIn(sides.typed), { value: of, k }, named, at, scope);
-    return same && negatedIf(by === "ne", same, at);
-  }
-  const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
+  const first = typed && (await comparedBy(cx, typed, sides.typed, scope));
+  if (!first) return undefined;
+  if (equality) return equalTo(cx, e, equality, sides, first, scope);
+  const plain = plainOnly(cx, sides.typed, { value: typed, k: first.k }, scope);
+  const operands = plain && bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, plain, plain.k, scope), scope);
   return operands && related(cx, e, token, by, operands);
 };
 

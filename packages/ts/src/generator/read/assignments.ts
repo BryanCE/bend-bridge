@@ -8,9 +8,10 @@ import type { CallExpression, Expression, Identifier, PropertyAccessExpression }
 import { isBinaryExpression, isCallExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Items, itemsOf } from "./arrays.ts";
+import { itemsOf } from "./arrays.ts";
 import { type Advice, type Context, kindName, nameIn, type Run, type Scope, symbolRead } from "./context.ts";
 import { arrayChanged, arrayReordered, type Change, fieldSet, refused, type Reordering, seenElsewhere } from "./fresh.ts";
+import type { Items } from "./items.ts";
 import { withField, withItems } from "./literals.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic } from "./operators.ts";
 import { belowNat, forPlace, lifted, refuseOptional } from "./optional.ts";

@@ -46,11 +46,11 @@ test("a list whose length a condition compares with a number written out is spli
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law that needs two facts about lists in one arm, and one that `xs.slice(0)` is `xs`, which no shipped lemma says, stays open, inside the limit of its own turn and its helper laws'", () => {
+test("a law whose sides are the same once two list lemmas simplify the goal and its sum is sorted is found, all of it in one arm", () => {
   const { l, module } = sizeStays;
-  const { found, refuted, open, attempts } = searchQueue(l, module);
-  expect(found).toEqual([]);
-  expect(refuted).toEqual([]);
-  expect(open.map((o) => o.law)).toEqual([l]);
-  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+  const { found, open } = searchQueue(l, module);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.at(-1)!.law).toEqual(l);
+  for (const lemma of ["drop_zero", "length_append"]) expect(found[0]!.how.uses).toContain(`E.List.lemma.${lemma}`);
+  expect(gate([l], found, module)).toBe(PROVEN);
 }, T);

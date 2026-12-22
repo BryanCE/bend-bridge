@@ -18,7 +18,7 @@ export type Term =
   | { readonly t: "call"; readonly fn: string; readonly args: readonly Term[] }
   /** The empty list is `Nil` with no arguments. */
   | { readonly t: "ctor"; readonly ctor: string; readonly args: readonly Term[] }
-  /** A number, text or quantity (`&2`) literal, as written. */
+  /** A number, text or quantity (`&2`) literal, or a type with arguments (`List<&2, T.Job>`), as written. */
   | { readonly t: "lit"; readonly text: string }
   /** `<n>n+<rest>`: `rest` plus `n`. */
   | { readonly t: "succ"; readonly n: number; readonly rest: Term }
@@ -86,7 +86,7 @@ class TermReader {
     return NAME.test(token) ? this.#named(token) : undefined;
   }
 
-  /** What `name` starts: a call, a constructor, or a variable. */
+  /** What `name` starts: a call, a constructor, a type with arguments, or a variable. */
   #named(name: string): Term | undefined {
     if (this.skip("(")) {
       const args = this.#list(")");
@@ -95,6 +95,10 @@ class TermReader {
     if (this.skip("{")) {
       const args = this.#list("}");
       return args && { t: "ctor", ctor: name, args };
+    }
+    if (this.skip("<")) {
+      const args = this.#list(">");
+      return args && { t: "lit", text: `${name}<${args.map(showTerm).join(", ")}>` };
     }
     return { t: "var", name };
   }
@@ -112,7 +116,7 @@ class TermReader {
   }
 }
 
-/** A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, a tuple, an operator, or a type with arguments. */
+/** A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, a tuple, an operator, or a function type. */
 export function readTerm(text: string): Term | undefined {
   const reader = new TermReader(text);
   const term = reader.term();

@@ -14,8 +14,8 @@ import { tagOfType, type KindReader, type Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-parameters.ts";
 
-/** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. */
-export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K };
+/** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. `part` is what a name in a callback's pattern reads as: that part of the item, and the IR has no variable for it. */
+export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K; readonly part?: Value };
 
 /** What a variable can be at one place: the `tags` of the cases left of its type, and the type `k` it has there, which is that of the value inside the one case left where the host holds that bare. */
 export type Left = { readonly tags: ReadonlySet<string>; readonly k: K };

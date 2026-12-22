@@ -19,14 +19,17 @@ export const sameRead = (a: Value, b: Value): boolean => {
   return a.v === "var" && b.v === "var" && a.name === b.name;
 };
 
+/** Whether `a` and `b` are one value: a name in a callback's pattern is the same one wherever it is written, and any other is one by what it reads. */
+const isOne = (a: Value, b: Value): boolean => a === b || sameRead(a, b);
+
 /** `read` as it is in `scope`: the name it was last opened as, where a `?:`, `?.`, `&&` or `||` around it tests it. */
 export const openedIn = (scope: Scope, read: Value): Value => {
-  const known = scope.opened.find(({ of }) => sameRead(of, read));
+  const known = scope.opened.find(({ of }) => isOne(of, read));
   return known ? openedIn(scope, { v: "var", name: known.name, at: read.at }) : read;
 };
 
 /** The first test around `scope` of the value `of` that is read as if it said nothing. */
-export const trialOf = (scope: Scope, of: Value): Trial | undefined => scope.trials.find((trial) => sameRead(trial.of, of));
+export const trialOf = (scope: Scope, of: Value): Trial | undefined => scope.trials.find((trial) => isOne(trial.of, of));
 
 /** Which of several plain values variable `name` can still be; undefined where nothing says, or only whether it is present. */
 export const plainsLeft = (scope: Scope, name: string): ReadonlySet<string> | undefined => {

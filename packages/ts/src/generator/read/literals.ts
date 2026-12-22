@@ -7,11 +7,12 @@ import type { ArrayLiteralExpression, Expression, ObjectLiteralElementLike, Obje
 import { isComputedPropertyName, isIdentifier, isPropertyAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Value, Where } from "@bend-bridge/core";
-import { type ArrayKind, type Items, sameItems } from "./arrays.ts";
+import { type ArrayKind, sameItems } from "./arrays.ts";
 import { caseNamed } from "./constants.ts";
 import { type Advice, type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
 import { type Entries, entriesOf, partsIn, spreadFirst } from "./entries.ts";
 import { fieldRead } from "./fields.ts";
+import type { Items } from "./items.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
 import { lifted, plainOnly } from "./optional.ts";

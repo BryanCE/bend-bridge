@@ -4,7 +4,7 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { printedLemma, type Lemma } from "../bend-read.ts";
+import { printedLemma, showTerm, type Lemma } from "../bend-read.ts";
 import type { BendLaw } from "../bend-term.ts";
 import { toldTo, type Computed } from "./candidate.ts";
 
@@ -16,6 +16,9 @@ export const NO_USES: Uses = { hypotheses: [], smaller: [] };
 
 /** A fact an arm knows: an equality with no parameters, whose `name` is the term that proves it. */
 export type Known = Lemma & Uses;
+
+/** `known` read right to left. */
+export const flipped = (known: Known): Known => ({ ...known, name: `Equal.sym(${known.type}, ${showTerm(known.lhs)}, ${showTerm(known.rhs)}, ${known.name})`, lhs: known.rhs, rhs: known.lhs });
 
 /** A goal Bend refused, and the facts its arm may still use there, those about smaller values first. */
 export type Stuck = Refusal & { readonly inHand: readonly Known[] };

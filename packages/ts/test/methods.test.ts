@@ -220,6 +220,97 @@ test("a callback's parameter after the item is the item's position", () => {
   expect(lawOf("same_positions")).toMatchObject({ lhs: { how: "map", item: "n", index: "i", body: v("i") }, k: { k: "array", item: NAT } });
 });
 
+describe("a pattern as a callback's item", () => {
+  const ENTRIES: Fixture = {
+    ...METHODS,
+    imports: METHODS.imports.replace("LineItem, Role", "Entry, LineItem, Pair, Role, State"),
+    types: `${METHODS.types}export type State = { kind: "on"; since: Nat } | { kind: "off" };
+export interface Entry { allowed: boolean; rank: Nat; line: LineItem; bill?: { cents: Nat }; note?: string; bonus?: Nat; state?: State; ns: Nat[] }
+export type Pair = [Nat, string];
+`,
+  };
+  const PARAMS = "log: Entry[], lines: LineItem[], rows: Nat[][], pairs: Pair[], other: State, least: Nat";
+  /** The value each of `codes` returns, read in one build. */
+  const valuesOf = async (name: string, codes: readonly (readonly [ret: string, code: string])[]) => {
+    const { fns, problems } = await read(ENTRIES, name, codes.map(([ret, code], i) => `export function f${i}(${PARAMS}): ${ret} { ${code} }\n`).join(""));
+    expect(problems).toEqual([]);
+    return codes.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+  };
+
+  test("each name reads as its part of the item, which has a name of its own", async () => {
+    const ENTRY = { k: "ref", name: "Entry" };
+    const bonus = { v: "when", of: field("entry", "bonus"), name: "nat", some: v("nat"), none: nat(0) };
+    const [filtered, summed, sorted] = await valuesOf("methods-pattern-ir", [
+      ["Entry[]", "return log.filter(({ allowed }) => !allowed);"],
+      ["Nat", "return log.reduce((most, { bonus = 0 }, i) => Math.max(most, Math.max(bonus, i)), 0);"],
+      ["LineItem[]", "return lines.toSorted(({ qty: a }, { qty: b }) => b - a);"],
+    ]);
+    expect(filtered).toEqual([{ s: "return", value: over("filter", v("log"), "entry", ENTRY, op("bool.not", field("entry", "allowed"))) }]);
+    expect(summed).toEqual([{ s: "return", value: { ...over("fold", v("log"), "entry", ENTRY, op("nat.max", v("most"), op("nat.max", bonus, v("i")))), index: "i", acc: "most", init: nat(0), to: NAT } }]);
+    expect(sorted).toEqual([{ s: "return", value: { v: "sort", list: v("lines"), first: "lineItem", second: "lineItem2", k: LINE, body: op("nat.ge", field("lineItem", "qty"), field("lineItem2", "qty")) } }]);
+  }, T);
+
+  test("is read as the callback that names the item and reads its parts, in every method that takes one", async () => {
+    const pairs: readonly (readonly [ret: string, pattern: string, written: string])[] = [
+      ["LineItem[]", "return log.map(({ line }) => line);", "return log.map((entry) => entry.line);"],
+      ["boolean", "return lines.some(({ qty: sold }) => { return sold > least; });", "return lines.some((lineItem) => lineItem.qty > least);"],
+      ["boolean", "return log.every(({ line: { qty }, rank }, i) => qty > rank && rank > i);", "return log.every((entry, i) => entry.line.qty > entry.rank && entry.rank > i);"],
+      ["Entry | undefined", 'return log.find(({ note }) => note !== undefined && note.length > 1);', 'return log.find((entry) => entry.note !== undefined && entry.note.length > 1);'],
+      ["Int", 'return log.findIndex(({ note = "none", line: { sku } }) => note === sku);', 'return log.findIndex((entry) => (entry.note ?? "none") === entry.line.sku);'],
+      ["Nat[]", "return log.flatMap(({ ns }) => ns.filter((n) => n > 1));", "return log.flatMap((entry) => entry.ns.filter((n) => n > 1));"],
+      ["string", 'return lines.reduce((all, { sku }) => all + sku, "");', 'return lines.reduce((all, lineItem) => all + lineItem.sku, "");'],
+      ["Entry[]", "return log.filter(({ rank, bonus = rank }) => bonus > 1);", "return log.filter((entry) => (entry.bonus ?? entry.rank) > 1);"],
+      ["Entry[]", "return log.filter(({ bill: { cents } = { cents: 5 } }) => cents > 1);", "return log.filter((entry) => (entry.bill ?? { cents: 5 }).cents > 1);"],
+      ["Nat[][]", "return rows.filter(([first, ...rest]) => first !== undefined && first > rest.length);", "return rows.filter((row) => row[0] !== undefined && row[0] > row.slice(1).length);"],
+      ["Nat[]", "return pairs.map(([n]) => n);", "return pairs.map((pair) => pair[0]);"],
+      ["boolean", "return rows.some(([first = 0]) => first > 1);", "return rows.some((row) => (row[0] ?? 0) > 1);"],
+      ["Entry[]", "return [...log].sort(({ line: { qty }, rank }, { line: { qty: other2 }, rank: r }) => qty - other2 || r - rank);", "return [...log].sort((x, y) => x.line.qty - y.line.qty || y.rank - x.rank);"],
+      ["Entry[]", "return log.toSorted(({ rank, bonus: a = rank }, { rank: r, bonus: b = r }) => a - b);", "return log.toSorted((x, y) => (x.bonus ?? x.rank) - (y.bonus ?? y.rank));"],
+      ["Entry[]", "return log.toSorted(({ ns: a }, { ns: b }) => a.filter((n) => n > 1).length - b.filter((n) => n > 1).length);", "return log.toSorted((x, y) => x.ns.filter((n) => n > 1).length - y.ns.filter((n) => n > 1).length);"],
+    ];
+    // The item's own name is all that differs, so each is told by the order it is first seen in.
+    const numbered = (body: unknown): string => {
+      const seen = new Map<string, string>();
+      return JSON.stringify(body, (key, held: unknown) => {
+        if (typeof held !== "string" || !["name", "item", "first", "second"].includes(key)) return held;
+        if (!seen.has(held)) seen.set(held, `#${seen.size}`);
+        return seen.get(held);
+      });
+    };
+    const patterns = await valuesOf("methods-patterns", pairs.map(([ret, code]) => [ret, code]));
+    const written = await valuesOf("methods-patterns-written", pairs.map(([ret, , code]) => [ret, code]));
+    for (const [i, [, code]] of pairs.entries()) expect([code, numbered(patterns[i])]).toEqual([code, numbered(written[i])]);
+  }, T);
+
+  test("a test of a name's tag tells its case, one with a default included", async () => {
+    const [body] = await valuesOf("methods-pattern-told", [["boolean", 'return log.some(({ state = other }) => state.kind === "on" && state.since > least);']]);
+    const state = { v: "when", of: field("entry", "state"), name: "state", some: v("state"), none: v("other") };
+    expect(body).toMatchObject([{ s: "return", value: { how: "some", body: { v: "cases", on: state, arms: [{ tags: ["on"], value: { v: "op", op: "nat.gt" } }], otherwise: { v: "lit", value: false } } } }]);
+  }, T);
+
+  test("a law takes the same form", async () => {
+    const { laws, problems } = await read(ENTRIES, "methods-pattern-law", "export function sold(lines: LineItem[]): LineItem[] { return lines.filter(({ qty }) => qty > 0); }\n", 'import { eq, implies, law } from "@bend-bridge/ts";\nimport { sold } from "./methods.ts";\nimport type { LineItem } from "./types.ts";\nexport const all = law((lines: LineItem[]) => implies(lines.every(({ qty }) => qty > 0), () => eq(sold(lines), lines)));\n');
+    expect(problems).toEqual([]);
+    expect(plain(laws.find((l) => l.name === "all"))).toMatchObject({ given: [over("every", v("lines"), "lineItem", LINE, op("nat.gt", field("lineItem", "qty"), nat(0)))] });
+  }, T);
+
+  test("one that isn't the item's, and one that takes what a pattern can't, are refused", async () => {
+    const WRITE = "write the callback as (x) => <expression>";
+    const NAME_IT = "name the value and read its fields";
+    const COMPARE = "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie";
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["return log.some((entry, { length }) => entry.allowed);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
+      ["return log.reduce(({ rank }, entry) => entry, first).allowed;", "a pattern in place of `reduce`'s running value isn't translated yet", "name the running value, and read its parts from that"],
+      ["return log.some(({ allowed, ...others }) => allowed);", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
+      ["return states.some(({ kind }) => true);", "a pattern takes apart a State here, and only a record can be", NAME_IT],
+      ["const out = log.toSorted(({ rank: a }, { line: { qty: b } }) => a - b); return true;", "`a - b` isn't a number of one item less the same number of the other", COMPARE],
+      ["const out = log.toSorted(({ rank: a, bonus: b = a }, { bonus: c = a }) => b - c); return true;", "`b - c` isn't a number of one item less the same number of the other", COMPARE],
+    ];
+    const refused = await read(ENTRIES, "methods-pattern-refused", cases.map(([code], i) => `export function f${i}(log: Entry[], states: State[], first: Entry): boolean { ${code} }\n`).join(""));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+});
+
 describe("flat and flatMap", () => {
   const flat = (list: unknown) => ({ v: "flat", list });
   const NATS = { k: "array", item: NAT };
@@ -691,13 +782,12 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const lengthOfTag = ["`role` is a Role, and `length` takes only strings", "take a string in its place"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return ns.some((n, i, all) => n > i);", ...TAKES_ARRAY],
-    ["return ns.some((n, i = 1) => n > i);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
+    ["return ns.some((n, i = 1) => n > i);", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", WRITE],
     ["return ns.some((n) => { const twice = n + n; return twice > 2; });", "a callback with more than a `return` in its body isn't translated yet", WRITE],
     ["return ns.some(positive);", "a function passed by name (`positive`) isn't translated yet", WRITE],
     ["return ns.some(function (n) { return n > 1; });", "a callback that isn't an arrow function isn't translated yet", WRITE],
     ["return ns.some(async (n) => n > 1);", "an async callback isn't translated yet", WRITE],
     ["return ns.some(() => on);", "a callback that doesn't take the item isn't translated yet", WRITE],
-    ["return lines.some(({ qty }) => qty > 1);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
     ["return ns.some((n) => n);", "`n` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return ns.reduce((acc, n) => Math.max(acc, n)) > 1;", "reduce without a start value throws on an empty array", "pass the start value as the second argument"],
     ["return ns.reduce((acc, n, i, all) => all.length, 0) > 1;", ...TAKES_ARRAY],
@@ -708,7 +798,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.reduce((acc, n) => small, 0) > 1;", "`reduce` starts from a Nat, and its callback gives a U32", "hold the start value in a const with its type, e.g. `const start: U32 = ...`"],
     ["return ns.reduce((acc, n) => ns[0], 0) > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns.find((n, i, all) => i > 1); return on;", ...TAKES_ARRAY],
-    ["return ns.find((n) => n > 1) === 2;", "`ns.find((n) => n > 1)` may be undefined here", IN_CONST],
+    ["return ns.find((n) => n > 1) > 2;", "`ns.find((n) => n > 1)` may be undefined here", IN_CONST],
     ["return ns.findIndex((n, i, all) => i > 1) === 0;", ...TAKES_ARRAY],
     ["return ns.findIndex((n) => n > 1, on) === 0;", "`findIndex` is translated only with one argument, and it is given 2", WRITE],
     ["return ns.indexOf(1, 2) === 0;", "`indexOf` is translated only with one argument, and it is given 2", "write `xs.indexOf(x)`"],
@@ -726,7 +816,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["ns.forEach((n) => n, on); return on;", "`forEach` is translated only with one argument, and it is given 2", LOOP],
     ["ns.forEach((n) => n); return on;", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],
     ["ns.push(1); return on;", "`push` changes `ns` here, and the caller would see the change", "copy it first: const out = [...ns]"],
-    ["return ns[0] === 1;", "`ns[0]` may be undefined here", IN_CONST],
+    ["return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns[-1]; return on;", "`-1` is a negative position", POSITIONS],
     ["const one = ns.filter((n) => n > 1).at(-1); return on;", "`at` counts back from the end only of an array that a variable or a field holds", "hold the array in a const first, and write `xs.at(-1)` on that"],

@@ -4,50 +4,52 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { CallExpression, Expression, Identifier, Node } from "typescript/ast";
-import { isBinaryExpression, isIdentifier, isShorthandPropertyAssignment } from "typescript/ast/is";
+import type { CallExpression, Expression } from "typescript/ast";
+import { isBinaryExpression } from "typescript/ast/is";
+import { readsOf } from "@bend-bridge/core";
 import type { Value } from "@bend-bridge/core";
-import type { Items } from "./arrays.ts";
-import { bindParameter, type CallbackForm, callbackIn } from "./callbacks.ts";
-import { type Context, type Operand, refuseForm, type Scope, symbolRead } from "./context.ts";
+import { type CallbackForm, callbackIn } from "./callbacks.ts";
+import { type Context, type Operand, refuseForm, type Scope } from "./context.ts";
+import type { Items } from "./items.ts";
 import { type Comparison, INT, related } from "./operators.ts";
 import { bothPlain } from "./optional.ts";
+import { receivedInPlace } from "./patterns.ts";
 import { bare, joinedBy, methodIn } from "./syntax.ts";
 
-const COMPARATOR: CallbackForm = { most: 2, fix: "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie" };
+const COMPARATOR: CallbackForm = { takes: ["item", "item"], fix: "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie" };
 
-/** The names a comparator gives the two items it compares. */
-type Pair = readonly [first: Identifier, second: Identifier];
+/** The names of the two items a comparator compares, in the IR. */
+type Pair = readonly [first: string, second: string];
 
-/** What an expression takes from one item: which of the {@link Pair} it reads, and its text around each place it does. */
-type Taken = { readonly from: 0 | 1; readonly around: readonly string[] };
+/** The fields by which a value names a part of its own, or reads a variable. */
+const NAMES: ReadonlySet<string> = new Set(["name", "item", "index", "acc", "first", "second"]);
 
-/** What `e` takes from one item of `pair`; undefined when it reads neither, or both. */
-const takenIn = async (cx: Context, e: Expression, pair: Pair): Promise<Taken | undefined> => {
-  const written = bare(e);
-  const named: Identifier[] = [];
-  const visit = (n: Node): void => {
-    if (isIdentifier(n) && pair.some((item) => item.text === n.text)) named.push(n);
-    n.forEachChild(visit);
-  };
-  visit(written);
-  const symbols = await Promise.all(pair.map((item) => cx.checker.getSymbolAtLocation(item)));
-  const text = written.getText();
-  const start = written.getStart();
-  const around: string[] = [];
-  const read = new Set<number>();
-  let after = 0;
-  for (const id of named) {
-    const symbol = await symbolRead(cx, id);
-    const which = symbols.findIndex((item) => item !== undefined && item.id === symbol?.id);
-    if (which < 0) continue;
-    // `{ a }` names a field after the item, so it isn't the same for the other one.
-    if (isShorthandPropertyAssignment(id.parent)) return undefined;
-    read.add(which);
-    around.push(text.slice(after, id.getStart() - start));
-    after = id.end - start;
-  }
-  return read.size === 1 ? { from: read.has(0) ? 0 : 1, around: [...around, text.slice(after)] } : undefined;
+/** `part` of a value as plain data to compare, without where it is, and with each name as `called` gives it. */
+const shapeOf = (part: unknown, called: (name: string) => string): unknown => {
+  if (part instanceof Map) return shapeOf([...part], called);
+  if (Array.isArray(part)) return part.map((each) => shapeOf(each, called));
+  if (typeof part !== "object" || part === null) return part;
+  // A type has a `name` too, and only a value has a `v`.
+  const isValue = "v" in part;
+  return Object.entries(part).filter(([key]) => key !== "at").map(([key, held]) => [key, isValue && NAMES.has(key) && typeof held === "string" ? called(held) : shapeOf(held, called)]);
+};
+
+/** What `of` takes from `item`, as text: the same for two items where the same is taken from each. A name that isn't in `scope` is one `of` gives a part of its own, so only its order counts. */
+const takenFrom = (of: Value, item: string, scope: Scope): string => {
+  const own = new Map([[item, "0"]]);
+  return JSON.stringify(shapeOf(of, (name) => {
+    if (name !== item && scope.locals.has(name)) return name;
+    const known = own.get(name) ?? String(own.size);
+    own.set(name, known);
+    return known;
+  }));
+};
+
+/** Which item of `pair` `of` reads; undefined when it reads neither, or both. */
+const itemRead = (of: Value, pair: Pair): 0 | 1 | undefined => {
+  const reads = readsOf(of);
+  const [first, second] = pair.map((item) => reads.includes(item));
+  return first === second ? undefined : first ? 0 : 1;
 };
 
 /** One key of a comparator: the same number of each item of its pair, and whether the item with the smaller one goes first. */
@@ -60,12 +62,12 @@ const keyIn = async (cx: Context, e: Expression, pair: Pair, scope: Scope): Prom
   // What is refused in any other expression says more than that it is no difference. A comparator gives a number of either sign.
   if (!isBinaryExpression(written) || written.operatorToken.kind !== SyntaxKind.MinusToken) return (await cx.read.operand(cx, written, INT, scope)) && refuse();
   const { left, right } = written;
-  const taken = await takenIn(cx, left, pair);
-  const other = await takenIn(cx, right, pair);
-  if (!taken || !other || taken.from === other.from || JSON.stringify(taken.around) !== JSON.stringify(other.around)) return refuse();
   const numbers = bothPlain(cx, left, right, await cx.read.both(cx, left, right, undefined, scope), scope);
   if (!numbers) return undefined;
-  const up = taken.from === 0;
+  const [from, other] = numbers.map(({ value }) => itemRead(value, pair));
+  if (from === undefined || other === undefined || from === other) return refuse();
+  if (takenFrom(numbers[0].value, pair[from], scope) !== takenFrom(numbers[1].value, pair[other], scope)) return refuse();
+  const up = from === 0;
   return { numbers: up ? numbers : [numbers[1], numbers[0]], up };
 };
 
@@ -90,10 +92,10 @@ export const ordered = async (cx: Context, e: CallExpression, { list, item: k }:
   if (!comparator) return cx.refuse(e, `\`${methodIn(e)?.name.text}\` with no comparator orders by text, where 10 goes before 9`, "say how two items compare, e.g. `(a, b) => a - b`");
   const written = callbackIn(comparator, COMPARATOR);
   if ("what" in written) return refuseForm(cx, comparator, written);
-  const [first, second] = written.names;
+  const [first, second] = written.items;
   if (!first || !second) return refuseForm(cx, comparator, { what: "a comparator that doesn't take both items", fix: COMPARATOR.fix });
-  const one = await bindParameter(cx, first, k, scope);
-  const other = one && (await bindParameter(cx, second, k, one.scope));
-  const body = other && (await noLater(cx, joinedBy(written.gives, SyntaxKind.BarBarToken), [first, second], other.scope));
+  const one = await receivedInPlace(cx, first, k, scope);
+  const other = one && (await receivedInPlace(cx, second, k, one.scope));
+  const body = other && (await noLater(cx, joinedBy(written.gives, SyntaxKind.BarBarToken), [one.name, other.name], other.scope));
   return body && { v: "sort", list, first: one.name, second: other.name, k, body, at: cx.where(e) };
 };
