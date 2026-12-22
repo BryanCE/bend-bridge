@@ -7,7 +7,7 @@ import type { BendOutcome, Refusal } from "../bend-failure.ts";
 import { printedLemma, readTerm, replaceTerm, rewriteWith, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
 import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
-import type { Context, Fact } from "./context.ts";
+import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
 import { NO_USES, stuckOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
 import { derivationsOf, settlingsOf } from "./order.ts";
@@ -236,8 +236,9 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
  * that applies and each side it applies to, then the steps that sort the terms of its sums, all at once, then those that prove a comparison from the facts in hand. Bend prints a goal with its defs unfolded, so a fact is matched in the form Bend prints it,
  * asked for when a goal first gets to it.
  */
-function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
-  const printedType = (name: string): string | undefined => typeOf(name, law);
+function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
+  const printedType = (name: string): string | undefined => context.typeOf(name, law);
+  const splitResult = splitResultFor(context, law);
   const implications = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : []));
   const withLemma = function* (lemma: Lemma, goal: Goal): Generator<Rewritten> {
     const statement = printedType(lemma.name);
@@ -260,7 +261,7 @@ function rewritesWith({ typeOf }: Context, law: BendLaw, { facts, sides }: Rewri
     for (const { lemma, rewrites, ...uses } of settlingsOf(goal, unreached)) yield derivedSteps(goal, rewrites, lemma, uses);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type)) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];
+      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type, splitResult)) if (claimOf(helper.law) === fact.claim) yield [settleWith(fact.name, helper, goal)];
     }
     const sorting = sortingSteps(goal, facts);
     if (sorting.length > 0) yield sorting;

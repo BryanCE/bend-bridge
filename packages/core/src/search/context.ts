@@ -8,9 +8,9 @@ import { readTerm, type Lemma } from "../bend-read.ts";
 import { printExpr, type BendLaw } from "../bend-term.ts";
 import type { FoundProof, SearchInput } from "../find-proof.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
-import { claimOf } from "./helper-laws.ts";
+import { claimOf, type SplitResult } from "./helper-laws.ts";
 import { waysToSplit, type Ways } from "./shapes.ts";
-import { namesIn } from "./terms.ts";
+import { namesIn, resultOf } from "./terms.ts";
 
 /**
  * What a goal may be rewritten with: a lemma or a found law, at any place its left side is, or a found helper law stated for
@@ -66,6 +66,12 @@ function factOf({ law, helps }: FoundProof): readonly Fact[] {
   const rhs = readTerm(printExpr(law.rhs));
   return lhs && rhs ? [{ kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : [];
 }
+
+/** What each call in the goals of `law` gives, where a proof can split it. */
+export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitResult => (at) => {
+  const gives = resultOf(at, (fn) => typeOf(fn, law));
+  return gives !== undefined && (ways.choices(gives)?.length ?? 0) > 1 ? gives : undefined;
+};
 
 /** A search over `input` that has found nothing yet. */
 export function contextOf(input: SearchInput): Context {

@@ -81,3 +81,15 @@ export function readSignature(type: string): Signature | undefined {
 
 /** The type of a def as Bend prints it; undefined when Bend prints none. */
 export type PrintedType = (fn: string) => string | undefined;
+
+/** The Bend type of what a call gives, by its def's type; undefined for one short of arguments, which is a function. */
+export function resultOf({ fn, args }: Call, printedType: PrintedType): string | undefined {
+  const signature = readSignature(printedType(fn) ?? "");
+  if (signature?.params.length !== args.length) return undefined;
+  const given = new Map(signature.params.map((p, i) => [p.name, args[i]]));
+  // Base's defs name the types they are over as parameters: `List.get(&2, T.Job, xs, i)` gives a `Maybe<a, A>`.
+  return signature.ret.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
+    const arg = given.get(name);
+    return arg ? showTerm(arg) : name;
+  });
+}

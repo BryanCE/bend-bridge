@@ -25,13 +25,16 @@ type Slot = { readonly name: string; readonly read: string } & (
 /** One constructor a variable is split into: its Bend name, and its fields. */
 type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] };
 
+/** Whether these are the constructors of a list. */
+export const ofList = (patterns: readonly Pattern[]): boolean => patterns.some((p) => p.ctor === "Con");
+
 /** A variable to match on, and the constructors of its type. */
 export type Split = { readonly on: string; readonly patterns: readonly Pattern[] };
 
 /** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
 export type PatternsOf = (type: string) => readonly Pattern[] | undefined;
 
-/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` is for a variable a goal waits on: its cases too, and those of an optional. */
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` is for a value a goal waits on: its cases too, those of an optional, and an empty list or one with a first item. */
 export type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
 
 /** What reads the type a Bend type of one argument is over, such as a list's item; undefined for any other type. `of` is that type over `inner`. */
@@ -71,26 +74,28 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const nat = bendTypeOf(NAT, decls);
   const itemOf = insideOf(bendTypeOf({ k: "array", item: NAT }, decls), nat);
   const presentIn = insideOf(bendTypeOf(optionalOf(NAT), decls), nat);
-  /** The two cases of an optional over the type `inner`. A present value with one constructor is opened too: that adds no arm, and a def that reads its fields computes no further without them. */
-  const optional = (inner: string): readonly Pattern[] => {
+  /** The field `slot` of a value a goal waits on, of the type `inner`. One with one constructor is opened too: that adds no arm, and a def that reads its fields computes no further without them. */
+  const within = (slot: Pick<Slot, "name" | "read">, inner: string): Slot => {
     const patterns = byType.get(inner);
-    // The developer writes a present value as the optional itself.
-    const value = { name: "value", read: "" };
-    return [{ ctor: "None", fields: [] }, { ctor: "Some", fields: [patterns?.length === 1 ? { ...value, use: "opened", patterns } : { ...value, use: "bound" }] }];
+    return patterns?.length === 1 ? { ...slot, use: "opened", patterns } : { ...slot, use: "bound" };
   };
-  const list = (head: Slot): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: "smaller" }] }];
+  /** The two cases of an optional over the type `inner`. The developer writes a present value as the optional itself. */
+  const optional = (inner: string): readonly Pattern[] => [{ ctor: "None", fields: [] }, { ctor: "Some", fields: [within({ name: "value", read: "" }, inner)] }];
+  const HEAD = { name: "head", read: "[0]" } as const;
+  const list = (head: Slot, tail: "bound" | "smaller"): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: tail }] }];
   return {
     cases: (type) => byType.get(type),
     choices: (type) => {
-      const inner = presentIn(type);
+      const [inner, item] = [presentIn(type), itemOf(type)];
+      if (item !== undefined) return list(within(HEAD, item), "bound");
       return inner === undefined ? byType.get(type) : optional(inner);
     },
     inductions: [
       (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", read: " - 1", use: "smaller" }] }] : undefined),
-      (type) => (itemOf(type) === undefined ? undefined : list({ name: "head", read: "[0]", use: "bound" })),
+      (type) => (itemOf(type) === undefined ? undefined : list({ ...HEAD, use: "bound" }, "smaller")),
       (type) => {
         const patterns = byType.get(itemOf(type) ?? "");
-        return patterns && list({ name: "head", read: "[0]", use: "opened", patterns });
+        return patterns && list({ ...HEAD, use: "opened", patterns }, "smaller");
       },
       (type) => recursive.get(type),
     ],

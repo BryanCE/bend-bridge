@@ -306,11 +306,13 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    a list of children, `Math.ceil`, `sort`, `trim`, `split`, a string's length, a local `Set`, and a
    default in a pattern. Inputs that bound a counted loop are drawn small. Twelve untuned trial modules
    build end to end with every law found by bend-ts.
-10. Done: a union of plain values told apart by `typeof`; in the search, a split on a condition stuck
-    inside a call, list lemmas for lengths, and order lemmas that need a fact. A trial of 14 general
-    laws over lists (lengths kept, add then has, remove then has, a filter twice) finds all 14, and one
-    of 13 over numbers and records finds 12.
-    In progress: a clamp applied twice (the open law of that trial); a variable narrowed twice.
+10. Done: a union of plain values told apart by `typeof`, a variable narrowed twice, narrowing after an
+    early return on `a || b`, a spread literal held in a local; in the search, a split on a condition
+    stuck inside a call, list lemmas for lengths, order lemmas that need a fact, and a clamp applied
+    twice. Fifteen untuned trial modules build from scratch with every law found, 120 laws in all, 27
+    of them general laws over lists, numbers and records.
+    In progress, from a job-queue trial that finds 7 of 11: a split on a stuck list or on a call's
+    result, and stating the law a stuck helper needs by generalising.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.

@@ -18,6 +18,7 @@ import {
   findProofs,
   INT_ALIAS,
   INT_BEND_PATH,
+  LIST_BEND_PATH,
   lowerFunctions,
   lowerLaws,
   NAT_BEND_PATH,
@@ -42,6 +43,7 @@ export const T = { timeout: 120_000 };
 export const LIMIT = 20;
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
 export const stringLemmas = lemmasOf(readFileSync(STRING_BEND_PATH, "utf8"), TRANSLATION_ALIASES.strings);
+export const listLemmas = lemmasOf(readFileSync(LIST_BEND_PATH, "utf8"), TRANSLATION_ALIASES.lists);
 export const intLemmas = lemmasOf(readFileSync(INT_BEND_PATH, "utf8"), INT_ALIAS);
 /** No proofs from an earlier search. */
 export const NO_EARLIER: ReadonlyMap<string, FoundProof> = new Map();
@@ -79,6 +81,11 @@ export const CARD = ref("Card");
 export const SQUAD = ref("Squad");
 const CHANGE = ref("Change");
 export const CARDS: K = { k: "array", item: CARD };
+export const JOB = ref("Job");
+export const JOBS: K = { k: "array", item: JOB };
+const MAYBE_JOB: K = { k: "maybe", inner: JOB, style: "undefined" };
+export const QUEUE = ref("Queue");
+export const OUTCOME = ref("Outcome");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -108,6 +115,10 @@ const types: TypeSet = {
     { kind: "record", name: "Card", bendName: "Card", tsExpr: "App.Card", ctor: "Card", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "title", bend: "title", type: STRING }, { ts: "progress", bend: "progress", type: ref("Progress") }, { ts: "points", bend: "points", type: NAT }] },
     { kind: "record", name: "Squad", bendName: "Squad", tsExpr: "App.Squad", ctor: "Squad", fields: [{ ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "used", bend: "used", type: NAT }, { ts: "trial", bend: "trial", type: BOOL }] },
     { kind: "union", name: "Change", bendName: "Change", tsExpr: "App.Change", tagKey: "kind", cases: [{ tag: "upgrade", ctor: "UpgradeTo", fields: [{ ts: "to", bend: "to", type: PLAN }] }, { tag: "addSeats", ctor: "AddSeats", fields: [{ ts: "count", bend: "count", type: NAT }] }] },
+    { kind: "enum", name: "Priority", bendName: "Priority", tsExpr: "App.Priority", values: [{ value: "low", ctor: "Low" }, { value: "normal", ctor: "Normal" }, { value: "urgent", ctor: "Urgent" }] },
+    { kind: "record", name: "Job", bendName: "Job", tsExpr: "App.Job", ctor: "Job", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "priority", bend: "priority", type: ref("Priority") }, { ts: "attempts", bend: "attempts", type: NAT }, { ts: "payload", bend: "payload", type: STRING }] },
+    { kind: "record", name: "Queue", bendName: "Queue", tsExpr: "App.Queue", ctor: "Queue", fields: [...["waiting", "running", "failed"].map((name) => ({ ts: name, bend: name, type: JOBS })), ...["maxRunning", "maxAttempts"].map((name) => ({ ts: name, bend: name, type: NAT }))] },
+    { kind: "union", name: "Outcome", bendName: "Outcome", tsExpr: "App.Outcome", tagKey: "ok", cases: [{ tag: "true", ctor: "Succeeded", fields: [] }, { tag: "false", ctor: "Broke", fields: [{ ts: "retry", bend: "retry", type: BOOL }] }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -264,8 +275,10 @@ export const labelText = fnOf("labelText", { value: LABEL }, STRING, ret({ v: "c
 /** A value from every card of `cards`, by whether its id is `id`. */
 const overCards = (how: "some" | "filter", body: Value): Value => ({ v: "over", how, list: v("cards"), item: "card", k: CARD, body, at });
 const hasThatId = op("string.eq", field("card", "id"), v("id"));
+/** `[...list, item]`. */
+const withItem = (k: K, list: Value, item: Value): Value => ({ v: "join", k, parts: [list, { v: "list", k, items: [item], at }], at });
 // `return [...cards, card];`
-export const addCard = fnOf("addCard", { cards: CARDS, card: CARD }, CARDS, ret({ v: "join", k: CARD, parts: [v("cards"), { v: "list", k: CARD, items: [v("card")], at }], at }));
+export const addCard = fnOf("addCard", { cards: CARDS, card: CARD }, CARDS, ret(withItem(CARD, v("cards"), v("card"))));
 // `return cards.filter((card) => card.id !== id);`
 export const removeCard = fnOf("removeCard", { cards: CARDS, id: STRING }, CARDS, ret(overCards("filter", op("bool.not", hasThatId))));
 // `return cards.some((card) => card.id === id);`
@@ -290,7 +303,46 @@ const change = fnOf("change", { squad: SQUAD, change: CHANGE }, SQUAD, on("chang
 }));
 /** `change(squad, { kind: "addSeats", count }).used`. */
 export const usedAfterAdding: Value = { v: "field", of: of(change, v("squad"), make(CHANGE, "addSeats", { count: v("count") })), field: "used", at };
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, clamp, freeSeats, canAdd, change];
+/** `<list>.length`. */
+export const jobCount = (list: Value): Value => ({ v: "over", how: "count", list, k: JOB, at });
+/** `{ ...queue, <changed> }`. */
+const queueWith = (changed: Record<string, Value>): Value => record(QUEUE, { ...Object.fromEntries(["waiting", "running", "failed", "maxRunning", "maxAttempts"].map((name) => [name, field("queue", name)])), ...changed });
+// `return queue.running.length < queue.maxRunning;`
+export const hasRoom = fnOf("hasRoom", { queue: QUEUE }, BOOL, ret(op("nat.lt", jobCount(field("queue", "running")), field("queue", "maxRunning"))));
+// `const [next, ...rest] = queue.waiting; if (next === undefined || !hasRoom(queue)) return queue; return { ...queue, waiting: rest, running: [...queue.running, next] };`
+export const start = fnOf("start", { queue: QUEUE }, QUEUE,
+  local("next", MAYBE_JOB, { v: "at", list: field("queue", "waiting"), index: lit(NAT, 0), at }),
+  local("rest", JOBS, { v: "slice", list: field("queue", "waiting"), from: lit(NAT, 1), at }),
+  on("next", { none: [ret(v("queue"))] }),
+  ifReturns(op("bool.not", of(hasRoom, v("queue"))), v("queue")),
+  ret(queueWith({ waiting: v("rest"), running: withItem(JOB, field("queue", "running"), v("next")) })),
+);
+/** `job.attempts < queue.maxAttempts`. */
+const canRetry = op("nat.lt", field("job", "attempts"), field("queue", "maxAttempts"));
+/** A value from every running job of `queue`, by its id. */
+const overRunning = (how: "find" | "filter", body: Value): Value => ({ v: "over", how, list: field("queue", "running"), item: "j", k: JOB, body, at });
+const hasJobId = op("string.eq", field("j", "id"), v("id"));
+// `const job = queue.running.find((j) => j.id === id); if (job === undefined) return queue; const running = queue.running.filter((j) => j.id !== id); if (outcome.ok) return { ...queue, running };
+//  const tried = { ...job, attempts: canRetry ? job.attempts + 1 : job.attempts }; if (outcome.retry && canRetry) return { ...queue, running, waiting: [...queue.waiting, tried] }; return { ...queue, running, failed: [...queue.failed, tried] };`
+export const finish = fnOf("finish", { queue: QUEUE, id: STRING, outcome: OUTCOME }, QUEUE,
+  local("job", MAYBE_JOB, overRunning("find", hasJobId)),
+  on("job", { none: [ret(v("queue"))] }),
+  local("running", JOBS, overRunning("filter", op("bool.not", hasJobId))),
+  on("outcome", { true: [ret(queueWith({ running: v("running") }))] }),
+  local("tried", JOB, record(JOB, { ...Object.fromEntries(["id", "priority", "payload"].map((name) => [name, field("job", name)])), attempts: { v: "pick", cond: canRetry, yes: op("nat.add", field("job", "attempts"), lit(NAT, 1)), no: field("job", "attempts"), at } })),
+  ifReturns(op("bool.and", field("outcome", "retry"), canRetry), queueWith({ running: v("running"), waiting: withItem(JOB, field("queue", "waiting"), v("tried")) })),
+  ret(queueWith({ running: v("running"), failed: withItem(JOB, field("queue", "failed"), v("tried")) })),
+);
+// `return queue.waiting.length + queue.running.length + queue.failed.length;`
+export const size = fnOf("size", { queue: QUEUE }, NAT, ret(op("nat.add", op("nat.add", jobCount(field("queue", "waiting")), jobCount(field("queue", "running"))), jobCount(field("queue", "failed")))));
+export const NATS: K = { k: "array", item: NAT };
+/** `return <list>.toSorted((a, b) => ...);`, where `a` goes no later than `b` when `inOrder` holds. */
+const sorts = (name: string, param: string, k: K, item: K, inOrder: Value): HostFn => fnOf(name, { [param]: k }, k, ret({ v: "sort", list: v(param), first: "a", second: "b", k: item, body: inOrder, at }));
+// `return jobs.toSorted((a, b) => a.attempts - b.attempts);`
+export const freshestFirst = sorts("freshestFirst", "jobs", JOBS, JOB, op("nat.le", field("a", "attempts"), field("b", "attempts")));
+// `return xs.toSorted((a, b) => a - b);`
+export const rising = sorts("rising", "xs", NATS, NAT, op("nat.le", v("a"), v("b")));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);
@@ -318,7 +370,7 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
 export const files = nodeFiles(process.platform);
-export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend" };
+export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
 
 /** What the files about `laws` can import: int.bend too when a law uses Int, as the build ships it. */
 const importsOf = (laws: readonly BendLaw[]): TranslationImports => (usesAlias({ defs: [], laws }, INT_ALIAS) ? { ...o, int: "./int.bend" } : o);
@@ -342,6 +394,7 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
   copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
   copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
   copyFileSync(INT_BEND_PATH, join(dir, "int.bend"));
+  copyFileSync(LIST_BEND_PATH, join(dir, "list.bend"));
   return write;
 };
 

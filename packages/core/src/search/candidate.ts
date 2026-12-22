@@ -80,7 +80,7 @@ function printedForm(ctor: string, binds: readonly string[]): Term {
 /** Whether a parameter is a proof of an equality, as a helper law about a condition takes one. */
 export const isEquation = ({ type }: Param): boolean => type.startsWith("{");
 
-/** Whether `law` is a helper law about a condition: it alone is told, as a parameter, what the condition equals. */
+/** Whether `law` is a helper law about a condition or another call's result: it alone is told, as a parameter, what that equals. */
 export const isAboutCondition = ({ params }: BendLaw): boolean => params.some(isEquation);
 
 /** The names of everything a proof of `law` is told: its conditions, and its parameters that are equalities. */

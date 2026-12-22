@@ -7,9 +7,9 @@ import type { BendLaw } from "../bend-term.ts";
 import type { Disproof, FoundProof } from "../find-proof.ts";
 import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
-import type { Context } from "./context.ts";
+import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, conditionHelpers, constantHelpers, givesBool, loopHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { choiceHelpers, claimOf, constantHelpers, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
@@ -86,16 +86,17 @@ export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Help
 
 /**
  * The helper laws to try for `open` when nothing else finds it: those that keep every constant a loop carries, then those for a goal stuck on a
- * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value.
+ * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives.
  */
-export function* lastHelpersFor({ stated, typeOf }: Context, open: Unproven): Generator<Helper> {
+export function* lastHelpersFor(context: Context, open: Unproven): Generator<Helper> {
+  const { stated, typeOf } = context;
   const { law } = open;
   const goals = refusedGoals(open);
   const printedType = (fn: string): string | undefined => typeOf(fn, law);
   for (const goal of goals) yield* constantHelpers(goal, printedType);
   // A truth table settles its goal whole, so one not tried yet goes before a split on any condition in it.
   if (goals.flatMap(tableHelpers).some((table) => !stated.has(claimOf(table.law)))) return;
-  for (const goal of goals) yield* conditionHelpers(goal, law.type, givesBool(printedType));
+  for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
 }
 
 /** The helper laws to try for `open` when not even those find it: those for a goal with nothing left but `&&`, `||` and `!` put together differently. */
@@ -103,9 +104,13 @@ export function* tableHelpersFor(open: Unproven): Generator<Helper> {
   for (const goal of refusedGoals(open)) yield* tableHelpers(goal);
 }
 
-/** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. */
-const helperShapes = (named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] =>
-  splits === "every" ? [splitsBy(named, ways.cases)] : shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === splits.on));
+/** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. The result a law about one is split on may be an optional or a list. */
+function helperShapes(named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] {
+  if (splits === "every") return [splitsBy(named, ways.cases)];
+  const asked = isAboutCondition(named) ? named.params.find((p) => p.name === splits.on)?.type : undefined;
+  const cases: Ways["cases"] = (type) => (type === asked ? ways.choices : ways.cases)(type);
+  return shapesOf(named, { ...ways, cases }).filter((shape) => shape.some((split) => split.on === splits.on));
+}
 
 /** The helper laws for the goals of `open`, itself a helper law about a condition, that are stuck on an `if` or a `pick`: one side of its split may ask for another condition. None for any other helper law: they would use up the number its law's own have. */
 function* choicesIn(open: Unproven): Generator<Helper> {
