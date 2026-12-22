@@ -76,12 +76,19 @@ export function bendVersion(bend: Bend, cwd: string): string {
   return /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? out;
 }
 
-/** Names Bend's Base library already uses, so generated names never collide with them. */
+/**
+ * Names Bend's Base library already uses, so generated names never collide with them: its types, their constructors, and the
+ * types it defines with `def` (`Pair`, `Or`, `IO`), which `bend base --types` leaves out.
+ */
 export function bendBaseNames(bend: Bend, cwd: string): Set<string> {
   const names = new Set<string>();
   for (const line of bend(["base", "--types"], cwd).out.split("\n")) {
     const t = /^type ([\w.]+)/.exec(line) ?? /^\s+([A-Z][\w.]*)\{/.exec(line);
     if (t) names.add(t[1]!);
+  }
+  for (const line of bend(["base"], cwd).out.split("\n")) {
+    const d = /^def ([A-Z]\w*)[(<:]/.exec(line);
+    if (d) names.add(d[1]!);
   }
   return names;
 }

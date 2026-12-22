@@ -369,6 +369,9 @@ describe("with the bend binary", () => {
     expect(bendVersion(bend, process.cwd())).toMatch(/^\d+\.\d+\.\d+$/);
     const base = bendBaseNames(bend, process.cwd());
     for (const n of ["Nat", "List", "Maybe", "Map", "Event"]) expect(base.has(n)).toBe(true);
+    // Types Base defines with `def`, which `bend base --types` doesn't list; an app type of the same name must be renamed.
+    for (const n of ["Pair", "Or", "IO"]) expect(base.has(n)).toBe(true);
+    expect(base.has("Pair.fst")).toBe(false);
   }, T);
 
   test("int.bend: every law proven, also by the Lean-proven kernel", () => {
