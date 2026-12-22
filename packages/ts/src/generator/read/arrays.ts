@@ -10,7 +10,7 @@ import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, hold, kindName, nameFor, refuseForm, type Scope } from "./context.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
-import { OPTIONAL_READ, plainOnly } from "./optional.ts";
+import { OPTIONAL_READ, plainOnly, widened } from "./optional.ts";
 import { bare, returnedBy } from "./syntax.ts";
 
 /** The array methods that read as an `over` of the same name. */
@@ -84,12 +84,12 @@ const included = async (cx: Context, e: CallExpression, sought: Expression, { li
     const tag = await textOf(cx, sought);
     return tag === undefined ? cx.refuse(e, ...noLiteral("`includes`", k)) : someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
   }
-  const how = comparing(k, "eq");
-  if (!how) return cx.refuse(e, ...noComparison("`includes`", k));
+  if (!comparing(k, "eq")) return cx.refuse(e, ...noComparison("`includes`", k));
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;
-  const why = unlike("`includes`", k, read.k);
-  return why ? cx.refuse(e, ...why) : someItem((item) => ({ v: "op", op: how.op, args: [item, read.value], at }));
+  const other = widened(read, k);
+  const like = (item: Value): Operand => widened({ value: item, k }, other.k);
+  return someItem((item) => ({ v: "op", op: how.op, args: [item, read.value], at }));
 };
 
 /** A call of an array's `method`. */

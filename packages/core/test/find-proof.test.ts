@@ -23,6 +23,7 @@ import {
   nodeBend,
   nodeFiles,
   proveLaws,
+  readFoundProofs,
   type BendLaw,
   type Expr,
   type FoundProof,
@@ -38,6 +39,8 @@ const T = { timeout: 120_000 };
 const LIMIT = 20;
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
+/** No proofs from an earlier search. */
+const NO_EARLIER: ReadonlyMap<string, FoundProof> = new Map();
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
 const STRING: K = { k: "string" };
@@ -166,7 +169,7 @@ const refundReturns = law("refund_returns_the_amount", { a: NAT }, after(paid(v(
 /** Every candidate the search tries for `l`, when Bend accepts none. */
 const tried = (l: BendLaw, limit = LIMIT): string[] => {
   const bodies: string[] = [];
-  findProofs({ laws: [l], decls, lemmas: natLemmas, accepts: (_, body) => { bodies.push(body.join("\n")); return "no"; }, limit });
+  findProofs({ laws: [l], decls, lemmas: natLemmas, earlier: NO_EARLIER, accepts: (_, body) => { bodies.push(body.join("\n")); return "no"; }, limit });
   return bodies;
 };
 
@@ -193,7 +196,7 @@ describe("the candidates", () => {
   test("the search stops at the limit, for each law on its own", () => {
     expect(tried(same({ s: STATE, e: EVENT }), 2)).toHaveLength(2);
     let calls = 0;
-    const { found, open } = findProofs({ laws: [firstPayWins, refundReturns], decls, lemmas: [], accepts: () => `no ${++calls}`, limit: 1 });
+    const { found, open } = findProofs({ laws: [firstPayWins, refundReturns], decls, lemmas: [], earlier: NO_EARLIER, accepts: () => `no ${++calls}`, limit: 1 });
     expect(found).toEqual([]);
     expect(open).toEqual([{ law: firstPayWins, output: "no 1" }, { law: refundReturns, output: "no 2" }]);
   });
@@ -209,7 +212,7 @@ describe("the candidates", () => {
     const goal = `P.pair(${["n", "T.Paid{n}", "T.Failed{}", "T.Pending{}", "T.Refunded{0n}"].map(inBody).join(", ")})`;
     const helpers = new Map<string, BendLaw>();
     const { found, open } = findProofs({
-      laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], limit: 1,
+      laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1,
       accepts: (l, body) => {
         const type = printed[body.join("").trim()];
         if (type !== undefined) return refusal("{n == n : Nat}", type);
@@ -248,7 +251,7 @@ describe("with the bend binary", () => {
   };
 
   /** Search for proofs of `laws` with the real Bend, counting the attempts, and naming the facts and defs Bend is asked to print. */
-  const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = []) => {
+  const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER) => {
     const write = workspace(module);
     let attempts = 0;
     const printed: string[] = [];
@@ -259,7 +262,7 @@ describe("with the bend binary", () => {
       const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", o, proven)));
       return r.ok ? undefined : r.output;
     };
-    return { ...findProofs({ laws, decls, lemmas, accepts, limit }), attempts, printed };
+    return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts, printed };
   };
 
   /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
@@ -276,17 +279,17 @@ describe("with the bend binary", () => {
 
   test("the payment laws are found by computation, in one attempt each", () => {
     expect(lowered.problems).toEqual([]);
-    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
+    for (const l of [firstPayWins, refundReturns]) expect(search([l], LIMIT, undefined, natLemmas)).toEqual({ found: [{ law: l, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
   }, T);
 
   test("a law over every event is found by one split, when computation is stuck on the event", () => {
     // step matches the state first and never looks at the event of a refunded payment, so this one only computes.
     const final = law("refunded_is_final", { n: NAT, e: EVENT }, after(refunded(v("n")), v("e")), refunded(v("n")));
-    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
+    expect(search([final])).toEqual({ found: [{ law: final, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
 
     const refundable = law("paid_stays_refundable", { n: NAT, e: EVENT }, after(after(paid(v("n")), v("e")), refund), refunded(v("n")));
     const body = ["  match e:", "    case T.Pay{e_amountCents}: {==}", "    case T.Refund{}: {==}", "    case T.Decline{}: {==}"];
-    expect(search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], refuted: [], open: [], attempts: 2, printed: [] });
+    expect(search([refundable])).toEqual({ found: [{ law: refundable, body, how: { method: "cases", on: ["e"], uses: [] } }], reused: 0, refuted: [], open: [], attempts: 2, printed: [] });
   }, T);
 
   test("a law over every state and event is found by a split on both", () => {
@@ -308,7 +311,7 @@ describe("with the bend binary", () => {
 
   test("a law that is false with no split is refuted at the first attempt, with no case to name", () => {
     const l = law("pay_fails", { a: NAT }, after(pending, pay(v("a"))), make(STATE, "failed"));
-    expect(search([l])).toEqual({ found: [], refuted: [{ law: l, when: [], left: "T.Paid{a}", right: "T.Failed{}" }], open: [], attempts: 1, printed: [] });
+    expect(search([l])).toEqual({ found: [], reused: 0, refuted: [{ law: l, when: [], left: "T.Paid{a}", right: "T.Failed{}" }], open: [], attempts: 1, printed: [] });
   }, T);
 
   test("a law that is false only for unequal numbers stays open, with Bend's output", () => {
@@ -406,6 +409,62 @@ describe("with the bend binary", () => {
     }, T);
   });
 
+  describe("with the proofs of an earlier search", () => {
+    const refundable = law("paid_stays_refundable", { n: NAT, e: EVENT }, after(after(paid(v("n")), v("e")), refund), refunded(v("n")));
+    /** The found proofs file of `found`, and the proofs read back from it. */
+    const fileOf = (found: readonly FoundProof[]): string => emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", o);
+    const readBack = (found: readonly FoundProof[]) => readFoundProofs(fileOf(found));
+    const again = (laws: readonly BendLaw[], earlier: ReadonlyMap<string, FoundProof>) => search(laws, LIMIT, undefined, [], earlier);
+
+    test("a law whose earlier proof still holds costs one attempt, and keeps how it goes", () => {
+      const { found } = search([refundable]);
+      expect(again([refundable], readBack(found))).toEqual({ found, reused: 1, refuted: [], open: [], attempts: 1, printed: [] });
+    }, T);
+
+    test("a helper law is checked before the law that uses it, and neither is searched for", () => {
+      const refundedStays = law("refunded_stays", { events: EVENTS, n: NAT }, of(replay, v("events"), refunded(v("n"))), refunded(v("n")));
+      const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of(amountKept, of(replay, v("events"), paid(v("n")))), v("n"), [], NAT);
+      const { found } = search([amountIsKept]);
+      expect(found.map((f) => f.helps?.name)).toEqual(["amount_is_kept", undefined]);
+      const next = again([refundedStays, amountIsKept], readBack(found));
+      expect(next.found.slice(0, 2).map(({ law: { name }, body, how, helps }) => ({ name, body, how, helps }))).toEqual(found.map(({ law: { name }, body, how, helps }) => ({ name, body, how, helps })));
+      expect(next.reused).toBe(1);
+      expect(next.open).toEqual([]);
+      expect(gate([refundedStays, amountIsKept], next.found)).toBe(PROVEN);
+      expect(again([amountIsKept], readBack(found)).attempts).toBe(2);
+    }, T);
+
+    test("an earlier proof Bend refuses falls back to the search, one attempt later", () => {
+      const { found, attempts } = search([refundable]);
+      const refused = new Map([[refundable.name, { law: refundable, body: ["  {==}"], how: computed }]]);
+      expect(again([refundable], refused)).toEqual({ found, reused: 0, refuted: [], open: [], attempts: attempts + 1, printed: [] });
+    }, T);
+
+    test("the earlier proof of a law that says something else now isn't tried, and a new doc changes nothing", () => {
+      const { found } = search([refundReturns]);
+      const changed = { ...firstPayWins, name: refundReturns.name };
+      const { reused, attempts } = again([changed], readBack(found));
+      expect([reused, attempts]).toEqual([0, 1]);
+      const documented = { ...refundReturns, doc: ["Now with a doc."] };
+      expect(again([documented], readBack(found))).toMatchObject({ found: [{ law: documented }], reused: 1, attempts: 1 });
+    }, T);
+
+    test("a file that has no proof lines, or one that can't be read, gives no earlier proofs", () => {
+      const file = fileOf([{ law: firstPayWins, body: ["  {==}"], how: computed }, { law: refundReturns, body: ["  {==}"], how: computed }]);
+      expect([...readFoundProofs(file).keys()]).toEqual([firstPayWins.name, refundReturns.name]);
+      expect([...readFoundProofs(file.replaceAll("\n", "\r\n")).keys()]).toEqual([firstPayWins.name, refundReturns.name]);
+      const broken = [
+        "",
+        file.split("\n").filter((line) => !line.startsWith("# proof: ")).join("\n"),
+        file.replace('"method":"computation"', '"method":"magic"'),
+        file.replace('# proof: {', "# proof: "),
+        file.replace("def L.first_pay_wins(a, b):", "def L.first_pay_wins(a):"),
+        fileOf([{ law: firstPayWins, body: ["  {==}"], how: computed, helps: refundReturns }]),
+      ];
+      for (const text of broken) expect(readFoundProofs(text).size).toBe(0);
+    });
+  });
+
   const stepsWith = (body: readonly string[] | undefined, name: string): number => body?.filter((line) => line.includes(`${name}(`) && line.trimStart().startsWith("%")).length ?? 0;
 
   describe("about real loops", () => {
@@ -453,7 +512,7 @@ describe("with the bend binary", () => {
       const someStays = law("some_stays", { events: EVENTS }, of(countFrom, v("events"), some), some, [], COUNT);
 
       test("an empty list gives none, by computation", () => {
-        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], refuted: [], open: [], attempts: 1, printed: [] });
+        expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
       }, T);
 
       test("only matching items never give none: found with a helper law, what the loop does once it has seen one", () => {
@@ -555,6 +614,7 @@ describe("with the bend binary", () => {
     const neverChanges = lawWithDefs("suspended_never_changes", both, of(reduce, account, action), account, [suspended], ACCOUNT);
     const cantInvite = lawWithDefs("suspended_cant_invite", { account: ACCOUNT }, of(canInvite, account), no, [suspended], BOOL);
     const isFinal = lawWithDefs("suspending_is_final", both, of(reduce, suspend, action), suspend, [], ACCOUNT);
+    const inviterIsntSuspended = lawWithDefs("inviter_isnt_suspended", { account: ACCOUNT }, suspended, no, [of(canInvite, account)], BOOL);
     const someSeats = lawWithDefs("some_seats", { account: ACCOUNT }, op("nat.ge", of(seatLimit, field("account", "plan")), lit(NAT, 3)), yes, [], BOOL);
 
     test("a suspended account never changes: the field is split, and its false side refuted", () => {
@@ -579,6 +639,7 @@ describe("with the bend binary", () => {
     test.each([
       { name: "a suspended account can't invite", ...cantInvite, on: ["account", "account.suspended"] },
       { name: "suspending is final, with the field split before the later parameter", ...isFinal, on: ["account", "account.suspended", "action"] },
+      { name: "an account that can invite isn't suspended: only the condition waits on the field", ...inviterIsntSuspended, on: ["account", "account.suspended"] },
       { name: "every plan has some seats: a translated function waits on a string-literal field", ...someSeats, on: ["account", "account.plan"] },
     ])("$name", ({ l, module, on: split }) => {
       const { found, open } = search([l], LIMIT, module);

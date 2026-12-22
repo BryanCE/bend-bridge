@@ -29,6 +29,7 @@ import {
   emitProofsEntry,
   emitTranslatedModule,
   findProofs,
+  INT_ALIAS,
   intBendFile,
   lemmasOf,
   natBendFile,
@@ -36,6 +37,7 @@ import {
   proofStub,
   proveLaws,
   readBindings,
+  readFoundProofs,
   scanBend,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
@@ -242,17 +244,24 @@ function libraryFile(file: ReturnType<typeof intBendFile>, because: string, show
   return file;
 }
 
+/** A library this build ships, and the alias the attempt and proofs files import it by; `library` is undefined in a build that doesn't need it. */
+type LemmaSource = { readonly library: { readonly text: string } | undefined; readonly alias: string };
+
+/** The lemmas the search may rewrite with: those of every library the build ships, in order. */
+const lemmaPool = (sources: readonly LemmaSource[]): readonly Lemma[] => sources.flatMap(({ library, alias }) => (library ? lemmasOf(library.text, alias) : []));
+
 /** The most candidate proofs tried for one law. */
 const ATTEMPTS = 40;
 
-/** Find a proof, rewriting with `lemmas` where that helps, of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
+/** Find a proof, the last build's first, rewriting with `lemmas` where that helps, of each law the developer's own proofs file (`own`: whether there is one) doesn't prove; `owned` counts those it does. */
 function searchProofs(files: Files, bend: Bend, paths: TranslationPaths, laws: readonly BendLaw[], types: TypeSet, lemmas: readonly Lemma[], imports: TranslationImports): { readonly search: Search; readonly owned: number; readonly own: boolean } {
   const own = files.read(paths.proofs);
   const proofs = new Set(scanBend(own ?? "").flatMap((item) => (item.kind === "def" ? [item.name] : [])));
   const unowned = laws.filter((l) => !proofs.has(`${TRANSLATION_ALIASES.laws}.${l.name}`));
   const attempt = join(dirname(paths.module), ".bend-ts-attempt.bend");
   const accepts = (law: BendLaw, body: readonly string[], proven: Search["found"]) => checkText(files, bend, attempt, emitAttempt(law, body, relativeSpecifier(attempt, paths.module), imports, proven));
-  return { search: findProofs({ laws: unowned, decls: declsByName(types), lemmas, accepts, limit: ATTEMPTS }), owned: laws.length - unowned.length, own: own !== undefined };
+  const earlier = readFoundProofs(files.read(paths.found) ?? "");
+  return { search: findProofs({ laws: unowned, decls: declsByName(types), lemmas, earlier, accepts, limit: ATTEMPTS }), owned: laws.length - unowned.length, own: own !== undefined };
 }
 
 /** The import lines the developer's proofs file needs: those of the found proofs, from where it sits. `imports` are its own. */
@@ -485,9 +494,13 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   }
   let found: Search["found"] = [];
   if (translation) {
-    const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, natBend ? lemmasOf(natBend.text, TRANSLATION_ALIASES.lemmas) : [], imports);
+    const lemmas = lemmaPool([
+      { library: natBend, alias: TRANSLATION_ALIASES.lemmas },
+      { library: intBend, alias: INT_ALIAS },
+    ]);
+    const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, lemmas, imports);
     const helpers = search.found.flatMap(({ law, helps }) => (helps ? [law] : []));
-    log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length - helpers.length} found by bend-ts, ${owned} from ${show(paths.proofs)}`);
+    log(`[4] proving ${translation.laws.length} law(s) with Bend ${version}: ${search.found.length - helpers.length} found by bend-ts${search.reused ? ` (${search.reused} from the last build)` : ""}, ${owned} from ${show(paths.proofs)}`);
     if (search.refuted.length) throw new BuildError(falseLaws(search.refuted, frontend.laws));
     if (search.open.length)
       throw new BuildError(`bend-ts couldn't find a proof for: ${search.open.map((o) => o.law.name).join(", ")}`, openLaws(search.open, show(paths.proofs), own ? [] : proofImports(paths, importsFrom(paths.proofs))));

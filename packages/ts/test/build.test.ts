@@ -8,6 +8,7 @@ import { join } from "node:path";
 // Same module instance as the generated code (it imports the package by name).
 import { BendRuntimeError, BridgeError } from "@bend-bridge/ts";
 import { buildProject } from "../dist/generator/index.js";
+import type { BuildReport } from "../src/generator/report.ts";
 import { build, cli, cliWithoutTypescript, copyExample, edit, generated, importGenerated, onlyTypesConfig, tsc, workCopy } from "./helpers.ts";
 
 const T = { timeout: 120_000 };
@@ -96,6 +97,21 @@ describe("the example builds and runs", () => {
     const e3 = thrown(() => payment.net([MAX, 1]));
     expect(e3).toBeInstanceOf(BendRuntimeError);
     expect(e3.message).toBe("net: Bend stopped: a Nat past the largest immediate 2^48-1");
+  }, T);
+});
+
+describe("laws about Int", () => {
+  test("bend-ts proves that adding 0 to an Int changes nothing, with a lemma of int.bend", () => {
+    const dir = workCopy("int-lemmas");
+    onlyTypesConfig(dir);
+    writeFileSync(join(dir, "src/sums.ts"), 'import type { Int } from "@bend-bridge/ts";\n\n/** @bend-ts */\nexport function add(a: Int, b: Int): Int {\n  return a + b;\n}\n');
+    writeFileSync(join(dir, "src/sums.laws.ts"), 'import { eq, law, type Int } from "@bend-bridge/ts";\nimport { add } from "./sums.ts";\n\nexport const adding_zero_changes_nothing = law((a: Int) => eq(add(a, 0), a));\n');
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    const { laws } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
+    expect(laws.find((l) => l.name === "adding_zero_changes_nothing")?.proof).toMatchObject({ by: "bend-ts", how: { uses: ["BendBridgeInt.Int.lemma.add_zero_right"] } });
+    expect(b.out).toContain(", using Int.lemma.add_zero_right;");
   }, T);
 });
 
@@ -203,6 +219,25 @@ describe("a config that leaves fields out", () => {
     expect(b.out).toContain("put @bend-ts in the doc comment above an exported function");
     expect(b.out).toContain('{ "prove": ["src/payments.ts"] }');
     expect(generated(dir)).toEqual({});
+  }, T);
+});
+
+describe("a rebuild", () => {
+  test("tries the last build's proofs first, also after a change that keeps the laws true", () => {
+    const dir = workCopy("rebuild");
+    const first = build(dir);
+    expect(first.code).toBe(0);
+    expect(first.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
+    const again = build(dir);
+    expect(again.code).toBe(0);
+    expect(again.out).toContain(": 2 found by bend-ts (2 from the last build), 0 from bend/proofs.bend");
+
+    // No law is about a refund before the payment.
+    edit(join(dir, "src/payments.ts"), '        case "refund":\n          return state;', '        case "refund":\n          return { status: "failed" };');
+    const changed = build(dir);
+    expect(changed.out).toContain("(2 from the last build)");
+    expect(changed.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(changed.code).toBe(0);
   }, T);
 });
 

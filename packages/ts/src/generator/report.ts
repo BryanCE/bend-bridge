@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
+import { INT_ALIAS, TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
 import { PAST_BEND_WHOLE, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
@@ -58,7 +58,7 @@ const listed = (names: readonly string[]): string => [names.slice(0, -1).join(",
 
 /** A law's or lemma's own name, without the alias a proof imports its file under. */
 const ownName = (used: string): string => {
-  const alias = [TRANSLATION_ALIASES.lemmas, TRANSLATION_ALIASES.laws].find((a) => used.startsWith(`${a}.`));
+  const alias = [TRANSLATION_ALIASES.lemmas, INT_ALIAS, TRANSLATION_ALIASES.laws].find((a) => used.startsWith(`${a}.`));
   return alias === undefined ? used : used.slice(alias.length + 1);
 };
 

@@ -55,7 +55,7 @@ describe("the access example", () => {
       expect(b.out).toContain(`\n${name} (${at})\n`);
       expect(compared.cases).toBeGreaterThan(0);
       expect({ name, reading: compared.reading }).toEqual({ name, reading: compared.cases });
-      // Inputs past compiled Bend's Nat limit can't be compared; every other one agrees.
+      // The translation can't run on inputs past compiled Bend's whole-number limit; it agrees on every other one.
       expect({ name, compared: compared.agreed + compared.beyondBend }).toEqual({ name, compared: compared.cases });
       expect(compared.agreed).toBeGreaterThan(0);
     }

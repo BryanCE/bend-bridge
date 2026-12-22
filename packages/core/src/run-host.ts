@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, opened, presentOf, type HostFn, type Stmt, type Value } from "./host-ir.ts";
+import { armOf, opened, presentOf, roundVariable, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
 import type { Decl, K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -139,16 +139,29 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
   }
 }
 
-/** Run an `each`: its body once per item, in order, until one returns or breaks. */
-function* loop(s: Extract<Stmt, { s: "each" }>, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
-  for (const item of itemsOf(yield* evaluate(s.list, frame.vars, decls), "the loop's list", s.at)) {
-    frame.vars.set(s.item, item);
-    frame.kinds.set(s.item, s.k);
+/** The whole numbers from `from` up to but not including `to`. */
+function* upTo(from: number, to: number): Generator<number, void> {
+  for (let i = from; i < to; i++) yield i;
+}
+
+/** What loop `s` gives its variable, one value for each round. */
+function* roundsOf(s: LoopStmt, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<Iterable<unknown>> {
+  if (s.s === "each") return itemsOf(yield* evaluate(s.list, vars, decls), "the loop's list", s.at);
+  const from = yield* evaluate(s.from, vars, decls);
+  return upTo(Number(from), Number(yield* evaluate(s.to, vars, decls)));
+}
+
+/** Run a loop: its body once per round, in order, until one returns or breaks. */
+function* loop(s: LoopStmt, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
+  const { name, k } = roundVariable(s);
+  for (const value of yield* roundsOf(s, frame.vars, decls)) {
+    frame.vars.set(name, value);
+    frame.kinds.set(name, k);
     const flow = yield* block(s.body, frame, decls);
     if (flow === "break") break;
     if (typeof flow === "object") return flow;
   }
-  frame.vars.delete(s.item);
+  frame.vars.delete(name);
   return undefined;
 }
 
@@ -172,6 +185,7 @@ function* block(stmts: readonly Stmt[], outer: Frame, decls: ReadonlyMap<string,
         frame.vars.set(s.name, yield* evaluate(s.value, frame.vars, decls));
         break;
       case "each":
+      case "count":
         flow = yield* loop(s, frame, decls);
         break;
       case "branch": {

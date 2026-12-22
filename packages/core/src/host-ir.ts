@@ -72,7 +72,9 @@ export type Stmt =
   | { readonly s: "set"; readonly name: string; readonly value: Value; readonly at: Where }
   /** Run `body` once for each item of `list`, in order, with the item bound as `item` (of kind `k`). A local the body sets keeps its new value for the next item and after the loop. */
   | { readonly s: "each"; readonly item: string; readonly k: K; readonly list: Value; readonly body: readonly Stmt[]; readonly at: Where }
-  /** Ends this round of the nearest loop and goes on with the next item. */
+  /** Runs `body` with `index` at `from`, then `from + 1`, up to but not including `to`; no rounds when `to <= from`. Both are `Nat`, computed once before the loop. Locals the body sets carry over, as in `each`. The body can't set `index`. */
+  | { readonly s: "count"; readonly index: string; readonly from: Value; readonly to: Value; readonly body: readonly Stmt[]; readonly at: Where }
+  /** Ends this round of the nearest loop and goes on with the next one. */
   | { readonly s: "continue"; readonly at: Where }
   /** Ends the nearest loop; the statements after the loop run next. */
   | { readonly s: "break"; readonly at: Where }
@@ -84,6 +86,14 @@ export type Stmt =
    * the branch. In the `some` arm of an optional, `on` is the inner value, with the inner type.
    */
   | { readonly s: "branch"; readonly on: string; readonly arms: readonly { readonly tags: readonly string[]; readonly body: readonly Stmt[] }[]; readonly otherwise: readonly Stmt[]; readonly at: Where };
+
+/** A statement that runs its body in rounds. */
+export type LoopStmt = Extract<Stmt, { s: "each" | "count" }>;
+
+const NAT: K = { k: "num", bend: "Nat" };
+
+/** The variable loop `s` binds anew in each round, and its type. Only the body sees it. */
+export const roundVariable = (s: LoopStmt): { readonly name: string; readonly k: K } => (s.s === "each" ? { name: s.item, k: s.k } : { name: s.index, k: NAT });
 
 /** A host function to translate. `id` is the frontend's stable name for it (calls refer to it). */
 export type HostFn = {
@@ -156,7 +166,7 @@ export const overKind = (v: Extract<Value, { v: "over" }>): K => {
     case "every": return { k: "bool" };
     case "filter": return { k: "array", item: v.k };
     case "map": return { k: "array", item: v.to };
-    case "count": return { k: "num", bend: "Nat" };
+    case "count": return NAT;
   }
 };
 
@@ -205,7 +215,8 @@ const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
   switch (s.s) {
     case "branch": return [...s.arms.map((a) => a.body), s.otherwise];
     case "if": return [s.yes, s.no];
-    case "each": return [s.body];
+    case "each":
+    case "count": return [s.body];
     case "return":
     case "let":
     case "set":
@@ -214,28 +225,30 @@ const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
   }
 };
 
-/** The value `s` itself computes, if any. */
-export const ownValue = (s: Stmt): readonly Value[] => {
+/** The values `s` itself computes, in order. */
+export const ownValues = (s: Stmt): readonly Value[] => {
   switch (s.s) {
     case "return":
     case "let":
     case "set": return [s.value];
     case "if": return [s.cond];
     case "each": return [s.list];
+    case "count": return [s.from, s.to];
     case "continue":
     case "break":
     case "branch": return [];
   }
 };
 
-/** `s` with the value it itself computes, if any, replaced by what `to` makes of it. */
-export const mapOwnValue = (s: Stmt, to: (value: Value) => Value): Stmt => {
+/** `s` with each value it itself computes replaced by what `to` makes of it; `to` gets its place in {@link ownValues}. */
+export const mapOwnValues = (s: Stmt, to: (value: Value, place: number) => Value): Stmt => {
   switch (s.s) {
     case "return":
     case "let":
-    case "set": return { ...s, value: to(s.value) };
-    case "if": return { ...s, cond: to(s.cond) };
-    case "each": return { ...s, list: to(s.list) };
+    case "set": return { ...s, value: to(s.value, 0) };
+    case "if": return { ...s, cond: to(s.cond, 0) };
+    case "each": return { ...s, list: to(s.list, 0) };
+    case "count": return { ...s, from: to(s.from, 0), to: to(s.to, 1) };
     case "continue":
     case "break":
     case "branch": return s;
@@ -247,10 +260,10 @@ const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap(
 
 /** The ways `stmts` leave a round of the loop they are in, on any path. A `continue` or `break` of a loop inside them is that loop's own. */
 export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break"> =>
-  new Set(stmts.flatMap((s) => (s.s === "continue" || s.s === "break" ? [s.s] : s.s === "each" ? [] : sidesOf(s).flatMap((side) => [...jumpsIn(side)]))));
+  new Set(stmts.flatMap((s) => (s.s === "continue" || s.s === "break" ? [s.s] : s.s === "each" || s.s === "count" ? [] : sidesOf(s).flatMap((side) => [...jumpsIn(side)]))));
 
 /** The value each statement in `stmts` computes, on any path. */
-const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValue);
+const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
 /** What `v` reads of its variables, in order: all of one, or only its `field`. An `over`'s item is its own, so it is left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
@@ -302,17 +315,20 @@ const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Reboun
   return [...reboundInValue(visible, v.list), ...(visible.has(v.item) ? [{ name: v.item, at: v.at }] : []), ...reboundInValue(new Set([...visible, v.item]), v.body)];
 };
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, or as the item of a loop or an `over`. */
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, or as the variable of a loop or the item of an `over`. */
 export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {
-    const inValue = ownValue(s).flatMap((v) => reboundInValue(seen, v));
+    const inValue = ownValues(s).flatMap((v) => reboundInValue(seen, v));
     if (s.s === "let") {
       if (seen.has(s.name)) return [...inValue, { name: s.name, at: s.at }];
       seen.add(s.name);
       return inValue;
     }
-    if (s.s === "each") return [...inValue, ...(seen.has(s.item) ? [{ name: s.item, at: s.at }] : []), ...reboundIn([...seen, s.item], s.body)];
+    if (s.s === "each" || s.s === "count") {
+      const { name } = roundVariable(s);
+      return [...inValue, ...(seen.has(name) ? [{ name, at: s.at }] : []), ...reboundIn([...seen, name], s.body)];
+    }
     return [...inValue, ...sidesOf(s).flatMap((side) => reboundIn([...seen], side))];
   });
 };
@@ -352,13 +368,19 @@ export const opened = (fn: HostFn, tagsOf: (k: K) => readonly string[]): HostFn 
       return { stmts: [s, ...after.stmts], goesOn: goesOn && after.goesOn };
     };
     const later = without(visible, setIn([first]));
+    /** The body of loop `s`, whose rounds see its variable and what any round before set. */
+    const rounds = (s: LoopStmt): readonly Stmt[] => {
+      const { name, k } = roundVariable(s);
+      return list(s.body, typed(without(later, [name]), name, k)).stmts;
+    };
     switch (first.s) {
       case "return": return then({ ...first, value: value(first.value) }, visible, false);
       case "continue":
       case "break": return then(first, visible, false);
       case "let": return then({ ...first, value: value(first.value) }, typed(without(visible, [first.name]), first.name, first.k));
       case "set": return then({ ...first, value: value(first.value) }, later);
-      case "each": return then({ ...first, list: value(first.list), body: list(first.body, typed(without(later, [first.item]), first.item, first.k)).stmts }, later);
+      case "each": return then({ ...first, list: value(first.list), body: rounds(first) }, later);
+      case "count": return then({ ...first, from: value(first.from), to: value(first.to), body: rounds(first) }, later);
       case "if": {
         const yes = list(first.yes, visible);
         const no = list(first.no, visible);
@@ -432,6 +454,7 @@ export const direct = (stmts: readonly Stmt[], sets: ReadonlySet<string> = new S
         return [];
       }
       case "each": return [{ ...s, list: value(s.list), body: side(s.body) }];
+      case "count": return [{ ...s, from: value(s.from), to: value(s.to), body: side(s.body) }];
       case "branch": return [{ ...s, on: nameOf(s.on), arms: s.arms.map((a) => ({ ...a, body: side(a.body) })), otherwise: side(s.otherwise) }];
       case "if": {
         const yes = side(s.yes);

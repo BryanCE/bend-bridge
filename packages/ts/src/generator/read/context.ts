@@ -7,6 +7,7 @@ import { SymbolFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Problem, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
 import type { KindOf } from "../read-types.ts";
@@ -21,8 +22,8 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * the IR binds a name once, so a shadowing `x` is named `x2`.
  * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
- * `present` holds each optional variable that is its inner value here. It follows core's rule for a branch on one (`opened` in core's
- * host-ir.ts), not TypeScript's narrowing, which knows more.
+ * `present` holds each optional variable that is its inner value here. Core says which those are (`presentAfter` in optional.ts), and not
+ * TypeScript's narrowing, which knows more.
  */
 export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly law: string | undefined };
 
@@ -169,13 +170,10 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
 
 export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), present: new Set(), law });
 
-/** The type of a value of type `k` where it is present: the inner type of an optional one, else `k`. */
-export const presentKind = (k: K): K => (k.k === "maybe" ? k.inner : k);
-
 /** The type variable `name` has here: an optional one that is known to be present has its inner type. */
 export const heldKind = (scope: Scope, name: string): K | undefined => {
   const k = scope.locals.get(name)?.k;
-  return k && scope.present.has(name) ? presentKind(k) : k;
+  return k && scope.present.has(name) ? innerOf(k) : k;
 };
 
 /** Refuse `n`, a form that isn't translated. */

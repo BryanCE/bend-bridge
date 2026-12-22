@@ -8,10 +8,11 @@ import { SymbolFlags } from "typescript/async";
 import type { Symbol as TsSymbol } from "typescript/async";
 import type { ArrowFunction, Expression, VariableDeclaration, VariableStatement } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isVariableStatement } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
 import type { HostLaw, K, Value } from "@bend-bridge/core";
 import type { DeclaredLaw } from "../read-functions.ts";
 import { isLawsFile } from "../select.ts";
-import { type Advice, bind, type Context, emptyScope, kindName, presentKind, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, emptyScope, kindName, type Scope } from "./context.ts";
 import { mixing } from "./operators.ts";
 import { alike } from "./optional.ts";
 import { docOf, isExported, moduleNamedAt, returnedBy } from "./syntax.ts";
@@ -67,7 +68,7 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
   const sides = await cx.read.both(cx, claim.lhs, claim.rhs, undefined, scope);
   if (!sides || given.length !== claim.given.length) return undefined;
   const [{ value: lhs, k }, { value: rhs, k: other }] = alike(sides);
-  const why = mixing("eq", presentKind(k), presentKind(other)) ?? apart(k, other);
+  const why = mixing("eq", innerOf(k), innerOf(other)) ?? apart(k, other);
   return why ? cx.refuse(claim.lhs, ...why) : { given, lhs, rhs, k };
 };
 

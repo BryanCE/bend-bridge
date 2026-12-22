@@ -6,10 +6,11 @@
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
 import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, presentKind, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { absenceTest, absenceValue, bothPlain, plainOnly, refuseOptional } from "./optional.ts";
+import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { absenceTest, absenceValue, alike, bothPlain, plainOnly, refuseOptional, widened } from "./optional.ts";
 import { bare, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
@@ -99,7 +100,7 @@ const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
 
 /** Why the two sides of `form`, which gives one or the other, are refused: they are of types `first` and `second`. Undefined when those are one type, apart from being optional. */
 export const unlikeSides = (form: string, first: K, second: K): Advice | undefined =>
-  kindName(presentKind(first)) === kindName(presentKind(second)) ? undefined : [`one side of this \`${form}\` is a ${kindName(first)}, and the other is a ${kindName(second)}`, "give both sides the same type"];
+  kindName(innerOf(first)) === kindName(innerOf(second)) ? undefined : [`one side of this \`${form}\` is a ${kindName(first)}, and the other is a ${kindName(second)}`, "give both sides the same type"];
 
 /** Why arithmetic operator `token` on a value of type `k` is refused. */
 export const noArithmetic = (token: string, k: K): Advice => [
@@ -107,7 +108,7 @@ export const noArithmetic = (token: string, k: K): Advice => [
   "write it with those, or compute it outside the proven function and pass the result in",
 ];
 
-/** Why `token` on values of types `left` and `right` is refused: they are different, and one is an Int. Undefined when that isn't so. */
+/** Why `token` on values of types `left` and `right`, once they are {@link alike}, is refused: they are different, and one is an Int. Undefined when that isn't so. */
 export const mixing = (token: string, left: K, right: K): Advice | undefined =>
   left.k === "num" && right.k === "num" && left.bend !== right.bend && (isInt(left) || isInt(right)) ? [`${token} mixes ${left.bend} and ${right.bend}`, "keep the two apart: bend-ts has no conversion yet"] : undefined;
 
@@ -150,8 +151,9 @@ const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   const of = await cx.read.operand(cx, e.left, undefined, scope);
   if (!of) return undefined;
   if (of.k.k !== "maybe") return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
-  const otherwise = await cx.read.operand(cx, e.right, of.k.inner, scope);
-  if (!otherwise) return undefined;
+  const read = await cx.read.operand(cx, e.right, of.k.inner, scope);
+  if (!read) return undefined;
+  const otherwise = widened(read, of.k.inner);
   const why = unlikeSides("??", of.k.inner, otherwise.k);
   return why ? cx.refuse(e, ...why) : { v: "or", of: of.value, otherwise: otherwise.value, at: cx.where(e) };
 };
@@ -192,11 +194,11 @@ const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope:
     if (of.v === "var" && declOf(cx, k)?.kind === "union" && scope.law === undefined && !scope.tested.has(of.name)) scope.tested.set(of.name, await tagsAt(cx, bare(sides.typed)));
     return negatedIf(by === "ne", { v: "is", of, type: k, tags: [literal], at });
   }
-  const how = comparing(k, by);
-  if (!how) return cx.refuse(e, ...noComparison(token, k));
   const operands = bothPlain(cx, e.left, e.right, await cx.read.withOther(cx, sides, { value: typed, k }, k, scope), scope);
   if (!operands) return undefined;
-  const [left, right] = operands;
+  const [left, right] = alike(operands);
+  const how = comparing(left.k, by);
+  if (!how) return cx.refuse(e, ...noComparison(token, k));
   const why = unlike(token, left.k, right.k);
   if (why) return cx.refuse(e, ...why);
   return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at });
@@ -213,7 +215,7 @@ const tested = async (cx: Context, e: BinaryExpression, by: Comparison | undefin
 export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored = false): Promise<Value | undefined> => {
   const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
-  const [left, right] = operands;
+  const [left, right] = alike(operands);
   const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
   if (typeof op !== "string") return cx.refuse(e, ...op);
   if (op === "nat.div" && !floored) {
@@ -229,8 +231,9 @@ const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefine
   const at = cx.where(e);
   const written = negativeIn(e);
   if (written !== undefined && isInt(want ?? INT)) return { v: "lit", k: INT, value: written, at };
-  const read = plainOnly(cx, e.operand, await cx.read.operand(cx, e.operand, want, scope), scope);
-  if (!read) return undefined;
+  const plain = plainOnly(cx, e.operand, await cx.read.operand(cx, e.operand, want, scope), scope);
+  if (!plain) return undefined;
+  const read = want ? widened(plain, want) : plain;
   return isInt(read.k) ? { v: "op", op: "int.neg", args: [read.value], at } : cx.refuse(e, ...noArithmetic("-", read.k));
 };
 
