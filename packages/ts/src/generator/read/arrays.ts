@@ -5,22 +5,23 @@
  */
 import { TypeFlags } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
-import type { CallExpression, ElementAccessExpression, Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrowFunction, isElementAccessExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
+import type { ArrowFunction, BindingName, CallExpression, ElementAccessExpression,Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
+import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { reversalSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
 import { openedIn, sameRead } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { textsJoined } from "./strings.ts";
-import { bare, negativeIn, returnedBy } from "./syntax.ts";
+import { bare, methodIn, negativeIn, objectIn, returnedBy } from "./syntax.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
 /** The array methods that read as an `over` of the same name. */
-type CallbackMethod = "some" | "every" | "filter" | "find" | "map";
+type CallbackMethod = "some" | "every" | "filter" | "find" | "findIndex" | "map";
 
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
@@ -29,7 +30,7 @@ const WRITE_CALLBACK = "write the callback as (x) => <expression>";
 
 const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
 
-const WRITE_LOOP = "write a for...of loop";
+export const WRITE_LOOP = "write a for...of loop";
 
 const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
@@ -40,12 +41,31 @@ const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it:
 
 const INDEX_PARAMETER = "a callback with an index parameter";
 
-/** What an array method's callback names its parameters, and the expression it gives for them; or what the callback is called, when it is any other kind. */
-const callbackIn = (e: Expression): { readonly names: readonly Identifier[]; readonly gives: Expression } | string => {
+const NO_ITEM = "a callback that doesn't take the item";
+
+/** The arrow function that `e`, an array method's callback, writes; or what the callback is called, when it is any other kind. */
+const arrowIn = (e: Expression): ArrowFunction | string => {
   const written = bare(e);
   if (isIdentifier(written) || isPropertyAccessExpression(written)) return `a function passed by name (\`${written.getText()}\`)`;
   if (!isArrowFunction(written)) return "a callback that isn't an arrow function";
-  if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return "an async callback";
+  return (getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0 ? "an async callback" : written;
+};
+
+/** What `e`, the callback of a `forEach`, names or takes apart as its item, and the body it runs for each; or what the callback is called, when it takes anything else. */
+export const roundIn = (e: Expression): { readonly item: BindingName; readonly body: ArrowFunction["body"] } | string => {
+  const written = arrowIn(e);
+  if (typeof written === "string") return written;
+  const [item, ...more] = written.parameters;
+  if (!item) return NO_ITEM;
+  if (more.length) return INDEX_PARAMETER;
+  if (item.dotDotDotToken || item.questionToken || item.initializer) return "a callback parameter that is optional, or takes the rest of them,";
+  return { item: item.name, body: written.body };
+};
+
+/** What an array method's callback names its parameters, and the expression it gives for them; or what the callback is called, when it is any other kind. */
+const callbackIn = (e: Expression): { readonly names: readonly Identifier[]; readonly gives: Expression } | string => {
+  const written = arrowIn(e);
+  if (typeof written === "string") return written;
   const names: Identifier[] = [];
   for (const { name, dotDotDotToken, questionToken, initializer } of written.parameters) {
     if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return "a callback parameter that isn't a plain name";
@@ -65,7 +85,7 @@ const bindParameter = async (cx: Context, name: Identifier, k: K, scope: Scope):
 export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(method.expression)));
 
 /** An array, and the type of its items. */
-type Items = { readonly list: Value; readonly item: K };
+export type Items = { readonly list: Value; readonly item: K };
 
 /** A call of an array's method: the call, the array it is of, which is read when it is asked for, and the type its place expects. */
 type MethodCall = { readonly e: CallExpression; readonly of: () => Promise<Items | undefined>; readonly want: K | undefined; readonly scope: Scope };
@@ -196,7 +216,7 @@ const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, sc
 };
 
 /** The one argument that `e`, a call of an array's method `name`, takes. */
-const onlyArgument = (cx: Context, e: CallExpression, name: string, fix: string): Expression | undefined => {
+export const onlyArgument = (cx: Context, e: CallExpression, name: string, fix: string): Expression | undefined => {
   const [only, ...more] = e.arguments;
   return only && !more.length ? only : cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
 };
@@ -210,7 +230,7 @@ const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want
   const read = callbackIn(callback);
   if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_CALLBACK });
   const [named, ...more] = read.names;
-  if (!named) return refuseForm(cx, callback, { what: "a callback that doesn't take the item", fix: WRITE_CALLBACK });
+  if (!named) return refuseForm(cx, callback, { what: NO_ITEM, fix: WRITE_CALLBACK });
   if (more.length) return refuseForm(cx, callback, { what: INDEX_PARAMETER, fix: WRITE_CALLBACK });
   const bound = await bindParameter(cx, named, k, scope);
   if (!bound) return undefined;
@@ -272,32 +292,36 @@ const isListed = async (cx: Context, e: CallExpression, sought: Expression, k: K
   return why ? cx.refuse(e, ...why) : { v: "is", of: read.value, type: k, tags, at: cx.where(e) };
 };
 
-/** `xs.includes(sought)`: whether some item equals it. */
-const included: MethodReader = async (cx, { e, of: from, scope }) => {
-  const sought = onlyArgument(cx, e, "includes", "write `xs.includes(x)`");
+/** What each array method that looks for an item equal to its argument gives: whether there is one, or the position of the first. */
+const SEEKING = { includes: "some", indexOf: "findIndex" } as const;
+
+/** `xs.includes(sought)` or `xs.indexOf(sought)`. */
+const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of: from, scope }) => {
+  const token = `\`${name}\``;
+  const sought = onlyArgument(cx, e, name, `write \`xs.${name}(x)\``);
   const items = sought && (await from());
   if (!items) return undefined;
   const { list, item: k } = items;
   const at = cx.where(e);
-  const someItem = (test: (item: Value) => Value | undefined): Value | undefined => {
-    const { name } = hold(scope, nameFor(k), { k, by: "const" });
-    const body = test({ v: "var", name, at });
-    return body && { v: "over", how: "some", list, item: name, k, body, at };
+  const itemWhere = (test: (item: Value) => Value | undefined): Value | undefined => {
+    const { name: item } = hold(scope, nameFor(k), { k, by: "const" });
+    const body = test({ v: "var", name: item, at });
+    return body && { v: "over", how: SEEKING[name], list, item, k, body, at };
   };
   if (declOf(cx, k)?.kind === "enum") {
     const tag = await textOf(cx, sought);
-    if (tag !== undefined) return someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
-    const tags = tagsListed(list);
-    return tags ? isListed(cx, e, sought, k, tags, scope) : cx.refuse(e, ...noLiteral("`includes`", k));
+    if (tag !== undefined) return itemWhere((of) => ({ v: "is", of, type: k, tags: [tag], at }));
+    const tags = name === "includes" ? tagsListed(list) : undefined;
+    return tags ? isListed(cx, e, sought, k, tags, scope) : cx.refuse(e, ...noLiteral(token, k));
   }
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;
   const wanted = widened(read, k);
-  return someItem((value) => {
+  return itemWhere((value) => {
     const item = widened({ value, k }, wanted.k);
     const how = comparing(item.k, "eq");
-    if (!how) return cx.refuse(e, ...noComparison("`includes`", k));
-    const why = unlike("`includes`", item.k, wanted.k);
+    if (!how) return cx.refuse(e, ...noComparison(token, k));
+    const why = unlike(token, item.k, wanted.k);
     return why ? cx.refuse(e, ...why) : { v: "op", op: how.op, args: [item.value, wanted.value], at };
   });
 };
@@ -331,23 +355,70 @@ const joined: MethodReader = async (cx, { e, of, scope }) => {
   return items && textsJoined(cx, e, items.list, items.item, scope);
 };
 
+/** `xs.toReversed()`: the items last first, as an array of their own. A copy, `[...xs]`, has the items of `xs`. */
+const reversed: MethodReader = async (cx, { e, of }) => {
+  const items = await of();
+  if (!items) return undefined;
+  const { list } = items;
+  const [copied, ...more] = list.v === "join" ? list.parts : [];
+  return { v: "reverse", list: copied && !more.length ? copied : list, at: cx.where(e) };
+};
+
+/** The array methods whose result nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse` gives the array it is called on, and is read only where nothing else holds that. */
+const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse"]);
+
+/** Whether `e` writes an array that nothing else can hold: a literal, or what a method just built. */
+const isNew = (e: Expression): boolean => {
+  const written = bare(e);
+  const method = methodIn(written);
+  return isArrayLiteralExpression(written) || (method !== undefined && GIVES_NEW.has(method.name.text));
+};
+
+/** `xs.reverse()` used as a value. It changes `xs` in place, so `xs` is an array just made, or a local's own that isn't read after it. */
+const reversedInPlace: MethodReader = async (cx, call) => {
+  const { e, scope } = call;
+  const on = bare(objectIn(e));
+  if (isNew(on)) return reversed(cx, call);
+  const name = isIdentifier(on) ? await nameIn(cx, on, scope) : undefined;
+  const why = await reversalSeen(cx, e, on, name === undefined ? undefined : scope.locals.get(name)?.by);
+  return why ? cx.refuse(e, ...why) : reversed(cx, call);
+};
+
 /** How each translated method of an array is read, by its name. A new method adds a row. */
 const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>([
   ["some", overEach("some")],
   ["every", overEach("every")],
   ["filter", overEach("filter")],
   ["find", overEach("find")],
+  ["findIndex", overEach("findIndex")],
   ["map", overEach("map")],
   ["reduce", folded],
-  ["includes", included],
+  ["includes", seeking("includes")],
+  ["indexOf", seeking("indexOf")],
   ["at", byPosition("at")],
   ["slice", byPosition("slice")],
   ["concat", concatenated],
   ["join", joined],
+  ["toReversed", reversed],
+  ["reverse", reversedInPlace],
+]);
+
+/** The refusal of each array method that has a fix of its own, by its name. Those that are translated on a line of their own are refused here as values. */
+const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
+  ["push", { what: "`push` used as a value", fix: "put the `push` on a line of its own, and read the array's `length` after it" }],
+  ["unshift", { what: "`unshift` used as a value", fix: "put the `unshift` on a line of its own, and read the array's `length` after it" }],
+  ["forEach", { what: "`forEach` used as a value", fix: "put the `forEach` on a line of its own: it gives no result" }],
+  ["pop", { what: "`pop`, which changes an array in place,", fix: "read the last item with `xs.at(-1)`" }],
+  ["shift", { what: "`shift`, which changes an array in place,", fix: "take the array apart: `const [first, ...rest] = xs`" }],
+  ["splice", { what: "`splice`, which changes an array in place,", fix: "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`" }],
+  ["sort", { what: "`sort`, which changes an array in place,", fix: "sort it outside the proven function and pass the result in" }],
 ]);
 
 /** Why array method `name` is refused, when no reader has it. */
-const untranslated = (name: string): Advice => [`\`${name}\` on an array isn't translated yet`, name === "forEach" ? WRITE_LOOP : PASS_RESULT];
+const untranslated = (name: string): Advice => {
+  const { what, fix } = REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on an array`, fix: PASS_RESULT };
+  return [`${what} isn't translated yet`, fix];
+};
 
 /** Why array method `name` is refused; undefined for one that is translated. */
 export const noMethod = (name: string): Advice | undefined => (METHODS.has(name) ? undefined : untranslated(name));

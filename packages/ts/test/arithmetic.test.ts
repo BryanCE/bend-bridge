@@ -122,6 +122,33 @@ test("arithmetic with no translation is refused, naming the type it is on", asyn
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
 }, T);
 
+test("Math.abs drops an Int's sign, and leaves a Nat as it is", async () => {
+  const INT = { k: "num", bend: "Int" };
+  const { fns, problems } = await read(SUMS, "arithmetic-abs", `
+export function size(a: Int): Int { return Math.abs(a); }
+export function apart(a: Int, b: Int): Int { return Math.abs(a - b); }
+export function of_literal(): Int { return Math.abs(-5); }
+export function of_nat(a: Nat): Nat { return Math.abs(a); }
+export function nat_as_int(a: Nat): Int { return Math.abs(a); }
+`);
+  expect(problems).toEqual([]);
+  const returned = (name: string) => plain(fns.find((f) => f.name === name)?.body);
+  expect(returned("size")).toEqual([ret(op("int.abs", v("a")))]);
+  expect(returned("apart")).toEqual([ret(op("int.abs", op("int.sub", v("a"), v("b"))))]);
+  expect(returned("of_literal")).toEqual([ret(op("int.abs", { v: "lit", k: INT, value: -5 }))]);
+  expect(returned("of_nat")).toEqual([ret(v("a"))]);
+  expect(returned("nat_as_int")).toEqual([ret(op("int.from_nat", v("a")))]);
+}, T);
+
+test("Math.abs on anything else is refused as any other function of Math's is", async () => {
+  const { problems } = await read(SUMS, "arithmetic-abs-refused", "export function small(a: U32): boolean { const size = Math.abs(a); return true; }\nexport function sign(a: Int): boolean { const which = Math.sign(a); return true; }\n");
+  const OUTSIDE = "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in";
+  expect(problems.map((p) => [p.problem, p.fix])).toEqual([
+    ["`Math.abs` isn't a function bend-ts translates", OUTSIDE],
+    ["`Math.sign` isn't a function bend-ts translates", OUTSIDE],
+  ]);
+}, T);
+
 test("Math.floor counts only when Math is JavaScript's own", async () => {
   const { problems } = await read({ ...SUMS, imports: `${SUMS.imports}const Math = { floor: (x: number): number => x };\n` }, "arithmetic-math", "export function half(a: Nat): Nat { return Math.floor(a / 2); }\n");
   expect(problems.map((p) => p.problem)).toEqual(["`Math.floor` isn't a function bend-ts translates"]);

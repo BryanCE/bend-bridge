@@ -1,19 +1,20 @@
 /**
- * Assignments to `let` locals and to the fields of a local's own object: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and why any other target is refused.
+ * What gives a local a new value: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)` and `xs.reverse()` on a local's own array. Any other target is refused, with why.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { Expression, ExpressionStatement, Identifier, PropertyAccessExpression } from "typescript/ast";
-import { isBinaryExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
+import type { Expression, Identifier, PropertyAccessExpression } from "typescript/ast";
+import { isBinaryExpression, isCallExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
-import type { K, Value } from "@bend-bridge/core";
+import type { K, Value, Where } from "@bend-bridge/core";
+import { type Items, itemsOf } from "./arrays.ts";
 import { type Advice, type Context, kindName, nameIn, type Run, type Scope, symbolRead } from "./context.ts";
-import { seenElsewhere } from "./fresh.ts";
-import { withField } from "./literals.ts";
+import { arrayChanged, arrayReversed, type Change, fieldSet, refused, seenElsewhere } from "./fresh.ts";
+import { withField, withItems } from "./literals.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic } from "./operators.ts";
 import { belowNat, forPlace, lifted, refuseOptional } from "./optional.ts";
-import { bare, fieldPathIn, stepIn } from "./syntax.ts";
+import { bare, fieldPathIn, methodIn, stepIn } from "./syntax.ts";
 import { unknownName } from "./values.ts";
 
 /** Why `target`, which is no field, can't be assigned to: only a `let` local can. */
@@ -52,14 +53,46 @@ export const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignme
   return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** What `assignment`, which `st` makes, gives a target of type `held`. TypeScript takes any number for any other, so `misfit` says why one of another type `k` is refused. */
-const given = async (cx: Context, st: ExpressionStatement, assignment: Assignment, held: K, misfit: (k: K) => Advice | Promise<Advice>, scope: Scope): Promise<Value | undefined> => {
+/** How an array method changes an array in place: the change that the call `whole` makes to `array`, and the array that `items` are after it, given the method's arguments. */
+type Rearranging = {
+  readonly change: (whole: Expression, array: Expression) => Change;
+  readonly after: (cx: Context, items: Items, given: readonly Expression[], at: Where, scope: Scope) => Promise<Value | undefined>;
+};
+
+/** `method`, which adds items at one `end` of an array. `anew` writes the array with an item `x` added instead. */
+const adding = (method: string, end: "first" | "last", anew: (array: string) => string): Rearranging => ({
+  change: (whole, array) => arrayChanged(whole, method, array, anew(array.getText())),
+  after: (cx, items, given, at, scope) => withItems(cx, items, given, end, at, scope),
+});
+
+/** Each array method that is translated as a change in place, by its name. */
+const REARRANGES: ReadonlyMap<string, Rearranging> = new Map([
+  ["push", adding("push", "last", (array) => `[...${array}, x]`)],
+  ["unshift", adding("unshift", "first", (array) => `[x, ...${array}]`)],
+  ["reverse", { change: arrayReversed, after: (_, { list }, __, at) => Promise.resolve({ v: "reverse", list, at }) }],
+]);
+
+/** A change to an array in place: the array, how its method changes it, and the arguments the method is given. */
+type Rearrangement = { readonly array: Expression; readonly how: Rearranging; readonly given: readonly Expression[] };
+
+/** The change that the call `e` makes to an array in place; undefined when it is no call of a method that is translated as one. */
+export const rearrangementIn = (e: Expression): Rearrangement | undefined => {
+  const access = methodIn(e);
+  const how = access && REARRANGES.get(access.name.text);
+  return how && isCallExpression(e) ? { array: bare(access.expression), how, given: [...e.arguments] } : undefined;
+};
+
+/** What `e` gives a new value, by an assignment or by changing an array in place; undefined when it does neither. */
+export const changedBy = (cx: Context, e: Expression, scope: Scope): Expression | undefined => assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.array;
+
+/** What `assignment`, which `e` makes, gives a target of type `held`. TypeScript takes any number for any other, so `misfit` says why one of another type `k` is refused. */
+const given = async (cx: Context, e: Expression, assignment: Assignment, held: K, misfit: (k: K) => Advice | Promise<Advice>, scope: Scope): Promise<Value | undefined> => {
   const v = await assignment.valueFor(held);
   const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
   if (!k) return undefined;
   const read = lifted({ value: v, k }, held);
   const inner = innerOf(read.k);
-  return inner.k !== "num" || kindName(inner) === kindName(innerOf(held)) ? read.value : cx.refuse(bare(st.expression), ...(await misfit(read.k)));
+  return inner.k !== "num" || kindName(inner) === kindName(innerOf(held)) ? read.value : cx.refuse(e, ...(await misfit(read.k)));
 };
 
 /** Why `target`, a `let` local of type `held`, can't be given a number of type `k`. With no type written, its first value gave it one: `let n = 0` is a Nat here. */
@@ -69,37 +102,52 @@ const localMisfit = async (cx: Context, target: Identifier, held: K, k: K): Prom
   return below ?? [`\`${target.text}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `declare it with its type, e.g. \`let ${target.text}: ${kindName(k)} = ...\``];
 };
 
-/** The run of `st`, which gives variable `name` a new value: a tag tested before it says nothing of that. */
-const setTo = (cx: Context, st: ExpressionStatement, name: string, value: Value, scope: Scope): Run => {
+/** The run of `e`, which gives variable `name` a new value: a tag tested before it says nothing of that. */
+const setTo = (cx: Context, e: Expression, name: string, value: Value, scope: Scope): Run => {
   scope.tested.delete(name);
-  return { stmts: [{ s: "set", name, value, at: cx.where(st) }], scope };
+  return { stmts: [{ s: "set", name, value, at: cx.where(e) }], scope };
 };
 
-/** What `st` does, which sets the field `target` by `assignment`. Nothing but its local holds the object, so the local is given a new one with the field in it, `const` or not. */
-const setField = async (cx: Context, st: ExpressionStatement, target: PropertyAccessExpression, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
+/** What the call `e` does, which changes an array in place. Nothing but its local holds the array, so the local is given the array it is after that, `const` or not. */
+export const rearrange = async (cx: Context, e: Expression, { array, how, given: args }: Rearrangement, scope: Scope): Promise<Run | undefined> => {
+  const { root } = fieldPathIn(array);
+  const name = isIdentifier(root) ? await nameIn(cx, root, scope) : undefined;
+  if (isIdentifier(root) && name === undefined) return unknownName(cx, root);
+  const local = name === undefined ? undefined : scope.locals.get(name);
+  const change = how.change(e, array);
+  if (!isIdentifier(array) && local?.by !== "parameter") return cx.refuse(e, ...refused(change, "only an array that a local holds can be changed", change.caller));
+  const why = await seenElsewhere(cx, change, array, [], local?.by);
+  if (why) return cx.refuse(e, ...why);
+  const items = await itemsOf(cx, array, scope);
+  const value = items && (await how.after(cx, items, args, cx.where(e), scope));
+  return local && name !== undefined && value ? setTo(cx, e, name, lifted({ value, k: { k: "array", item: items.item } }, local.k).value, scope) : undefined;
+};
+
+/** What `e` does, which sets the field `target` by `assignment`. Nothing but its local holds the object, so the local is given a new one with the field in it, `const` or not. */
+const setField = async (cx: Context, e: Expression, target: PropertyAccessExpression, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
   const { root, fields } = fieldPathIn(target);
   const name = isIdentifier(root) ? await nameIn(cx, root, scope) : undefined;
   if (isIdentifier(root) && name === undefined) return unknownName(cx, root);
   const local = name === undefined ? undefined : scope.locals.get(name);
   const { from } = assignment;
-  const why = await seenElsewhere(cx, { whole: bare(st.expression), target, from }, root, fields.slice(0, -1), local?.by);
+  const why = await seenElsewhere(cx, fieldSet(e, target, from), root, fields.slice(0, -1), local?.by);
   if (why) return cx.refuse(target, ...why);
   const misfit = (held: K, k: K): Advice => belowNat(from.getText(), k, held) ?? [`\`${target.getText()}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `assign it a ${kindName(held)}`];
   /** What a place of type `want` holds once the rest of the path is set in it: the value itself, when there is none. */
   const within = (want: K, [access, ...deeper]: readonly PropertyAccessExpression[]): Promise<Value | undefined> =>
-    access ? withField(cx, access, from, want, (k) => within(k, deeper), scope) : given(cx, st, assignment, want, (k) => misfit(want, k), scope);
+    access ? withField(cx, access, from, want, (k) => within(k, deeper), scope) : given(cx, e, assignment, want, (k) => misfit(want, k), scope);
   const value = local && (await within(local.k, fields));
-  return name !== undefined && value ? setTo(cx, st, name, value, scope) : undefined;
+  return name !== undefined && value ? setTo(cx, e, name, value, scope) : undefined;
 };
 
-/** What the assignment `st` does, which is `assignment`: it sets a `let` local or a field of a local's own object, or is refused. */
-export const setBy = async (cx: Context, st: ExpressionStatement, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
+/** What `e` does, which makes `assignment`: it sets a `let` local or a field of a local's own object, or is refused. */
+export const setBy = async (cx: Context, e: Expression, assignment: Assignment, scope: Scope): Promise<Run | undefined> => {
   const target = bare(assignment.to);
-  if (isPropertyAccessExpression(target)) return setField(cx, st, target, assignment, scope);
+  if (isPropertyAccessExpression(target)) return setField(cx, e, target, assignment, scope);
   if (!isIdentifier(target)) return unassignable(cx, target, scope);
   const name = await nameIn(cx, target, scope);
   const local = name === undefined ? undefined : scope.locals.get(name);
   if (name === undefined || local?.by !== "let") return unassignable(cx, target, scope);
-  const value = await given(cx, st, assignment, local.k, (k) => localMisfit(cx, target, local.k, k), scope);
-  return value && setTo(cx, st, name, value, scope);
+  const value = await given(cx, e, assignment, local.k, (k) => localMisfit(cx, target, local.k, k), scope);
+  return value && setTo(cx, e, name, value, scope);
 };

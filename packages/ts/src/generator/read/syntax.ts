@@ -5,7 +5,7 @@
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList } from "typescript/ast";
-import { isArrayLiteralExpression, isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -178,6 +178,16 @@ export const returnedBy = ({ body }: ArrowFunction): Expression | undefined => {
   if (!isBlock(body)) return body;
   const [only, ...rest] = body.statements;
   return only && !rest.length && isReturnStatement(only) ? only.expression : undefined;
+};
+
+/** What a `return` at `n` leaves: its whole function, or the callback it is in, which runs once a round, from inside a loop of the callback's own or not. */
+export const leftAt = ({ parent }: Node, inLoop = false): "function" | "round" | "loop in a round" => {
+  if (isFunctionDeclaration(parent)) return "function";
+  if (!isArrowFunction(parent)) return leftAt(parent, inLoop || isForOfStatement(parent) || isForStatement(parent));
+  let holder: Node = parent.parent;
+  while (isParenthesizedExpression(holder)) holder = holder.parent;
+  if (!isCallExpression(holder)) return "function";
+  return inLoop ? "loop in a round" : "round";
 };
 
 /** The module that the import or export holding `part` names; undefined when it names none. */

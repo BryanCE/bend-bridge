@@ -151,15 +151,20 @@ You trust these parts, and nothing proves them:
 | object literals, with one spread first | `{ ...order, total: 0 }` |
 | a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
 | array literals, with spreads | `[a, b]`, `[first, ...rest]` |
+| a list built with `push` or `unshift` on a fresh local array | `const out: Nat[] = []; for (const x of xs) { if (x > 0) out.push(x); }` |
 | `for...of` over an array | `for (const x of xs) last = x;` |
+| `forEach` over an array, where `return` goes on to the next item | `xs.forEach((x) => { if (x > 0) out.push(x); });` |
 | a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
 | `break` and `continue` in a loop | `if (x.done) break;` |
+| `findIndex` and `indexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")` |
+| `toReversed`, and `reverse` on a copy or a fresh local array | `xs.toReversed()`, `[...xs].reverse()`, `const out = [...xs]; out.reverse();` |
 | `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
+| `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
 | strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes` | `` `${first} ${last}` ``, `sku.startsWith("gift-")` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
@@ -184,7 +189,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. `s.length === 0` and `s.length > 0` are fine: they only ask whether the string is empty. | Compute it outside, and pass the result in. |
-| `user.name = x` on a parameter, or on a local that still shares the caller's object | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;` |
+| `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
 | `while`, a `for` that doesn't count up by one, `as`, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof

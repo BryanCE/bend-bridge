@@ -10,7 +10,7 @@ import type { K, Value } from "@bend-bridge/core";
 import { isOnArray } from "./arrays.ts";
 import { type Context, isGlobal, type Param, refuseForm, type Scope, type Signature } from "./context.ts";
 import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
-import { absentIn, OPTIONAL_CALL, refuseOptional } from "./optional.ts";
+import { absentIn, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { textTest, textTestOf } from "./strings.ts";
 import { bare, methodIn } from "./syntax.ts";
@@ -29,6 +29,17 @@ const functionOf = async (cx: Context, owner: "Math" | "Object", { expression }:
 export const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
   const listing = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "");
   return listing ? refuseForm(cx, e, listing) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+};
+
+/** `Math.abs(x)`: an Int without its sign. A Nat has none, so it is `x` itself. */
+const absolute = async (cx: Context, e: CallExpression, scope: Scope): Promise<Value | undefined> => {
+  const [only, ...more] = e.arguments;
+  if (!only || more.length) return refuseCall(cx, e);
+  const read = plainOnly(cx, only, await cx.read.operand(cx, only, undefined, scope), scope);
+  if (!read) return undefined;
+  const { value, k } = read;
+  if (k.k === "num" && k.bend === "Nat") return value;
+  return k.k === "num" && k.bend === "Int" ? { v: "op", op: "int.abs", args: [value], at: cx.where(e) } : refuseCall(cx, e);
 };
 
 /** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
@@ -66,6 +77,7 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   const division = math === "floor" ? divisionIn(e) : undefined;
   if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
   if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
+  if (math === "abs") return absolute(cx, e, scope);
   const callee = await calleeOf(cx, e);
   if (!callee) return refuseCall(cx, e);
   if (callee.is === "package") return cx.refuse(e, `${e.expression.getText()} comes from ${callee.name}, which bend-ts doesn't read`, "call it outside the proven function and pass its result in");

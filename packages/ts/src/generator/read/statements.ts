@@ -4,21 +4,21 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { BindingName, Expression, ExpressionStatement, IfStatement, Node, Statement, SwitchStatement } from "typescript/ast";
-import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
+import type { ArrowFunction, BindingName, CallExpression, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement } from "typescript/ast";
+import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
-import { assignmentIn, setBy } from "./assignments.ts";
+import { assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
-import { countedOf, eachOf } from "./loops.ts";
+import { countedOf, eachOf, forEachOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
 import { allOf } from "./operators.ts";
 import { leavesWhenAbsent, presenceTest, presentAfter } from "./optional.ts";
 import { signatureOf } from "./select.ts";
-import { bare, docOf, joinedBy, mentions, methodIn } from "./syntax.ts";
+import { bare, docOf, joinedBy, leftAt, mentions, methodIn } from "./syntax.ts";
 import { refusalOf } from "./values.ts";
 
 const COUNT_INSTEAD = "write a for loop with a count, or for...of";
@@ -41,18 +41,29 @@ const EARLY_BREAK = ["a `break` before the end of a case isn't translated", "end
 /** Whether a `break` at `n` ends a switch's case, and not a loop. */
 const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDefaultClause(parent) || ((isBlock(parent) || isIfStatement(parent)) && leavesSwitch(parent));
 
-/** Why a statement of `st`'s kind is refused. */
-const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for, for...of, and switch on a tag" };
+/** Why a statement of this `kind` is refused. */
+const refusalFor = (kind: SyntaxKind): Refusal => REFUSED.get(kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for, for...of, and switch on a tag" };
 
-/** A statement that is an expression: only an assignment has a meaning in Bend. */
-const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promise<Run | undefined> => {
-  const e = bare(st.expression);
+/** What the body of a `forEach` callback does: its statements, or the one expression it is. */
+const roundOf = (cx: Context, body: ArrowFunction["body"], ret: K, scope: Scope): Promise<Run | undefined> => (isBlock(body) ? stmts(cx, [body], ret, scope) : inOrder(cx, [body], (e, here) => ranFor(cx, e, ret, here), scope));
+
+/** What the call of an array's `method`, which `e` writes on a line of its own, does: it changes a local's own array in place or loops over the array, or is refused. */
+const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const rearrangement = rearrangementIn(e);
+  if (rearrangement) return rearrange(cx, e, rearrangement, scope);
+  if (method.name.text === "forEach") return forEachOf(cx, e, method, scope, (body, inside) => roundOf(cx, body, ret, inside));
+  const why = noMethod(method.name.text);
+  return why ? cx.refuse(e, ...why) : refuseForm(cx, e, refusalFor(SyntaxKind.ExpressionStatement));
+};
+
+/** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array or loops over one. */
+const ranFor = async (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const e = bare(written);
   const assignment = assignmentIn(cx, e, scope);
-  if (assignment) return setBy(cx, st, assignment, scope);
+  if (assignment) return setBy(cx, e, assignment, scope);
   const method = methodIn(e);
-  const why = method && noMethod(method.name.text);
-  if (why && (await isOnArray(cx, method))) return cx.refuse(st, ...why);
-  return refuseForm(cx, st, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(st));
+  if (method && isCallExpression(e) && (await isOnArray(cx, method))) return ranOnArray(cx, e, method, ret, scope);
+  return refuseForm(cx, e, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(SyntaxKind.ExpressionStatement));
 };
 
 /** The variable whose tag `read` reads: `x.tag` of a union, or `x` itself when it is a set of string literals. */
@@ -216,28 +227,37 @@ const returned = async (cx: Context, e: Expression, at: Node, ret: K, scope: Sco
   return v && { stmts: [{ s: "return", value: v, at: cx.where(at) }], scope };
 };
 
+/** What the `return` statement `st` does: it gives the function's result, or, in the callback of a `forEach`, goes on to the next item. */
+const returnOf = async (cx: Context, st: ReturnStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const left = leftAt(st);
+  if (left === "function") return st.expression ? returned(cx, st.expression, st, ret, scope) : cx.refuse(st, "a `return` without a value", "return a value of the function's type");
+  if (st.expression) return refuseForm(cx, st, { what: "a `return` with a value in a `forEach` callback", fix: "write `return;`: `forEach` drops the value" });
+  if (left === "loop in a round") return refuseForm(cx, st, { what: "a `return` from a loop inside a `forEach` callback", fix: "move the inner loop into its own function" });
+  return { stmts: [{ s: "continue", at: cx.where(st) }], scope };
+};
+
 const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
-  if (isReturnStatement(st)) return st.expression ? returned(cx, st.expression, st, ret, scope) : cx.refuse(st, "a `return` without a value", "return a value of the function's type");
+  if (isReturnStatement(st)) return returnOf(cx, st, ret, scope);
   if (isVariableStatement(st)) return lets(cx, st, scope);
   if (isIfStatement(st)) return ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
   if (isForStatement(st)) return countedOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
-  if (isExpressionStatement(st)) return setOf(cx, st, scope);
+  if (isExpressionStatement(st)) return ranFor(cx, st.expression, ret, scope);
   if (isBreakStatement(st) && leavesSwitch(st)) return cx.refuse(st, ...EARLY_BREAK);
   if (isBreakStatement(st) || isContinueStatement(st)) return { stmts: [{ s: isBreakStatement(st) ? "break" : "continue", at: cx.where(st) }], scope };
-  return refuseForm(cx, st, refusalFor(st));
+  return refuseForm(cx, st, refusalFor(st.kind));
 };
 
-/** Statements in order, each in the scope the one before it leaves. */
-const stmts = async (cx: Context, list: readonly Statement[], ret: K, scope: Scope): Promise<Run | undefined> => {
+/** What `list` does in order, each part read by `readOne` in the scope the one before it leaves. */
+const inOrder = async <T>(cx: Context, list: readonly T[], readOne: (part: T, here: Scope) => Promise<Run | undefined>, scope: Scope): Promise<Run | undefined> => {
   const out: Stmt[] = [];
   // A tag tested in this list isn't known after it.
   const tested = new Map(scope.tested);
   let here: Scope = { ...scope, tested };
-  for (const st of list) {
-    const run = await stmtOf(cx, st, ret, here);
+  for (const part of list) {
+    const run = await readOne(part, here);
     if (!run) return undefined;
     out.push(...run.stmts);
     here = { ...run.scope, present: presentAfter(cx, run.stmts, here, run.scope) };
@@ -246,6 +266,9 @@ const stmts = async (cx: Context, list: readonly Statement[], ret: K, scope: Sco
   for (const [name, cases] of scope.tested) if (tested.get(name) !== cases) scope.tested.delete(name);
   return { stmts: out, scope };
 };
+
+/** Statements in order. */
+const stmts = (cx: Context, list: readonly Statement[], ret: K, scope: Scope): Promise<Run | undefined> => inOrder(cx, list, (st, here) => stmtOf(cx, st, ret, here), scope);
 
 /** A function's parameters, by their names in the IR, and what the patterns among them bind before its body runs. */
 type Opening = Run & { readonly params: HostFn["params"] };

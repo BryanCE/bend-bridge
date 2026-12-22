@@ -155,6 +155,114 @@ describe("a counted loop", () => {
   });
 });
 
+/** Functions f0, f1... over the same parameters, one for each body. */
+const listing = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(ns: Nat[], rows: Nat[][], events: PaymentEvent[], maybe: Nat[] | undefined, a: Nat, on: boolean): Nat[] { ${code} }\n`).join("");
+
+/** Checks that both sides of each pair read, and to the same host IR. */
+const readsAlike = async (name: string, pairs: readonly (readonly [written: string, meant: string])[]): Promise<void> => {
+  const bodiesOf = async (side: 0 | 1) => {
+    const found = await read(LOOPS, `${name}-${side}`, listing(pairs.map((pair) => pair[side])));
+    expect(found.problems).toEqual([]);
+    return pairs.map((_, i) => plain(found.fns.find((f) => f.name === `f${i}`)?.body));
+  };
+  expect(await bodiesOf(0)).toEqual(await bodiesOf(1));
+};
+
+describe("items added to a local's own array", () => {
+  test("push and unshift read as the spread form does", () =>
+    readsAlike("push", [
+      ["const out: Nat[] = []; out.push(a); return out;", "let out: Nat[] = []; out = [...out, a]; return out;"],
+      ["const out: Nat[] = [a]; out.push(1, a); return out;", "let out: Nat[] = [a]; out = [...out, 1, a]; return out;"],
+      ["const out: Nat[] = []; out.unshift(a); out.unshift(1, 2); return out;", "let out: Nat[] = []; out = [a, ...out]; out = [1, 2, ...out]; return out;"],
+      ["const out: Nat[] = []; out.push(...ns, a); return out;", "let out: Nat[] = []; out = [...out, ...ns, a]; return out;"],
+      // A copy has the type of the array it copies.
+      ["const out = [...ns]; out.push(a); return out;", "let out: Nat[] = [...ns]; out = [...out, a]; return out;"],
+      ["const out: Nat[] = []; for (const n of ns) { if (n > a) out.push(n); } return out;", "let out: Nat[] = []; for (const n of ns) { if (n > a) out = [...out, n]; } return out;"],
+      ["const out: Nat[] = []; for (const n of ns) { if (on) return out; out.push(n); } return out;", "let out: Nat[] = []; for (const n of ns) { if (on) return out; out = [...out, n]; } return out;"],
+      ["const out: PaymentEvent[] = []; out.push({ type: \"pay\", amountCents: a }); return [out.length];", "let out: PaymentEvent[] = []; out = [...out, { type: \"pay\", amountCents: a }]; return [out.length];"],
+      ["const all: Nat[][] = []; for (const n of ns) { const row: Nat[] = []; row.push(n); all.push(row); } return ns;", "let all: Nat[][] = []; for (const n of ns) { let row: Nat[] = []; row = [...row, n]; all = [...all, row]; } return ns;"],
+    ]), T);
+
+  test("reading the array's items or its length keeps it the local's own", () =>
+    readsAlike("push-after-reads", [
+      ["const out: Nat[] = [a]; out.push(out.length); out.push(out[0] ?? 0); return out;", "let out: Nat[] = [a]; out = [...out, out.length]; out = [...out, out[0] ?? 0]; return out;"],
+      ["const out: Nat[] = [a]; const copy = [...out]; out.push(...copy, ...out); return out;", "let out: Nat[] = [a]; const copy = [...out]; out = [...out, ...copy, ...out]; return out;"],
+      ["const out: Nat[] = [a]; let last: Nat = 0; for (const n of out) last = n; out.push(last); return out;", "let out: Nat[] = [a]; let last: Nat = 0; for (const n of out) last = n; out = [...out, last]; return out;"],
+      ["const out: Nat[] = [a]; const big = out.filter((n) => n > 1); out.push(big.length); return out;", "let out: Nat[] = [a]; const big = out.filter((n) => n > 1); out = [...out, big.length]; return out;"],
+    ]), T);
+
+  test("is refused where something else holds the array, or the result is used", async () => {
+    const CALLER = "the caller would see the change";
+    const shared = (text: string) => `\`${text}\` isn't a copy, so whatever else holds the array would see the change`;
+    const whole = (text: string, where = "above") => `\`${text}\` is already used as a whole value ${where}`;
+    const changes = (array: string, why: string, method = "push") => `\`${method}\` changes \`${array}\` here, and ${why}`;
+    const inPlace = (method: string) => `\`${method}\`, which changes an array in place, isn't translated yet`;
+    const ANEW = "build a new array: [...out, x]";
+    const OWN = "const out: Nat[] = [];";
+    const FIRST = "read the last item with `xs.at(-1)`";
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["ns.push(a); return ns;", changes("ns", CALLER), "copy it first: const out = [...ns]"],
+      ["ns.unshift(a); return ns;", changes("ns", CALLER, "unshift"), "copy it first: const out = [...ns]"],
+      ["const out = ns; out.push(a); return out;", changes("out", shared("out")), "copy it first: const out = [...ns]"],
+      ["const out = ns.slice(1); out.push(a); return out;", changes("out", shared("out")), "copy it first: const out = [...ns.slice(1)]"],
+      ["for (const row of rows) row.push(a); return ns;", changes("row", shared("row")), "copy it first: const out = [...row]"],
+      ["rows.forEach((row) => row.push(a)); return ns;", changes("row", CALLER), "copy it first: const out = [...row]"],
+      ["rows[0]?.push(a); return ns;", changes("rows[0]", "only an array that a local holds can be changed"),"copy it first: const out = [...rows[0]]"],
+      [`${OWN} const held = out; out.push(a); return held;`, changes("out", whole("out")), ANEW],
+      [`${OWN} const all: Nat[][] = [out]; out.unshift(a); return out;`, changes("out", whole("out"), "unshift"), "build a new array: [x, ...out]"],
+      ["let out: Nat[] = []; out = ns; out.push(a); return out;", changes("out", whole("out")), ANEW],
+      ["const all: Nat[][] = []; const out: Nat[] = []; for (const n of ns) { out.push(n); all.push(out); } return ns;", changes("out", whole("out", "in the loop around this")), ANEW],
+      ["const all: Nat[][] = []; const out: Nat[] = []; ns.forEach((n) => { out.push(n); all.push(out); }); return ns;", changes("out", whole("out", "in the loop around this")), ANEW],
+      [`${OWN} for (const n of out) out.push(n); return out;`, changes("out", "the loop around it goes over `out`"), "loop over a copy: [...out]"],
+      [`${OWN} out.forEach((n) => out.unshift(n)); return out;`, changes("out", "the loop around it goes over `out`", "unshift"), "loop over a copy: [...out]"],
+      [`${OWN} for (let i = 0; i < out.length; i++) out.push(i); return out;`, "the loop's bound reads `out`, and the loop assigns to it", "copy the bound into a const before the loop"],
+      [`${OWN} const size = out.push(a); return out;`, "`push` used as a value isn't translated yet", "put the `push` on a line of its own, and read the array's `length` after it"],
+      [`${OWN} const size = out.unshift(a); return out;`, "`unshift` used as a value isn't translated yet", "put the `unshift` on a line of its own, and read the array's `length` after it"],
+      [`${OWN} out.pop(); return out;`, inPlace("pop"), FIRST],
+      ["const last = ns.pop(); return ns;", inPlace("pop"), FIRST],
+      [`${OWN} out.shift(); return out;`, inPlace("shift"), "take the array apart: `const [first, ...rest] = xs`"],
+      [`${OWN} out.splice(0, 1); return out;`, inPlace("splice"), "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`"],
+      [`${OWN} out.sort(); return out;`, inPlace("sort"), "sort it outside the proven function and pass the result in"],
+    ];
+    const refused = await read(LOOPS, "push-refused", listing(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+    expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
+  }, T);
+});
+
+describe("forEach", () => {
+  test("reads as the for...of loop with its body, where a return goes on to the next item", () =>
+    readsAlike("for-each", [
+      ["let last: Nat = 0; ns.forEach((n) => { last = n; }); return [last];", "let last: Nat = 0; for (const n of ns) { last = n; } return [last];"],
+      ["const out: Nat[] = []; ns.forEach((n) => out.push(n)); return out;", "let out: Nat[] = []; for (const n of ns) out = [...out, n]; return out;"],
+      ["const out: Nat[] = []; ns.forEach((n) => { if (n > a) return; out.push(n); }); return out;", "let out: Nat[] = []; for (const n of ns) { if (n > a) continue; out = [...out, n]; } return out;"],
+      ["const out: Nat[] = []; rows.forEach((row) => { row.forEach((n) => { if (on) return; out.push(n); }); }); return out;", "let out: Nat[] = []; for (const row of rows) { for (const n of row) { if (on) continue; out = [...out, n]; } } return out;"],
+      ["const out: Nat[] = []; [...rows].forEach(([first]) => { if (first !== undefined) out.push(first); }); return out;", "let out: Nat[] = []; for (const [first] of [...rows]) { if (first !== undefined) out = [...out, first]; } return out;"],
+      ["const out: Nat[] = []; events.forEach((e) => { switch (e.type) { case \"pay\": out.push(e.amountCents); break; default: return; } }); return out;", "let out: Nat[] = []; for (const e of events) { switch (e.type) { case \"pay\": out = [...out, e.amountCents]; break; default: continue; } } return out;"],
+    ]), T);
+
+  test("any other callback, and its result, are refused", async () => {
+    const LOOP = "write a for...of loop";
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["ns.forEach((n, i) => {}); return ns;", "a callback with an index parameter isn't translated yet", LOOP],
+      ["ns.forEach((n, i, all) => {}); return ns;", "a callback with an index parameter isn't translated yet", LOOP],
+      ["ns.forEach(() => {}); return ns;", "a callback that doesn't take the item isn't translated yet", LOOP],
+      ["ns.forEach((n = 1) => {}); return ns;", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", LOOP],
+      ["ns.forEach(function (n) {}); return ns;", "a callback that isn't an arrow function isn't translated yet", LOOP],
+      ["ns.forEach(async (n) => {}); return ns;", "an async callback isn't translated yet", LOOP],
+      ["ns.forEach((n) => {}, on); return ns;", "`forEach` is translated only with one argument, and it is given 2", LOOP],
+      ["const none = ns.forEach((n) => {}); return ns;", "`forEach` used as a value isn't translated yet", "put the `forEach` on a line of its own: it gives no result"],
+      ["maybe?.forEach((n) => {}); return ns;", "`maybe` may be undefined here", "test it in its own if first, e.g. `if (maybe === undefined) return ...`, and use it after that"],
+      ["ns.forEach((n) => { return n; }); return ns;", "a `return` with a value in a `forEach` callback isn't translated yet", "write `return;`: `forEach` drops the value"],
+      ["rows.forEach((row) => { for (const n of row) { if (n > a) return; } }); return ns;", "a `return` from a loop inside a `forEach` callback isn't translated yet", "move the inner loop into its own function"],
+      ["ns.forEach((n) => { n = 1; }); return ns;", "`n` is a parameter, and it is assigned here", "copy it into a let local first"],
+    ];
+    const refused = await read(LOOPS, "for-each-refused", listing(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+    expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
+  }, T);
+});
+
 describe("laws", () => {
   const lawOf = (name: string) => {
     const found = laws.find((l) => l.name === name);

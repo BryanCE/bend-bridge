@@ -44,6 +44,14 @@ export function shadows(n: Nat, rows: Nat[][]): boolean { return rows.some((n) =
 export function shadows_local(ns: Nat[]): boolean { const most: Nat = 9; if (ns.some((most) => most > 1)) return true; return most > 2; }
 export function reads_local(ns: Nat[]): boolean { let least: Nat = 1; least = 2; return ns.some((n) => n < least); }
 export function free_line(lines: LineItem[]): LineItem | undefined { return lines.find((line) => line.priceCents === 0); }
+export function free_at(lines: LineItem[]): Int { return lines.findIndex((line) => line.priceCents === 0); }
+export function has_above(ns: Nat[], least: Nat): boolean { return ns.findIndex((n) => { return n > least; }) !== -1; }
+export function number_at(ns: Nat[], wanted: Nat): Int { return ns.indexOf(wanted); }
+export function text_at(names: string[]): Int { return names.indexOf("ada"); }
+export function owner_at(roles: Role[]): Int { return roles.indexOf("owner"); }
+export function nat_among(is: Int[], wanted: Nat): Int { return is.indexOf(wanted); }
+export function flipped(ns: readonly Nat[]): Nat[] { return ns.toReversed(); }
+export function flipped_skus(lines: LineItem[]): string { return lines.toReversed().map((line) => line.sku).join(" "); }
 export function first_above(ns: Nat[], least: Nat): Nat { return ns.find((n) => { return n > least; }) ?? 0; }
 export function free_sku(lines: LineItem[]): string | undefined { return lines.find((line) => line.priceCents === 0)?.sku; }
 export function found(lines: LineItem[]): Nat { const line = lines.find((line) => line.qty > 0); if (line === undefined) return 0; return line.qty; }
@@ -126,6 +134,7 @@ export const same_last = law((ns: Nat[]) => eq(ns[ns.length - 1], last(ns)));
 export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)));
 export const same_most = law((ns: Nat[]) => eq(ns.reduce((acc, n) => Math.max(acc, n), 0), most(ns)));
 export const same_found = law((ns: Nat[]) => eq(ns.find((n) => n > 1), ns.find((n) => n > 1)));
+export const same_place = law((ns: Nat[], n: Nat) => eq(ns.indexOf(n), ns.findIndex((x) => x === n)));
 export const below = law((a: Int) => implies(a === -1, () => eq(-1, a)));
 `,
 );
@@ -178,6 +187,76 @@ describe("array methods", () => {
   });
 });
 
+describe("reverse", () => {
+  const reverse = (list: unknown) => ({ v: "reverse", list });
+
+  test("toReversed is the items last first", () => {
+    expect(returned("flipped")).toEqual(reverse(v("ns")));
+    expect(returned("flipped_skus")).toEqual(op("string.join", { ...over("map", reverse(v("lines")), "line", LINE, field("line", "sku")), to: STRING }, text(" ")));
+  });
+
+  const PARAMS = "ns: Nat[], rows: Nat[][], team: { ns: Nat[] }, a: Nat, on: boolean";
+  const functions = (bodies: readonly string[]): string => `const ALL: Nat[] = [1, 2];\n${bodies.map((code, i) => `export function f${i}(${PARAMS}): Nat[] { ${code} }\n`).join("")}`;
+  const OWN = "const out: Nat[] = [a, ...ns];";
+  const LET = "let out: Nat[] = [a, ...ns];";
+
+  test("reverse on an array nothing else holds is read as toReversed is", async () => {
+    const pairs: readonly (readonly [reversed: string, written: string])[] = [
+      ["return [...ns].reverse();", "return ns.toReversed();"],
+      ["const turned = [...ns].reverse(); return turned;", "const turned = ns.toReversed(); return turned;"],
+      ["return ([...ns]).reverse().map((n) => n + 1);", "return ns.toReversed().map((n) => n + 1);"],
+      ["return ns.filter((n) => n > a).reverse();", "return ns.filter((n) => n > a).toReversed();"],
+      ["return ns.slice(1).reverse().reverse();", "return ns.slice(1).toReversed().toReversed();"],
+      [`${OWN} out.reverse(); return out;`, `${LET} out = out.toReversed(); return out;`],
+      [`${OWN} if (on) out.reverse(); out.push(1); return out;`, `${LET} if (on) out = out.toReversed(); out = [...out, 1]; return out;`],
+      ["const out: Nat[] = []; for (const n of ns) { out.push(n); out.reverse(); } return out;", "let out: Nat[] = []; for (const n of ns) { out = [...out, n]; out = out.toReversed(); } return out;"],
+      [`${OWN} return out.reverse();`, `${OWN} return out.toReversed();`],
+      [`${OWN} const turned = out.reverse(); return turned;`, `${OWN} const turned = out.toReversed(); return turned;`],
+      [`${OWN} if (on) return out.reverse(); return out;`, `${OWN} if (on) return out.toReversed(); return out;`],
+      [`${OWN} return on ? out.reverse() : out;`, `${OWN} return on ? out.toReversed() : out;`],
+      [`${OWN} return on ? out : out.reverse();`, `${OWN} return on ? out : out.toReversed();`],
+      [`${OWN} for (const n of ns) { if (n > a) return out.reverse(); } return out;`, `${OWN} for (const n of ns) { if (n > a) return out.toReversed(); } return out;`],
+      [`${OWN} return [out.length, ...out.reverse()];`, `${OWN} return [out.length, ...out.toReversed()];`],
+    ];
+    const bodiesOf = async (name: string, side: 0 | 1) => {
+      const { fns, problems } = await read(METHODS, name, functions(pairs.map((pair) => pair[side])));
+      expect(problems).toEqual([]);
+      return pairs.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+    };
+    const [turned, written] = await Promise.all([bodiesOf("methods-reversed", 0), bodiesOf("methods-to-reversed", 1)]);
+    expect(turned).toEqual(written);
+    expect(turned[0]).toEqual([{ s: "return", value: reverse(v("ns")) }]);
+  }, T);
+
+  test("reverse is refused where something else holds the array, or it is read again after its result is used", async () => {
+    const copy = (array: string) => `copy it first: [...${array}].reverse()`;
+    const seen = (array: string) => ["reverse changes the array in place, and the caller would see it", copy(array)];
+    const again = (array: string) => [`\`reverse\` changes \`${array}\` here, and \`${array}\` is read again after it`, copy(array)];
+    const cases: readonly (readonly [code: string, advice: readonly string[]])[] = [
+      ["return ns.reverse();", seen("ns")],
+      ["ns.reverse(); return ns;", seen("ns")],
+      ["return team.ns.reverse();", seen("team.ns")],
+      ["team.ns.reverse(); return ns;", seen("team.ns")],
+      ["return ALL.reverse();", seen("ALL")],
+      ["const out = ns; return out.reverse();", seen("out")],
+      ["const out = ns; out.reverse(); return out;", seen("out")],
+      ["for (const row of rows) { row.reverse(); } return ns;", seen("row")],
+      ["return rows.flatMap((row) => row).reverse();", ["`flatMap` on an array isn't translated yet", "compute it outside the proven function and pass the result in"]],
+      ["const turned = rows.map((row) => row.reverse()); return ns;", seen("row")],
+      ["return (on ? ns : [a]).reverse();", seen("on ? ns : [a]")],
+      [`${OWN} const held = out; return out.reverse();`, seen("out")],
+      [`${OWN} const all: Nat[][] = [out, out.reverse()]; return ns;`, seen("out")],
+      [`${OWN} const turned = out.reverse(); return out;`, again("out")],
+      [`${OWN} const turned = out.reverse(); out.push(1); return turned;`, again("out")],
+      [`${OWN} return [...out.reverse(), ...out];`, again("out")],
+      [`${OWN} let last = ns; for (const n of ns) { last = out.reverse(); } return last;`, again("out")],
+      [`${OWN} const turned = rows.map((row) => out.reverse()); return ns;`, again("out")],
+    ];
+    const refused = await read(METHODS, "methods-reverse-refused", functions(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, advice]) => [...advice]));
+  }, T);
+});
+
 describe("find and reduce", () => {
   const fold = (list: unknown, k: unknown, init: unknown, to: unknown, body: unknown, [acc, item]: readonly [string, string]) => ({ v: "over", how: "fold", list, item, k, acc, init, to, body });
 
@@ -186,6 +265,16 @@ describe("find and reduce", () => {
     expect(returned("free_line")).toEqual(free);
     expect(returned("first_above")).toEqual({ v: "when", of: over("find", v("ns"), "n", NAT, op("nat.gt", v("n"), v("least"))), name: "nat", some: v("nat"), none: nat(0) });
     expect(returned("free_sku")).toEqual({ v: "when", of: free, name: "lineItem", some: { v: "some", value: field("lineItem", "sku"), k: orUndefined(STRING) }, none: { v: "none", k: orUndefined(STRING) } });
+  });
+
+  test("findIndex and indexOf: the position of the first item that passes, as an Int", () => {
+    expect(returned("free_at")).toEqual(over("findIndex", v("lines"), "line", LINE, op("nat.eq", field("line", "priceCents"), nat(0))));
+    expect(returned("has_above")).toEqual(op("int.ne", over("findIndex", v("ns"), "n", NAT, op("nat.gt", v("n"), v("least"))), int(-1)));
+    expect(returned("number_at")).toEqual(over("findIndex", v("ns"), "nat", NAT, op("nat.eq", v("nat"), v("wanted"))));
+    expect(returned("text_at")).toEqual(over("findIndex", v("names"), "string", STRING, op("string.eq", v("string"), text("ada"))));
+    expect(returned("owner_at")).toEqual(over("findIndex", v("roles"), "role", ROLE, { v: "is", of: v("role"), type: ROLE, tags: ["owner"] }));
+    expect(returned("nat_among")).toEqual(over("findIndex", v("is"), "int", INT, op("int.eq", v("int"), op("int.from_nat", v("wanted")))));
+    expect(lawOf("same_place")).toMatchObject({ lhs: over("findIndex", v("ns"), "nat", NAT, op("nat.eq", v("nat"), v("n"))), k: INT });
   });
 
   test("a const holds what find gives, and a test opens it", () => {
@@ -395,13 +484,18 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.reduce((acc, n) => ns[0], 0) > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns.find((n, i) => i > 1); return on;", "a callback with an index parameter isn't translated yet", WRITE],
     ["return ns.find((n) => n > 1) === 2;", "`ns.find((n) => n > 1)` may be undefined here", IN_CONST],
-    ["const one = ns.findIndex((n) => n > 1); return on;", "`findIndex` on an array isn't translated yet", OUTSIDE],
+    ["return ns.findIndex((n, i) => i > 1) === 0;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["return ns.findIndex((n) => n > 1, on) === 0;", "`findIndex` is translated only with one argument, and it is given 2", WRITE],
+    ["return ns.indexOf(1, 2) === 0;", "`indexOf` is translated only with one argument, and it is given 2", "write `xs.indexOf(x)`"],
+    ["return roles.indexOf(role) === 0;", "`indexOf` compares two values of the union type Role", "compare each against a literal"],
+    ["return lines.indexOf(lines[0] ?? { sku: name, priceCents: a, qty: b }) === 0;", "`indexOf` on LineItem isn't translated yet (only Nat, U32 and Int are, and string with === and !==)", "compare Nat, U32 or Int values, or branch on a tag"],
+    ["return ns.indexOf(small) === 0;", "`indexOf` compares a Nat with a U32", SAME],
+    ["const at: Nat = ns.indexOf(1); return on;", "`ns.indexOf(1)` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
     ["const last = ns.reduceRight((acc, n) => n, 0); return on;", "`reduceRight` on an array isn't translated yet", OUTSIDE],
     ["const all = rows.flatMap((row) => row); return on;", "`flatMap` on an array isn't translated yet", OUTSIDE],
-    ["const turned = ns.reverse(); return on;", "`reverse` on an array isn't translated yet", OUTSIDE],
-    ["ns.forEach((n) => n); return on;", "`forEach` on an array isn't translated yet", LOOP],
-    ["const sorted = ns.sort(); return on;", "`sort` on an array isn't translated yet", OUTSIDE],
-    ["ns.push(1); return on;", "`push` on an array isn't translated yet", OUTSIDE],
+    ["ns.forEach((n) => n); return on;", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],
+    ["const sorted = ns.sort(); return on;", "`sort`, which changes an array in place, isn't translated yet", "sort it outside the proven function and pass the result in"],
+    ["ns.push(1); return on;", "`push` changes `ns` here, and the caller would see the change", "copy it first: const out = [...ns]"],
     ["return ns[0] === 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns[-1]; return on;", "`-1` is a negative position", POSITIONS],

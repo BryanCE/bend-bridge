@@ -1,32 +1,36 @@
 /**
- * Loops to host statements: `for...of` over an array, and `for` with a count.
+ * Loops to host statements: `for...of` and `forEach` over an array, and `for` with a count.
  *
  * @module
  */
-import type { Expression, ForOfStatement, ForStatement, Identifier, Node } from "typescript/ast";
-import { isExpressionStatement, isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
+import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
+import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { Stmt, Value } from "@bend-bridge/core";
-import { itemsOf } from "./arrays.ts";
-import { assignmentIn } from "./assignments.ts";
+import { itemsOf, onlyArgument, roundIn, WRITE_LOOP } from "./arrays.ts";
+import { changedBy } from "./assignments.ts";
 import { received } from "./bindings.ts";
-import { bind, type Context, kindName, nameIn, NAT, refuseForm, type Run, type Scope } from "./context.ts";
+import { bind, type Context, kindName, type Local, nameIn, NAT, refuseForm, type Run, type Scope } from "./context.ts";
 import { belowNat, natIn, presentAfter } from "./optional.ts";
 import { bare, countingIn, fieldPathIn, isConst } from "./syntax.ts";
 
 /** How to write a `for` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
 
-/** Each variable of `scope` that the body of loop `st` assigns to, or sets a field of, by its name in the IR, with a place that does. */
-const assignedIn = async (cx: Context, st: ForOfStatement | ForStatement, scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
+/** The expression that `n` runs for what it does: a statement that is one, or an arrow whose whole body is one. */
+const ranBy = (n: Node): Expression | undefined => (isExpressionStatement(n) ? n.expression : isArrowFunction(n) && !isBlock(n.body) ? n.body : undefined);
+
+/** Each variable of `scope` that `body`, a loop's, assigns to, sets a field of or changes in place, by its name in the IR, with a place that does. */
+const assignedIn = async (cx: Context, body: Node, scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
-    const assignment = isExpressionStatement(n) ? assignmentIn(cx, bare(n.expression), scope) : undefined;
-    const target = assignment && fieldPathIn(assignment.to).root;
+    const ran = ranBy(n);
+    const changed = ran && changedBy(cx, bare(ran), scope);
+    const target = changed && fieldPathIn(changed).root;
     if (target && isIdentifier(target)) targets.push(target);
     n.forEachChild(visit);
   };
-  visit(st.statement);
+  visit(body);
   const assigned = new Map<string, Identifier>();
   for (const target of targets) {
     const name = await nameIn(cx, target, scope);
@@ -45,18 +49,36 @@ const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: 
 /** Reads a loop's body in the scope each round of it has. */
 type BodyReader = (inside: Scope) => Promise<Run | undefined>;
 
+/** A loop over an array, which `loop` writes: the array it goes `over`, what it names each `item` or takes it apart as, and the part of it that it `runs` for each. */
+type Rounds = { readonly loop: Node; readonly over: Expression; readonly item: BindingName; readonly by: Local["by"]; readonly runs: Node };
+
+/** The loop over an array that `loop` writes, as a host statement. */
+const eachRound = async (cx: Context, { loop, over, item: to, by, runs }: Rounds, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
+  const items = await itemsOf(cx, over, scope);
+  if (!items) return undefined;
+  const { list, item: k } = items;
+  const item = await received(cx, to, k, by, inRound(cx, await assignedIn(cx, runs, scope), scope));
+  const body = item && (await readBody(item.scope));
+  return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(loop) }], scope };
+};
+
 /** `for (const x of xs) body`, over an array. */
 export const eachOf = async (cx: Context, st: ForOfStatement, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
   const head = st.initializer;
   if (st.awaitModifier) return cx.refuse(st, "a `for await` loop isn't translated yet", "await the items in TypeScript, and pass them in as an array");
   const d = isVariableDeclarationList(head) && isConst(head) ? head.declarations[0] : undefined;
   if (!d) return cx.refuse(head, "a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`");
-  const items = await itemsOf(cx, st.expression, scope);
-  if (!items) return undefined;
-  const { list, item: k } = items;
-  const item = await received(cx, d.name, k, "const", inRound(cx, await assignedIn(cx, st, scope), scope));
-  const body = item && (await readBody(item.scope));
-  return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(st) }], scope };
+  return eachRound(cx, { loop: st, over: st.expression, item: d.name, by: "const", runs: st.statement }, scope, readBody);
+};
+
+/** `xs.forEach((x) => body)`, which `e` writes on a line of its own: the `for...of` loop over `xs` with that body. */
+export const forEachOf = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, scope: Scope, readBody: (body: ArrowFunction["body"], inside: Scope) => Promise<Run | undefined>): Promise<Run | undefined> => {
+  const callback = onlyArgument(cx, e, "forEach", WRITE_LOOP);
+  if (!callback) return undefined;
+  const round = roundIn(callback);
+  if (typeof round === "string") return refuseForm(cx, callback, { what: round, fix: WRITE_LOOP });
+  const { item, body } = round;
+  return eachRound(cx, { loop: e, over: method.expression, item, by: "parameter", runs: callback }, scope, (inside) => readBody(body, inside));
 };
 
 /** `e` read as a Nat, the only number a loop counts with. */
@@ -86,7 +108,7 @@ export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, rea
   if (!last) return undefined;
   const reads = readsOf(last);
   if (reads.includes(name)) return refuseForm(cx, st, { what: `a \`for\` loop whose bound reads \`${index.text}\``, fix: COUNT_UP });
-  const assigned = await assignedIn(cx, st, scope);
+  const assigned = await assignedIn(cx, st.statement, scope);
   const changed = reads.flatMap((read) => assigned.get(read) ?? [])[0];
   if (changed) return cx.refuse(bound, `the loop's bound reads \`${changed.text}\`, and the loop assigns to it`, "copy the bound into a const before the loop");
   const at = cx.where(bound);
