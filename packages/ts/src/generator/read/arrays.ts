@@ -8,9 +8,9 @@ import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, ElementAccessExpression,Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
 import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
-import type { K, Value } from "@bend-bridge/core";
+import type { K, Stmt, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Advice, bind, type Context, declOf, hold, kindName, type Local, membersAt, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { reversalSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
@@ -26,11 +26,14 @@ type CallbackMethod = "some" | "every" | "filter" | "find" | "findIndex" | "map"
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
 
-const WRITE_CALLBACK = "write the callback as (x) => <expression>";
+/** How a method's callback is written: the `most` parameters it can take before the array itself, and the fix for one that is written any other way. */
+type CallbackForm = { readonly most: number; readonly fix: string };
 
-const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
+const ITEM_CALLBACK: CallbackForm = { most: 2, fix: "write the callback as (x) => <expression>" };
 
-export const WRITE_LOOP = "write a for...of loop";
+const REDUCER: CallbackForm = { most: 3, fix: "write the callback as (acc, x) => <expression>" };
+
+export const ROUND: CallbackForm = { most: 2, fix: "write a for...of loop" };
 
 const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
@@ -39,46 +42,60 @@ export const PASS_RESULT = "compute it outside the proven function and pass the 
 /** JavaScript appends an argument of `concat` that isn't an array as one item. */
 const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it: a.concat([x])" };
 
-const INDEX_PARAMETER = "a callback with an index parameter";
-
 const NO_ITEM = "a callback that doesn't take the item";
 
-/** The arrow function that `e`, an array method's callback, writes; or what the callback is called, when it is any other kind. */
-const arrowIn = (e: Expression): ArrowFunction | string => {
+const NO_PLAIN_NAME = "a callback parameter that isn't a plain name";
+
+/** The arrow function that `e`, an array method's callback, writes; or why the callback is refused, when it isn't one of the `form` its method takes. */
+const arrowIn = (e: Expression, { most, fix }: CallbackForm): ArrowFunction | Refusal => {
   const written = bare(e);
-  if (isIdentifier(written) || isPropertyAccessExpression(written)) return `a function passed by name (\`${written.getText()}\`)`;
-  if (!isArrowFunction(written)) return "a callback that isn't an arrow function";
-  return (getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0 ? "an async callback" : written;
+  if (isIdentifier(written) || isPropertyAccessExpression(written)) return { what: `a function passed by name (\`${written.getText()}\`)`, fix };
+  if (!isArrowFunction(written)) return { what: "a callback that isn't an arrow function", fix };
+  if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return { what: "an async callback", fix };
+  return written.parameters.length > most ? { what: "a callback that takes the array itself", fix: "read the array by its own name" } : written;
 };
 
-/** What `e`, the callback of a `forEach`, names or takes apart as its item, and the body it runs for each; or what the callback is called, when it takes anything else. */
-export const roundIn = (e: Expression): { readonly item: BindingName; readonly body: ArrowFunction["body"] } | string => {
-  const written = arrowIn(e);
-  if (typeof written === "string") return written;
-  const [item, ...more] = written.parameters;
-  if (!item) return NO_ITEM;
-  if (more.length) return INDEX_PARAMETER;
-  if (item.dotDotDotToken || item.questionToken || item.initializer) return "a callback parameter that is optional, or takes the rest of them,";
-  return { item: item.name, body: written.body };
+/** What `e`, the callback of a `forEach`, names or takes apart as its item, what it names the item's position, if it takes that, and the body it runs for each; or why the callback is refused. */
+export const roundIn = (e: Expression): { readonly item: BindingName; readonly index: Identifier | undefined; readonly body: ArrowFunction["body"] } | Refusal => {
+  const { fix } = ROUND;
+  const written = arrowIn(e, ROUND);
+  if ("what" in written) return written;
+  if (written.parameters.some((p) => p.dotDotDotToken !== undefined || p.questionToken !== undefined || p.initializer !== undefined)) return { what: "a callback parameter that is optional, or takes the rest of them,", fix };
+  const [item, index] = written.parameters.map((p) => p.name);
+  if (!item) return { what: NO_ITEM, fix };
+  return index && !isIdentifier(index) ? { what: NO_PLAIN_NAME, fix } : { item, index, body: written.body };
 };
 
-/** What an array method's callback names its parameters, and the expression it gives for them; or what the callback is called, when it is any other kind. */
-const callbackIn = (e: Expression): { readonly names: readonly Identifier[]; readonly gives: Expression } | string => {
-  const written = arrowIn(e);
-  if (typeof written === "string") return written;
+/** What an array method's callback names its parameters, and the expression it gives for them; or why the callback is refused, when it isn't one of the `form` the method takes. */
+const callbackIn = (e: Expression, form: CallbackForm): { readonly names: readonly Identifier[]; readonly gives: Expression } | Refusal => {
+  const { fix } = form;
+  const written = arrowIn(e, form);
+  if ("what" in written) return written;
   const names: Identifier[] = [];
   for (const { name, dotDotDotToken, questionToken, initializer } of written.parameters) {
-    if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return "a callback parameter that isn't a plain name";
+    if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return { what: NO_PLAIN_NAME, fix };
     names.push(name);
   }
   const gives = returnedBy(written);
-  return gives ? { names, gives } : "a callback with more than a `return` in its body";
+  return gives ? { names, gives } : { what: "a callback with more than a `return` in its body", fix };
 };
 
 /** Callback parameter `name`, of type `k`, as a variable of its own. */
 const bindParameter = async (cx: Context, name: Identifier, k: K, scope: Scope): Promise<ReturnType<typeof bind> | undefined> => {
   const symbol = await cx.checker.getSymbolAtLocation(name);
   return symbol && bind(scope, symbol, name.text, { k, by: "parameter" });
+};
+
+/** The names what is run for each item of a list has for one: for the item, of type `k`, and for its position, where that has a name. */
+type ItemNames = Pick<Extract<Stmt, { s: "each" }>, "item" | "index" | "k">;
+
+/** `item`, a list's item of type `k` that was just bound, with its position as a variable of its own where `index` names that. */
+export const withIndex = async (cx: Context, item: ReturnType<typeof bind>, k: K, index: Identifier | undefined, by: Local["by"]): Promise<{ readonly names: ItemNames; readonly scope: Scope } | undefined> => {
+  const { name, scope } = item;
+  if (!index) return { names: { item: name, k }, scope };
+  const symbol = await cx.checker.getSymbolAtLocation(index);
+  const bound = symbol && bind(scope, symbol, index.text, { k: NAT, by });
+  return bound && { names: { item: name, index: bound.name, k }, scope: bound.scope };
 };
 
 /** Whether `method` is one of an array's, which may be absent. */
@@ -221,28 +238,28 @@ export const onlyArgument = (cx: Context, e: CallExpression, fix: string): Expre
   return only && !more.length ? only : cx.refuse(e, `\`${(methodIn(e)?.name ?? e.expression).getText()}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
 };
 
-/** `xs.some((x) => cond)` and its like: the callback's expression, with its parameter as the item. */
+/** `xs.some((x) => cond)`, `xs.some((x, i) => cond)` and their like: the callback's expression, with its parameters as the item and its position. */
 const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want, scope }) => {
-  const callback = onlyArgument(cx, e, WRITE_CALLBACK);
+  const callback = onlyArgument(cx, e, ITEM_CALLBACK.fix);
   const items = callback && (await of());
   if (!items) return undefined;
   const { list, item: k } = items;
-  const read = callbackIn(callback);
-  if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_CALLBACK });
-  const [named, ...more] = read.names;
-  if (!named) return refuseForm(cx, callback, { what: NO_ITEM, fix: WRITE_CALLBACK });
-  if (more.length) return refuseForm(cx, callback, { what: INDEX_PARAMETER, fix: WRITE_CALLBACK });
-  const bound = await bindParameter(cx, named, k, scope);
+  const read = callbackIn(callback, ITEM_CALLBACK);
+  if ("what" in read) return refuseForm(cx, callback, read);
+  const [named, index] = read.names;
+  if (!named) return refuseForm(cx, callback, { what: NO_ITEM, fix: ITEM_CALLBACK.fix });
+  const item = await bindParameter(cx, named, k, scope);
+  const bound = item && (await withIndex(cx, item, k, index, "parameter"));
   if (!bound) return undefined;
-  const { name: item, scope: inside } = bound;
+  const { names, scope: inside } = bound;
   const at = cx.where(e);
   if (how === "map") {
     const body = await cx.read.value(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
     const to = body && (await cx.read.kindOf(cx, body, read.gives, inside));
-    return to && { v: "over", how, list, item, k, to, body, at };
+    return to && { v: "over", how, list, ...names, to, body, at };
   }
   const body = await cx.read.condition(cx, read.gives, inside);
-  return body && { v: "over", how, list, item, k, body, at };
+  return body && { v: "over", how, list, ...names, body, at };
 };
 
 /** `list`, whose items are of type `k`, as the one list its items make, which `e` gives; undefined when they are no lists. */
@@ -277,16 +294,15 @@ const nextIn = async (cx: Context, gives: Expression, to: K, inside: Scope): Pro
     : value;
 };
 
-/** `xs.reduce((acc, x) => next, start)`: the last value of `acc`, which has the type of `start`. */
+/** `xs.reduce((acc, x) => next, start)`, or with `(acc, x, i)`: the last value of `acc`, which has the type of `start`. */
 const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   const [callback, start, ...more] = e.arguments;
   if (!callback || more.length) return cx.refuse(e, `\`reduce\` is translated only with a callback and a start value, and it is given ${e.arguments.length} argument(s)`, "write `xs.reduce((acc, x) => <expression>, start)`");
   if (!start) return cx.refuse(e, "reduce without a start value throws on an empty array", "pass the start value as the second argument");
-  const read = callbackIn(callback);
-  if (typeof read === "string") return refuseForm(cx, callback, { what: read, fix: WRITE_REDUCER });
-  const [running, named, ...others] = read.names;
-  if (!running || !named) return refuseForm(cx, callback, { what: "a callback that doesn't take the running value and the item", fix: WRITE_REDUCER });
-  if (others.length) return refuseForm(cx, callback, { what: INDEX_PARAMETER, fix: WRITE_LOOP });
+  const read = callbackIn(callback, REDUCER);
+  if ("what" in read) return refuseForm(cx, callback, read);
+  const [running, named, index] = read.names;
+  if (!running || !named) return refuseForm(cx, callback, { what: "a callback that doesn't take the running value and the item", fix: REDUCER.fix });
   const items = await of();
   const from = items && (await cx.read.operand(cx, start, want, scope));
   if (!from) return undefined;
@@ -294,8 +310,9 @@ const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   const { value: init, k: to } = from;
   const acc = await bindParameter(cx, running, to, scope);
   const item = acc && (await bindParameter(cx, named, k, acc.scope));
-  const body = item && (await nextIn(cx, read.gives, to, item.scope));
-  return body && { v: "over", how: "fold", list, item: item.name, k, acc: acc.name, init, to, body, at: cx.where(e) };
+  const bound = item && (await withIndex(cx, item, k, index, "parameter"));
+  const body = bound && (await nextIn(cx, read.gives, to, bound.scope));
+  return body && { v: "over", how: "fold", list, ...bound.names, acc: acc.name, init, to, body, at: cx.where(e) };
 };
 
 /** The tags that `list` writes out, each once; undefined when it is any list but one of string literals of a union. */
@@ -426,11 +443,13 @@ const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>
   ["reverse", reversedInPlace],
 ]);
 
-/** The refusal of each array method that has a fix of its own, by its name. Those that are translated on a line of their own are refused here as values. */
+/** The refusal of each array method that has a fix of its own, by its name. Those that are translated on a line of their own, or as what a loop goes over, are refused here as values. */
 const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
   ["push", { what: "`push` used as a value", fix: "put the `push` on a line of its own, and read the array's `length` after it" }],
   ["unshift", { what: "`unshift` used as a value", fix: "put the `unshift` on a line of its own, and read the array's `length` after it" }],
   ["forEach", { what: "`forEach` used as a value", fix: "put the `forEach` on a line of its own: it gives no result" }],
+  ["entries", { what: "`entries` on an array", fix: "write `for (const [i, x] of xs.entries())`" }],
+  ["keys", { what: "`keys` on an array", fix: "write `for (const i of xs.keys())`" }],
   ["pop", { what: "`pop`, which changes an array in place,", fix: "read the last item with `xs.at(-1)`" }],
   ["shift", { what: "`shift`, which changes an array in place,", fix: "take the array apart: `const [first, ...rest] = xs`" }],
   ["splice", { what: "`splice`, which changes an array in place,", fix: "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`" }],

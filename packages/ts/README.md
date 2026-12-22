@@ -152,14 +152,16 @@ You trust these parts, and nothing proves them:
 | a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
 | array literals, with spreads | `[a, b]`, `[first, ...rest]` |
 | a list built with `push` or `unshift` on a fresh local array | `const out: Nat[] = []; for (const x of xs) { if (x > 0) out.push(x); }` |
-| `for...of` over an array | `for (const x of xs) last = x;` |
-| `forEach` over an array, where `return` goes on to the next item | `xs.forEach((x) => { if (x > 0) out.push(x); });` |
+| `for...of` over an array, with each item's index from `entries` or `keys` | `for (const x of xs) last = x;`, `for (const [i, x] of xs.entries()) if (x > i) last = i;`, `for (const i of xs.keys()) last = i;` |
+| `forEach` over an array, where `return` goes on to the next item, with the index as the second parameter | `xs.forEach((x) => { if (x > 0) out.push(x); });`, `xs.forEach((x, i) => { if (x > i) out.push(i); });` |
 | a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
-| `break` and `continue` in a loop | `if (x.done) break;` |
+| a `while` that counts a `let` local up by one, as its last statement, to a bound the body leaves alone | `let i = 0; while (i < n) { on = !on; i++; }` |
+| `break` and `continue` in a `for` or `for...of` loop | `if (x.done) break;` |
 | `findIndex` and `indexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")` |
 | `toReversed`, and `reverse` on a copy or a fresh local array | `xs.toReversed()`, `[...xs].reverse()`, `const out = [...xs]; out.reverse();` |
 | `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
-| `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
+| `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
+| the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
@@ -192,7 +194,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. `s.length === 0` and `s.length > 0` are fine: they only ask whether the string is empty. | Compute it outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
-| `while`, a `for` that doesn't count up by one, `as`, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
+| `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, generics, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 

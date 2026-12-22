@@ -8,7 +8,7 @@ const T = { timeout: 60_000 };
 
 const LOOPS: Fixture = {
   file: "loops",
-  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport { step } from "./payments.ts";\nimport type { Order, PaymentEvent, PaymentState } from "./types.ts";\n',
+  imports: 'import type { Nat, U32 } from "@bend-bridge/ts";\nimport { step } from "./payments.ts";\nimport type { LineItem, Order, PaymentEvent, PaymentState } from "./types.ts";\n',
 };
 
 const NAT = { k: "num", bend: "Nat" };
@@ -155,8 +155,75 @@ describe("a counted loop", () => {
   });
 });
 
+describe("the position of an item in a loop", () => {
+  const last = (value: unknown) => ({ s: "set", name: "last", value });
+  /** The loops of functions with these bodies, each after a `let last`. */
+  const loopsIn = async (name: string, codes: readonly string[]): Promise<readonly unknown[]> => {
+    const found = await read(LOOPS, name, listing(codes.map((code) => `let last: Nat = 0; ${code} return [last];`)));
+    expect(found.problems).toEqual([]);
+    return codes.map((_, i) => plain(found.fns.find((f) => f.name === `f${i}`)?.body[1]));
+  };
+
+  test("entries and a forEach callback's second parameter are the index of the loop, and only what is named is read", async () => {
+    const ORDER_ITEM = { k: "ref", name: "LineItem" };
+    const taken = { s: "let", name: "qty", k: NAT, value: { v: "field", of: v("lineItem"), field: "qty" } };
+    const of = (index: string | undefined, item: string, body: unknown) => ({ s: "each", item, ...(index !== undefined && { index }), k: NAT, list: v("ns"), body: [body] });
+    const sum = { v: "op", op: "nat.max", args: [v("i"), v("n")] };
+    expect(
+      await loopsIn("loops-entries", [
+        "for (const [i, n] of ns.entries()) last = Math.max(i, n);",
+        "for (const [i, n] of (ns.entries())) { last = Math.max(i, n); }",
+        "for (const [, n] of ns.entries()) last = n;",
+        "for (const [i] of ns.entries()) last = i;",
+        "for (const [a, on] of ns.entries()) last = a;",
+        "for (const [i, { qty }] of lines.entries()) last = i;",
+        "ns.forEach((n, i) => { last = Math.max(i, n); });",
+        "ns.forEach((_, i) => { last = i; });",
+        "lines.forEach(({ qty }, i) => { last = i; });",
+      ]),
+    ).toEqual([
+      of("i", "n", last(sum)),
+      of("i", "n", last(sum)),
+      of(undefined, "n", last(v("n"))),
+      of("i", "nat", last(v("i"))),
+      of("a2", "on2", last(v("a2"))),
+      { s: "each", item: "lineItem", index: "i", k: ORDER_ITEM, list: v("lines"), body: [taken, last(v("i"))] },
+      of("i", "n", last(sum)),
+      of("i", "_", last(v("i"))),
+      { s: "each", item: "lineItem", index: "i", k: ORDER_ITEM, list: v("lines"), body: [taken, last(v("i"))] },
+    ]);
+  }, T);
+
+  test("keys is the counted loop from 0 to the array's length", () =>
+    readsAlike("keys", [
+      ["let last: Nat = 0; for (const i of ns.keys()) last = i; return [last];", "let last: Nat = 0; for (let i = 0; i < ns.length; i++) last = i; return [last];"],
+      ["for (const a of ns.keys()) { if (a > 1) break; } return ns;", "for (let a = 0; a < ns.length; a++) { if (a > 1) break; } return ns;"],
+    ]), T);
+
+  test("entries and keys anywhere else, and a loop that changes the array they go over, are refused", async () => {
+    const ENTRIES = ["`entries` on an array isn't translated yet", "write `for (const [i, x] of xs.entries())`"] as const;
+    const KEYS = ["`keys` on an array isn't translated yet", "write `for (const i of xs.keys())`"] as const;
+    const around = (method: string) => [`\`${method}\` changes \`out\` here, and the loop around it goes over \`out\``, "loop over a copy: [...out]"] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["for (const entry of ns.entries()) {} return ns;", ...ENTRIES],
+      ["for (const [i = 0, n] of ns.entries()) {} return ns;", ...ENTRIES],
+      ["for (const [...both] of ns.entries()) {} return ns;", ...ENTRIES],
+      ["const all = [...ns.entries()]; return ns;", ...ENTRIES],
+      ["ns.entries(); return ns;", ...ENTRIES],
+      ["const all = [...ns.keys()]; return ns;", ...KEYS],
+      ["for (const [i, n] of ns.entries()) { i = 1; } return ns;", "`i` is a const, and it is assigned here", "copy it into a let local first"],
+      ["for (const i of ns.keys()) { i = 1; } return ns;", "`i` is a const, and it is assigned here", "copy it into a let local first"],
+      ["const out: Nat[] = []; for (const [i, n] of out.entries()) out.push(n); return out;", ...around("push")],
+      ["const out: Nat[] = []; for (const i of out.keys()) out.unshift(i); return out;", ...around("unshift")],
+    ];
+    const refused = await read(LOOPS, "entries-refused", listing(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+    expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
+  }, T);
+});
+
 /** Functions f0, f1... over the same parameters, one for each body. */
-const listing = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(ns: Nat[], rows: Nat[][], events: PaymentEvent[], maybe: Nat[] | undefined, a: Nat, on: boolean): Nat[] { ${code} }\n`).join("");
+const listing = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(ns: Nat[], rows: Nat[][], events: PaymentEvent[], lines: LineItem[], maybe: Nat[] | undefined, a: Nat, on: boolean): Nat[] { ${code} }\n`).join("");
 
 /** Checks that both sides of each pair read, and to the same host IR. */
 const readsAlike = async (name: string, pairs: readonly (readonly [written: string, meant: string])[]): Promise<void> => {
@@ -167,6 +234,35 @@ const readsAlike = async (name: string, pairs: readonly (readonly [written: stri
   };
   expect(await bodiesOf(0)).toEqual(await bodiesOf(1));
 };
+
+describe("a while loop that counts", () => {
+  const LAST = "let last: Nat = 0;";
+  const after = (code: string, to: string) => `${LAST} let i: Nat = a; ${code} i = Math.max(i, ${to}); return [last, i];`;
+
+  test("reads as the for loop from what its counter is, and leaves the counter at what stopped it", () =>
+    readsAlike("while", [
+      [`${LAST} let i: Nat = a; while (i < ns.length) { last = i; i++; } return [last, i];`, after("for (let i2 = i; i2 < ns.length; i2++) { last = i2; }", "ns.length")],
+      [`${LAST} let i: Nat = a; while ((i <= ns.length)) { last = i; ++i; } return [last, i];`, after("for (let i2 = i; i2 <= ns.length; i2++) { last = i2; }", "ns.length + 1")],
+      [`${LAST} let i: Nat = a; while (i < 9) { last = i; i += 1; } return [last, i];`, after("for (let i2 = i; i2 < 9; i2 = i2 + 1) { last = i2; }", "9")],
+      [`${LAST} let i: Nat = a; while (i < 9) i = i + 1; return [last, i];`, after("for (let i2 = i; i2 < 9; i2++) {}", "9")],
+      // A \`break\` or \`continue\` of a loop or a switch inside the body leaves the step to run.
+      [`${LAST} let i: Nat = 0; while (i < 9) { for (const n of ns) { if (n > i) break; if (on) continue; last = n; } i++; } return [last];`, `${LAST} let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { for (const n of ns) { if (n > i2) break; if (on) continue; last = n; } } i = Math.max(i, 9); return [last];`],
+      [`${LAST} let i: Nat = 0; while (i < 9) { for (const e of events) { switch (e.type) { case "pay": last = i; break; default: last = 1; } } i++; } return [last];`, `${LAST} let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { for (const e of events) { switch (e.type) { case "pay": last = i2; break; default: last = 1; } } } i = Math.max(i, 9); return [last];`],
+      ["let i: Nat = 0; while (i < 9) { if (i > a) return [i]; i++; } return ns;", "let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { if (i2 > a) return [i2]; } i = Math.max(i, 9); return ns;"],
+      ["const out: Nat[] = []; let i: Nat = 0; while (i < 9) { let j: Nat = i; while (j < 9) { out.push(j); j++; } i++; } return out;", "let out: Nat[] = []; let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { let j: Nat = i2; for (let j2 = j; j2 < 9; j2++) { out = [...out, j2]; } j = Math.max(j, 9); } i = Math.max(i, 9); return out;"],
+    ]), T);
+
+  test("a round runs again after the one before it, as in any loop", async () => {
+    const whole = "`push` changes `out` here, and `out` is already used as a whole value in the loop around this";
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["const all: Nat[][] = []; const out: Nat[] = []; let i: Nat = 0; while (i < 9) { out.push(i); all.push(out); i++; } return ns;", whole, "build a new array: [...out, x]"],
+      ["ns.forEach((n) => { let i: Nat = 0; while (i < 9) { if (on) return; i++; } }); return ns;", "a `return` from a loop inside a `forEach` callback isn't translated yet", "move the inner loop into its own function"],
+      ["let i: Nat = 0; while (i < a - 1) { i++; } return [i];", "a - 1 can go below zero, where JavaScript gives a negative number and Bend stops at 0", "guard it: if (a >= 1) { ... }"],
+    ];
+    const refused = await read(LOOPS, "while-again", listing(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+});
 
 describe("items added to a local's own array", () => {
   test("push and unshift read as the spread form does", () =>
@@ -244,8 +340,11 @@ describe("forEach", () => {
   test("any other callback, and its result, are refused", async () => {
     const LOOP = "write a for...of loop";
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-      ["ns.forEach((n, i) => {}); return ns;", "a callback with an index parameter isn't translated yet", LOOP],
-      ["ns.forEach((n, i, all) => {}); return ns;", "a callback with an index parameter isn't translated yet", LOOP],
+      ["ns.forEach((n, i, all) => {}); return ns;", "a callback that takes the array itself isn't translated yet", "read the array by its own name"],
+      ["ns.forEach((n, i = 1) => {}); return ns;", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", LOOP],
+      ["ns.forEach((n, ...more) => {}); return ns;", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", LOOP],
+      ["ns.forEach((n, {}) => {}); return ns;", "a callback parameter that isn't a plain name isn't translated yet", LOOP],
+      ["ns.forEach((n, i) => { i = 1; }); return ns;", "`i` is a parameter, and it is assigned here", "copy it into a let local first"],
       ["ns.forEach(() => {}); return ns;", "a callback that doesn't take the item isn't translated yet", LOOP],
       ["ns.forEach((n = 1) => {}); return ns;", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", LOOP],
       ["ns.forEach(function (n) {}); return ns;", "a callback that isn't an arrow function isn't translated yet", LOOP],
@@ -290,6 +389,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const CONST_HEAD = ["a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`"] as const;
   const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
   const COUNT_INSTEAD = "write a for loop with a count, or for...of";
+  const UNCOUNTED = ["this `while` has no counter that goes up by one to a fixed bound", COUNT_UP] as const;
   const COPY_BOUND = "copy the bound into a const before the loop";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["a = 1;", "`a` is a parameter, and it is assigned here", COPY],
@@ -321,7 +421,23 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["for (let i = 0; i < a; i++) { i = 3; }", "the loop's own update is the only place `i` changes", COPY],
     ["for (let i = 0; i < a; i++) { i++; }", "the loop's own update is the only place `i` changes", COPY],
     ["for (let i = 0; i < events.length; i++) { if (events[i] === other) return true; }", "`events[i]` may be undefined here", "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it"],
-    ["while (a > 1) {}", "a `while` loop isn't translated yet", COUNT_INSTEAD],
+    ["while (a > 1) {}", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { if (i > 3) continue; i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { switch (other.type) { case \"pay\": continue; default: } i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { if (i > 3) break; i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { i += 2; }", ...UNCOUNTED],
+    ["let i = a; while (i < 9) { i--; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { i++; i++; }", ...UNCOUNTED],
+    ["let i = 0; let j = 0; while (i < a) { i++; j++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { if (small > 1) i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a) { let i = 0; i++; }", ...UNCOUNTED],
+    ["let i = 0; let n = a; while (i < n) { n = 3; i++; }", ...UNCOUNTED],
+    ["let i = 0; const out: Nat[] = []; while (i < out.length) { out.push(1); i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a - i) { i++; }", ...UNCOUNTED],
+    ["let i = 0; while (i < a && small > 1) { i++; }", ...UNCOUNTED],
+    ["let i = 0; while (order.expedited) { i++; }", ...UNCOUNTED],
+    ["while (a < 9) { a++; }", ...UNCOUNTED],
+    ["let i: U32 = 0; while (i < a) { i++; }", "`i` is a U32, and a loop counts only with Nat values", "count with a Nat"],
     ["do {} while (a > 1);", "a `do...while` loop isn't translated yet", COUNT_INSTEAD],
     ["for (let e of events) {}", ...CONST_HEAD],
     ["let e = other; for (e of events) {}", ...CONST_HEAD],

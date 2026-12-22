@@ -72,6 +72,14 @@ export function all_skus(lines: LineItem[]): string { return lines.reduce((acc, 
 export function turned(ns: Nat[]): Nat[] { return ns.reduce<Nat[]>((acc, n) => [n, ...acc], []); }
 export function last_of(ns: Nat[]): Nat | undefined { return ns.reduce<Nat | undefined>((acc, n) => n, undefined); }
 export function shadows_acc(acc: Nat, n: Nat, ns: Nat[]): boolean { return ns.reduce((acc, n) => Math.min(acc, n), acc) > n; }
+export function some_at(ns: Nat[]): boolean { return ns.some((n, i) => n > i); }
+export function every_at(ns: Nat[]): boolean { return ns.every((n, i) => { return n > i; }); }
+export function filter_at(ns: Nat[], i: Nat): Nat[] { return ns.filter((n, i) => n > i); }
+export function find_at(ns: Nat[]): Nat | undefined { return ns.find((n, i) => n > i); }
+export function find_index_at(ns: Nat[]): Int { return ns.findIndex((n, i) => n > i); }
+export function map_at(ns: Nat[]): Nat[] { return ns.map((_, i) => i); }
+export function flat_map_at(rows: Nat[][]): Nat[] { return rows.flatMap((row, i) => [i, ...row]); }
+export function reduce_at(ns: Nat[]): Nat { return ns.reduce((acc, n, i) => Math.max(acc, i), 0); }
 export function item_at(ns: Nat[], i: Nat): Nat | undefined { return ns[i]; }
 export function item_by_method(ns: readonly Nat[], i: Nat): Nat | undefined { return ns.at(i + 1); }
 export function or_zero(ns: Nat[]): Nat { return ns[0] ?? 0; }
@@ -144,6 +152,7 @@ export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)
 export const same_most = law((ns: Nat[]) => eq(ns.reduce((acc, n) => Math.max(acc, n), 0), most(ns)));
 export const same_found = law((ns: Nat[]) => eq(ns.find((n) => n > 1), ns.find((n) => n > 1)));
 export const same_rows = law((rows: Nat[][]) => eq(rows.flatMap((row) => row), all_rows(rows)));
+export const same_positions = law((ns: Nat[]) => eq(ns.map((n, i) => i), ns.map((n, i) => i)));
 export const same_place = law((ns: Nat[], n: Nat) => eq(ns.indexOf(n), ns.findIndex((x) => x === n)));
 export const below = law((a: Int) => implies(a === -1, () => eq(-1, a)));
 `,
@@ -195,6 +204,20 @@ describe("array methods", () => {
   test("a callback reads a local", () => {
     expect(returned("reads_local")).toEqual(over("some", v("ns"), "n", NAT, op("nat.lt", v("n"), v("least"))));
   });
+});
+
+test("a callback's parameter after the item is the item's position", () => {
+  const above = (index: string) => op("nat.gt", v("n"), v(index));
+  const at = (how: string, index: string, body: unknown, item = "n") => ({ ...over(how, v("ns"), item, NAT, body), index });
+  expect(returned("some_at")).toEqual(at("some", "i", above("i")));
+  expect(returned("every_at")).toEqual(at("every", "i", above("i")));
+  expect(returned("filter_at")).toEqual(at("filter", "i2", above("i2")));
+  expect(returned("find_at")).toEqual(at("find", "i", above("i")));
+  expect(returned("find_index_at")).toEqual(at("findIndex", "i", above("i")));
+  expect(returned("map_at")).toEqual({ ...at("map", "i", v("i"), "_"), to: NAT });
+  expect(returned("reduce_at")).toEqual({ ...at("fold", "i", op("nat.max", v("acc"), v("i"))), acc: "acc", init: nat(0), to: NAT });
+  expect(returned("flat_map_at")).toMatchObject({ v: "flat", list: { v: "over", how: "map", item: "row", index: "i" } });
+  expect(lawOf("same_positions")).toMatchObject({ lhs: { how: "map", item: "n", index: "i", body: v("i") }, k: { k: "array", item: NAT } });
 });
 
 describe("flat and flatMap", () => {
@@ -496,11 +519,13 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
   const OF_STRINGS = ["join on an array that isn't of strings isn't translated yet", "map each item to a string first"] as const;
   const DEEPER = ["`flat` with a depth other than 1 isn't translated yet", "flatten one level at a time, e.g. `xs.flat().flat()`"] as const;
+  const TAKES_ARRAY = ["a callback that takes the array itself isn't translated yet", "read the array by its own name"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
   const asText = (value: string, k: string) => `\`${value}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`;
   const units = (value: string) => `\`${value}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-    ["return ns.some((n, i) => n > i);", "a callback with an index parameter isn't translated yet", WRITE],
+    ["return ns.some((n, i, all) => n > i);", ...TAKES_ARRAY],
+    ["return ns.some((n, i = 1) => n > i);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
     ["return ns.some((n) => { const twice = n + n; return twice > 2; });", "a callback with more than a `return` in its body isn't translated yet", WRITE],
     ["return ns.some(positive);", "a function passed by name (`positive`) isn't translated yet", WRITE],
     ["return ns.some(function (n) { return n > 1; });", "a callback that isn't an arrow function isn't translated yet", WRITE],
@@ -509,17 +534,16 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return lines.some(({ qty }) => qty > 1);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
     ["return ns.some((n) => n);", "`n` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return ns.reduce((acc, n) => Math.max(acc, n)) > 1;", "reduce without a start value throws on an empty array", "pass the start value as the second argument"],
-    ["return ns.reduce((acc, n, i) => i, 0) > 1;", "a callback with an index parameter isn't translated yet", LOOP],
-    ["return ns.reduce((acc, n, i, all) => all.length, 0) > 1;", "a callback with an index parameter isn't translated yet", LOOP],
+    ["return ns.reduce((acc, n, i, all) => all.length, 0) > 1;", ...TAKES_ARRAY],
     ["return ns.reduce((acc) => acc, 0) > 1;", "a callback that doesn't take the running value and the item isn't translated yet", WRITE_REDUCER],
     ["return ns.reduce((acc, n) => { const next = Math.max(acc, n); return next; }, 0) > 1;", "a callback with more than a `return` in its body isn't translated yet", WRITE_REDUCER],
     ["return ns.reduce(larger, 0) > 1;", "a function passed by name (`larger`) isn't translated yet", WRITE_REDUCER],
     ["return ns.reduce((acc, n) => Math.max(acc, n), 0, 1) > 1;", "`reduce` is translated only with a callback and a start value, and it is given 3 argument(s)", "write `xs.reduce((acc, x) => <expression>, start)`"],
     ["return ns.reduce((acc, n) => small, 0) > 1;", "`reduce` starts from a Nat, and its callback gives a U32", "hold the start value in a const with its type, e.g. `const start: U32 = ...`"],
     ["return ns.reduce((acc, n) => ns[0], 0) > 1;", "`ns[0]` may be undefined here", IN_CONST],
-    ["const one = ns.find((n, i) => i > 1); return on;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["const one = ns.find((n, i, all) => i > 1); return on;", ...TAKES_ARRAY],
     ["return ns.find((n) => n > 1) === 2;", "`ns.find((n) => n > 1)` may be undefined here", IN_CONST],
-    ["return ns.findIndex((n, i) => i > 1) === 0;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["return ns.findIndex((n, i, all) => i > 1) === 0;", ...TAKES_ARRAY],
     ["return ns.findIndex((n) => n > 1, on) === 0;", "`findIndex` is translated only with one argument, and it is given 2", WRITE],
     ["return ns.indexOf(1, 2) === 0;", "`indexOf` is translated only with one argument, and it is given 2", "write `xs.indexOf(x)`"],
     ["return roles.indexOf(role) === 0;", "`indexOf` compares two values of the union type Role", "compare each against a literal"],
@@ -532,7 +556,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const all = rows.flat(a); return on;", ...DEEPER],
     ["const all = ns.flat(); return on;", "`flat` on a Nat[] isn't translated yet", "call it on an array of arrays"],
     ["const all = ns.flatMap((n) => n); return on;", "a `flatMap` callback that gives a Nat isn't translated yet", "give an array from it, e.g. `(x) => [x]`, or use `map`"],
-    ["const all = rows.flatMap((row, i) => row); return on;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["const all = rows.flatMap((row, i, all) => row); return on;", ...TAKES_ARRAY],
     ["const all = rows.flatMap((row) => row, on); return on;", "`flatMap` is translated only with one argument, and it is given 2", WRITE],
     ["ns.forEach((n) => n, on); return on;", "`forEach` is translated only with one argument, and it is given 2", LOOP],
     ["ns.forEach((n) => n); return on;", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],

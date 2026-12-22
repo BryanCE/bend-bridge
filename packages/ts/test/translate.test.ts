@@ -230,7 +230,7 @@ describe("the bridge stops", () => {
     const { dir } = built("refused");
     edit(join(dir, "src/payments.ts"), "  switch (state.status) {", "  while (false) {}\n  switch (state.status) {");
     const r = build(dir);
-    expect(r.out).toMatch(/- src\/payments\.ts:\d+\n {6}a `while` loop isn't translated yet\n {6}fix: write a for loop with a count, or for\.\.\.of/);
+    expect(r.out).toMatch(/- src\/payments\.ts:\d+\n {6}this `while` has no counter that goes up by one to a fixed bound\n {6}fix: write `for \(let i = 0; i < n; i\+\+\)`, or loop over an array with for\.\.\.of/);
     expect(r.code).toBe(1);
   }, T);
 

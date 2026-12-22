@@ -44,7 +44,8 @@ const rangeProblem = (found: RangeFinding, under: (condition: string) => string)
 export const reportRanges = (cx: Context, fns: readonly HostFn[], laws: readonly HostLaw[]): void => {
   const report = (found: RangeFinding, under: (condition: string) => string): void => {
     const [problem, fix] = rangeProblem(found, under);
-    cx.problems.push({ where: found.at, problem, fix });
+    // A bound written once is a value twice in the IR of a `while`: what the loop stops at, and what its counter is after it.
+    if (!cx.problems.some((p) => p.where === found.at && p.problem === problem && p.fix === fix)) cx.problems.push({ where: found.at, problem, fix });
   };
   for (const found of checkRanges(fns, cx.decls)) report(found, inFunction);
   // A law can also take a function's own operation out of range: that one is guarded in the function.

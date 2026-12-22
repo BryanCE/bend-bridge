@@ -4,8 +4,8 @@
  * @module
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
+import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList, WhileStatement } from "typescript/ast";
+import { isArrayBindingPattern, isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConstTypeReference, isContinueStatement, isElementAccessExpression, isExportDeclaration, isExpressionStatement, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isSwitchStatement, isVariableDeclarationList, isWhileStatement } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -134,17 +134,58 @@ export const stepIn = (e: Expression): Step | undefined => {
   return e.operator === SyntaxKind.MinusMinusToken ? { target: e.operand, by: "-" } : undefined;
 };
 
-/** The step `x += 1` or `x -= 1` is; undefined for any other expression. */
-const longStepIn = (e: Expression): Step | undefined => {
-  if (!isBinaryExpression(e)) return undefined;
-  const amount = bare(e.right);
-  if (!isNumericLiteral(amount) || Number(amount.text) !== 1) return undefined;
-  if (e.operatorToken.kind === SyntaxKind.PlusEqualsToken) return { target: e.left, by: "+" };
-  return e.operatorToken.kind === SyntaxKind.MinusEqualsToken ? { target: e.left, by: "-" } : undefined;
+/** Whether `e` writes the number 1. */
+const isOne = (e: Expression): boolean => {
+  const written = bare(e);
+  return isNumericLiteral(written) && Number(written.text) === 1;
 };
 
-/** What the head of a counted loop writes: its index, the value that starts at, and its bound, which is itself counted when the loop goes `through` it (`i <= b`). */
-type Counting = { readonly index: Identifier; readonly from: Expression; readonly bound: Expression; readonly through: boolean };
+/** Whether `e` reads the variable `name`. */
+const isNamed = (e: Expression, name: string): boolean => {
+  const read = bare(e);
+  return isIdentifier(read) && read.text === name;
+};
+
+/** The step `x = x + 1` or `x = x - 1` is; undefined for any other assignment. */
+const writtenOut = (target: Expression, given: Expression): Step | undefined => {
+  const to = bare(target);
+  const sum = bare(given);
+  if (!isIdentifier(to) || !isBinaryExpression(sum) || !isNamed(sum.left, to.text) || !isOne(sum.right)) return undefined;
+  if (sum.operatorToken.kind === SyntaxKind.PlusToken) return { target, by: "+" };
+  return sum.operatorToken.kind === SyntaxKind.MinusToken ? { target, by: "-" } : undefined;
+};
+
+/** The step `x += 1`, `x -= 1`, `x = x + 1` or `x = x - 1` is; undefined for any other expression. */
+const longStepIn = (e: Expression): Step | undefined => {
+  if (!isBinaryExpression(e)) return undefined;
+  const { kind } = e.operatorToken;
+  if (kind === SyntaxKind.EqualsToken) return writtenOut(e.left, e.right);
+  if (!isOne(e.right)) return undefined;
+  if (kind === SyntaxKind.PlusEqualsToken) return { target: e.left, by: "+" };
+  return kind === SyntaxKind.MinusEqualsToken ? { target: e.left, by: "-" } : undefined;
+};
+
+/** The step that `e`, the update of a loop, makes, however it writes it; undefined when it makes none. */
+const updateIn = (e: Expression): Step | undefined => {
+  const update = bare(e);
+  return stepIn(update) ?? longStepIn(update);
+};
+
+/** What a counted loop goes up to: its bound, which is itself counted when the loop goes `through` it (`i <= b`). */
+type UpTo = { readonly bound: Expression; readonly through: boolean };
+
+/** What the test `i < b` or `i <= b` says that `index` goes up to; undefined for any other test. */
+const upToIn = (condition: Expression): (UpTo & { readonly index: Identifier }) | undefined => {
+  const test = bare(condition);
+  if (!isBinaryExpression(test)) return undefined;
+  const index = bare(test.left);
+  const { kind } = test.operatorToken;
+  if (!isIdentifier(index) || (kind !== SyntaxKind.LessThanToken && kind !== SyntaxKind.LessThanEqualsToken)) return undefined;
+  return { index, bound: test.right, through: kind === SyntaxKind.LessThanEqualsToken };
+};
+
+/** What the head of a counted loop writes: its index, the value that starts at, and what it goes up to. */
+type Counting = UpTo & { readonly index: Identifier; readonly from: Expression };
 
 /** The index `st` declares and the value it starts at; or what the loop is called, when it declares anything else. */
 const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | "from"> | string => {
@@ -162,15 +203,40 @@ export const countingIn = (st: ForStatement): Counting | string => {
   if (typeof start === "string") return start;
   if (!st.condition) return "a `for` loop with no condition";
   if (!st.incrementor) return "a `for` loop with no update";
-  const isIndex = (e: Expression): boolean => { const read = bare(e); return isIdentifier(read) && read.text === start.index.text; };
-  const update = bare(st.incrementor);
-  const step = stepIn(update) ?? longStepIn(update);
-  if (!step || !isIndex(step.target)) return "a `for` loop with a step other than one";
+  const step = updateIn(st.incrementor);
+  if (!step || !isNamed(step.target, start.index.text)) return "a `for` loop with a step other than one";
   if (step.by === "-") return "a `for` loop that counts down";
-  const test = bare(st.condition);
-  const token = isBinaryExpression(test) && isIndex(test.left) ? test.operatorToken.kind : undefined;
-  if (!isBinaryExpression(test) || (token !== SyntaxKind.LessThanToken && token !== SyntaxKind.LessThanEqualsToken)) return "a `for` loop with a condition other than `i < n` or `i <= n`";
-  return { ...start, bound: test.right, through: token === SyntaxKind.LessThanEqualsToken };
+  const upTo = upToIn(st.condition);
+  return upTo?.index.text === start.index.text ? { ...upTo, ...start } : "a `for` loop with a condition other than `i < n` or `i <= n`";
+};
+
+/** Whether `n` is a loop that bend-ts reads. */
+export const isLoop = (n: Node): n is ForOfStatement | ForStatement | WhileStatement => isForOfStatement(n) || isForStatement(n) || isWhileStatement(n);
+
+/** Whether `n`, a part of a loop's body, has a `break` or a `continue` of that loop in it, and not only of a loop or a `switch` inside it. */
+const cutsShort = (n: Node, inSwitch = false): boolean =>
+  isContinueStatement(n) || (isBreakStatement(n) && !inSwitch) || (!isLoop(n) && (n.forEachChild((part) => cutsShort(part, inSwitch || isSwitchStatement(n)) || undefined) ?? false));
+
+/** What a `while` that counts writes: its counter where the test reads it and where the last statement steps it, what that goes up to, and the statements each round runs before the step. */
+type CountingWhile = UpTo & { readonly index: Identifier; readonly stepped: Identifier; readonly rounds: readonly Statement[] };
+
+/** What `st` writes, when it is `while (i < b) { ...; i++; }` or its like, and nothing in it skips the step or leaves the loop early; undefined for any other `while`. */
+export const countingWhileIn = (st: WhileStatement): CountingWhile | undefined => {
+  const upTo = upToIn(st.expression);
+  const body = isBlock(st.statement) ? [...st.statement.statements] : [st.statement];
+  const last = body.pop();
+  const step = last && isExpressionStatement(last) ? updateIn(last.expression) : undefined;
+  const stepped = step?.by === "+" ? bare(step.target) : undefined;
+  if (!upTo || !stepped || !isIdentifier(stepped) || body.some((part) => cutsShort(part))) return undefined;
+  return { ...upTo, stepped, rounds: body };
+};
+
+/** The names that pattern `to` gives the parts of an entry of `xs.entries()`: `i` and `x` for `[i, x]`, where either may be left out; undefined for any other pattern. */
+export const entryIn = (to: BindingName): { readonly index: Identifier | undefined; readonly item: BindingName | undefined } | undefined => {
+  if (!isArrayBindingPattern(to) || to.elements.length > 2 || to.elements.some((part) => part.dotDotDotToken !== undefined || part.initializer !== undefined)) return undefined;
+  const [index, item] = to.elements.map((part) => part.name);
+  if (index && !isIdentifier(index)) return undefined;
+  return (index ?? item) ? { index, item } : undefined;
 };
 
 /** What `arrow` returns, when that is all it does. */
@@ -183,7 +249,7 @@ export const returnedBy = ({ body }: ArrowFunction): Expression | undefined => {
 /** What a `return` at `n` leaves: its whole function, or the callback it is in, which runs once a round, from inside a loop of the callback's own or not. */
 export const leftAt = ({ parent }: Node, inLoop = false): "function" | "round" | "loop in a round" => {
   if (isFunctionDeclaration(parent)) return "function";
-  if (!isArrowFunction(parent)) return leftAt(parent, inLoop || isForOfStatement(parent) || isForStatement(parent));
+  if (!isArrowFunction(parent)) return leftAt(parent, inLoop || isLoop(parent));
   let holder: Node = parent.parent;
   while (isParenthesizedExpression(holder)) holder = holder.parent;
   if (!isCallExpression(holder)) return "function";

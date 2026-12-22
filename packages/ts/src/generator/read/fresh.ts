@@ -4,10 +4,10 @@
  * @module
  */
 import type { Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isForStatement, isIdentifier, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isIdentifier, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isVariableDeclaration } from "typescript/ast/is";
 import { type Advice, type Context, type Local, symbolRead } from "./context.ts";
 import { entriesOf } from "./entries.ts";
-import { bare, fieldsReadFrom } from "./syntax.ts";
+import { bare, fieldsReadFrom, isLoop } from "./syntax.ts";
 
 /** How each kind of value that can change in place is made new: whether an expression is a literal of it, the name a message gives a copy that has none, and the copy of what `text` writes. */
 const MADE = {
@@ -63,7 +63,7 @@ const uncopiedIn = (cx: Context, literal: ObjectLiteralExpression, [field, ...de
 /** Where the code that can run before `whole` ends, once `declared` has run: a loop around `whole`, or the callback of a `forEach`, runs all of its body again. */
 const reachOf = (whole: Expression, declared: VariableDeclaration): number => {
   let { end } = whole;
-  for (let n: Node = whole; n.pos > declared.pos; n = n.parent) if (isForOfStatement(n) || isForStatement(n) || isArrowFunction(n)) ({ end } = n);
+  for (let n: Node = whole; n.pos > declared.pos; n = n.parent) if (isLoop(n) || isArrowFunction(n)) ({ end } = n);
   return end;
 };
 
@@ -103,7 +103,7 @@ const usesBefore = (cx: Context, root: Identifier, whole: Expression, declared: 
 const readAgain = async (cx: Context, root: Identifier, whole: Expression, declared: VariableDeclaration): Promise<boolean> => {
   let left: Node | undefined;
   for (let n: Node = whole; n.pos > declared.pos; n = n.parent) {
-    if (isArrowFunction(n) || (!left && (isForOfStatement(n) || isForStatement(n)))) return true;
+    if (isArrowFunction(n) || (!left && isLoop(n))) return true;
     if (isReturnStatement(n)) left = n;
   }
   const last = left ?? declared.parent.parent.parent;
@@ -130,12 +130,15 @@ const takes = (id: Identifier, held: readonly PropertyAccessExpression[]): boole
   return read.length < held.length || !givesItems(id);
 };
 
-/** The loop that goes over `e`, by `for...of` or `forEach`; undefined when none does. */
+/** The loop that goes over `e`, by `for...of`, over its items, `e.entries()` or `e.keys()`, or by `forEach`; undefined when none does. */
 const loopOver = (e: Expression): Node | undefined => {
   const { parent } = e;
   if (isParenthesizedExpression(parent)) return loopOver(parent);
   if (isForOfStatement(parent)) return parent.expression === e ? parent : undefined;
-  return isPropertyAccessExpression(parent) && parent.name.text === "forEach" && isCallExpression(parent.parent) ? parent.parent : undefined;
+  if (!isPropertyAccessExpression(parent) || !isCallExpression(parent.parent)) return undefined;
+  const { text } = parent.name;
+  if (text === "forEach") return parent.parent;
+  return text === "entries" || text === "keys" ? loopOver(parent.parent) : undefined;
 };
 
 /** Whether a loop around `whole` goes over the array that `id` names: JavaScript goes on to what the loop adds to it, and Bend goes over the items it started with. */

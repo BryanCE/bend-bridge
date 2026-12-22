@@ -5,14 +5,14 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement } from "typescript/ast";
-import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
+import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
-import { countedOf, eachOf, forEachOf } from "./loops.ts";
+import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
 import { allOf } from "./operators.ts";
@@ -21,14 +21,11 @@ import { signatureOf } from "./select.ts";
 import { bare, docOf, joinedBy, leftAt, mentions, methodIn } from "./syntax.ts";
 import { refusalOf } from "./values.ts";
 
-const COUNT_INSTEAD = "write a for loop with a count, or for...of";
-
 /** The refusal of each statement that isn't translated. A new form adds a row. */
 const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.ExpressionStatement, { what: "a statement with no result (a call or `void`)", fix: "Bend is pure: compute a value, and return it or assign it to a `let` local" }],
   [SyntaxKind.ForInStatement, { what: "a `for...in` loop", fix: "iterate a Map or Record outside the proven function" }],
-  [SyntaxKind.WhileStatement, { what: "a `while` loop", fix: COUNT_INSTEAD }],
-  [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: COUNT_INSTEAD }],
+  [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: "write a for loop with a count, or for...of" }],
   // A labelled `break` or `continue` is always inside one of these.
   [SyntaxKind.LabeledStatement, { what: "a labelled loop, `break` or `continue`", fix: "return from the function, or move the inner loop into its own function" }],
   [SyntaxKind.ThrowStatement, { what: "`throw`", fix: "return a union case for the error instead (e.g. `{ status: \"failed\" }`)" }],
@@ -244,6 +241,7 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
   if (isForStatement(st)) return countedOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
+  if (isWhileStatement(st)) return whileOf(cx, st, scope, (rounds, inside) => stmts(cx, rounds, ret, inside));
   if (isExpressionStatement(st)) return ranFor(cx, st.expression, ret, scope);
   if (isBreakStatement(st) && leavesSwitch(st)) return cx.refuse(st, ...EARLY_BREAK);
   if (isBreakStatement(st) || isContinueStatement(st)) return { stmts: [{ s: isBreakStatement(st) ? "break" : "continue", at: cx.where(st) }], scope };

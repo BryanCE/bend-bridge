@@ -19,8 +19,10 @@ compares the translation with the original. `examples/access` is the test bed, a
   condition, and Bend gets the condition as a hypothesis. A law that calls an unselected function fails
   and names the function and its file.
 - **What the TS reader takes.** `switch` and `if` on a tag, `if` on a condition, `const` and `let`,
-  assignment, `for...of` over an array, `forEach`, counted loops (`for (let i = a; i < b; i++)` with a
-  bound the body leaves alone), `break`, `continue`, `x++`, field reads and property chains
+  assignment, `for...of` over an array, its `entries()` or its `keys()`, `forEach`, counted loops
+  (`for (let i = a; i < b; i++)` with a bound the body leaves alone, and a `while (i < b)` whose last
+  statement is `i++` and that has no `break` or `continue` of its own), `break` and `continue` in a `for`
+  or `for...of`, `x++`, field reads and property chains
   (`order.customer.name`, `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), a
   tag test that narrows inside `? :`, `&&` and `||`, unions tagged by a string or a boolean field, string
   enums, object and array literals, object spread, `[first, ...rest]`, tuples, object and array patterns
@@ -204,7 +206,7 @@ takes only parameters, and termination is structural, read left to right.
     body, each with `break`/`continue`. Indexed reads are fused into traversals or need bounds evidence.
     (P1 #19)
 - Refused, each with a fix:
-  - `while`, `do...while`, `for...in`.
+  - A `while` that isn't a counted loop, `do...while`, `for...in`.
   - `throw`/`try`, `async`, classes and `this`.
   - In-place change of a parameter or an aliased value (aliases are tracked through nested fields,
     captures and calls: `{...ledger}` still shares `balances`).
@@ -213,7 +215,7 @@ takes only parameters, and termination is structural, read left to right.
   - Closures used as values.
   - Recursion that isn't structural on a matched parameter, and mutual recursion (Bend forbids it).
   - `F32` arithmetic.
-- **Later:** `while` with a developer-written decreasing measure (`// @decreases expr`), compiled to recursion
+- **Later:** any other `while`, with a developer-written decreasing measure (`// @decreases expr`), compiled to recursion
   on fuel, with "the measure shrinks" as a generated law (hax's `while_loop`).
 
 **Loops** (Aeneas): a loop becomes `f.loop0(shrinking, ...carried)`, where `carried` is every local the body
@@ -293,7 +295,7 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    sets on a fresh local copy, `forEach`, `Math.abs`, `reverse`, `findIndex`, and narrowing inside
    `? :`, `&&` and `||`. Inputs that bound a counted loop are drawn small. Ten untuned trial modules
    build end to end with every law found by bend-ts.
-10. Next: more trial modules to find the forms still refused; `while`; generic functions.
+10. Next: more trial modules to find the forms still refused; a `while` that doesn't count; generic functions.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every counter and running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.
