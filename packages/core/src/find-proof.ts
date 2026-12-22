@@ -2,7 +2,7 @@
  * The proof search: candidate proofs of a law, in a fixed order, until Bend accepts one. Nothing
  * here is trusted: every candidate is a Bend def, and Bend's checker decides.
  *
- * Pure: the caller runs Bend (`accepts`) and writes the files. Each step is a file under `search/`.
+ * Pure: the caller runs Bend (`accepts`), which may take time, and writes the files. The search asks for one check at a time, and waits for it. Each step is a file under `search/`.
  *
  * @module
  */
@@ -11,6 +11,7 @@ import type { BendLaw } from "./bend-term.ts";
 import type { Decl } from "./ir.ts";
 import { contextOf } from "./search/context.ts";
 import { reuseEarlier } from "./search/earlier.ts";
+import type { Helper } from "./search/helper-laws.ts";
 import { shapesOf } from "./search/shapes.ts";
 import { help, helpersFor, lastAnswer, lastHelpersFor, prove, tableHelpersFor, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
 
@@ -61,11 +62,11 @@ export type SearchInput = {
    */
   readonly earlier: ReadonlyMap<string, FoundProof>;
   /**
-   * Checks one candidate body for a law: undefined when Bend accepts it, else Bend's output. The body may use the laws in `proven`
+   * Checks one candidate body for a law, in its own time: undefined when Bend accepts it, else Bend's output. The body may use the laws in `proven`
    * and the law itself as `L.<law>`, so the file it checks holds each of those with its proof, in order, above the law. It must put
    * every body of a law at the same line of that file for the same `proven`. The search also uses it to have Bend print a lemma.
    */
-  readonly accepts: (law: BendLaw, body: readonly string[], proven: readonly FoundProof[]) => string | undefined;
+  readonly accepts: (law: BendLaw, body: readonly string[], proven: readonly FoundProof[]) => Promise<string | undefined>;
   /** The most candidates tried for one law in one turn, the one from `earlier` not counted. */
   readonly limit: number;
 };
@@ -150,25 +151,32 @@ export type SearchInput = {
  * and `!` gets the helper law that the two are equal whatever those terms are, as one of its three. It is stated only where the
  * truth table says so, and proven by a split on every variable. It too gives the open laws all their turns again.
  */
-export function findProofs(input: SearchInput): Search {
+export async function findProofs(input: SearchInput): Promise<Search> {
   const context = contextOf(input);
   const { found, ways } = context;
-  const reused = reuseEarlier(input, context);
+  const reused = await reuseEarlier(input, context);
   const refuted: ({ readonly law: BendLaw } & Disproof)[] = [];
   /** Give a law of the developer's a turn, one that splits further when `deeper`; whether it is still open. */
-  const isOpen = (o: Unproven, deeper: boolean): boolean => {
-    const proved = prove(context, o, deeper);
+  const isOpen = async (o: Unproven, deeper: boolean): Promise<boolean> => {
+    const proved = await prove(context, o, deeper);
     if (typeof proved === "object") refuted.push({ law: o.law, ...proved });
     return proved === false;
   };
   let open = input.laws.filter((law) => !reused.has(law)).map((law) => unproven(context, law, shapesOf(law, ways)));
   /** Give every open law a turn; whether one was found. */
-  const turns = (deeper: boolean): boolean => {
+  const turns = async (deeper: boolean): Promise<boolean> => {
     const before = found.length;
-    open = open.filter((o) => isOpen(o, deeper));
+    const left: Unproven[] = [];
+    for (const o of open) if (await isOpen(o, deeper)) left.push(o);
+    open = left;
     return found.length > before;
   };
-  while (turns(false) || open.some((o) => help(context, o, helpersFor(context, o))) || turns(true)
-    || open.some((o) => help(context, o, lastHelpersFor(context, o))) || open.some((o) => help(context, o, tableHelpersFor(o))));
+  /** Try the helper laws `helpers` gives for each open law, in order, until one is found; whether one was. */
+  const helped = async (helpers: (o: Unproven) => Iterable<Helper> | AsyncIterable<Helper>): Promise<boolean> => {
+    for (const o of open) if (await help(context, o, helpers(o))) return true;
+    return false;
+  };
+  while ((await turns(false)) || (await helped((o) => helpersFor(context, o))) || (await turns(true))
+    || (await helped((o) => lastHelpersFor(context, o))) || (await helped(tableHelpersFor)));
   return { found: withoutUnused(found), reused: reused.size, refuted, open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }

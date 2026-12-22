@@ -14,8 +14,8 @@ const keepsLength = (name: string, sort: HostFn, list: K, item: K) => {
 test.each([
   { name: "records by a number", ...keepsLength("sorted_jobs", freshestFirst, JOBS, JOB), item: "T.Job", insert: "P.freshestFirst.insert_a(xs_head, v)" },
   { name: "numbers", ...keepsLength("sorted_numbers", rising, NATS, NAT), item: "Nat", insert: "P.rising.insert_a(xs_head, v)" },
-])("a sorted list is as long as the list: found with a helper law about the insert, for any list in place of the sorted rest: $name", ({ l, module, item, insert }) => {
-  const { found, open } = search([l], LIMIT, module, lemmas);
+])("a sorted list is as long as the list: found with a helper law about the insert, for any list in place of the sorted rest: $name", async ({ l, module, item, insert }) => {
+  const { found, open } = await search([l], LIMIT, module, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   // The insert's own condition is split inside the helper law, which is found by induction on the new list.
   expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1.helper1`, l.name], [`${l.name}.helper1`, l.name], [l.name, undefined]]);
@@ -26,9 +26,9 @@ test.each([
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", () => {
+test("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", async () => {
   const { l, module } = lawWithDefs("freshest_of", { jobs: JOBS, id: STRING }, op("nat.le", jobCount(of(freshestOf, v("jobs"), v("id"))), jobCount(v("jobs"))), lit(BOOL, true), [], BOOL);
-  const { found, open } = search([l], LIMIT, module, lemmas);
+  const { found, open } = await search([l], LIMIT, module, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.law.name)).toEqual([".helper1.helper1.helper1", ".helper1.helper1", ".helper1", ""].map((helper) => l.name + helper));
   const { law } = found[1]!;
@@ -36,9 +36,9 @@ test("a filtered, sorted list is no longer than the list: the insert's helper la
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
-test("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", () => {
+test("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", async () => {
   const { l, module } = lawWithDefs("sorting_twice", { xs: NATS }, of(rising, of(rising, v("xs"))), of(rising, v("xs")), [], NATS);
-  const { found, open, attempts } = search([l], LIMIT, module, lemmas);
+  const { found, open, attempts } = await search([l], LIMIT, module, lemmas);
   expect(found).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(attempts).toBeLessThanOrEqual(LIMIT * 4);

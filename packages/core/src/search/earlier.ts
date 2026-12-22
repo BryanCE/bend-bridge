@@ -25,10 +25,10 @@ function earlierFor({ laws, earlier }: SearchInput): readonly FoundProof[] {
 }
 
 /** Keep each earlier proof Bend still accepts, one attempt each; the developer's laws that have theirs. */
-export function reuseEarlier(input: SearchInput, { accepts, found, stated, keep }: Context): ReadonlySet<BendLaw> {
+export async function reuseEarlier(input: SearchInput, { accepts, found, stated, keep }: Context): Promise<ReadonlySet<BendLaw>> {
   const reused = new Set<BendLaw>();
   for (const proof of earlierFor(input)) {
-    if (accepts(proof.law, proof.body, found) !== undefined) continue;
+    if ((await accepts(proof.law, proof.body, found)) !== undefined) continue;
     keep(proof);
     if (proof.helps) stated.add(claimOf(proof.law));
     else reused.add(proof.law);

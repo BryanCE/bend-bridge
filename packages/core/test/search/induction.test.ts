@@ -104,8 +104,8 @@ const refundedStart: BendLaw = { ...stays("refunded_start", [events, { name: "s"
 /** How many attempts each law takes. */
 const ATTEMPTS: Readonly<Record<string, number>> = { refunded_stays: 5, failed_stays: 4, eq_self: 2, stops: 5, drains_first: 5, drains_last: 5 };
 /** The one proof found for `l`. */
-const proofOf = (l: BendLaw): string => {
-  const { found, open, attempts } = search([l], LIMIT, module);
+const proofOf = async (l: BendLaw): Promise<string> => {
+  const { found, open, attempts } = await search([l], LIMIT, module);
   expect(open).toEqual([]);
   const expected = ATTEMPTS[l.name];
   expect(expected).toBeDefined();
@@ -116,60 +116,60 @@ const proofOf = (l: BendLaw): string => {
 const headSplit = (pay: string, refundArm: string, decline: string): string =>
   ["  match events:", "    case Nil{}: {==}", "    case Con{events_head, events_tail}:", "      match events_head:", `        case T.Pay{events_head_amountCents}: ${pay}`, `        case T.Refund{}: ${refundArm}`, `        case T.Decline{}: ${decline}`].join("\n");
 
-test("a law over every list of events is found with the head split", () => {
+test("a law over every list of events is found with the head split", async () => {
   const refundedCall = "L.refunded_stays(events_tail, n)";
-  expect(proofOf(refundedStays)).toBe(headSplit(refundedCall, refundedCall, refundedCall));
+  expect(await proofOf(refundedStays)).toBe(headSplit(refundedCall, refundedCall, refundedCall));
   const failedCall = "L.failed_stays(events_tail)";
-  expect(proofOf(failedStays)).toBe(headSplit(failedCall, failedCall, failedCall));
+  expect(await proofOf(failedStays)).toBe(headSplit(failedCall, failedCall, failedCall));
 }, T);
 
-test("a law with a condition on the start state passes its hypothesis on, and refutes the arms it rules out", () => {
-  const { found, open } = search([refundedStart], 40, module);
+test("a law with a condition on the start state passes its hypothesis on, and refutes the arms it rules out", async () => {
+  const { found, open } = await search([refundedStart], 40, module);
   expect(open).toEqual([]);
   const body = found[0]!.body.join("\n");
   expect(body).toContain("L.refunded_start(events_tail, T.Refunded{s_amountCents}, h1)");
   expect(body).toContain("%h1 : {Bool.pick(T.PaymentState, _, P.replay(events, s), s) == s : T.PaymentState}");
 }, T);
 
-test("a law over every Nat is found", () => {
-  expect(proofOf(eqSelf)).toBe(["  match a:", "    case Zero{}: {==}", "    case Succ{a_pred}: L.eq_self(a_pred)"].join("\n"));
+test("a law over every Nat is found", async () => {
+  expect(await proofOf(eqSelf)).toBe(["  match a:", "    case Zero{}: {==}", "    case Succ{a_pred}: L.eq_self(a_pred)"].join("\n"));
 }, T);
 
-test("an arm that only computes doesn't call the law", () => {
-  expect(proofOf(stops)).toBe(headSplit("{==}", "L.stops(events_tail)", "L.stops(events_tail)"));
+test("an arm that only computes doesn't call the law", async () => {
+  expect(await proofOf(stops)).toBe(headSplit("{==}", "L.stops(events_tail)", "L.stops(events_tail)"));
 }, T);
 
-test("how a proof goes names every parameter it splits, in the order the law declares them", () => {
-  const { found } = search([drainsFirst, drainsLast], LIMIT, module);
+test("how a proof goes names every parameter it splits, in the order the law declares them", async () => {
+  const { found } = await search([drainsFirst, drainsLast], LIMIT, module);
   expect(found.map((f) => f.how)).toEqual([{ method: "induction", on: ["fast", "events"], uses: [] }, { method: "induction", on: ["events", "fast"], uses: [] }]);
 }, T);
 
-test("another parameter is split too, wherever it is declared", () => {
-  expect(proofOf(drainsFirst)).toContain("case Con{events_head, events_tail}: L.drains_first(False{}, events_tail)");
-  expect(proofOf(drainsLast)).toContain("case False{}: L.drains_last(events_tail, False{})");
+test("another parameter is split too, wherever it is declared", async () => {
+  expect(await proofOf(drainsFirst)).toContain("case Con{events_head, events_tail}: L.drains_first(False{}, events_tail)");
+  expect(await proofOf(drainsLast)).toContain("case False{}: L.drains_last(events_tail, False{})");
 }, T);
 
 test.each([
   [holds("only_zero", [{ name: "a", type: "Nat" }], call("P.is_eq", x("a"), { t: "lit", text: "0n" })), "a", "1n+a_pred"],
   [holds("never_pays_first", [events], call("P.no_pay_first", x("events"))), "events", "T.Pay{events_head_amountCents} <> events_tail"],
   [{ ...holds("nothing_drains", [events], call("P.drains", yes, x("events"))), rhs: { t: "lit", text: "False{}" } } satisfies BendLaw, "events", "[]"],
-])("a false law is refuted by an arm of an induction, with the value as Bend prints it: %#", (l, param, value) => {
-  const { found, refuted, open } = search([l], LIMIT, module);
+])("a false law is refuted by an arm of an induction, with the value as Bend prints it: %#", async (l, param, value) => {
+  const { found, refuted, open } = await search([l], LIMIT, module);
   expect(found).toEqual([]);
   expect(open).toEqual([]);
   expect(refuted.map((r) => [r.law, r.when])).toEqual([[l, [{ param, value }]]]);
 }, T);
 
-test("a false law stays open when a call is left in every case", () => {
+test("a false law stays open when a call is left in every case", async () => {
   const l = stays("ends_paid", [events, n], state("Paid", x("n")));
-  const { found, refuted, open } = search([l], LIMIT, module);
+  const { found, refuted, open } = await search([l], LIMIT, module);
   expect(found).toEqual([]);
   expect(refuted).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
 }, T);
 
-test("the proofs check in the files the gate reads, also with --verdict", () => {
+test("the proofs check in the files the gate reads, also with --verdict", async () => {
   const laws = [refundedStays, failedStays, eqSelf, stops, drainsFirst, drainsLast, refundedStart];
-  const { found } = search(laws, 40, module);
+  const { found } = await search(laws, 40, module);
   expect(gate(laws, found, module)).toBe(PROVEN);
 }, T);

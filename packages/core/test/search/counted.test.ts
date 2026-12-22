@@ -16,21 +16,21 @@ describe("about counted loops", () => {
     ]);
   });
 
-  test("no rounds give what the loop starts from, by computation", () => {
+  test("no rounds give what the loop starts from, by computation", async () => {
     const laws = [
       law("repeat_no_times", { x: NAT }, of(repeat, zero, v("x")), zero, [], NAT),
       law("flip_no_times", { start: BOOL }, of(flip, zero, v("start")), v("start"), [], BOOL),
     ];
-    const { found, open, attempts } = search(laws);
+    const { found, open, attempts } = await search(laws);
     expect(open).toEqual([]);
     expect(found).toEqual(laws.map((l) => ({ law: l, body: ["  {==}"], how: computed })));
     expect(attempts).toBe(2);
     expect(gate(laws, found)).toBe(PROVEN);
   }, T);
 
-  test("a law about any number of rounds is found with a helper law, whose proof goes on with the next index", () => {
+  test("a law about any number of rounds is found with a helper law, whose proof goes on with the next index", async () => {
     const staysUp = law("stays_up", { n: NAT }, of(latch, v("n"), yes), yes, [], BOOL);
-    const { found, open } = search([staysUp], undefined, undefined, natLemmas);
+    const { found, open } = await search([staysUp], undefined, undefined, natLemmas);
     expect(open).toEqual([]);
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["stays_up.helper1", "stays_up"], ["stays_up", undefined]]);
     const [helper, own] = found;
@@ -42,9 +42,9 @@ describe("about counted loops", () => {
     expect(gate([staysUp], found)).toBe(PROVEN);
   }, T);
 
-  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", () => {
+  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", async () => {
     const addsNothing = law("adds_nothing", { n: NAT }, of(repeat, v("n"), zero), zero, [], NAT);
-    const { found, open } = search([addsNothing], undefined, undefined, natLemmas);
+    const { found, open } = await search([addsNothing], undefined, undefined, natLemmas);
     expect(open).toEqual([]);
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing.helper1", "adds_nothing"], ["adds_nothing", undefined]]);
     const [helper, own] = found;

@@ -2,14 +2,14 @@
 import { describe, expect, test } from "bun:test";
 import { ACCOUNT, ACTION, after, BOOL, field, isPaid, isRefunded, law, lawWithDefs, LIMIT, lit, make, NAT, of, op, paid, pay, pending, reduce, refundOf, refundOfPaid, search, seatLimit, STATE, T, twoNats, v } from "./fixtures.ts";
 
-test("a law that is false with no split is refuted at the first attempt, with no case to name", () => {
+test("a law that is false with no split is refuted at the first attempt, with no case to name", async () => {
   const l = law("pay_fails", { a: NAT }, after(pending, pay(v("a"))), make(STATE, "failed"));
-  expect(search([l])).toEqual({ found: [], reused: 0, refuted: [{ law: l, when: [], left: "T.Paid{a}", right: "T.Failed{}" }], open: [], attempts: 1, printed: [] });
+  expect(await search([l])).toEqual({ found: [], reused: 0, refuted: [{ law: l, when: [], left: "T.Paid{a}", right: "T.Failed{}" }], open: [], attempts: 1, printed: [] });
 }, T);
 
-test("a law that is false only for unequal numbers stays open, with Bend's output", () => {
+test("a law that is false only for unequal numbers stays open, with Bend's output", async () => {
   const l = law("last_pay_wins", twoNats, after(paid(v("a")), pay(v("b"))), paid(v("b")));
-  const r = search([l], 3);
+  const r = await search([l], 3);
   expect(r.found).toEqual([]);
   expect(r.refuted).toEqual([]);
   expect(r.open.map((x) => x.law)).toEqual([l]);
@@ -21,27 +21,27 @@ test("a law that is false only for unequal numbers stays open, with Bend's outpu
 describe("with conditions", () => {
   const one = { state: STATE };
 
-  test("a refund of a paid payment gives back a pending payment: refuted at the paid case, and not tried again", () => {
+  test("a refund of a paid payment gives back a pending payment: refuted at the paid case, and not tried again", async () => {
     const l = law("refund_gives_pending", one, refundOf, pending, [of(isPaid, v("state"))]);
-    const { found, refuted, open, attempts } = search([l, refundOfPaid]);
+    const { found, refuted, open, attempts } = await search([l, refundOfPaid]);
     expect(refuted).toEqual([{ law: l, when: [{ param: "state", value: "T.Paid{state_amountCents}" }], left: "T.Refunded{state_amountCents}", right: "T.Pending{}" }]);
     expect(open).toEqual([]);
     expect(found.map((f) => f.law)).toEqual([refundOfPaid]);
-    expect(attempts).toBe(search([l]).attempts + search([refundOfPaid]).attempts);
+    expect(attempts).toBe((await search([l])).attempts + (await search([refundOfPaid])).attempts);
   }, T);
 
-  test("a case the condition rules out doesn't refute a law: the first one it allows does", () => {
+  test("a case the condition rules out doesn't refute a law: the first one it allows does", async () => {
     // A paid payment breaks the claim too, and comes first, but this law isn't about one.
     const l = law("refund_of_refunded_gives_pending", one, refundOf, pending, [of(isRefunded, v("state"))]);
-    const { found, refuted, open } = search([l]);
+    const { found, refuted, open } = await search([l]);
     expect(found).toEqual([]);
     expect(open).toEqual([]);
     expect(refuted.map((r) => r.when)).toEqual([[{ param: "state", value: "T.Refunded{state_amountCents}" }]]);
   }, T);
 
-  test("a condition Bend can't settle refutes nothing", () => {
+  test("a condition Bend can't settle refutes nothing", async () => {
     const l = law("over_limit_fails", twoNats, pending, make(STATE, "failed"), [op("nat.gt", v("a"), v("b"))]);
-    const { found, refuted, open } = search([l], 3);
+    const { found, refuted, open } = await search([l], 3);
     expect(found).toEqual([]);
     expect(refuted).toEqual([]);
     expect(open.map((r) => r.law)).toEqual([l]);
@@ -49,17 +49,17 @@ describe("with conditions", () => {
 });
 
 describe("stuck on a field of a record", () => {
-  test("a false law is refuted by a side of the split, with the field's value in its case", () => {
+  test("a false law is refuted by a side of the split, with the field's value in its case", async () => {
     const { l, module } = lawWithDefs("many_seats", { account: ACCOUNT }, op("nat.ge", of(seatLimit, field("account", "plan")), lit(NAT, 20)), lit(BOOL, true), [], BOOL);
-    const { found, refuted, open } = search([l], LIMIT, module);
+    const { found, refuted, open } = await search([l], LIMIT, module);
     expect(found).toEqual([]);
     expect(open).toEqual([]);
     expect(refuted.map((r) => r.when)).toEqual([[{ param: "account", value: "T.Account{account_id, T.Free{}, account_seats, account_suspended}" }]]);
   }, T);
 
-  test("a false law no case refutes stays open, inside the limit", () => {
+  test("a false law no case refutes stays open, inside the limit", async () => {
     const { l, module } = lawWithDefs("nothing_changes", { account: ACCOUNT, action: ACTION }, of(reduce, v("account"), v("action")), v("account"), [], ACCOUNT);
-    const { found, refuted, open, attempts } = search([l], LIMIT, module);
+    const { found, refuted, open, attempts } = await search([l], LIMIT, module);
     expect(found).toEqual([]);
     expect(refuted).toEqual([]);
     expect(open.map((x) => x.law)).toEqual([l]);

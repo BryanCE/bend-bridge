@@ -154,11 +154,17 @@ export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Ti
 /** What an order step may use: the facts in hand, those of them the goal isn't rewritten with already, and the lemmas that say something holds, or doesn't, by name. */
 export type Order = { readonly inHand: readonly Known[]; readonly unreached: readonly Known[]; readonly lemmas: readonly string[] };
 
+/** The proof that `x` is `holds` by the first of `lemmas` that says so of it as it is, from no fact; undefined where none does. */
+async function saidOf(x: Term, holds: boolean, lemmas: readonly string[], printedType: PrintedType): Promise<Proof | undefined> {
+  for (const lemma of lemmas) for (const proof of callsOf(lemma, (await printedType(lemma)) ?? "", x, holds, [])) return proof;
+  return undefined;
+}
+
 /**
  * What lemmas say of the numbers between a fact of `given` and `says`, from no fact: for `a <= c`, that `a <= b` where `b <= c` is a fact, or that `b <= c` where `a <= b` is.
  * `at <= max(at, x)` takes `at <= next` from what a loop says of `next`, its value at `max(at, x)`.
  */
-function betweenOf(says: Term, given: readonly Given[], lemmas: readonly string[], printedType: PrintedType): readonly Given[] {
+async function betweenOf(says: Term, given: readonly Given[], lemmas: readonly string[], printedType: PrintedType): Promise<readonly Given[]> {
   const numbers = numbersIn(says);
   if (!numbers) return [];
   const [a, c] = numbers.map(showTerm);
@@ -167,24 +173,26 @@ function betweenOf(says: Term, given: readonly Given[], lemmas: readonly string[
     if (!from || !to) return [];
     return showTerm(to) === c && showTerm(from) !== a ? [compare("Cmp.is_le", numbers[0], from)] : showTerm(from) === a && showTerm(to) !== c ? [compare("Cmp.is_le", to, numbers[1])] : [];
   });
-  return steps.flatMap((step): Given[] => {
-    for (const lemma of lemmas) for (const proof of callsOf(lemma, printedType(lemma) ?? "", step, true, [])) return [{ ...proof, says: step }];
-    return [];
-  });
+  const between: Given[] = [];
+  for (const step of steps) {
+    const said = await saidOf(step, true, lemmas, printedType);
+    if (said) between.push({ ...said, says: step });
+  }
+  return between;
 }
 
 /** The ways to prove `says`, first the one to prefer, up to one Bend can't refuse: what the law says of a smaller value may need a condition that isn't known to hold there. */
-function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType: PrintedType): readonly Proof[] {
+async function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType: PrintedType): Promise<readonly Proof[]> {
   const givenIn = (known: readonly Known[]): readonly Given[] => known.flatMap((fact) => givenBy(fact) ?? []);
   const given = givenIn(inHand);
-  const ways = function* (): Generator<Proof> {
+  const ways = async function* (): AsyncGenerator<Proof> {
     yield* givenIn(unreached).filter((fact) => showTerm(fact.says) === showTerm(says));
-    for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, true, given);
-    const between = betweenOf(says, given, lemmas, printedType);
-    if (between.length > 0) for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, true, [...given, ...between]);
+    for (const lemma of lemmas) yield* callsOf(lemma, (await printedType(lemma)) ?? "", says, true, given);
+    const between = await betweenOf(says, given, lemmas, printedType);
+    if (between.length > 0) for (const lemma of lemmas) yield* callsOf(lemma, (await printedType(lemma)) ?? "", says, true, [...given, ...between]);
   };
   const proofs: Proof[] = [];
-  for (const proof of ways()) {
+  for await (const proof of ways()) {
     proofs.push(proof);
     if (proof.smaller.length === 0) break;
   }
@@ -196,10 +204,11 @@ const comparisonsIn = ({ lhs, rhs }: Goal): readonly Term[] =>
   [...new Map([lhs, rhs].flatMap((side) => [...termsIn(side)]).map((x) => [showTerm(x), x])).values()].filter((x) => x.t === "call" && x.fn !== "Bool.not" && readComparison(x, true));
 
 /** What `x`, a comparison in `goal`, computes to by a lemma that says so of it as it is, from no fact; undefined where none does. */
-function saidOf(x: Term, lemmas: readonly string[], printedType: PrintedType): Known | undefined {
+async function computedBy(x: Term, lemmas: readonly string[], printedType: PrintedType): Promise<Known | undefined> {
   for (const lemma of lemmas) {
     for (const holds of [true, false]) {
-      for (const { proof, ...by } of callsOf(lemma, printedType(lemma) ?? "", x, holds, [])) return { name: proof, params: [], lhs: x, rhs: bool(holds), type: "Bool", ...by };
+      const said = await saidOf(x, holds, [lemma], printedType);
+      if (said) return { name: said.proof, params: [], lhs: x, rhs: bool(holds), type: "Bool", facts: said.facts, hypotheses: said.hypotheses, smaller: said.smaller };
     }
   }
   return undefined;
@@ -220,14 +229,16 @@ function claimsOf(x: Term, goal: Goal): readonly Plain[] {
  * The ways to compute the comparisons of two Nats in `goal`, whether one is all of a side or a part of it: each is put as a lemma says of it as it is, else, where a fact in hand or a lemma settles it in another spelling, is said as
  * the lemmas say it and put as true, all in one way. `a > b` is false where `a <= b` is a fact, and `min(a, b) <= a` is true whatever they are. What several of them say is proven once, as Bend lets a proof use a hypothesis once.
  */
-export function* settlingsOf(goal: Goal, order: Order, printedType: PrintedType): Generator<readonly Known[]> {
-  const comparisons = comparisonsIn(goal).map((x) => ({ x, said: saidOf(x, order.lemmas, printedType) }));
+export async function* settlingsOf(goal: Goal, order: Order, printedType: PrintedType): AsyncGenerator<readonly Known[]> {
+  const comparisons: { readonly x: Term; readonly said: Known | undefined }[] = [];
+  for (const x of comparisonsIn(goal)) comparisons.push({ x, said: await computedBy(x, order.lemmas, printedType) });
   const said = comparisons.flatMap((at) => at.said ?? []);
   const claims = comparisons.flatMap((at) => (at.said ? [] : claimsOf(at.x, goal)));
-  const settled = [...new Map(claims.map(({ says }) => [showTerm(says), says]))].flatMap(([text, says]) => {
-    const proofs = proofsOf(says, order, printedType);
-    return proofs.length > 0 ? [{ says, spellings: claims.flatMap((claim) => (showTerm(claim.says) === text ? claim.spelling ?? [] : [])), proofs }] : [];
-  });
+  const settled: { readonly says: Term; readonly spellings: readonly NonNullable<Plain["spelling"]>[]; readonly proofs: readonly Proof[] }[] = [];
+  for (const [text, says] of new Map(claims.map((claim) => [showTerm(claim.says), claim.says]))) {
+    const proofs = await proofsOf(says, order, printedType);
+    if (proofs.length > 0) settled.push({ says, spellings: claims.flatMap((claim) => (showTerm(claim.says) === text ? claim.spelling ?? [] : [])), proofs });
+  }
   const most = Math.max(said.length > 0 ? 1 : 0, ...settled.map(({ proofs }) => proofs.length));
   for (let nth = 0; nth < most; nth++) {
     const ways = settled.flatMap(({ proofs, ...claim }) => {

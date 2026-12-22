@@ -10,7 +10,7 @@
  * - `lemmasOf`: the laws of a Bend file, as facts `findProofs` may rewrite with
  * - `proveLaws` / `compileModule` / `intBendFile` / `natBendFile` / `stringBendFile` / `listBendFile` / `mapBendFile`: the build steps every target runs,
  *   on the `Files` and `Bend` they are given
- * - `nodeFiles` / `nodeBend`: the real disk and bend binary, for the composition root
+ * - `nodeFiles` / `nodeBend` / `startNodeBend`: the real disk and bend binary, for the composition root
  * - `bendVersion` / `bendBaseNames`: what bend-bridge asks bend
  *
  * @module
@@ -20,9 +20,9 @@ export { bareConstructors, scanBend, type BendItem } from "./bend-source.ts";
 export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
 export { bendTypeOf, declsByName, emitBend, INT_ALIAS } from "./emit-bend.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
-export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, type BendPlace } from "./bend.ts";
+export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, startNodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
-export type { Bend, Files } from "./workspace.ts";
+export type { Bend, BendRun, Files, StartBend } from "./workspace.ts";
 export { checkText, compileModule, INT_BEND_PATH, intBendFile, LIST_BEND_PATH, listBendFile, MAP_BEND_PATH, mapBendFile, NAT_BEND_PATH, natBendFile, proveLaws, STRING_BEND_PATH, stringBendFile, type CompileResult, type ProveResult } from "./steps.ts";
 export { armOf, callsIn, innerOf, kindOf, opened, optionalOf, overKind, presentOf, readsOf, type HeldCase, type HostFn, type HostLaw, type Kinds, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { hostFromJson, hostToJson } from "./host-json.ts";

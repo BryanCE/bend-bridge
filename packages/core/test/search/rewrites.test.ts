@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import type { BendLaw } from "../../src/index.ts";
 import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v } from "./fixtures.ts";
 
-test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", (_, laws) => {
-  const { found, open, printed } = search(laws);
+test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", async (_, laws) => {
+  const { found, open, printed } = await search(laws);
   expect(open).toEqual([]);
   expect(found.map((f) => f.law.name)).toEqual(["refunded_is_final", "amount_is_kept"]);
   expect(stepsWith(found[1]!.body, "L.refunded_is_final")).toBe(1);
@@ -13,9 +13,9 @@ test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept,
   expect(gate(laws, found)).toBe(PROVEN);
 }, T);
 
-test("a string joined with an empty one is itself, by the lemma that says so", () => {
+test("a string joined with an empty one is itself, by the lemma that says so", async () => {
   const l = law("nothing_more_to_say", { title: STRING }, op("string.concat", v("title"), { v: "lit", k: STRING, value: "", at }), v("title"), [], STRING);
-  const { found, open } = search([l], LIMIT, undefined, stringLemmas);
+  const { found, open } = await search([l], LIMIT, undefined, stringLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["S.String.lemma.append_empty"] }]);
   expect(gate([l], found)).toBe(PROVEN);
@@ -64,72 +64,72 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
   let searched: ReturnType<typeof find> | undefined;
   /** The one search over every law here, run by the first test that needs it. */
   const all = () => (searched ??= find(laws));
-  const bodyOf = (law: BendLaw): readonly string[] | undefined => all().found.find((f) => f.law === law)?.body;
+  const bodyOf = async (law: BendLaw): Promise<readonly string[] | undefined> => (await all()).found.find((f) => f.law === law)?.body;
   /** The step that rewrites `of > of`, the goal's whole argument to `tier.over`. */
   const step = (of: string): string => `%Equal.sym(Bool, Cmp.is_gt(Nat.cmp(${of}, ${of})), False{}, N.Nat.lemma.gt_self(${of})) : {P.tier.over(_) == T.Small{} : T.Size}`;
 
-  test("a value at its own limit is found by induction, before any lemma is tried", () => {
-    const { found, printed } = find([atLimit]);
+  test("a value at its own limit is found by induction, before any lemma is tried", async () => {
+    const { found, printed } = await find([atLimit]);
     expect(found.map((f) => f.body)).toEqual([["  match a:", "    case Zero{}: {==}", "    case Succ{a_pred}: L.at_limit(a_pred)"]]);
     expect(printed).toEqual([]);
   }, T);
 
-  test("every law here is found, and each lemma is printed at most once over all of them", () => {
-    const { refuted, open, printed } = all();
+  test("every law here is found, and each lemma is printed at most once over all of them", async () => {
+    const { refuted, open, printed } = await all();
     expect(refuted).toEqual([]);
     expect(open).toEqual([]);
     expect(printed).toContain("N.Nat.lemma.gt_self");
     expect(printed).toEqual([...new Set(printed)]);
   }, T);
 
-  test("a total at its own limit takes one rewrite, and stays open without the lemma", () => {
-    expect(bodyOf(totalAtLimit)).toEqual([`  ${step(total)}`, "  {==}"]);
-    expect(find([totalAtLimit], natLemmas.filter((l) => l.name === "N.Nat.lemma.not_not")).open.map((r) => r.law)).toEqual([totalAtLimit]);
+  test("a total at its own limit takes one rewrite, and stays open without the lemma", async () => {
+    expect(await bodyOf(totalAtLimit)).toEqual([`  ${step(total)}`, "  {==}"]);
+    expect((await find([totalAtLimit], natLemmas.filter((l) => l.name === "N.Nat.lemma.not_not"))).open.map((r) => r.law)).toEqual([totalAtLimit]);
   }, T);
 
-  test("one arm of a split rewrites, the others compute", () => {
-    expect(bodyOf(vipAtLimit)).toEqual(["  match vip:", "    case True{}: {==}", "    case False{}:", `      ${step(total)}`, "      {==}"]);
-    expect(bodyOf(everyState)).toEqual(["  match s:", "    case T.Pending{}: {==}", "    case T.Paid{+s_amountCents}:", `      ${step("s_amountCents")}`, "      {==}", "    case T.Refunded{+s_amountCents}: {==}", "    case T.Failed{}: {==}"]);
+  test("one arm of a split rewrites, the others compute", async () => {
+    expect(await bodyOf(vipAtLimit)).toEqual(["  match vip:", "    case True{}: {==}", "    case False{}:", `      ${step(total)}`, "      {==}"]);
+    expect(await bodyOf(everyState)).toEqual(["  match s:", "    case T.Pending{}: {==}", "    case T.Paid{+s_amountCents}:", `      ${step("s_amountCents")}`, "      {==}", "    case T.Refunded{+s_amountCents}: {==}", "    case T.Failed{}: {==}"]);
   }, T);
 
-  test("a stuck term on the right is rewritten there, once the left side has had its turn", () => {
+  test("a stuck term on the right is rewritten there, once the left side has had its turn", async () => {
     const l: BendLaw = { ...totalAtLimit, name: "limit_at_total", lhs: totalAtLimit.rhs, rhs: totalAtLimit.lhs };
-    const { found, open } = find([l], natLemmas.filter((x) => x.name === "N.Nat.lemma.gt_self"));
+    const { found, open } = await find([l], natLemmas.filter((x) => x.name === "N.Nat.lemma.gt_self"));
     expect(open).toEqual([]);
     expect(found[0]!.body).toEqual([`  %Equal.sym(Bool, Cmp.is_gt(Nat.cmp(${total}, ${total})), False{}, N.Nat.lemma.gt_self(${total})) : {T.Small{} == P.tier.over(_) : T.Size}`, "  {==}"]);
     expect(gate([l], found, module)).toBe(PROVEN);
   }, T);
 
-  test("two rewrites in a row, with one lemma, which how the proof goes names once", () => {
-    expect(bodyOf(eitherAtLimit)?.filter((line) => line.includes("gt_self"))).toHaveLength(2);
-    expect(all().found.find((f) => f.law === eitherAtLimit)?.how.uses).toEqual(["N.Nat.lemma.gt_self"]);
+  test("two rewrites in a row, with one lemma, which how the proof goes names once", async () => {
+    expect((await bodyOf(eitherAtLimit))?.filter((line) => line.includes("gt_self"))).toHaveLength(2);
+    expect((await all()).found.find((f) => f.law === eitherAtLimit)?.how.uses).toEqual(["N.Nat.lemma.gt_self"]);
   }, T);
 
-  test("how a proof with two rewrites goes names both lemmas, in the order the proof has them", () => {
+  test("how a proof with two rewrites goes names both lemmas, in the order the proof has them", async () => {
     const l = small("neither_over", nats("q", "p"), "tier_either", total, total, "0n", "p");
-    const { found, open } = find([l]);
+    const { found, open } = await find([l]);
     expect(open).toEqual([]);
     expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.gt_self", "N.Nat.lemma.zero_gt"] }]);
   }, T);
 
-  test("a lemma that applies and doesn't close the goal gives way to the next one that applies to the same goal", () => {
+  test("a lemma that applies and doesn't close the goal gives way to the next one that applies to the same goal", async () => {
     const l: BendLaw = { doc: [], name: "less_is_no_more", params: nats("a", "b"), given: [], lhs: { t: "lit", text: "Nat.is_le(Nat.sub(a, b), a)" }, rhs: { t: "lit", text: "True{}" }, type: "Bool" };
-    const { found, open } = find([l]);
+    const { found, open } = await find([l]);
     expect(open).toEqual([]);
     expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.sub_le"] }]);
   }, T);
 
-  test("a false law stays open", () => {
+  test("a false law stays open", async () => {
     const l = small("always_small", nats("a", "b"), "tier", "a", "b");
-    const { found, open, attempts } = find([l]);
+    const { found, open, attempts } = await find([l]);
     expect(found).toEqual([]);
     expect(open.map((r) => r.law)).toEqual([l]);
     // A turn for the law and one for each of at most three helper laws: `tier` waits on `a > b`, which gets one.
     expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
   }, T);
 
-  test("the proofs check in the files the gate reads, also with --verdict", () => {
-    const { found } = all();
+  test("the proofs check in the files the gate reads, also with --verdict", async () => {
+    const { found } = await all();
     expect(gate(laws, found, module)).toBe(PROVEN);
   }, T);
 });

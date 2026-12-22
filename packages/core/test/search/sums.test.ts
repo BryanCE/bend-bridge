@@ -24,51 +24,51 @@ test.each([
   { name: "a product", l: law("swaps_factors", nats, mul(mul(a, b), mul(c, d)), mul(mul(a, c), mul(b, d)), [], NAT), fact: `${N}.fact.mul_left_comm` },
   { name: "a minimum", l: law("regroups_a_minimum", nats, min(min(a, b), min(c, d)), min(min(d, b), min(c, a)), [], NAT), fact: `${N}.fact.min_left_comm` },
   { name: "a maximum", l: law("regroups_a_maximum", nats, max(max(a, b), max(c, d)), max(max(d, b), max(c, a)), [], NAT), fact: `${N}.fact.max_left_comm` },
-])("$name: found by sorting the terms", ({ l, fact }) => {
-  const { found, open } = search([l], LIMIT, undefined, natLemmas);
+])("$name: found by sorting the terms", async ({ l, fact }) => {
+  const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how.method)).toEqual(["computation"]);
   expect(found[0]!.how.uses).toContain(fact);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a sum of three is found", () => {
+test("a sum of three is found", async () => {
   const l = law("turns_around", nats, add(add(a, b), c), add(c, add(b, a)), [], NAT);
-  const { found, open } = search([l], LIMIT, undefined, natLemmas);
+  const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a minimum in one field and a maximum in another are sorted in one attempt", () => {
+test("a minimum in one field and a maximum in another are sorted in one attempt", async () => {
   const l = law("span_is_symmetric", { a: SLOT, b: SLOT }, of(spanOf, a, b), of(spanOf, b, a), [], SLOT);
-  const { found, open } = search([l], LIMIT, undefined, natLemmas);
+  const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["a", "b"], uses: [`${N}.lemma.min_comm`, `${N}.lemma.max_comm`] }]);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a sum of Ints is found by sorting the terms", () => {
+test("a sum of Ints is found by sorting the terms", async () => {
   const l = law("swaps_ints", { a: INT, b: INT, c: INT, d: INT }, addInt(addInt(a, b), addInt(c, d)), addInt(addInt(a, c), addInt(b, d)), [], INT);
-  const { found, open } = search([l], LIMIT, undefined, lemmas);
+  const { found, open } = await search([l], LIMIT, undefined, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found[0]!.how).toMatchObject({ method: "computation", on: [] });
   expect(found[0]!.how.uses).toContain(`${I}.fact.add_left_comm`);
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", () => {
+test("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", async () => {
   const l = law("pointed_first_keeps_every_card", { cards: CARDS }, cardCount(of(pointedFirst, v("cards"))), cardCount(v("cards")), [], NAT);
-  const { found, open } = search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
+  const { found, open } = await search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.how).toMatchObject({ method: "induction", on: ["cards"] });
   expect(found.flatMap((f) => f.how.uses)).toContain("E.List.lemma.length_append");
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a goal whose terms differ is left open, with no attempt at sorting it", () => {
+test("a goal whose terms differ is left open, with no attempt at sorting it", async () => {
   const l = law("adds_one_twice", nats, add(add(a, b), add(c, d)), add(add(a, c), add(b, b)), [], NAT);
   const tried: string[] = [];
-  const { found, open } = search([l], LIMIT, undefined, natLemmas, NO_EARLIER, tried);
+  const { found, open } = await search([l], LIMIT, undefined, natLemmas, NO_EARLIER, tried);
   expect(found).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(tried).not.toEqual([]);

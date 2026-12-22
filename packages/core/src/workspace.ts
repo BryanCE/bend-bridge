@@ -1,7 +1,7 @@
 /**
  * What a build needs from the outside world, as the build steps call it. The
  * composition root (the CLI, or your own script) builds the real ones once
- * (`nodeFiles`, `nodeBend`); tests pass in-memory ones.
+ * (`nodeFiles`, `nodeBend`, `startNodeBend`); tests pass in-memory ones.
  *
  * @module
  */
@@ -22,5 +22,11 @@ export type Files = {
   readonly identity: (path: string) => string;
 };
 
+/** One run of the bend binary: whether it succeeded, and what it printed. */
+export type BendRun = { readonly ok: boolean; readonly out: string };
+
 /** Run the bend binary with `args` in `cwd`: whether it succeeded, and what it printed. */
-export type Bend = (args: readonly string[], cwd: string) => { readonly ok: boolean; readonly out: string };
+export type Bend = (args: readonly string[], cwd: string) => BendRun;
+
+/** Start the bend binary as {@link Bend} runs it, without waiting: what that returns, once it is done. */
+export type StartBend = (args: readonly string[], cwd: string) => Promise<BendRun>;

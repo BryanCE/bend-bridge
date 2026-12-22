@@ -25,8 +25,8 @@ function lemmaFact(lemma: Lemma): Fact {
   return lemma.params.every((name) => named.has(name)) ? { kind: "lemma", lemma } : { kind: "implication", name: lemma.name };
 }
 
-/** The type of a def or a law as Bend prints it, asked for in a file about `law`; undefined when Bend prints none. */
-type TypeOf = (name: string, law: BendLaw) => string | undefined;
+/** The type of a def or a law as Bend prints it, asked for in a file about `law`, once it has; undefined when Bend prints none. */
+type TypeOf = (name: string, law: BendLaw) => Promise<string | undefined>;
 
 /** One search. `found` and `facts` grow as proofs are kept. */
 export type Context = Pick<SearchInput, "accepts" | "limit"> & {
@@ -47,9 +47,9 @@ export type Context = Pick<SearchInput, "accepts" | "limit"> & {
 /** Has Bend print types: a name alone as a proof is refused with its type. Each is printed once. `found` holds the proofs found so far. */
 function printerOf({ accepts }: SearchInput, found: readonly FoundProof[]): TypeOf {
   const printed = new Map<string, string | undefined>();
-  return (name, law) => {
+  return async (name, law) => {
     if (!printed.has(name)) {
-      const outcome = readBendOutcome(accepts(law, [`  ${name}`], found) ?? "");
+      const outcome = readBendOutcome((await accepts(law, [`  ${name}`], found)) ?? "");
       printed.set(name, outcome.kind === "wrong-proof" ? outcome.observed : undefined);
     }
     return printed.get(name);
@@ -69,8 +69,8 @@ function factOf({ law, helps }: FoundProof): readonly Fact[] {
 }
 
 /** What each call in the goals of `law` gives, where a proof can split it. */
-export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitResult => (at) => {
-  const gives = resultOf(at, (fn) => typeOf(fn, law));
+export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitResult => async (at) => {
+  const gives = await resultOf(at, (fn) => typeOf(fn, law));
   const patterns = gives === undefined ? undefined : ways.choices(gives);
   return gives !== undefined && patterns && patterns.length > 1 ? { gives, patterns } : undefined;
 };

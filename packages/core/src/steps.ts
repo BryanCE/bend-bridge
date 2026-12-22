@@ -1,6 +1,6 @@
 /**
  * The language-neutral build steps every target runs: prove the laws, compile
- * a module, ship int.bend, nat.bend, string.bend, list.bend and map.bend. Each takes the {@link Files} and {@link Bend} it uses
+ * a module, ship int.bend, nat.bend, string.bend, list.bend and map.bend. Each takes the {@link Files} and {@link Bend} (or {@link StartBend}) it uses
  * and returns a result; none exits the process.
  *
  * @module
@@ -11,7 +11,7 @@ import { intBendFor } from "./ir.ts";
 import { readBendOutcome } from "./bend-failure.ts";
 import { bareConstructors, scanBend } from "./bend-source.ts";
 import { unprovenLaws } from "./read-module.ts";
-import type { Bend, Files } from "./workspace.ts";
+import type { Bend, Files, StartBend } from "./workspace.ts";
 
 /** Path of bend-bridge's Int library (bend/int.bend in this package). */
 export const INT_BEND_PATH: string = fileURLToPath(new URL("../bend/int.bend", import.meta.url));
@@ -73,11 +73,11 @@ function withImports(files: Files, file: string): ReadonlyMap<string, string> {
   return found;
 }
 
-/** Check `text` as a Bend file at `at` (written, checked without running, removed): undefined when every proof checks, else Bend's output. */
-export function checkText(files: Files, bend: Bend, at: string, text: string): string | undefined {
+/** Check `text` as a Bend file at `at` (written, checked without running, removed), without blocking: undefined when every proof checks, else Bend's output. */
+export async function checkText(files: Files, start: StartBend, at: string, text: string): Promise<string | undefined> {
   try {
     files.write(at, text);
-    const res = bend([basename(at), "--check-only"], dirname(at));
+    const res = await start([basename(at), "--check-only"], dirname(at));
     return res.ok && readBendOutcome(res.out).kind === "checks" ? undefined : res.out;
   } finally {
     files.remove(at);

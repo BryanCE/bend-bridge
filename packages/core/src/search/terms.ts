@@ -82,12 +82,12 @@ export function readSignature(type: string): Signature | undefined {
   return params.length === parts.length ? { params, ret } : undefined;
 }
 
-/** The type of a def, or of a proof, as Bend prints it; undefined when Bend prints none. */
-export type PrintedType = (fn: string) => string | undefined;
+/** The type of a def, or of a proof, as Bend prints it, once it has; undefined when Bend prints none. */
+export type PrintedType = (fn: string) => Promise<string | undefined>;
 
 /** What the type `type` computes to: Bend prints the two sides of an equality computed. `type` itself where Bend prints none, as when it has a variable of one arm. */
-function computedType(type: string, printedType: PrintedType): string {
-  const equal = printedLemma(type, printedType(`Equal.sym(Type, ${type}, ${type}, {==})`) ?? "");
+async function computedType(type: string, printedType: PrintedType): Promise<string> {
+  const equal = printedLemma(type, (await printedType(`Equal.sym(Type, ${type}, ${type}, {==})`)) ?? "");
   return equal ? showTerm(equal.lhs) : type;
 }
 
@@ -99,8 +99,8 @@ export const withValues = (type: string, values: ReadonlyMap<string, Term | unde
   });
 
 /** The Bend type of what a call gives, by its def's type; undefined for one short of arguments, which is a function. */
-export function resultOf({ fn, args }: Call, printedType: PrintedType): string | undefined {
-  const signature = readSignature(printedType(fn) ?? "");
+export async function resultOf({ fn, args }: Call, printedType: PrintedType): Promise<string | undefined> {
+  const signature = readSignature((await printedType(fn)) ?? "");
   if (signature?.params.length !== args.length) return undefined;
   const given = new Map(signature.params.map((p, i) => [p.name, args[i]]));
   // Base's defs name the types they are over as parameters: `List.get(&2, T.Job, xs, i)` gives a `Maybe<a, A>`.

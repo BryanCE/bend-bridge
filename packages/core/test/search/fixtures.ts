@@ -8,6 +8,7 @@ import { presentOf } from "../../src/host-ir.ts";
 import type { How } from "../../src/find-proof.ts";
 import type { OpName } from "../../src/ops.ts";
 import {
+  checkText,
   declsByName,
   emitAttempt,
   emitBend,
@@ -25,6 +26,7 @@ import {
   nodeBend,
   nodeFiles,
   proveLaws,
+  startNodeBend,
   STRING_BEND_PATH,
   TRANSLATION_ALIASES,
   usesAlias,
@@ -395,7 +397,6 @@ export const reach = fnOf("reach", { xs: NATS, start: NAT }, NAT, local("at", NA
 export const dropJob = fnOf("dropJob", { queue: QUEUE, id: STRING }, QUEUE, ret(queueWith({ running: overRunning("filter", op("bool.not", hasJobId)) })));
 /** `<queue>.running.some((j) => j.id === id)`. */
 export const isRunning = (of: Value): Value => ({ v: "over", how: "some", list: { v: "field", of, field: "running", at }, item: "j", k: JOB, body: hasJobId, at });
-
 export const ROWS: K = { k: "array", item: FLAGS };
 /** `<list>.length`. */
 export const rowCount = (list: Value): Value => ({ v: "over", how: "count", list, k: FLAGS, at });
@@ -430,7 +431,9 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 // --- the real Bend -------------------------------------------------------------
 
-export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
+export const bend = nodeBend(place);
+const startBend = startNodeBend(place);
 export const files = nodeFiles(process.platform);
 export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
 
@@ -461,18 +464,17 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
 };
 
 /** Search for proofs of `laws` with the real Bend, counting the attempts, adding the body of each to `tried`, and naming the facts and defs Bend is asked to print. */
-export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => {
+export const search = async (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => {
   const write = workspace(module);
   const imports = importsOf(laws);
   const printed: string[] = [];
-  const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
+  const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): Promise<string | undefined> => {
     const asked = body.join("\n").trim();
     if (/^\w+(?:\.\w+)+$/.test(asked)) printed.push(asked);
     else tried.push(asked);
-    const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
-    return r.ok ? undefined : r.output;
+    return checkText(files, startBend, write("attempt.bend", ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven));
   };
-  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts: tried.length, printed };
+  return { ...(await findProofs({ laws, decls, lemmas, earlier, accepts, limit })), attempts: tried.length, printed };
 };
 
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */

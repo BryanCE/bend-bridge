@@ -8,8 +8,8 @@
 import { spawnSync } from "node:child_process";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { nodeBend, nodeFiles } from "@bend-bridge/core";
-import { build, BuildError, checkBuild, parseConfig, type BuildResult, type CheckInput } from "./build.ts";
+import { nodeBend, nodeFiles, startNodeBend } from "@bend-bridge/core";
+import { build, BuildError, checkBuild, parseConfig, type BuildInput, type BuildResult } from "./build.ts";
 import type { RunTs } from "./checks.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 
@@ -20,7 +20,7 @@ const CONFIG_FILE = "bend-ts.json";
  * The disk, the config, the app's TypeScript and bend, for the project whose config is at `named`,
  * or for the current folder's project when none is named. A named config must exist.
  */
-function projectAt(named: string | undefined): CheckInput {
+function projectAt(named: string | undefined): Omit<BuildInput, "runTs" | "seed" | "log"> {
   const files = nodeFiles(process.platform);
   const configPath = named ?? CONFIG_FILE;
   const path = resolve(configPath);
@@ -29,8 +29,8 @@ function projectAt(named: string | undefined): CheckInput {
   const config = parseConfig(text ?? "{}", configPath);
   const found = projectTsc(path);
   if ("missing" in found) throw new BuildError(NO_TYPESCRIPT, found.missing);
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  return { config, configPath: path, files, bend, tsc: found.tsc };
+  const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
+  return { config, configPath: path, files, bend: nodeBend(place), startBend: startNodeBend(place), tsc: found.tsc };
 }
 
 /** Every change since the last build of the project at `configPath`, by default the current folder's (empty when it is current). Throws {@link BuildError} when the config can't be read. */

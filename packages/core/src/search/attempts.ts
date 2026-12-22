@@ -15,7 +15,7 @@ import { openingFor } from "./openings.ts";
 import { MAX_ARMS, type PatternsOf, type Shape } from "./shapes.ts";
 
 /** The proofs to try, in order. Each `yield` hands one over, and resumes with Bend's output when Bend refuses it. A refusal that shows the law is false ends them, with the case. */
-type Attempts = Generator<Proof, Disproof | undefined, string>;
+type Attempts = AsyncGenerator<Proof, Disproof | undefined, string>;
 
 /** One go over every shape: the rewrites for the arms Bend refuses, and how to split a variable that an arm with no ending left waits on; no `choices` for a pass that splits none. */
 export type Pass = { readonly rewrites: Rewrites; readonly choices?: PatternsOf };
@@ -49,9 +49,9 @@ function goesOver(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[
 const keyOf = ({ matched }: Arm): string => [...matched].map(([name, x]) => `${name} = ${showTerm(x)}`).join("\n");
 
 /** `arm` of a proof of `law`, with its first ending. */
-function unsettled(law: BendLaw, arm: Arm, rewrites: Rewrites): Unsettled {
+async function unsettled(law: BendLaw, arm: Arm, rewrites: Rewrites): Promise<Unsettled> {
   const left = endingsOf(law, arm, rewrites);
-  return { arm, left, goals: [], ending: left.next().value ?? BARE };
+  return { arm, left, goals: [], ending: (await left.next()).value ?? BARE };
 }
 
 /**
@@ -59,7 +59,7 @@ function unsettled(law: BendLaw, arm: Arm, rewrites: Rewrites): Unsettled {
  * pass rewrites the arms Bend refuses, and may split them further. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
  * since then doesn't change what Bend says of a proof that doesn't name it. `moved` is whether it moved the line proofs start at. The first refusal that shows `law` is false ends them.
  */
-export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>, moved: boolean): Attempts {
+export async function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>, moved: boolean): Attempts {
   // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
   const bare = proofWith(law, { shape: [], openings: [] }, [BARE]);
   const known = moved ? undefined : answers.get(bare.body.lines.join("\n"));
@@ -78,9 +78,10 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
   };
   answered(bare, refusal, 0, armsIn(law, { shape: [], openings: [] }));
   /** Proofs of one shape: each arm Bend refuses changes its ending, or is split when it has none left, until none is refused, one has nothing left, or one shows the law is false. */
-  const settle = function* ({ shape, nth, pass: { rewrites, choices } }: Go): Attempts {
+  const settle = async function* ({ shape, nth, pass: { rewrites, choices } }: Go): Attempts {
     let matches: Matches = { shape, openings: [] };
-    let arms = armsIn(law, matches).map((arm) => unsettled(law, arm, rewrites));
+    let arms: Unsettled[] = [];
+    for (const arm of armsIn(law, matches)) arms.push(await unsettled(law, arm, rewrites));
     while (arms.length <= MAX_ARMS) {
       const proof = proofWith(law, matches, arms.map((a) => a.ending));
       const { outcome, arm: at } = answers.get(proof.body.lines.join("\n")) ?? answered(proof, yield proof, nth, arms.map((a) => a.arm));
@@ -90,7 +91,7 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
       const disproof = usesSmaller(refused.ending) ? undefined : disproofOf(law, refused.arm, outcome);
       if (disproof) return disproof;
       if (outcome.kind === "mismatch") refused.goals.push(outcome);
-      const next = refused.left.next(outcome);
+      const next = await refused.left.next(outcome);
       if (!next.done) {
         refused.ending = next.value;
         continue;
@@ -99,7 +100,8 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
       if (!opening) return undefined;
       matches = { shape, openings: [...matches.openings, opening] };
       const kept = new Map(arms.map((a) => [keyOf(a.arm), a]));
-      arms = armsIn(law, matches).map((arm) => kept.get(keyOf(arm)) ?? unsettled(law, arm, rewrites));
+      arms = [];
+      for (const arm of armsIn(law, matches)) arms.push(kept.get(keyOf(arm)) ?? (await unsettled(law, arm, rewrites)));
     }
     return undefined;
   };

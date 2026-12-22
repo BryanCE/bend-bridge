@@ -9,9 +9,10 @@ import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, tableHelpers, type GoalHelper, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
+import type { PrintedType } from "./terms.ts";
 
 /** The most helper laws tried for one law. */
 const MAX_HELPERS = 3;
@@ -30,7 +31,7 @@ export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shap
 export const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
 
 /** Give `open` a turn, one that splits further when `deeper`: whether a proof was found, or the case that makes the law false. */
-export function prove(context: Context, open: Unproven, deeper = false): boolean | Disproof {
+export async function prove(context: Context, open: Unproven, deeper = false): Promise<boolean | Disproof> {
   const { accepts, facts, found, keep, known, limit, ways } = context;
   const { law, answers } = open;
   if (!deeper && open.facts === facts.length) return false;
@@ -44,15 +45,15 @@ export function prove(context: Context, open: Unproven, deeper = false): boolean
     open.left = limit;
   }
   const search = attempts(law, open.shapes, passes, answers, moved);
-  let next = search.next();
+  let next = await search.next();
   for (; !next.done && open.left > 0; open.left--) {
     const { how, body: { lines } } = next.value;
-    const refused = accepts(law, lines, found);
+    const refused = await accepts(law, lines, found);
     if (refused === undefined) {
       keep({ law, body: lines, how, ...(open.helps && { helps: open.helps }) });
       return true;
     }
-    next = search.next(refused);
+    next = await search.next(refused);
   }
   return next.done ? (next.value ?? false) : false;
 }
@@ -77,14 +78,21 @@ function refusedGoals({ answers }: Unproven): readonly Stuck[] {
 }
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
-export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
+export async function* helpersFor({ typeOf }: Context, open: Unproven): AsyncGenerator<Helper> {
   const { law } = open;
   const last = lastAnswer(open)?.outcome;
   const goals = refusedGoals(open);
-  const printedType = (fn: string): string | undefined => typeOf(fn, law);
+  const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
   if (last?.kind === "mismatch") yield* loopHelpers(last, printedType);
   for (const goal of goals) yield* carriedHelpers(goal, law.type, printedType);
   for (const goal of goals) yield* choiceHelpers(goal, law.type);
+}
+
+/** {@link generalHelpers} for each of `goals`, refused goals of `law`, in order. */
+async function generalFor(goals: readonly Stuck[], law: BendLaw, printedType: PrintedType): Promise<readonly GoalHelper[]> {
+  const general: GoalHelper[] = [];
+  for (const goal of goals) for await (const helper of generalHelpers(goal, law, printedType)) general.push(helper);
+  return general;
 }
 
 /**
@@ -92,15 +100,15 @@ export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Help
  * condition that no `if` or `pick` asks for, or that needs what the law says of a smaller value, or on what another call gives, then those about a field of a record that a def goes over. Where what the law says of a smaller value
  * brings a call to both sides of the goal, that call is made any value at all before any split, as what `insert` does to a sorted list it does to any list, and so is one the goal says nothing else of. Where the goal has it on both sides as it is, or the fact is put in place of a constant such as `True{}`, that says less, and goes after them.
  */
-export function* lastHelpersFor(context: Context, open: Unproven): Generator<Helper> {
+export async function* lastHelpersFor(context: Context, open: Unproven): AsyncGenerator<Helper> {
   const { stated, typeOf } = context;
   const { law } = open;
   const goals = refusedGoals(open);
-  const printedType = (fn: string): string | undefined => typeOf(fn, law);
+  const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
   for (const goal of goals) yield* constantHelpers(goal, printedType);
   // A truth table settles its goal whole, so one not tried yet goes before a split on any condition in it.
   if (goals.flatMap(tableHelpers).some((table) => !stated.has(claimOf(table.law)))) return;
-  const general = goals.flatMap((goal) => [...generalHelpers(goal, law, printedType)]);
+  const general = await generalFor(goals, law, printedType);
   yield* general.filter((helper) => helper.early);
   for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
   for (const goal of goals) yield* aloneHelpers(goal, law, context.ways, printedType);
@@ -126,12 +134,12 @@ function helperShapes(named: BendLaw, splits: Helper["splits"], ways: Ways): rea
  * then, for one about a condition, those that make a call any value, as what it is told links the two sides, then, goal by goal, those stuck on any condition, or on what another call gives, and, for one about a condition, the goal alone where a def goes over a list in it, for an induction on that.
  * None for any other helper law: they would use up the number its law's own have.
  */
-function* helpersIn(context: Context, open: Unproven, { general }: Helper): Generator<Helper> {
+async function* helpersIn(context: Context, open: Unproven, { general }: Helper): AsyncGenerator<Helper> {
   const { law } = open;
   if (!general && !isAboutCondition(law)) return;
   const goals = refusedGoals(open);
   for (const goal of goals) yield* choiceHelpers(goal, law.type);
-  if (isAboutCondition(law)) yield* goals.flatMap((goal) => [...generalHelpers(goal, law, (fn) => context.typeOf(fn, law))]).filter((helper) => helper.early);
+  if (isAboutCondition(law)) yield* (await generalFor(goals, law, (fn) => context.typeOf(fn, law))).filter((helper) => helper.early);
   for (const goal of goals) {
     yield* resultHelpers(goal, law.type, splitResultFor(context, law));
     if (isAboutCondition(law)) yield* aloneHelpers(goal, law, context.ways, (fn) => context.typeOf(fn, law));
@@ -142,10 +150,10 @@ function* helpersIn(context: Context, open: Unproven, { general }: Helper): Gene
  * Try `helpers` for `open`, as many as it has left; whether one was found. They are stated for the goals of `stuck`: `open`, or a helper law of
  * its own. One about a condition, or told no fact, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is. One still not found has a turn that splits further, and helper laws for the goals of that.
  */
-export function help(context: Context, open: Unproven, helpers: Iterable<Helper>, stuck: Unproven = open): boolean {
+export async function help(context: Context, open: Unproven, helpers: Iterable<Helper> | AsyncIterable<Helper>, stuck: Unproven = open): Promise<boolean> {
   const { found, stated, ways } = context;
   const { law } = open;
-  for (const helper of helpers) {
+  for await (const helper of helpers) {
     if (open.helpers === MAX_HELPERS) return false;
     const claim = claimOf(helper.law);
     if (stated.has(claim)) continue;
@@ -154,9 +162,9 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     const named: BendLaw = { ...helper.law, name: helperName(stuck.law, found) };
     const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
     for (const deeper of [false, true]) {
-      const isFound = (): boolean => prove(context, tried) === true || (deeper && prove(context, tried, true) === true);
-      if (isFound()) return true;
-      while (help(context, open, helpersIn(context, tried, helper), tried)) if (isFound()) return true;
+      const isFound = async (): Promise<boolean> => (await prove(context, tried)) === true || (deeper && (await prove(context, tried, true)) === true);
+      if (await isFound()) return true;
+      while (await help(context, open, helpersIn(context, tried, helper), tried)) if (await isFound()) return true;
     }
   }
   return false;

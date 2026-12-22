@@ -70,10 +70,10 @@ type StuckLoop = { readonly at: Call; readonly fn: string; readonly signature: S
  * The loops a refused goal is stuck on. A loop whose body has defs of its own is passed to them as `f.for_x(rest)`, `f.forIndex_x(rest, 1n+i)` or `f.times_x(rest, 1n+x)`,
  * short of what it carries: those values are the arguments beside it, under the same parameter names.
  */
-function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType): Generator<StuckLoop> {
-  const signatureOf = (fn: string): Signature | undefined => readSignature(printedType(fn) ?? "");
-  const named = ({ fn, args }: Call): (readonly [string, Term])[] =>
-    signatureOf(fn)?.params.flatMap((p, i) => {
+async function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType): AsyncGenerator<StuckLoop> {
+  const signatureOf = async (fn: string): Promise<Signature | undefined> => readSignature((await printedType(fn)) ?? "");
+  const named = async ({ fn, args }: Call): Promise<(readonly [string, Term])[]> =>
+    (await signatureOf(fn))?.params.flatMap((p, i) => {
       const arg = args[i];
       return arg ? [[p.name, arg] as const] : [];
     }) ?? [];
@@ -83,10 +83,10 @@ function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType):
     for (const loop of [at, ...at.args]) {
       if (loop.t !== "call") continue;
       const kind = LOOPS.find(({ def }) => def.test(loop.fn));
-      const signature = kind && signatureOf(loop.fn);
+      const signature = kind && (await signatureOf(loop.fn));
       if (!signature) continue;
-      const beside = loop !== at && loop.args.length < signature.params.length ? named(at) : [];
-      yield { at: loop, fn: loop.fn, signature, carries: signature.params.slice(kind.rounds), values: new Map([...beside, ...named(loop)]) };
+      const beside = loop !== at && loop.args.length < signature.params.length ? await named(at) : [];
+      yield { at: loop, fn: loop.fn, signature, carries: signature.params.slice(kind.rounds), values: new Map([...beside, ...(await named(loop))]) };
     }
   }
 }
@@ -115,8 +115,8 @@ function givesBack(refused: Refusal, { fn, signature }: StuckLoop, c: Term, kept
  * The helper laws about loops for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the
  * type the loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
  */
-export function* loopHelpers(refused: Refusal, printedType: PrintedType): Generator<Helper> {
-  for (const loop of stuckLoops(refused, printedType)) {
+export async function* loopHelpers(refused: Refusal, printedType: PrintedType): AsyncGenerator<Helper> {
+  for await (const loop of stuckLoops(refused, printedType)) {
     for (const { name, type } of loop.carries) {
       const c = loop.values.get(name);
       if (!c || c.t === "var" || c.t === "call" || type !== loop.signature.ret) continue;
@@ -134,8 +134,8 @@ const isConstant = (x: Term): boolean => [...termsIn(x)].every((at) => at.t !== 
  * from `c` gives `c`" for each constant `c` of the type the loop returns, with every other constant kept too. {@link loopHelpers} keeps
  * `c` alone, which is false of a loop that reads another: adding `x` to `out` leaves `out` at 0 only where `x` is 0.
  */
-export function* constantHelpers(refused: Refusal, printedType: PrintedType): Generator<Helper> {
-  for (const loop of stuckLoops(refused, printedType)) {
+export async function* constantHelpers(refused: Refusal, printedType: PrintedType): AsyncGenerator<Helper> {
+  for await (const loop of stuckLoops(refused, printedType)) {
     const constants = new Map(loop.carries.flatMap(({ name }): (readonly [string, Term])[] => {
       const x = loop.values.get(name);
       return x && isConstant(x) ? [[name, x]] : [];
@@ -153,10 +153,10 @@ export function* constantHelpers(refused: Refusal, printedType: PrintedType): Ge
  * The helper laws that say a refused goal for every value of the constants a loop in it carries, and of what it goes over, where the loop gives back another type than those, such as a record built from them once it ends:
  * `stats(notes).notes == notes.length` holds whatever the loop counted before. It says nothing true of a goal that reads one of those.
  */
-export function* carriedHelpers(stuck: Stuck, type: string, printedType: PrintedType): Generator<GoalHelper> {
+export async function* carriedHelpers(stuck: Stuck, type: string, printedType: PrintedType): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  for (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
     const isWhole = at.args.length === signature.params.length;
     const constants = carries.filter((p) => p.type !== signature.ret && isConstant(at.args[signature.params.indexOf(p)] ?? HOLE));
     if (!isWhole || constants.length === 0) continue;
@@ -267,7 +267,7 @@ const callsInside = (x: Term): readonly Call[] =>
   });
 
 /** The Bend type of what a call gives, and its constructors, where a proof can split that into two cases or more; undefined for any other call. */
-export type SplitResult = (at: Call) => { readonly gives: string; readonly patterns: readonly Pattern[] } | undefined;
+export type SplitResult = (at: Call) => Promise<{ readonly gives: string; readonly patterns: readonly Pattern[] } | undefined>;
 
 /**
  * The helper laws about what a refused goal of Bend type `type` is stuck on, wherever it is in the goal, in the order of {@link callsInside}: one for each call in it whose result
@@ -275,13 +275,13 @@ export type SplitResult = (at: Call) => { readonly gives: string; readonly patte
  * that `find_x` gives. A side that is itself a condition, or
  * puts conditions together with `&&`, `||` and `!`, isn't split on those: the goal says what they are, and {@link tableHelpers} is about them.
  */
-export function* resultHelpers(stuck: Stuck, type: string, splitResult: SplitResult): Generator<GoalHelper> {
+export async function* resultHelpers(stuck: Stuck, type: string, splitResult: SplitResult): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const waiting = sides.flatMap((side) => [...termsIn(side)]).flatMap((by) => (by.t === "call" ? awaited(by).map((on) => ({ by, on: showTerm(on) })) : []));
   const calls = new Map(sides.flatMap(atomsOf).flatMap(callsInside).map((at) => [showTerm(at), at]));
   for (const [text, call] of calls) {
-    const { gives, patterns } = splitResult(call) ?? {};
+    const { gives, patterns } = (await splitResult(call)) ?? {};
     if (gives === undefined || patterns === undefined) continue;
     if (gives === BOOL || (isTranslated(call) && waiting.some(({ by, on }) => on === text && getsFurther(by, patterns)))) yield helperOn({ call, gives }, sides, stuck, together(stuck.inHand), type);
   }
@@ -332,14 +332,14 @@ const linksIn = ({ inHand }: Stuck, law: BendLaw): readonly Known[] => (isAboutC
  * That says something only where `c` is on both sides, those of the comparison where the goal is one: as the goal of an arm with a fact in hand is, else as {@link restated} with one. A goal
  * with no variable of `c` outside it, there or in a fact in hand, says nothing of what `c` is made of either, so it is stated too: `loop(sort(xs), from) >= from`.
  */
-export function* generalHelpers(stuck: Stuck, law: BendLaw, printedType: PrintedType): Generator<GoalHelper> {
+export async function* generalHelpers(stuck: Stuck, law: BendLaw, printedType: PrintedType): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const links = linksIn(stuck, law);
   const whole: Goal = { lhs: sides[0], rhs: sides[1], type: law.type };
   const ways = [...restated(whole, links)];
   for (const [text, c] of givenCalls(sides)) {
-    const gives = resultOf(c, printedType);
+    const gives = await resultOf(c, printedType);
     if (gives === undefined) continue;
     const isLinked = ({ goal }: Restated): boolean => (comparedIn(goal) ?? [goal.lhs, goal.rhs]).every((side) => holdsTerm(side, text));
     const isApart = ({ goal }: Restated): boolean => {
@@ -366,23 +366,28 @@ const sameShell = (a: Term, b: Term): boolean =>
   (a.t === "ctor" && b.t === "ctor" && a.ctor === b.ctor) || (a.t === "cons" && b.t === "cons") || (a.t === "succ" && b.t === "succ" && a.n === b.n);
 
 /** Each place the two sides of a goal of Bend type `type` differ, inside the constructors they share, such as one field of a record, and the type there. */
-const placesApart = (lhs: Term, rhs: Term, type: string, printedType: PrintedType): readonly Goal[] =>
-  differencesBetween(lhs, rhs, (a, b) => (sameShell(a, b) ? undefined : [a, b] as const))?.flatMap(([a, b]): Goal[] => {
+async function placesApart(lhs: Term, rhs: Term, type: string, printedType: PrintedType): Promise<readonly Goal[]> {
+  const places: Goal[] = [];
+  for (const [a, b] of differencesBetween(lhs, rhs, (x, y) => (sameShell(x, y) ? undefined : ([x, y] as const))) ?? []) {
     if (a === lhs) return [{ lhs, rhs, type }];
-    const [gives] = [a, b].flatMap((x) => (x.t === "call" ? resultOf(x, printedType) ?? [] : []));
-    return gives === undefined ? [] : [{ lhs: a, rhs: b, type: gives }];
-  }) ?? [];
+    const types: string[] = [];
+    for (const x of [a, b]) if (x.t === "call") types.push(...[(await resultOf(x, printedType)) ?? []].flat());
+    const [gives] = types;
+    if (gives !== undefined) places.push({ lhs: a, rhs: b, type: gives });
+  }
+  return places;
+}
 
 /**
  * The helper laws that say a refused goal of `law` alone, for every value of its variables: at each place its sides differ, one for each variable there that a def goes over all of, such as a list, proven by induction on that, and told the facts in hand
  * that say nothing of it. A proof can't do that induction itself on a field of a record, as `note.tags`, once it has split that, nor can a helper law about a condition: what it is told is about the whole list, so it says nothing of the rest of it.
  */
-export function* aloneHelpers(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType): Generator<GoalHelper> {
+export async function* aloneHelpers(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const over = [...goneOver(stuck, ways)].filter((name) => isAboutCondition(law) || stuck.fields.includes(name));
   if (over.length === 0) return;
-  for (const { lhs, rhs, type } of placesApart(...sides, law.type, printedType)) {
+  for (const { lhs, rhs, type } of await placesApart(...sides, law.type, printedType)) {
     const names = new Set([lhs, rhs].flatMap((x) => [...namesIn(x)]));
     for (const on of over.filter((name) => names.has(name))) {
       const told = together(stuck.inHand.filter((known) => ![known.lhs, known.rhs].some((x) => namesIn(x).has(on))));
@@ -454,8 +459,10 @@ export function tableHelpers(refused: Refusal): readonly GoalHelper[] {
 /**
  * Every helper law that a refused goal of `law` may have been stated for, each once: a found one rewrites the goal where it is among them.
  */
-export function helpersAbout(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType, splitResult: SplitResult): Iterable<GoalHelper> {
+export async function helpersAbout(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType, splitResult: SplitResult): Promise<Iterable<GoalHelper>> {
   const { type } = law;
-  const about = [...carriedHelpers(stuck, type, printedType), ...choiceHelpers(stuck, type), ...tableHelpers(stuck), ...resultHelpers(stuck, type, splitResult), ...generalHelpers(stuck, law, printedType), ...aloneHelpers(stuck, law, ways, printedType)];
+  const kinds = [carriedHelpers(stuck, type, printedType), choiceHelpers(stuck, type), tableHelpers(stuck), resultHelpers(stuck, type, splitResult), generalHelpers(stuck, law, printedType), aloneHelpers(stuck, law, ways, printedType)];
+  const about: GoalHelper[] = [];
+  for (const kind of kinds) for await (const helper of kind) about.push(helper);
   return new Map(about.map((helper) => [`${claimOf(helper.law)}(${helper.args.join(", ")})`, helper])).values();
 }

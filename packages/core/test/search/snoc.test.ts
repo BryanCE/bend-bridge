@@ -31,10 +31,10 @@ const module = emitTranslatedModule(lowered.defs, "history.ts", o);
 test.each([
   { name: "the last item of a list with one put at the end is that one", law: "last_of_push", k: MAYBE_CARD, lhs: of(last, of(push, xs, x)), rhs: { v: "some", value: x, k: MAYBE_CARD, at } as const, uses: "get_append_length" },
   { name: "a list with one put at the end, without its last item, is the list", law: "init_of_push", k: CARDS, lhs: of(init, of(push, xs, x)), rhs: xs, uses: "take_append_length" },
-])("$name: found", ({ law, k, lhs, rhs, uses }) => {
+])("$name: found", async ({ law, k, lhs, rhs, uses }) => {
   const { laws, problems } = lowerLaws([{ name: law, doc: [], at, k, params: [LIST, ITEM], given: [], lhs, rhs }], sigs, decls, names);
   expect([lowered.problems, problems]).toEqual([[], []]);
-  const { found, open, refuted } = search(laws, LIMIT, module, [...natLemmas, ...listLemmas]);
+  const { found, open, refuted } = await search(laws, LIMIT, module, [...natLemmas, ...listLemmas]);
   expect(open.map((l) => l.output)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(found.flatMap((f) => f.how.uses)).toContain(`E.List.lemma.${uses}`);

@@ -1,5 +1,5 @@
 /**
- * The {@link Bend} a build uses: the real `bend` binary, and what bend-bridge asks it.
+ * The {@link Bend} and {@link StartBend} a build uses: the real `bend` binary, and what bend-bridge asks it.
  *
  * Found via BEND_BIN, then `bend` on PATH, then the installer's default location
  * (~/.bend/bin/bend). Bend runs on Linux and macOS only, so on Windows it is always
@@ -7,10 +7,10 @@
  *
  * @module
  */
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { Bend } from "./workspace.ts";
+import type { Bend, BendRun, StartBend } from "./workspace.ts";
 
 /** Thrown when no usable `bend` binary is found. */
 export class BendNotFoundError extends Error {
@@ -43,8 +43,8 @@ const candidates = ({ bendBin, home, platform }: BendPlace): BendCommand[] =>
         .filter((x): x is string => !!x && (x === "bend" || existsSync(x)))
         .map((exe) => ({ exe, prefix: [] }));
 
-/** The bend binary at `place`, found on its first run. Throws {@link BendNotFoundError} when there is none. */
-export function nodeBend(place: BendPlace): Bend {
+/** What to spawn for one run of bend with `args`, by the bend at a place, found on its first run. Throws {@link BendNotFoundError} when there is none. */
+function commandAt(place: BendPlace): (args: readonly string[]) => { readonly exe: string; readonly args: readonly string[] } {
   let found: BendCommand | undefined;
   const find = (): BendCommand => {
     found ??= candidates(place).find(works);
@@ -54,19 +54,46 @@ export function nodeBend(place: BendPlace): Bend {
         "put it on PATH, or set BEND_BIN to its path. On Windows, install it in WSL: bend-bridge runs it through wsl.exe.",
     );
   };
-  return (args, cwd) => {
-    const bend = find();
+  return (args) => {
+    const { exe, prefix } = find();
     // Through wsl.exe, a relative path from path.relative() needs forward slashes.
-    const own = bend.exe === "wsl.exe" ? args.map((a) => a.replace(/\\/g, "/")) : args;
-    const r = spawnSync(bend.exe, [...bend.prefix, ...own], { cwd, encoding: "utf8" });
-    if (r.error) throw new BendNotFoundError(`bend-bridge: could not run bend: ${r.error.message}`);
-    // The "a newer bend is available" notice is dropped.
-    const out = `${r.stdout ?? ""}${r.stderr ?? ""}`
-      .split("\n")
-      .filter((l) => !l.includes("is available: run bend update"))
-      .join("\n")
-      .trim();
-    return { ok: r.status === 0, out };
+    const own = exe === "wsl.exe" ? args.map((a) => a.replace(/\\/g, "/")) : args;
+    return { exe, args: [...prefix, ...own] };
+  };
+}
+
+/** What a run of bend that ended with `status` gives. The "a newer bend is available" notice is dropped. */
+const runOf = (status: number | null, stdout: string, stderr: string): BendRun => ({
+  ok: status === 0,
+  out: `${stdout}${stderr}`.split("\n").filter((l) => !l.includes("is available: run bend update")).join("\n").trim(),
+});
+
+/** Why bend could not be started. */
+const notRun = (error: Error): BendNotFoundError => new BendNotFoundError(`bend-bridge: could not run bend: ${error.message}`);
+
+/** The bend binary at `place`, found on its first run, run while the caller waits. Throws {@link BendNotFoundError} when there is none. */
+export function nodeBend(place: BendPlace): Bend {
+  const commandFor = commandAt(place);
+  return (args, cwd) => {
+    const command = commandFor(args);
+    const r = spawnSync(command.exe, command.args, { cwd, encoding: "utf8" });
+    if (r.error) throw notRun(r.error);
+    return runOf(r.status, r.stdout ?? "", r.stderr ?? "");
+  };
+}
+
+/** The bend binary at `place`, found on its first run, run without blocking the caller. Rejects with {@link BendNotFoundError} when there is none. */
+export function startNodeBend(place: BendPlace): StartBend {
+  const commandFor = commandAt(place);
+  return async (args, cwd) => {
+    const command = commandFor(args);
+    return new Promise((resolve, reject) => {
+      const child = spawn(command.exe, command.args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      const printed = { stdout: "", stderr: "" };
+      for (const stream of ["stdout", "stderr"] as const) child[stream].setEncoding("utf8").on("data", (text: string) => { printed[stream] += text; });
+      child.on("error", (error) => reject(notRun(error)));
+      child.on("close", (status) => resolve(runOf(status, printed.stdout, printed.stderr)));
+    });
   };
 }
 

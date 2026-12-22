@@ -17,8 +17,8 @@ const partIsNoLonger = law("a_part_is_no_longer", { events: EVENTS, n: NAT }, op
 test.each<{ name: string; l: BendLaw; uses: readonly string[] }>([
   { name: "a list cut in two and joined again replays as the list", l: replayedInTwo, uses: ["E.List.lemma.drop_zero", "E.List.lemma.take_append_drop"] },
   { name: "the first items are no more than the list has", l: partIsNoLonger, uses: ["E.List.lemma.drop_zero", "E.List.lemma.length_take", "N.Nat.lemma.min_le_right"] },
-])("$name: found by rewriting, with no induction", ({ l, uses }) => {
-  const { found, open, refuted } = search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
+])("$name: found by rewriting, with no induction", async ({ l, uses }) => {
+  const { found, open, refuted } = await search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses }]);

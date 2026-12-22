@@ -4,7 +4,7 @@ import { printExpr } from "../../src/bend-term.ts";
 import { findProofs, type BendLaw } from "../../src/index.ts";
 import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lawWithDefs, LIMIT, lit, lowered, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, PROVEN, reach, refundedIsFinal, rowCount, ROWS, search, some, stepsWith, T, tally, v } from "./fixtures.ts";
 
-test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
+test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", async () => {
   const refusal = (expected: string, observed: string, note = ""): string =>
     `SOME PROOFS FAIL\nError:\n- expected : ${expected}\n- observed : ${observed}\nContext:\n- n      : Nat\n- events : List<&2, T.PaymentEvent>\nLocation: stuck\n12 | def stuck(n):\n13>|   {==}\n   |   ^^^^\n${note}`;
   const printed: Readonly<Record<string, string>> = {
@@ -14,13 +14,13 @@ test("a goal stuck in a loop's body gives helper laws about the loop, from the v
   const inBody = (seen: string): string => `P.f.if_e(Nat.is_gt(n, 5n), ${seen}, 0n, P.f.for_e(events))`;
   const goal = `P.pair(${["n", "T.Paid{n}", "T.Failed{}", "T.Pending{}", "T.Refunded{0n}"].map(inBody).join(", ")})`;
   const helpers = new Map<string, BendLaw>();
-  const { found, open } = findProofs({
+  const { found, open } = await findProofs({
     laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1,
     accepts: (l, body) => {
       const type = printed[body.join("").trim()];
-      if (type !== undefined) return refusal("{n == n : Nat}", type);
+      if (type !== undefined) return Promise.resolve(refusal("{n == n : Nat}", type));
       if (l.name !== "stuck") helpers.set(printExpr(l.lhs), l);
-      return refusal(goal, "T.Failed{}", "Note: the left side of the equality is the expected, the right side is the observed.\n");
+      return Promise.resolve(refusal(goal, "T.Failed{}", "Note: the left side of the equality is the expected, the right side is the observed.\n"));
     },
   });
   expect(found).toEqual([]);
@@ -32,16 +32,16 @@ test("a goal stuck in a loop's body gives helper laws about the loop, from the v
   });
 });
 
-test("a loop that names each item's position gives helper laws for every position, never for the one it is stuck at", () => {
+test("a loop that names each item's position gives helper laws for every position, never for the one it is stuck at", async () => {
   const refusal = (expected: string, observed: string, note = ""): string =>
     `SOME PROOFS FAIL\nError:\n- expected : ${expected}\n- observed : ${observed}\nContext:\n- events : List<&2, T.PaymentEvent>\nLocation: stuck\n12 | def stuck(events):\n13>|   {==}\n   |   ^^^^\n${note}`;
   const stated = new Set<string>();
-  findProofs({
+  await findProofs({
     laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1,
     accepts: (l, body) => {
-      if (body.join("").trim() === "P.f.forIndex_e") return refusal("{0n == 0n : Nat}", "@events:List<&2, T.PaymentEvent> -> @i:Nat -> @last:Nat -> @step:Nat -> Nat");
+      if (body.join("").trim() === "P.f.forIndex_e") return Promise.resolve(refusal("{0n == 0n : Nat}", "@events:List<&2, T.PaymentEvent> -> @i:Nat -> @last:Nat -> @step:Nat -> Nat"));
       if (l.name !== "stuck") stated.add(printExpr(l.lhs));
-      return refusal("P.f.forIndex_e(events, 1n, 7n, 3n)", "7n", "Note: the left side of the equality is the expected, the right side is the observed.\n");
+      return Promise.resolve(refusal("P.f.forIndex_e(events, 1n, 7n, 3n)", "7n", "Note: the left side of the equality is the expected, the right side is the observed.\n"));
     },
   });
   // Position 1 is a constant there too, and no law keeps it.
@@ -54,8 +54,8 @@ describe("about real loops", () => {
     expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e", "reach.body_x", "reach.for_x", "tally.body_row", "tally.for_row"]);
   });
 
-  test("a loop that only steps: found by induction on its list, with no helper law", () => {
-    const { found, open, attempts } = search([refundedIsFinal]);
+  test("a loop that only steps: found by induction on its list, with no helper law", async () => {
+    const { found, open, attempts } = await search([refundedIsFinal]);
     expect(open).toEqual([]);
     expect(found.map((f) => f.helps)).toEqual([undefined]);
     expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
@@ -63,8 +63,8 @@ describe("about real loops", () => {
     expect(attempts).toBe(3);
   }, T);
 
-  test("a law that needs to know the loop keeps a payment's state is found with that as a helper law", () => {
-    const { found, open } = search([amountIsKept]);
+  test("a law that needs to know the loop keeps a payment's state is found with that as a helper law", async () => {
+    const { found, open } = await search([amountIsKept]);
     expect(open).toEqual([]);
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["amount_is_kept.helper1", "amount_is_kept"], ["amount_is_kept", undefined]]);
     expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n", type: "Nat" }]);
@@ -72,10 +72,10 @@ describe("about real loops", () => {
     expect(gate([amountIsKept], found)).toBe(PROVEN);
   }, T);
 
-  test("a law that fixes a value the loop only reads needs no helper law: with no index, the law on the rest of the list is the goal", () => {
+  test("a law that fixes a value the loop only reads needs no helper law: with no index, the law on the rest of the list is the goal", async () => {
     const zero = lit(NAT, 0);
     const addsNothing = law("adds_nothing", { events: EVENTS }, of(addEach, v("events"), zero), zero, [], NAT);
-    const { found, open } = search([addsNothing], undefined, undefined, natLemmas);
+    const { found, open } = await search([addsNothing], undefined, undefined, natLemmas);
     expect(open).toEqual([]);
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing", undefined]]);
     expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
@@ -88,12 +88,12 @@ describe("about real loops", () => {
     const paysGiveSome = law("pays_give_some", { events: EVENTS }, of(count, v("events")), some, [of(onlyPays, v("events"))], COUNT);
     const someStays = law("some_stays", { events: EVENTS }, of(countFrom, v("events"), some), some, [], COUNT);
 
-    test("an empty list gives none, by computation", () => {
-      expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
+    test("an empty list gives none, by computation", async () => {
+      expect(await search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
     }, T);
 
-    test("only matching items never give none: found with a helper law, what the loop does once it has seen one", () => {
-      const { found, open } = search([paysGiveSome], 40);
+    test("only matching items never give none: found with a helper law, what the loop does once it has seen one", async () => {
+      const { found, open } = await search([paysGiveSome], 40);
       expect(open).toEqual([]);
       expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["pays_give_some.helper1", "pays_give_some"], ["pays_give_some", undefined]]);
       expect(printExpr(found[0]!.law.lhs)).toBe("P.countFrom.for_e(events, T.CountSome{})");
@@ -103,9 +103,9 @@ describe("about real loops", () => {
       expect(gate([paysGiveSome], found)).toBe(PROVEN);
     }, T);
 
-    test("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", () => {
+    test("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", async () => {
       const paysGiveNone = law("pays_give_none", { events: EVENTS }, of(count, v("events")), none, [of(onlyPays, v("events"))], COUNT);
-      const { found, refuted, open, attempts } = search([paysGiveNone], 40);
+      const { found, refuted, open, attempts } = await search([paysGiveNone], 40);
       expect(found).toEqual([]);
       expect(refuted).toEqual([]);
       expect(open.map((o) => o.law)).toEqual([paysGiveNone]);
@@ -113,9 +113,9 @@ describe("about real loops", () => {
       expect(attempts).toBeLessThanOrEqual(40 * 7);
     }, T);
 
-    test("no helper law is stated when one of the developer's laws says it", () => {
+    test("no helper law is stated when one of the developer's laws says it", async () => {
       const laws = [paysGiveSome, noneOfNothing, someStays];
-      const { found, open } = search(laws, 40);
+      const { found, open } = await search(laws, 40);
       expect(open).toEqual([]);
       expect(found.map((f) => f.law.name)).toEqual(["none_of_nothing", "some_stays", "pays_give_some"]);
       expect(stepsWith(found[2]!.body, "L.some_stays")).toBe(1);
@@ -124,9 +124,9 @@ describe("about real loops", () => {
   });
 });
 
-test("a loop with a `break` that only raises a number gives at least the first: the helper law about the `break` is told what the law says of the rest from any number", () => {
+test("a loop with a `break` that only raises a number gives at least the first: the helper law about the `break` is told what the law says of the rest from any number", async () => {
   const l = law("reach_is_no_less", { xs: NATS, start: NAT }, op("nat.ge", of(reach, v("xs"), v("start")), v("start")), lit(BOOL, true), [], BOOL);
-  const { found, open } = search([l], LIMIT, undefined, natLemmas);
+  const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "cases"], [l.name, "induction"]]);
   expect(found[0]!.law.params.at(-1)?.type).toBe("@+start2:Nat -> {Cmp.is_ge(Nat.cmp(P.reach.for_x(xs_tail, start2), start2)) == True{} : Bool}");
@@ -134,9 +134,9 @@ test("a loop with a `break` that only raises a number gives at least the first: 
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
-test("a law that reads none of the counters a loop carries is stated for every value of both", () => {
+test("a law that reads none of the counters a loop carries is stated for every value of both", async () => {
   const { l, module } = lawWithDefs("tally_starts_at_the_length", { rows: ROWS }, { v: "field", of: of(tally, v("rows")), field: "start", at }, rowCount(v("rows")), [], NAT);
-  const { found, open } = search([l], 40, module, natLemmas);
+  const { found, open } = await search([l], 40, module, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "induction"], [l.name, "computation"]]);
   expect(found[0]!.law.params.map((p) => p.type)).toEqual(["List<&2, T.Flags>", "Nat", "Nat", "List<&2, T.Flags>"]);

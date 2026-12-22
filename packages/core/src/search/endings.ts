@@ -20,7 +20,7 @@ import { isTranslated, termsIn } from "./terms.ts";
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
  * one step, or several made at once. `stuck` is that goal, with the facts in hand there. Each `yield` resumes with what Bend says of the arm after those steps.
  */
-export type Rewrites = (stuck: Stuck) => Generator<readonly Step[], void, BendOutcome>;
+export type Rewrites = (stuck: Stuck) => AsyncGenerator<readonly Step[], void, BendOutcome>;
 
 /** The most rewrites in one arm. Steps made at once, to reach a hypothesis or to sort a sum, count as one. */
 const MAX_REWRITES = 3;
@@ -123,7 +123,7 @@ function inductionSteps(law: BendLaw, facts: readonly Known[], { expected }: Ref
  * from the goal the first of them left, and only from that: a branch per way would use up the law's attempts in one arm. A goal
  * refused before isn't gone back to.
  */
-export function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): Generator<Ending, undefined, BendOutcome> {
+export async function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): AsyncGenerator<Ending, undefined, BendOutcome> {
   let steps: readonly Step[] = [];
   let facts: Smaller = { smaller: [], open: [] };
   const computing = (made: readonly Step[]): Computed => ({ by: "computation", steps: made, ...facts });
@@ -148,11 +148,11 @@ export function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): Generato
     refused.add(goalOf(goal));
     let deeper: { readonly steps: readonly Step[]; readonly goal: BendOutcome } | undefined;
     const ways = rewrites(stuckOf(law, goal, computing(steps), arm));
-    for (let way = ways.next(goal); !way.done;) {
+    for (let way = await ways.next(goal); !way.done;) {
       const longer: readonly Step[] = [...steps, ...way.value];
       const left: BendOutcome = yield computing(longer);
       if (left.kind === "mismatch" && !refused.has(goalOf(left))) deeper ??= { steps: longer, goal: left };
-      way = ways.next(left);
+      way = await ways.next(left);
     }
     if (!deeper) return undefined;
     ({ steps, goal } = deeper);
@@ -258,7 +258,7 @@ function goalIn({ expected, observed }: Refusal, type: string): Goal | undefined
  * by the same lemmas, and then sort its sums, all at once. Before that, where a lemma changed the goal or a fact, those that settle the comparisons it has there with such facts, as `settle` finds them. Where Bend computes further after those
  * and still refuses, as it does `[x].length`, the same again on the goal it then has. None where the normal form neither closes the goal, nor has a sum to sort or a place for a fact: each lemma alone is tried there anyway.
  */
-function* normalSteps(goal: Goal, inHand: readonly Known[], lemmas: readonly Lemma[], { facts, sides }: Rewriting, settle: (goal: Goal, inHand: readonly Known[]) => Iterable<readonly Step[]>): Generator<readonly Step[], void, BendOutcome> {
+async function* normalSteps(goal: Goal, inHand: readonly Known[], lemmas: readonly Lemma[], { facts, sides }: Rewriting, settle: (goal: Goal, inHand: readonly Known[]) => AsyncIterable<readonly Step[]>): AsyncGenerator<readonly Step[], void, BendOutcome> {
   let steps: readonly Step[] = [];
   const normalFacts = inHand.map((known) => normalFact(known, lemmas));
   const isChanged = normalFacts.some((known, i) => known !== inHand[i]);
@@ -267,7 +267,7 @@ function* normalSteps(goal: Goal, inHand: readonly Known[], lemmas: readonly Lem
     const normal = simpler.at(-1)?.goal ?? at;
     const simplified = [...steps, ...simpler.map(({ line, fact }): Step => ({ line, facts: [fact], ...NO_USES }))];
     const known = normalFacts.filter((fact) => fitTogether([...steps, fact]));
-    if (isChanged || simplified.length > 0) for (const settling of settle(normal, known)) yield [...simplified, ...settling];
+    if (isChanged || simplified.length > 0) for await (const settling of settle(normal, known)) yield [...simplified, ...settling];
     const assumed = assumeAll(normal, known, facts);
     const sorting = sortedBy(assumed.goal, (left) => nextSorting(left, facts));
     const made = [...simplified.slice(steps.length), ...assumed.steps, ...sorting.steps];
@@ -295,7 +295,7 @@ function settlingSteps(goal: Goal, rewrites: readonly Known[]): readonly Step[] 
  * hypothesis's left side, else after the rewrites in `onward` that bring the goal into its form. Bend isn't asked about the goals between.
  * Returns the hypotheses that no such steps reach.
  */
-function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal) => Iterable<Rewritten>): Generator<readonly Step[], readonly Known[]> {
+async function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal) => AsyncIterable<Rewritten>): AsyncGenerator<readonly Step[], readonly Known[]> {
   const left = new Set(hypotheses);
   const textOf = ({ lhs, rhs }: Goal): string => `${showTerm(lhs)} == ${showTerm(rhs)}`;
   const seen = new Set([textOf(goal)]);
@@ -310,11 +310,15 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
       }
     }
     if (lemmas === MAX_BRIDGE) break;
-    reached = reached.flatMap((at) => [...onward(at.goal)].flatMap(({ step, goal: next }) => {
-      if (seen.has(textOf(next))) return [];
-      seen.add(textOf(next));
-      return [{ steps: [...at.steps, step], goal: next }];
-    }));
+    const further: Reached[] = [];
+    for (const at of reached) {
+      for await (const { step, goal: next } of onward(at.goal)) {
+        if (seen.has(textOf(next))) continue;
+        seen.add(textOf(next));
+        further.push({ steps: [...at.steps, step], goal: next });
+      }
+    }
+    reached = further;
   }
   return [...left];
 }
@@ -325,37 +329,39 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
  * asked for when a goal first gets to it.
  */
 function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
-  const printedType = (name: string): string | undefined => context.typeOf(name, law);
+  const printedType = (name: string): Promise<string | undefined> => context.typeOf(name, law);
   const splitResult = splitResultFor(context, law);
   const lemmas = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : fact.kind === "lemma" && saysWhether(fact.lemma) ? [fact.lemma.name] : []));
-  const printed = ({ name }: Lemma): Lemma | undefined => {
-    const statement = printedType(name);
+  const printed = async ({ name }: Lemma): Promise<Lemma | undefined> => {
+    const statement = await printedType(name);
     return statement === undefined ? undefined : printedLemma(name, statement);
   };
-  const withLemma = function* (lemma: Lemma, goal: Goal): Generator<Rewritten> {
-    const known = printed(lemma);
+  const withLemma = async function* (lemma: Lemma, goal: Goal): AsyncGenerator<Rewritten> {
+    const known = await printed(lemma);
     if (!known) return;
     for (const side of sides) {
       const next = rewriteWith(known, goal, side);
       if (next) yield { step: { line: next.line, facts: [lemma.name], ...NO_USES }, goal: next.goal };
     }
   };
-  const onward = function* (goal: Goal): Generator<Rewritten> {
+  const onward = async function* (goal: Goal): AsyncGenerator<Rewritten> {
     for (const fact of facts) if (fact.kind === "lemma") yield* withLemma(fact.lemma, goal);
   };
-  const settle = function* (goal: Goal, inHand: readonly Known[], unreached: readonly Known[]): Generator<readonly Step[]> {
-    for (const settling of settlingsOf(goal, { inHand, unreached, lemmas }, printedType)) yield settlingSteps(goal, settling);
+  const settle = async function* (goal: Goal, inHand: readonly Known[], unreached: readonly Known[]): AsyncGenerator<readonly Step[]> {
+    for await (const settling of settlingsOf(goal, { inHand, unreached, lemmas }, printedType)) yield settlingSteps(goal, settling);
   };
-  return function* (stuck) {
+  return async function* (stuck) {
     const goal = goalIn(stuck, law.type);
     if (!goal) return;
     const unreached = yield* bridges(goal, stuck.inHand.filter((known) => known.smaller.length === 0), onward);
     yield* settle(goal, stuck.inHand, unreached);
     for (const fact of facts) {
-      if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law, context.ways, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
+      if (fact.kind === "lemma") for await (const { step } of withLemma(fact.lemma, goal)) yield [step];
+      else if (fact.kind === "stated") for (const helper of await helpersAbout(stuck, law, context.ways, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
     }
-    yield* normalSteps(goal, stuck.inHand, facts.flatMap((fact) => (fact.kind === "lemma" ? printed(fact.lemma) ?? [] : [])), { facts, sides }, (at, inHand) => settle(at, inHand, inHand));
+    const known: Lemma[] = [];
+    for (const fact of facts) if (fact.kind === "lemma") known.push(...[(await printed(fact.lemma)) ?? []].flat());
+    yield* normalSteps(goal, stuck.inHand, known, { facts, sides }, (at, inHand) => settle(at, inHand, inHand));
   };
 }
 
@@ -363,7 +369,7 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
 export function rewritesFor(context: Context, law: BendLaw, by: Rewriting): Rewrites {
   const refute = refutationOf(law);
   const rewrites = rewritesWith(context, law, by);
-  return function* (stuck) {
+  return async function* (stuck) {
     const refutation = refute(stuck);
     if (refutation) yield [refutation];
     else yield* rewrites(stuck);
