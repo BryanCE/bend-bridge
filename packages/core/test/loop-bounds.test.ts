@@ -77,6 +77,15 @@ describe("loopBounds of a function", () => {
     expect(boundsIn("f", passed, repeat)).toContain("limit");
   });
 
+  test("through what a fold's body adds to the value it builds", () => {
+    const LIST: K = { k: "array", item: NAT };
+    const fold: Value = { v: "over", how: "fold", list: v("xs"), item: "x", k: NAT, acc: "sum", init: lit(0), to: NAT, body: call("repeat", v("step"), v("sum")), at };
+    const f: HostFn = { ...fn("f", ["xs", "step", "other"], ret(fold)), params: [{ name: "xs", k: LIST }, { name: "step", k: NAT }, { name: "other", k: NAT }] };
+    // `sum` bounds the loop in repeat, and each round's result, which reads `step`, becomes `sum`.
+    const viaOther = fn("repeat", ["other", "n"], rounds(v("n")), ret(v("other")));
+    expect(boundsIn("f", f, viaOther)).toEqual(["xs", "step"]);
+  });
+
   test("through recursion, which ends", () => {
     const f = fn("f", ["a", "b"], ret(call("g", v("b"), v("a"))));
     const g = fn("g", ["x", "y"], rounds(v("x")), ret(call("f", v("x"), v("y"))));

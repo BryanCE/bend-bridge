@@ -257,7 +257,7 @@ describe("an enum", () => {
     expect(problems).toEqual([]);
     const out = join(dir, "src", "types.gen.ts");
     writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
-    writeFileSync(join(dir, "src", "use.ts"), 'import type { Codec } from "@bend-bridge/ts";\nimport { Level as App } from "./app.ts";\nimport { Level, type B_Level } from "./types.gen.ts";\nexport const asLevel: Codec<App, B_Level> = Level;\nexport const free = Level.encode(App.Free);\n');
+    writeFileSync(join(dir, "src", "use.ts"), 'import type { Codec } from "@bend-bridge/ts";\nimport type { Level as App } from "./app.ts";\nimport { Level, type B_Level } from "./types.gen.ts";\nexport const asLevel: Codec<App, B_Level> = Level;\n');
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
   }, 60_000);
 

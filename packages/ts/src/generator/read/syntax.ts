@@ -5,7 +5,7 @@
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, CallExpression, Expression, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclarationList } from "typescript/ast";
-import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
+import { isAsExpression, isBinaryExpression, isBlock, isCallExpression, isConstTypeReference, isElementAccessExpression, isExportDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isVariableDeclarationList } from "typescript/ast/is";
 
 export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
 
@@ -63,10 +63,10 @@ export const chainIn = (e: Expression): Chain | undefined => {
   return before ? { base: before.base, links: [...before.links, link] } : { base, links: [link] };
 };
 
-/** What `e` reads a field of; `e` itself when it reads none. */
+/** What `e` reads a field or an item of, or calls a method of; `e` itself when it does none of those. */
 export const objectIn = (e: Expression): Expression => {
   const read = bare(e);
-  return isPropertyAccessExpression(read) ? read.expression : read;
+  return isPropertyAccessExpression(read) || isElementAccessExpression(read) ? read.expression : (methodIn(read)?.expression ?? read);
 };
 
 /** What a step changes by 1, and which way. */

@@ -1,5 +1,5 @@
 /**
- * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, and array methods in arrays.ts.
+ * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, and array methods and positions in arrays.ts.
  *
  * @module
  */
@@ -9,11 +9,11 @@ import type { ArrayLiteralExpression, BinaryExpression, CallExpression, Conditio
 import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
 import { bendTypeOf, innerOf, OPS, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
+import { indexed, isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
 import { constantIn, memberIn, memberValue, sidesOf, textOf } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
+import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
-import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, plainOnly, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
+import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, orUndefined, plainOnly, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { bare, chainIn, type Link, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
@@ -27,7 +27,6 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.FunctionExpression, { what: "a function value", fix: "write a named function and call it" }],
   [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
   [SyntaxKind.NonNullExpression, NON_NULL],
-  [SyntaxKind.ElementAccessExpression, { what: "indexing (`x[i]`)", fix: "loop over the array with for...of" }],
   [SyntaxKind.AwaitExpression, { what: "`await`", fix: "await in TypeScript and pass the resolved value in" }],
 ]);
 
@@ -40,8 +39,6 @@ export const refusalOf = (e: Expression): Refusal | undefined => {
 };
 
 const BOOL: K = { k: "bool" };
-
-export const NAT: K = { k: "num", bend: "Nat" };
 
 /** The `a / b` that is all a call is given; undefined for any other call. */
 const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {
@@ -98,6 +95,7 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
     const member = await memberIn(cx, e);
     return member ? memberValue(cx, e, member, want) : fieldOf(cx, e, scope);
   }
+  if (isElementAccessExpression(e) && !e.questionDotToken) return indexed(cx, e, scope);
   if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
   if (isArrayLiteralExpression(e)) return listOf(cx, e, want, scope);
   if (isCallExpression(e)) return called(cx, e, want, scope);
@@ -213,7 +211,7 @@ const chained = async (cx: Context, e: Expression, [link, ...rest]: readonly Lin
     const k = value && (await kindOf(cx, value, e, inside));
     if (!k) return undefined;
     const read = want ? widened({ value, k }, want) : { value, k };
-    const absent: K = { k: "maybe", inner: innerOf(read.k), style: "undefined" };
+    const absent = orUndefined(innerOf(read.k));
     const some = lifted(read, absent);
     return { some: some.value, none: { v: "none", k: eitherKind(some.k, absent), at: cx.where(e) } };
   });
@@ -411,6 +409,11 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
     case "over": return overKind(v);
     case "list":
     case "join": return { k: "array", item: v.k };
+    case "at": {
+      const list = await kindOf(cx, v.list, objectIn(e), scope);
+      return list?.k === "array" ? orUndefined(list.item) : undefined;
+    }
+    case "slice": return kindOf(cx, v.list, objectIn(e), scope);
     case "call": return cx.signatures.get(v.fn)?.ret;
     case "op": return OPS[v.op].ret;
     case "when": return kindOfWhen(cx, v, bare(e), scope);

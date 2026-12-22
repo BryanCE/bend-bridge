@@ -215,6 +215,9 @@ export const tagsOf = async (cx: Context, e: Expression, tagKey: string): Promis
   return tags;
 };
 
+/** The type of a count, and of a position in an array. */
+export const NAT: K = { k: "num", bend: "Nat" };
+
 /** A type as a message names it. */
 export const kindName = (k: K): string => {
   switch (k.k) {

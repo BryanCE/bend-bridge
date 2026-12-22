@@ -8,7 +8,7 @@ import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
 import { armOf, innerOf, opened, presentOf, readsOf, tagsOf } from "@bend-bridge/core";
 import type { K, Stmt, Value } from "@bend-bridge/core";
-import { type Advice, type Context, heldKind, hold, kindName, nameFor, nameIn, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, heldKind, hold, kindName, nameFor, nameIn, NAT, type Operand, type Refusal, type Scope, symbolRead } from "./context.ts";
 import { bare } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
@@ -68,8 +68,16 @@ export const eitherKind = (a: K, b: K): K => (a.k === "maybe" && b.k === "maybe"
 /** Whether `of` may be absent. */
 export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
 
-/** Whether `a` and `b` read the same variable, or the same field path of one. */
-const sameRead = (a: Value, b: Value): boolean => (a.v === "field" && b.v === "field" ? a.field === b.field && sameRead(a.of, b.of) : a.v === "var" && b.v === "var" && a.name === b.name);
+/** `inner`, or `undefined` where there is none: what JavaScript gives for a position past an array's end, and for a chain that stops at a `?.`. */
+export const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+
+/** Whether `a` and `b` read the same variable, or the same field or item of one, by a path of any length. */
+const sameRead = (a: Value, b: Value): boolean => {
+  if (a.v === "field" && b.v === "field") return a.field === b.field && sameRead(a.of, b.of);
+  if (a.v === "at" && b.v === "at") return sameRead(a.list, b.list) && sameRead(a.index, b.index);
+  if (a.v === "lit" && b.v === "lit") return a.value === b.value;
+  return a.v === "var" && b.v === "var" && a.name === b.name;
+};
 
 /** `read` as it is in `scope`: its inner value, where a `?:` or `?.` around it shows it is present. */
 export const openedIn = (scope: Scope, read: Value): Value => {
@@ -110,6 +118,13 @@ export const plainOnly = (cx: Context, e: Expression, of: Operand | undefined, s
 
 /** `of`, read from `e`, for a place of type `want`: undefined when it was refused, or is optional and the place isn't. */
 export const forPlace = (cx: Context, e: Expression, of: Operand | undefined, want: K, scope: Scope): Operand | undefined => (want.k === "maybe" ? of : plainOnly(cx, e, of, scope));
+
+/** `e` read as a Nat. `unless` says why a value of any other type `k`, written `text`, is refused. */
+export const natIn = async (cx: Context, e: Expression, scope: Scope, unless: (text: string, k: K) => Advice): Promise<Value | undefined> => {
+  const read = plainOnly(cx, e, await cx.read.operand(cx, e, NAT, scope), scope);
+  if (!read) return undefined;
+  return isNumber(read.k, "Nat") ? read.value : cx.refuse(e, ...unless(bare(e).getText(), read.k));
+};
 
 /** `operands`, read from `left` and `right`, where two plain values are needed. */
 export const bothPlain = (cx: Context, left: Expression, right: Expression, operands: readonly [Operand, Operand] | undefined, scope: Scope): readonly [Operand, Operand] | undefined =>

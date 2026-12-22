@@ -4,18 +4,18 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, ForStatement, Identifier, IfStatement, Node, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
+import type { ArrayBindingPattern, BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, ForStatement, Identifier, IfStatement, Node, ObjectBindingPattern, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
 import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
 import { innerOf, readsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
-import { isOnArray, itemsOf, noMethod } from "./arrays.ts";
+import { isOnArray, itemNamed, itemsOf, noMethod } from "./arrays.ts";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
+import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic, tagReadBy, tagTest } from "./operators.ts";
-import { belowNat, forPlace, leavesWhenAbsent, lifted, plainOnly, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
+import { belowNat, forPlace, leavesWhenAbsent, lifted, natIn, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
 import { signatureOf } from "./select.ts";
 import { bare, countingIn, declaredBy, docOf, isConst, methodIn, stepIn } from "./syntax.ts";
-import { NAT, refusalOf, unknownName } from "./values.ts";
+import { refusalOf, unknownName } from "./values.ts";
 
 const COUNT_INSTEAD = "write a for loop with a count, or for...of";
 
@@ -58,24 +58,59 @@ const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "
 /** Statements as they are read, and the names in scope after them. Which of those are present there is for {@link stmts} to say. */
 type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 
-/** One `let` for each name an object pattern takes a field of record `of` by. */
-const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
-  if (isArrayBindingPattern(pattern)) return cx.refuse(pattern, "an array pattern isn't translated yet", "bind one name at a time");
-  if (declOf(cx, of.k)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(of.k)} here, and only a record can be`, NAME_THE_VALUE);
-  const fields = fieldsOfCase(cx, of.k, undefined);
-  const out: Stmt[] = [];
-  let here = scope;
+/** A name a pattern binds, and what it binds it to. */
+type Taken = Operand & { readonly name: Identifier };
+
+/** What each name of an object pattern takes: a field of record `of`. */
+const fieldsTaken = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: whole }: Operand): readonly Taken[] | undefined => {
+  if (declOf(cx, whole)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(whole)} here, and only a record can be`, NAME_THE_VALUE);
+  const fields = fieldsOfCase(cx, whole, undefined);
+  const out: Taken[] = [];
   for (const element of pattern.elements) {
     const taken = takenBy(element);
     if (typeof taken === "string") return cx.refuse(element, `${taken} isn't translated yet`, NAME_THE_VALUE);
     const { name, field } = taken;
     const k = fields.get(field);
-    if (!k) return cx.refuse(element, `${kindName(of.k)} has no field ${field}`, "take a field the type declares");
+    if (!k) return cx.refuse(element, `${kindName(whole)} has no field ${field}`, "take a field the type declares");
+    out.push({ name, k, value: { v: "field", of, field, at: cx.where(element) } });
+  }
+  return out;
+};
+
+/** The name one element of an array pattern binds; or why the element is refused, when it does more than take an item or the rest of them. */
+const itemNameIn = ({ name, initializer }: BindingElement): Identifier | Refusal => {
+  if (!name) return { what: "a hole in an array pattern (`[, b]`)", fix: "read the item by its position, e.g. `const b = xs[1]`" };
+  if (initializer) return { what: "a default in an array pattern (`[a = 1]`)", fix: "take the item, and write `??` with its default where you use it" };
+  return isIdentifier(name) ? name : { what: "a nested pattern", fix: "name the item, and test it for undefined before you read it" };
+};
+
+/** What each name of an array pattern takes: the item at its position, or every item from there on (`...rest`). */
+const itemsTaken = async (cx: Context, pattern: ArrayBindingPattern, { value: list, k }: Operand): Promise<readonly Taken[] | undefined> => {
+  if (k.k !== "array") return cx.refuse(pattern, `an array pattern takes apart a ${kindName(k)} here, and only an array can be`, NAME_THE_VALUE);
+  const out: Taken[] = [];
+  for (const [i, element] of pattern.elements.entries()) {
+    const name = itemNameIn(element);
+    if ("what" in name) return refuseForm(cx, element, name);
+    const at = cx.where(element);
+    const from: Value = { v: "lit", k: NAT, value: i, at };
+    const taken: Operand | undefined = element.dotDotDotToken ? { value: { v: "slice", list, from, at }, k } : await itemNamed(cx, name, { list, item: k.item }, from);
+    if (!taken) return undefined;
+    out.push({ name, ...taken });
+  }
+  return out;
+};
+
+/** One `let` for each name a pattern binds to a part of `of`. */
+const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
+  const taken = isArrayBindingPattern(pattern) ? await itemsTaken(cx, pattern, of) : fieldsTaken(cx, pattern, of);
+  if (!taken) return undefined;
+  const out: Stmt[] = [];
+  let here = scope;
+  for (const { name, k, value } of taken) {
     const symbol = await cx.checker.getSymbolAtLocation(name);
     if (!symbol) return undefined;
-    const at = cx.where(element);
     const bound = bind(here, symbol, name.text, { k, by });
-    out.push({ s: "let", name: bound.name, k, value: { v: "field", of: of.value, field, at }, at });
+    out.push({ s: "let", name: bound.name, k, value, at: value.at });
     here = bound.scope;
   }
   return { stmts: out, scope: here };
@@ -230,13 +265,8 @@ const eachOf = async (cx: Context, st: ForOfStatement, ret: K, scope: Scope): Pr
 };
 
 /** `e` read as a Nat, the only number a loop counts with. */
-const countOf = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {
-  const read = plainOnly(cx, e, await cx.read.operand(cx, e, NAT, scope), scope);
-  if (!read) return undefined;
-  if (kindName(read.k) === kindName(NAT)) return read.value;
-  const text = bare(e).getText();
-  return cx.refuse(e, ...(belowNat(text, read.k, NAT) ?? [`\`${text}\` is a ${kindName(read.k)}, and a loop counts only with Nat values`, "count with a Nat"]));
-};
+const countOf = (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> =>
+  natIn(cx, e, scope, (text, k) => belowNat(text, k, NAT) ?? [`\`${text}\` is a ${kindName(k)}, and a loop counts only with Nat values`, "count with a Nat"]);
 
 /** Whether the index of a counted loop is a Nat, as its declaration says or, with no type written, as the loop counts. */
 const countsNats = async (cx: Context, index: Identifier): Promise<boolean> => {

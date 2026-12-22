@@ -26,14 +26,18 @@ type Facts = { readonly flows: readonly Flow[]; readonly calls: readonly Call[];
 /** `v` and every value inside it. */
 const within = (v: Value): readonly Value[] => [v, ...partsOf(v).flatMap(within)];
 
+/** What a fold's body reads besides the value it builds: each round's result becomes that value, so those reach it too. */
+const fedBack = (v: Value, to: string): readonly string[] =>
+  v.v === "over" && v.how === "fold" && v.acc === to ? readsOf(v.body).filter((name) => name !== to) : [];
+
 /**
  * The names `v` binds for its own parts, such as an `over`'s item: a part reads them and `v` as a whole doesn't. Each comes from
- * the parts that don't read it, since the part a name is bound to can't see it.
+ * the parts that don't read it, since the part a name is bound to can't see it. A fold's built-up value also comes from its body.
  */
 const boundInside = (v: Value): readonly Flow[] => {
   const free = new Set(readsOf(v));
   const parts = partsOf(v).map(readsOf);
-  return [...new Set(parts.flat())].filter((name) => !free.has(name)).map((to) => ({ to, from: parts.filter((reads) => !reads.includes(to)).flat() }));
+  return [...new Set(parts.flat())].filter((name) => !free.has(name)).map((to) => ({ to, from: [...parts.filter((reads) => !reads.includes(to)).flat(), ...fedBack(v, to)] }));
 };
 
 const factsOfValues = (values: readonly Value[]): Facts => {
