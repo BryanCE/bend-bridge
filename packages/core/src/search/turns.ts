@@ -3,8 +3,8 @@
  *
  * @module
  */
-import type { BendLaw } from "../bend-term.ts";
 import type { Refusal } from "../bend-failure.ts";
+import type { BendLaw } from "../bend-term.ts";
 import type { Disproof, FoundProof } from "../find-proof.ts";
 import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { provenName } from "./candidate.ts";
