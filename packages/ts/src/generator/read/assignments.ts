@@ -5,7 +5,7 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isNumericLiteral, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isNumericLiteral, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf, tagName } from "@bend-bridge/core";
 import type { Field, K, Stmt, Value, Where } from "@bend-bridge/core";
 import { type End, filledBy, isOnArray, itemsOf, itemTaken, splicedBy, withoutEnd } from "./arrays.ts";
@@ -485,7 +485,7 @@ const placeholderOf = (cx: Context, k: K, at: Where, within: ReadonlySet<string>
 /** Whether `st` gives the variable `name` a value on every path that goes on after it. */
 const assigns = (st: Statement, name: string): boolean => {
   if (isBlock(st)) return st.statements.some((s) => assigns(s, name));
-  if (isReturnStatement(st) || isContinueStatement(st) || isBreakStatement(st)) return true;
+  if (isReturnStatement(st) || isThrowStatement(st) || isContinueStatement(st) || isBreakStatement(st)) return true;
   if (isIfStatement(st)) return st.elseStatement !== undefined && assigns(st.thenStatement, name) && assigns(st.elseStatement, name);
   if (isSwitchStatement(st)) {
     const { clauses } = st.caseBlock;

@@ -22,6 +22,7 @@ import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBo
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
+import { isOutcome, OUTCOME } from "./outcomes.ts";
 
 /** A range of whole numbers, both ends included. */
 export type Range = { readonly lo: bigint; readonly hi: bigint };
@@ -388,7 +389,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** The type of `v` on `path`; undefined when it reads something `path` doesn't have. */
   const typeOf = (path: Path, v: Value): K | undefined => kindOf(v, kindsOn(path));
 
-  /** The value each `when`, `bind` and `cases` met so far names, by that name: the app has no such name, so a guard spells the value. */
+  /** The value each `when`, `bind` and `cases` met so far names, and each call that can throw, by that name: the app has no such name, so a guard spells the value. */
   const named = new Map<string, Value>();
   /** The value variable `name` was named for; undefined for a variable the app has. */
   const namedFor = (name: string): Value | undefined => named.get(sourceName(name));
@@ -717,7 +718,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "some": return spelled(path, v.value);
       // `== null` is true of both spellings of absent.
       case "when": return fallsBack(v) ? `${operand(v.of)} ?? ${operand(v.none)}` : `${operand(v.of)} == null ? ${operand(v.none)} : ${operand(v.some)}`;
-      case "field": return `${operand(v.of)}.${v.field}`;
+      // What a call that can throw returned is written as the call.
+      case "field": return v.field === OUTCOME.value && isOutcome(declOf(typeOf(path, v.of))) ? spelled(path, v.of) : `${operand(v.of)}.${v.field}`;
       case "item": return `${operand(v.of)}[${v.index}]`;
       case "bind": return spelled({ ...path, names: naming(path, v.name, v.value, v.k, NOTHING_OVER) }, v.body);
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
@@ -1113,6 +1115,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       }
       case "let":
         check(path, s.value);
+        // The app has no name for the outcome of a call.
+        if (isOutcome(declOf(s.k))) named.set(s.name, s.value);
         return bound(path, s.name, s.k, s.value);
       case "set":
         check(path, s.value);

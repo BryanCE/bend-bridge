@@ -9,7 +9,7 @@
  * @module
  */
 import type { Symbol as TsSymbol } from "typescript/async";
-import { callsIn } from "@bend-bridge/core";
+import { callsIn, withOutcomes } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
 import type { Exported, KindReader } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
@@ -51,6 +51,8 @@ export type Frontend = {
   /** The targets and the helpers, as host functions. */
   readonly fns: readonly HostFn[];
   readonly laws: readonly DeclaredLaw[];
+  /** The id of each of `fns` that can throw: what it returns here is its outcome (core's `withOutcomes`). */
+  readonly throwing: ReadonlySet<string>;
   /** Every law the app declares, a refused one too: a build depends on what each mentions, whether or not it could be read. */
   readonly lawExports: readonly Exported[];
   readonly problems: readonly Problem[];
@@ -115,6 +117,9 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
   await readCalled();
   const laws = await readLaws(cx, calls);
   await readCalled();
-  reportRanges(cx, fns, laws);
-  return { ...rolesOf(cx, selected, laws), fns, laws, lawExports, problems: cx.problems };
+  // From here a function that can throw is one that returns its outcome.
+  const settled = withOutcomes(fns, laws, kOf.outcomes);
+  cx.problems.push(...settled.problems);
+  reportRanges(cx, settled.fns, settled.laws);
+  return { ...rolesOf(cx, selected, settled.laws), fns: settled.fns, laws: settled.laws, throwing: settled.throwing, lawExports, problems: cx.problems };
 }

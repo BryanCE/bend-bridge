@@ -11,6 +11,7 @@
 import { bendTypeOf } from "./emit-bend.ts";
 import { fallsBack, fieldsRead, isInside, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
+import { givenAs } from "./outcomes.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, OPS } from "./ops.ts";
 
@@ -389,13 +390,15 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return left.length ? { ...path, left: new Map(path.left).set(nameOf(path, cond.of.name), left) } : undefined;
   };
 
+  const inWords = (v: Value): string => shown(v, decls);
+
   /** The changes to `was`, a value returned at `at`. Each side of a `pick` is a value returned where its condition chooses it, and each arm of a `cases` where its value is that case. */
   const returnedValue = (was: Value, at: Where, path: Path | undefined): readonly Change<Value>[] => {
     if (!path) return [];
     if (was.v === "cases") return returnedCase(was, path);
     if (was.v !== "pick") {
       const others = [...otherCases(was, path), ...flipped(was), ...otherParams(was, path)];
-      return [...changesIn(was), ...others.map((to) => ({ to, at, change: `returns ${shown(to, decls)} where it returned ${shown(was, decls)}` }))];
+      return [...changesIn(was), ...others.map((to) => ({ to, at, change: `${givenAs(to, "now", inWords)} where it ${givenAs(was, "before", inWords)}` }))];
     }
     const { cond, yes, no } = was;
     return [

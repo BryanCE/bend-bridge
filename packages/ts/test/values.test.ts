@@ -596,7 +596,7 @@ export function size(names: string[]): Nat { return sizeOf(names); }
   }, T);
 
   test("a problem in it is reported once, however many types it is used with", async () => {
-    const { problems } = await read(VALUES, "values-generic-problem", 'const shown = <T,>(item: T): T => { throw item; };\nexport function both(a: string, n: Nat): boolean { return shown(a) === "x" || shown(n) > 1; }\n');
-    expect(problems.map((p) => p.problem)).toEqual(["`throw` isn't translated yet"]);
+    const { problems } = await read(VALUES, "values-generic-problem", 'const shown = <T,>(item: T): T => { try { return item; } finally { } };\nexport function both(a: string, n: Nat): boolean { return shown(a) === "x" || shown(n) > 1; }\n');
+    expect(problems.map((p) => p.problem)).toEqual(["`try` isn't translated yet"]);
   }, T);
 });

@@ -34,6 +34,7 @@ export { casesOfType, isBendName, lowerFunctions, lowerLaws, tagsOf, type Case, 
 export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, TRANSLATION_ALIASES, usesAlias, type TranslationImports } from "./emit-translation.ts";
 export { findProofs, type Disproof, type FoundProof, type How, type Search, type SearchInput } from "./find-proof.ts";
 export { lemmasOf, type Lemma } from "./bend-read.ts";
+export { OUTCOME, threw, withOutcomes, type Outcomes } from "./outcomes.ts";
 export { evalHost, runHost, type HostRun } from "./run-host.ts";
 export { mutantsOf, type Mutant } from "./mutate.ts";
 export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";

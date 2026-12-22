@@ -28,8 +28,8 @@ export type Run = {
   readonly seed: number;
   readonly runs: number;
   readonly laws: readonly { readonly name: string; readonly params: readonly Drawn[]; readonly law: Ref }[];
-  /** `fn`: the function's id in `reading`. */
-  readonly compare: readonly { readonly name: string; readonly fn: string; readonly params: readonly Drawn[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
+  /** `fn`: the function's id in `reading`. `canThrow`: whether what it gives there, and from the candidate, is its outcome. */
+  readonly compare: readonly { readonly name: string; readonly fn: string; readonly canThrow: boolean; readonly params: readonly Drawn[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
 };
 
 /** The runner script for `run`. */
@@ -47,7 +47,7 @@ export function emitRunner(run: Run): string {
     `  seed: ${run.seed},`,
     `  runs: ${run.runs},`,
     `  laws: [${run.laws.map((l) => `{ name: ${JSON.stringify(l.name)}, params: ${JSON.stringify(l.params)}, law: ${read(l.law)} }`).join(", ")}],`,
-    `  compare: [${run.compare.map((c) => `{ name: ${JSON.stringify(c.name)}, fn: ${JSON.stringify(c.fn)}, params: ${JSON.stringify(c.params)}, original: ${read(c.original)}, candidate: ${read(c.candidate)}[${JSON.stringify(c.candidate.key)}] }`).join(", ")}],`,
+    `  compare: [${run.compare.map((c) => `{ name: ${JSON.stringify(c.name)}, fn: ${JSON.stringify(c.fn)}, canThrow: ${c.canThrow}, params: ${JSON.stringify(c.params)}, original: ${read(c.original)}, candidate: ${read(c.candidate)}[${JSON.stringify(c.candidate.key)}] }`).join(", ")}],`,
     "});",
     `console.log(${JSON.stringify(REPORT)} + JSON.stringify(report));`,
     "",

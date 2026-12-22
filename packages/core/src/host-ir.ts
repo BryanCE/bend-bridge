@@ -433,6 +433,21 @@ const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
   }
 };
 
+/** `s` with each of the statement lists inside it replaced by what `to` makes of it. */
+export const withSides = (s: Stmt, to: (side: readonly Stmt[]) => readonly Stmt[]): Stmt => {
+  switch (s.s) {
+    case "branch": return { ...s, arms: s.arms.map((a) => ({ ...a, body: to(a.body) })), otherwise: to(s.otherwise) };
+    case "if": return { ...s, yes: to(s.yes), no: to(s.no) };
+    case "each":
+    case "count": return { ...s, body: to(s.body) };
+    case "return":
+    case "let":
+    case "set":
+    case "continue":
+    case "break": return s;
+  }
+};
+
 /** The values `s` itself computes, in order. */
 export const ownValues = (s: Stmt): readonly Value[] => {
   switch (s.s) {
@@ -465,6 +480,9 @@ export const mapOwnValues = (s: Stmt, to: (value: Value, place: number) => Value
 
 /** Every statement in `stmts`, on any path. */
 const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap((s) => [s, ...sidesOf(s).flatMap(statementsIn)]);
+
+/** Every `return` in `stmts`, on any path. */
+export const returnsIn = (stmts: readonly Stmt[]): readonly Extract<Stmt, { s: "return" }>[] => statementsIn(stmts).flatMap((s) => (s.s === "return" ? [s] : []));
 
 /** The ways `stmts` leave a round of the loop they are in, on any path. A `continue` or `break` of a loop inside them is that loop's own. */
 export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break"> =>

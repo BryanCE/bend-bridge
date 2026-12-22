@@ -4,9 +4,9 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, BindingName, CallExpression, CaseOrDefaultClause, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement } from "typescript/ast";
-import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
-import { tagsOf } from "@bend-bridge/core";
+import type { ArrowFunction, BindingName, CallExpression, CaseOrDefaultClause, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement, ThrowStatement } from "typescript/ast";
+import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
+import { tagsOf, threw } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { affixesAfter, firstsAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
@@ -36,7 +36,6 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: "write a for loop with a count, or for...of" }],
   // A labelled `break` or `continue` is always inside one of these.
   [SyntaxKind.LabeledStatement, { what: "a labelled loop, `break` or `continue`", fix: "return from the function, or move the inner loop into its own function" }],
-  [SyntaxKind.ThrowStatement, { what: "`throw`", fix: "return a union case for the error instead (e.g. `{ status: \"failed\" }`)" }],
   [SyntaxKind.TryStatement, { what: "`try`", fix: "keep error handling in TypeScript, outside the proven function" }],
 ]);
 
@@ -396,9 +395,16 @@ const returnOf = async (cx: Context, st: ReturnStatement, ret: K, scope: Scope):
   return { stmts: [{ s: "continue", at: cx.where(st) }], scope };
 };
 
+/** What `throw` does: the function ends with the outcome that says so. What it throws is not read. */
+const thrown = (cx: Context, st: ThrowStatement, ret: K, scope: Scope): Run | undefined =>
+  leftAt(st) === "function"
+    ? { stmts: [{ s: "return", value: threw(cx.kOf.outcomes.of(ret), cx.where(st)), at: cx.where(st) }], scope }
+    : refuseForm(cx, st, { what: "a `throw` in a `forEach` callback", fix: "write the loop as `for (const x of xs)`, and throw there" });
+
 const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return returnOf(cx, st, ret, scope);
+  if (isThrowStatement(st)) return thrown(cx, st, ret, scope);
   if (isVariableStatement(st)) return withChanges(cx, st, st.declarationList.declarations.flatMap((d) => (d.initializer ? changesIn(d.initializer) : [])), scope, (inside, here) => lets(inside, st, here));
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);

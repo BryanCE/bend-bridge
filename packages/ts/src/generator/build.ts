@@ -622,6 +622,7 @@ export async function build({ config: cfg, configPath, files, bend, startBend, c
     const report = run(selected.map(({ fn, target, def }) => ({
       name: fn.name,
       fn: fn.id,
+      canThrow: frontend.throwing.has(fn.id),
       params: drawnParams(fn.params, bounds.fns.get(fn.id)),
       original: { file: target.file, name: target.declared },
       candidate: { file: `${paths.out}.gen.ts`, name: basename(paths.out), key: def },

@@ -14,7 +14,7 @@
  * @module
  */
 import { hostFromJson, runHost, type Decl, type HostFn, type HostRun, type K } from "@bend-bridge/core";
-import { isClaim, isLaw } from "./laws.ts";
+import { isClaim, isLaw, outcomeOf, THREW } from "./laws.ts";
 import { BendRuntimeError, BridgeError, NAT_MAX, U32_MAX } from "./index.ts";
 
 /** A source of numbers in [0, 1), seeded: the same seed gives the same cases. */
@@ -360,6 +360,8 @@ export type CompareCase = {
   /** The function's id in the reading. */
   readonly fn: string;
   readonly params: readonly Drawn[];
+  /** Whether the original can throw. The reading and the candidate then give an outcome, that it threw or the value it returned, and the original is compared by its own. */
+  readonly canThrow: boolean;
   /** Methods, so any function with typed parameters is one (the generated inputs are of those types). */
   original(...args: unknown[]): unknown;
   candidate(...args: unknown[]): unknown;
@@ -406,8 +408,8 @@ const shrink = (args: unknown[], why: string, failure: (a: unknown[]) => string 
 };
 
 /** One law case: its `eq` held, a condition was false so there was nothing to check, or it failed. */
-type Verdict = { readonly kind: "held" } | { readonly kind: "inapplicable" } | { readonly kind: "failed"; readonly why: string };
-const failed = (why: string): Verdict => ({ kind: "failed", why });
+type Verdict = { readonly kind: "held" } | { readonly kind: "inapplicable" } | { readonly kind: "failed"; readonly why: string; readonly threw: boolean };
+const failed = (why: string, threw = false): Verdict => ({ kind: "failed", why, threw });
 
 const judgeClaim = (said: unknown): Verdict => {
   if (!isClaim(said)) return failed("the law didn't return eq(lhs, rhs) or implies(when, claim)");
@@ -420,7 +422,7 @@ const judgeClaim = (said: unknown): Verdict => {
 const judge = (law: unknown, args: unknown[]): Verdict => {
   if (!isLaw(law)) return failed("this export isn't a law(...) (the build read it as one)");
   const run = attempt(() => judgeClaim(law.holds(...args)));
-  return run.kind === "value" ? run.value : failed(`the law threw: ${run.message}`);
+  return run.kind === "value" ? run.value : failed(`the law threw: ${run.message}`, true);
 };
 
 /** bend-ts's reading of the functions, each by its id, and of the laws, each as the function core's `lawAsFn` makes of it. */
@@ -430,13 +432,22 @@ type Reading = {
   readonly bound: (fn: string, returned: unknown) => unknown;
 };
 
-/** Whether function or law `fn` takes a whole number past what JavaScript holds exactly on `args`. */
-const isBeyondExact = (reading: Reading, fn: string, args: readonly unknown[]): boolean => reading.run(fn, args).kind === "inexact";
+/**
+ * What law `name` comes to on `args`, or that it takes a whole number past what JavaScript holds exactly. A side that throws ends the
+ * law before the other side runs, so there the reading says whether both throw, which makes them equal. The comparison of each function
+ * with its reading is what that rests on.
+ */
+const lawVerdict = ({ name, law }: LawCase, reading: Reading, args: unknown[]): Verdict | { readonly kind: "beyond-exact" } => {
+  const read = reading.run(name, args);
+  if (read.kind === "inexact") return { kind: "beyond-exact" };
+  const verdict = judge(law, args);
+  const bothThrow = verdict.kind === "failed" && verdict.threw && read.kind === "value" && same(read.value, [THREW, THREW]);
+  return bothThrow ? { kind: "held" } : verdict;
+};
 
 /** Why one law case fails, or undefined when it holds or says nothing (so a shrunk case still meets the conditions). */
-const lawFailure = ({ name, law }: LawCase, reading: Reading, args: unknown[]): string | undefined => {
-  if (isBeyondExact(reading, name, args)) return undefined;
-  const verdict = judge(law, args);
+const lawFailure = (l: LawCase, reading: Reading, args: unknown[]): string | undefined => {
+  const verdict = lawVerdict(l, reading, args);
   return verdict.kind === "failed" ? verdict.why : undefined;
 };
 
@@ -461,7 +472,7 @@ const mistranslated = (c: CompareCase, value: unknown, translation: string): Com
 });
 
 const compareOn = (c: CompareCase, reading: Reading, args: unknown[]): Comparison => {
-  const original = attempt(() => c.original(...args));
+  const original = attempt(() => (c.canThrow ? outcomeOf(() => c.original(...args)) : c.original(...args)));
   const read = reading.run(c.fn, args);
   if (read.kind === "inexact") return { kind: "beyond-exact" };
   if (original.kind !== "value") return read.kind === "stuck" ? { kind: "outside" } : misread(c, `threw (${original.message})`, `returned ${show(read.value)}`);
@@ -507,11 +518,11 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
     let applied = 0;
     const inexact = new Set<number>();
     for (const [n, args] of rows.entries()) {
-      if (isBeyondExact(reading, l.name, args)) {
+      const verdict = lawVerdict(l, reading, args);
+      if (verdict.kind === "beyond-exact") {
         inexact.add(n);
         continue;
       }
-      const verdict = judge(l.law, args);
       if (verdict.kind !== "inapplicable") applied++;
       if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, beyondExact: inexact.size, pairs: pairs(n + 1, inexact), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l, reading, a), l.params, genOf) };
     }

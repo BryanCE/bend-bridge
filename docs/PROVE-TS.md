@@ -26,6 +26,9 @@ compares the translation with the original. `examples/access` is the test bed, a
   is a limit of each law that computes it: the law is proven for every input that stays under, and the
   report prints the operation. An input past a limit is left out of the runs, and counted. A local a
   loop only adds a fixed step to is bounded by the loop's rounds, so a counter over a list passes.
+- **Functions that throw.** core `withOutcomes` runs once, before anything else is made of the functions. Each
+  one that can throw returns an outcome, that it threw or its value, and ends where a call it makes threw. A law
+  about one compares outcomes. The error's class and message are not read, and `try` is refused.
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, and
   induction on a `Nat`, a list or one of the developer's own recursive types. Then it rewrites the goal
   Bend prints with the proven lemmas in `packages/core/bend/` (`nat.bend`, `int.bend`, `string.bend`,
@@ -199,21 +202,19 @@ operations and regexes count or depend on UTF-16 units or locale, so they are re
 
 ## To build, in order
 
-1. `throw`. A function that can throw returns an outcome in Bend, `Threw{}` or `Returned{value}`, and a law can say
-   that a call throws. `try`, `catch` and `finally` stay refused.
-2. Host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`, `map.style` and
+1. Host-neutral names in core's type IR. `Field.ts` becomes `host`; `tsExpr`, `maybe.style`, `map.style` and
    `readonly` move to the frontend's own tables; unions become plain named cases, and each frontend owns how a
    case is told apart.
-3. Join points in core. A large continuation becomes a lifted def behind one size limit, instead of a copy in
+2. Join points in core. A large continuation becomes a lifted def behind one size limit, instead of a copy in
    each arm.
-4. `quote`, grants and the ledger, each lowering with its three tests.
-5. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so bend-ts
+3. `quote`, grants and the ledger, each lowering with its three tests.
+4. Laws over any sequence of events, for reducers like `step`. The proof has the same form each time, so bend-ts
    generates it.
-6. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated function
+5. The certificate: a host IR interpreter written in Bend, then per function a proof that the generated function
    does what the host IR says for every input.
-7. The laws' TS predicates run on the candidate too.
-8. Classes with private state, then `await` on outside services, where the service's answer is an input and the
+6. The laws' TS predicates run on the candidate too.
+7. Classes with private state, then `await` on outside services, where the service's answer is an input and the
    law holds for any answer.
-9. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
-10. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
+8. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
+9. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
     Python with `ast` and mypy. Each language's tool and tag have their own name: `bend-ts`, `bend-go`.

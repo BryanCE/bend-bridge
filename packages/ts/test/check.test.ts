@@ -1,6 +1,6 @@
 // The property runner: laws against the original, the original against its reading and its candidate, shrunk and seeded.
 import { describe, expect, mock, test } from "bun:test";
-import { hostToJson, lawAsFn, type Decl, type HostFn, type HostLaw, type K, type Value } from "@bend-bridge/core";
+import { hostToJson, lawAsFn, type Decl, type HostFn, type HostLaw, type K, type Stmt, type Value } from "@bend-bridge/core";
 import { BendRuntimeError, bind, eq, implies, int, law, NAT_MAX, type BendInt, type Int, type Nat } from "../src/runtime/index.ts";
 import { generator, LOOP_BOUND_MAX, runChecks, same, type Drawn } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
@@ -47,7 +47,7 @@ const zero = reads("f", PAIR.map((k, i) => ({ name: `p${i}`, k })), NAT, { v: "l
 const spyOnPairs = (runs: number) => {
   const seen: [string, string][] = [];
   const original = (l: Tagged, r: Tagged): number => { seen.push([l.tag, r.tag]); return 0; };
-  const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed: 7, runs, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR.map(any), original, candidate: () => 0 }] });
+  const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed: 7, runs, laws: [], compare: [{ name: "f", fn: zero.id, canThrow: false, params: PAIR.map(any), original, candidate: () => 0 }] });
   return { entry: report.compared[0]!, seen };
 };
 
@@ -71,7 +71,7 @@ describe("runChecks on every case", () => {
     for (const [seed, runs] of [[1, 1], [2, 200], [3, 3]] as const) {
       const seen = new Set<number>();
       const original = (n: number): number => { seen.add(n); return n; };
-      runChecks({ decls: [], reading: hostToJson([id]), seed, runs, laws: [], compare: [{ name: "id", fn: id.id, params: [any(NAT)], original, candidate: (n: number) => n }] });
+      runChecks({ decls: [], reading: hostToJson([id]), seed, runs, laws: [], compare: [{ name: "id", fn: id.id, canThrow: false, params: [any(NAT)], original, candidate: (n: number) => n }] });
       expect([0, 1, NAT_MAX].filter((n) => seen.has(n))).toEqual([0, 1, NAT_MAX]);
     }
   });
@@ -80,7 +80,7 @@ describe("runChecks on every case", () => {
     const original = (_l: Tagged, _r: Tagged): number => 0;
     const candidate = (l: Tagged, r: Tagged): number => (l.tag === "c" && r.tag === "y" ? 1 : 0);
     for (let seed = 1; seed <= 20; seed++) {
-      const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed, runs: 12, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR.map(any), original, candidate }] });
+      const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed, runs: 12, laws: [], compare: [{ name: "f", fn: zero.id, canThrow: false, params: PAIR.map(any), original, candidate }] });
       expect(report.compared[0]).toMatchObject({ ok: false, args: '{ "tag": "c" }, { "tag": "y" }' });
     }
   });
@@ -106,7 +106,7 @@ describe("runChecks on a parameter that bounds a loop", () => {
         { s: "return", value: read("total"), at },
       ],
     };
-    const report = runChecks({ ...base, reading: hostToJson([twiceRead]), laws: [], compare: [{ name: "twice", fn: twiceRead.id, params: [bounding(NAT)], original: twice, candidate: (n: number) => n * 2 }] });
+    const report = runChecks({ ...base, reading: hostToJson([twiceRead]), laws: [], compare: [{ name: "twice", fn: twiceRead.id, canThrow: false, params: [bounding(NAT)], original: twice, candidate: (n: number) => n * 2 }] });
     expect(report.compared[0]).toEqual({ name: "twice", cases: 200, pairs: { covered: 3, of: 3 }, reading: 200, agreed: 200, beyondBend: 0, beyondExact: 0, ok: true });
     expect(seen).toHaveLength(200);
     expect(Math.min(...seen)).toBe(0);
@@ -188,7 +188,7 @@ describe("runChecks", () => {
 
   /** `pay` compared with its reading and `candidate`: its report entry. */
   const comparePay = (candidate: (s: S, n: Nat) => S, original = pay, read = payRead) =>
-    runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name: "pay", fn: read.id, params: [any(STATE), any(NAT)], original, candidate }] }).compared[0]!;
+    runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name: "pay", fn: read.id, canThrow: false, params: [any(STATE), any(NAT)], original, candidate }] }).compared[0]!;
 
   test("a translation that differs from a reading that agrees is the translator's mistake, shrunk to the smallest disagreement", () => {
     const wrong = (s: S, n: Nat): S => (s.status === "open" ? { status: "paid", cents: n > 10 ? n - 1 : n } : s);
@@ -255,7 +255,7 @@ describe("runChecks", () => {
   /** An `Int` function of one parameter, compared with its reading (`value`) and `candidate`: its report entry. */
   const compareInt = (name: string, value: Value, original: (a: Int) => Int, candidate: (a: Int) => Int) => {
     const read = reads(name, [{ name: "a", k: INT }], INT, value);
-    return runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name, fn: read.id, params: [any(INT)], original, candidate }] }).compared[0]!;
+    return runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name, fn: read.id, canThrow: false, params: [any(INT)], original, candidate }] }).compared[0]!;
   };
   const prev = (a: Int): Int => a - 1;
   const prevRead: Value = { v: "op", op: "int.sub", args: [read("a"), { v: "lit", k: INT, value: 1, at }], at };
@@ -302,7 +302,7 @@ describe("runChecks", () => {
 
   test("the report is parsed at the boundary: app output around it is ignored, a bad report is refused", () => {
     const paidOnce = law((n: Nat) => implies(n > 0, () => eq(pay({ status: "open" }, n), { status: "paid", cents: n })));
-    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [any(NAT)], law: paidOnce }], compare: [{ name: "pay", fn: payRead.id, params: [any(STATE), any(NAT)], original: pay, candidate: pay }] });
+    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [any(NAT)], law: paidOnce }], compare: [{ name: "pay", fn: payRead.id, canThrow: false, params: [any(STATE), any(NAT)], original: pay, candidate: pay }] });
     expect(parseReport(`app log line\nbend-ts-report ${JSON.stringify(r)}\nmore output`)).toEqual(r);
     expect(parseReport("no report here")).toBe("the property runner printed no report");
     expect(parseReport('bend-ts-report {"seed":1,"laws":[{"name":1}],"compared":[]}')).toBe("a law in the report has the wrong shape");
@@ -320,7 +320,7 @@ describe("inputs where JavaScript rounds a whole number", () => {
   const raise = (n: number): number => n + ROOM;
 
   test("are left out of the comparison, and counted", () => {
-    const entry = runChecks({ ...base, reading: hostToJson([raised]), laws: [], compare: [{ name: "raised", fn: raised.id, params: [any(NAT)], original: raise, candidate: raise }] }).compared[0]!;
+    const entry = runChecks({ ...base, reading: hostToJson([raised]), laws: [], compare: [{ name: "raised", fn: raised.id, canThrow: false, params: [any(NAT)], original: raise, candidate: raise }] }).compared[0]!;
     expect(entry).toMatchObject({ ok: true, cases: 200, pairs: { covered: 2, of: 3 } });
     expect(entry.beyondExact).toBeGreaterThan(0);
     expect(entry.reading).toBe(200 - entry.beyondExact);
@@ -341,7 +341,38 @@ describe("inputs where JavaScript rounds a whole number", () => {
 
   test("fail a function when they are all it was given", () => {
     const far = reads("far", [{ name: "n", k: NAT }], NAT, sum(sum(read("n"), lit(TOP)), lit(1)));
-    const entry = runChecks({ ...base, reading: hostToJson([far]), laws: [], compare: [{ name: "far", fn: far.id, params: [any(NAT)], original: (n: number) => n + TOP + 1, candidate: () => 0 }] }).compared[0]!;
+    const entry = runChecks({ ...base, reading: hostToJson([far]), laws: [], compare: [{ name: "far", fn: far.id, canThrow: false, params: [any(NAT)], original: (n: number) => n + TOP + 1, candidate: () => 0 }] }).compared[0]!;
     expect(entry).toMatchObject({ ok: false, beyondExact: 200, why: "every one of the 200 generated inputs is past the whole numbers JavaScript holds exactly (2^53 - 1), so nothing was compared" });
+  });
+});
+
+describe("a function that can throw", () => {
+  const MAYBE: K = { k: "maybe", inner: NAT, style: "null" };
+  const OUT: K = { k: "ref", name: "NatOutcome" };
+  const outcome: Decl = { kind: "union", name: "NatOutcome", bendName: "NatOutcome", tsExpr: "$inPlace X", tagKey: "outcome", cases: [{ tag: "threw", ctor: "NatOutcomeThrew", fields: [] }, { tag: "returned", ctor: "NatOutcomeReturned", fields: [{ ts: "value", bend: "value", type: NAT }] }] };
+  const gives = (tag: string, ...fields: [string, Value][]): Stmt => ({ s: "return", value: { v: "make", type: OUT, tag, fields: new Map(fields), at }, at });
+  const needed: HostFn = { id: "need", name: "need", doc: [], params: [{ name: "n", k: MAYBE }], ret: OUT, at, body: [{ s: "branch", on: "n", arms: [{ tags: ["none"], body: [gives("threw")] }], otherwise: [gives("returned", ["value", read("n")])], at }] };
+  const need = (n: number | null): number => { if (n === null) throw new Error("missing"); return n; };
+  const translated = (n: number | null) => (n === null ? { outcome: "threw" } : { outcome: "returned", value: n });
+  const input = { ...base, decls: [...base.decls, outcome], laws: [], compare: [] };
+  const comparing = (original: (n: number | null) => number, candidate: (n: number | null) => unknown) =>
+    runChecks({ ...input, reading: hostToJson([needed]), compare: [{ name: "need", fn: "need", canThrow: true, params: [any(MAYBE)], original, candidate }] }).compared[0]!;
+
+  test("agrees where the original throws and both others say that it threw", () => {
+    expect(comparing(need, translated)).toMatchObject({ ok: true, reading: 200, agreed: 200 });
+  });
+
+  test("differs where only one of them throws", () => {
+    expect(comparing((n) => n ?? 0, translated)).toMatchObject({ ok: false, args: "null" });
+    expect(comparing(need, (n) => ({ outcome: "returned", value: n ?? 0 }))).toMatchObject({ ok: false, args: "null" });
+  });
+
+  test("makes a law hold where both of its sides throw, and fail where one does", () => {
+    const call: Value = { v: "call", fn: "need", args: [read("n")], at };
+    const zero: Value = { v: "make", type: OUT, tag: "returned", fields: new Map([["value", { v: "lit", k: NAT, value: 0, at }]]), at };
+    const run = (rhs: Value, holds: unknown) =>
+      runChecks({ ...input, reading: hostToJson([needed, lawAsFn({ name: "says", doc: [], params: [{ name: "n", k: MAYBE }], given: [], lhs: call, rhs, k: OUT, at })]), laws: [{ name: "says", params: [any(MAYBE)], law: holds }] }).laws[0]!;
+    expect(run(call, law((n: number | null) => eq(need(n), need(n))))).toMatchObject({ ok: true, applied: 200 });
+    expect(run(zero, law((n: number | null) => eq(need(n), n ?? 0)))).toMatchObject({ ok: false, args: "null", why: "the law threw: missing" });
   });
 });

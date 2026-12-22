@@ -27,6 +27,23 @@ export type Law<A extends readonly unknown[]> = { readonly [LAW]: true; readonly
 /** `lhs` and `rhs` are equal (as data, field by field). The right side is typed by the left. */
 export const eq = <T>(lhs: T, rhs: NoInfer<T>): Claim => ({ [CLAIM]: true, kind: "eq", lhs, rhs });
 
+/** What running a function that can throw came to: that it threw, or the value it returned. */
+export type Outcome<T> = { readonly outcome: "threw" } | { readonly outcome: "returned"; readonly value: T };
+
+export const THREW: Outcome<never> = { outcome: "threw" };
+
+/** The outcome of `run`. */
+export const outcomeOf = <T>(run: () => T): Outcome<T> => {
+  try {
+    return { outcome: "returned", value: run() };
+  } catch {
+    return THREW;
+  }
+};
+
+/** `run` throws, whatever it throws. */
+export const throws = (run: () => unknown): Claim => ({ [CLAIM]: true, kind: "eq", lhs: outcomeOf(run), rhs: THREW });
+
 /** When `when` is true, `claim()` must hold. `claim` runs only when `when` is true. */
 export const implies = (when: boolean, claim: () => Claim): Claim => ({ [CLAIM]: true, kind: "implies", when, claim });
 

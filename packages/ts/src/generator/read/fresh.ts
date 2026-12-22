@@ -4,7 +4,7 @@
  * @module
  */
 import type { Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isIdentifier, isNewExpression, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isIdentifier, isNewExpression, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
 import { type Advice, type Context, type Local, symbolRead } from "./context.ts";
 import { entriesOf } from "./entries.ts";
 import { bare, fieldsReadFrom, isLoop } from "./syntax.ts";
@@ -126,7 +126,7 @@ const usesOf = async (cx: Context, root: Identifier, declared: VariableDeclarati
 /** Each use of local `root` that can run before `whole` does. A `return` leaves the function, so nothing in one runs before what is outside it. */
 const usesBefore = (cx: Context, root: Identifier, whole: Expression, declared: VariableDeclaration): Promise<readonly Identifier[]> => {
   const reach = reachOf(whole, declared);
-  return usesOf(cx, root, declared, (n, inArrow) => n.pos >= reach || (isReturnStatement(n) && !inArrow && !holds(n, whole)) || isOtherSide(n, whole));
+  return usesOf(cx, root, declared, (n, inArrow) => n.pos >= reach || ((isReturnStatement(n) || isThrowStatement(n)) && !inArrow && !holds(n, whole)) || isOtherSide(n, whole));
 };
 
 /** Whether local `root` can be read again once `whole` has run: after it, or by `whole` itself, where a loop or a callback around it runs it again. Nothing outside a `return` runs after one. */
@@ -134,7 +134,7 @@ const readAgain = async (cx: Context, root: Identifier, whole: Expression, decla
   let left: Node | undefined;
   for (let n: Node = whole; n.pos > declared.pos; n = n.parent) {
     if (isArrowFunction(n) || (!left && isLoop(n))) return true;
-    if (isReturnStatement(n)) left = n;
+    if (isReturnStatement(n) || isThrowStatement(n)) left = n;
   }
   const last = left ?? declared.parent.parent.parent;
   return (await usesOf(cx, root, declared, (n) => n.end <= whole.end || n.pos >= last.end || isOtherSide(n, whole))).length > 0;

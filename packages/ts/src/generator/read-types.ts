@@ -10,11 +10,12 @@ import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, Typ
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
 import type { Expression, Identifier, Node, TypeReferenceNode } from "typescript/ast";
 import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isInterfaceDeclaration, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral, isTypeAliasDeclaration, isTypeReferenceNode } from "typescript/ast/is";
+import { tsTypeOf } from "./emit.ts";
 import { APP, argumentExpr, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
 import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
-import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type PlainType, type Problem, type TypeSet } from "@bend-bridge/core";
+import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, OUTCOME, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type Outcomes, type PlainType, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
 const has = (t: Type, f: number) => (t.flags & f) !== 0;
@@ -61,6 +62,8 @@ export type KindReader = {
    * parameters in `t` stand for. No problems and no `k`: the reason was already given.
    */
   readonly read: (t: Type, where: string, mentionedBy: string, site: Site | undefined, standing: Standing) => Promise<{ readonly k: K } | { readonly problems: readonly Problem[] }>;
+  /** The type of what a function that can throw gives, declared the first time each is asked for. */
+  readonly outcomes: Outcomes;
 };
 
 /** The app's types as they are read: the types file's first, then each one `kOf` is asked about. */
@@ -119,7 +122,7 @@ export async function readTypes(project: TsProject, typesFile: string | undefine
   // TS 7 turns strict on by default; only an explicit false erases null and undefined from the types.
   if ((o.strictNullChecks ?? o.strict) === false)
     return {
-      kOf: { expect: () => Promise.resolve(), read: () => Promise.resolve({ problems: [] }) },
+      kOf: { expect: () => Promise.resolve(), read: () => Promise.resolve({ problems: [] }), outcomes: { of: (k) => k, has: () => false } },
       decls: new Map(),
       finish: () => ({ decls: [], renames: [], maps: [], inline: [], aliases: [], problems: [{ where: "tsconfig", problem: "strictNullChecks is off, so TypeScript erases null and undefined from your types and bend-ts can't tell which fields may be absent", fix: 'set "strict": true (or "strictNullChecks": true) in the tsconfig that contains your types' }] }),
       filesBehind: () => Promise.resolve([]),
@@ -670,6 +673,28 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return { name, bendFrom: name, expr: expr ?? { tsExpr: inPlaceExpr(await checker.typeToString(t)) } };
   };
 
+  /** The outcome of a function that returns each type, by that type. */
+  const outcomeOf = new Map<string, K>();
+  const outcomes: Outcomes = {
+    has: (k) => k.k === "ref" && [...outcomeOf.values()].some((of) => of.k === "ref" && of.name === k.name),
+    of: (k) => {
+      const key = JSON.stringify(k);
+      const known = outcomeOf.get(key);
+      if (known) return known;
+      const name = uniqueDeclName(`${argumentName(k)}Outcome`, expectedNames);
+      const bendName = bendTypeName(name);
+      const { tagKey, threw, returned, value } = OUTCOME;
+      add({
+        kind: "union", name, bendName, tagKey,
+        tsExpr: inPlaceExpr(`{ ${tagKey}: "${threw}" } | { ${tagKey}: "${returned}"; ${value}: ${tsTypeOf(k, decls)} }`),
+        cases: [{ tag: threw, ctor: ctorName(bendName, bendName + pascal(threw), true), fields: [] }, { tag: returned, ctor: ctorName(bendName, bendName + pascal(returned), true), fields: [{ ts: value, bend: value, type: k }] }],
+      });
+      const made: K = { k: "ref", name };
+      outcomeOf.set(key, made);
+      return made;
+    },
+  };
+
   const refTo = (name: string): K => {
     if (refused.has(name)) mentionsRefused = true;
     return { k: "ref", name };
@@ -747,7 +772,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (isErrorType(t)) return problem(where, "this type could not be resolved (TypeScript reports an error here, e.g. a broken import)", "run tsc on your project and fix that error first");
     if (has(t, TypeFlags.Any)) return problem(where, "`any` can't cross into Bend", "give it a concrete type");
     if (has(t, TypeFlags.Unknown)) return problem(where, "`unknown` can't cross into Bend", "describe its shape with a type; bend-ts checks untrusted input for you at run time");
-    if (has(t, TypeFlags.Never)) return problem(where, "`never` has no values", "remove the field");
+    if (has(t, TypeFlags.Never)) return problem(where, "`never` has no values", "remove the field; for a function that only throws, write the `throw` where it is called");
     if (has(t, TypeFlags.TypeParameter)) return problem(where, "a generic type parameter can't cross into Bend", "export a concrete type, e.g. `export type BoxOfNat = Box<Nat>` (generics are planned)");
     if (has(t, TypeFlags.BigInt | TypeFlags.BigIntLiteral)) return problem(where, "bigint has no Bend type yet", "use Nat if the value stays below 2^48 (281474976710655)");
     if (has(t, TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol)) return problem(where, "symbols can't cross into Bend", "use a string");
@@ -914,5 +939,5 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (k.k !== "ref") inline.push(k);
     return { k };
   };
-  return { kOf: { expect, read }, decls, finish: () => ({ decls: [...decls.values()], problems: typesFileProblems, renames, maps, inline, aliases }), filesBehind };
+  return { kOf: { expect, read, outcomes }, decls, finish: () => ({ decls: [...decls.values()], problems: typesFileProblems, renames, maps, inline, aliases }), filesBehind };
 }

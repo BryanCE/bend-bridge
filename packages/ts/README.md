@@ -117,6 +117,24 @@ export const final_order_ignores_events = law((state: OrderState, event: OrderEv
   implies(isFinal(state), () => eq(next(state, event), state)));
 ```
 
+### Laws about functions that throw
+
+`throws` states that a call throws:
+
+```ts
+export function withdraw(balance: Nat, amount: Nat): Nat {
+  if (amount > balance) throw new RangeError(`only ${balance} left`);
+  return balance - amount;
+}
+
+export const too_much_throws = law((balance: Nat, amount: Nat) =>
+  implies(amount > balance, () => throws(() => withdraw(balance, amount))));
+```
+
+In Bend, a function that can throw returns either that it threw or the value it returned, and so does every
+function that calls it. Only whether it throws is proven and compared: the error's class and message are not
+read. An `eq` whose two sides both throw holds.
+
 ## What a passing build claims
 
 **The Bend translation is proven to obey the laws, and it agrees with the original TS on every input it
@@ -242,7 +260,8 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `a / 2` | It can give a fraction. | `Math.floor(a / 2)` |
 | a result that can pass 2^53 - 1, such as `a * b`, a running total in a loop or `n * fact(n - 1)` | JavaScript stops being exact there. | Bound the operands first: `if (x <= 1000000) { ... }` |
 | `if (n)`, `name \|\| "none"` | bend-ts takes only a boolean as a condition, not truthiness. | Write the comparison: `n !== 0` |
-| `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
+| `try`, `catch` | Bend has no exceptions to catch. A `throw` itself is read. | Catch outside the proven function. |
+| a call that can throw inside `xs.map(...)`, or after `&&`, `\|\|` or `??` | bend-ts has to know whether it threw before it goes on. | Call it in a statement of its own, in a `for...of` or an `if`. |
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | a part of a string by position, or a position in one as a number: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)`, `s.indexOf("@")` | JavaScript goes by UTF-16 units, and Bend has characters. | For `slice` and `substring`, test `s.startsWith("...")` first and cut by that length. Compute any other outside, and pass the result in. |
@@ -585,7 +604,7 @@ Bend types. A type may refer to itself (`children: TreeNode[]`).
 ### API
 
 ```ts
-import { eq, implies, law, type Claim, type Law } from "@bend-bridge/ts"; // laws in TypeScript
+import { eq, implies, law, throws, type Claim, type Law } from "@bend-bridge/ts"; // laws in TypeScript
 import { BridgeError, BendRuntimeError, type Nat, type Int, type U32, type F32 } from "@bend-bridge/ts";
 import { build, BuildError, buildProject, checkProject } from "@bend-bridge/ts/generator"; // run a build or a check from code
 ```

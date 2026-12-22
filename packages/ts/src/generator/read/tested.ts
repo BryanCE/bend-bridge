@@ -5,7 +5,7 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { Expression, Node, Statement } from "typescript/ast";
-import { isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConditionalExpression, isContinueStatement, isForStatement, isFunctionDeclaration, isIdentifier, isIfStatement, isNumericLiteral, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isWhileStatement } from "typescript/ast/is";
+import { isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConditionalExpression, isContinueStatement, isForStatement, isFunctionDeclaration, isIdentifier, isIfStatement, isNumericLiteral, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isThrowStatement, isWhileStatement } from "typescript/ast/is";
 import { type Context, type Scope, symbolRead } from "./context.ts";
 import { COMPARISONS, type Comparison } from "./emptiness.ts";
 import { changesInPlace, reachOf } from "./fresh.ts";
@@ -15,7 +15,7 @@ import { type Alternative, alternativesIn, bare, methodIn, stepIn } from "./synt
 export const isLast = (st: Statement | undefined): boolean => {
   if (!st) return false;
   if (isBlock(st)) return isLast(st.statements.at(-1));
-  return isReturnStatement(st) || isContinueStatement(st) || isBreakStatement(st) || (isIfStatement(st) && isLast(st.thenStatement) && isLast(st.elseStatement));
+  return isReturnStatement(st) || isThrowStatement(st) || isContinueStatement(st) || isBreakStatement(st) || (isIfStatement(st) && isLast(st.thenStatement) && isLast(st.elseStatement));
 };
 
 /** A condition that was true, or with `holds` false was false, when what runs from the position `since` on began to. */

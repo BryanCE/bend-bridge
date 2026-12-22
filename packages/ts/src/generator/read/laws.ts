@@ -8,7 +8,7 @@ import { SymbolFlags } from "typescript/async";
 import type { Symbol as TsSymbol } from "typescript/async";
 import type { ArrowFunction, CallExpression, Expression, VariableDeclaration, VariableStatement } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isVariableStatement } from "typescript/ast/is";
-import { innerOf } from "@bend-bridge/core";
+import { innerOf, threw } from "@bend-bridge/core";
 import type { HostLaw, K, Value } from "@bend-bridge/core";
 import type { DeclaredLaw } from "../read-functions.ts";
 import type { Exported } from "../read-types.ts";
@@ -30,12 +30,17 @@ const fromRuntime = async (cx: Context, callee: Expression, name: string): Promi
   return (spec.propertyName ?? spec.name).text === name && moduleNamedAt(spec) === cx.runtime;
 };
 
-/** The claim `e` makes: the two sides of its `eq`, and the condition of each `implies` around it, from the outside in. */
-type ClaimNodes = { readonly given: readonly Expression[]; readonly lhs: Expression; readonly rhs: Expression };
+/** The claim `e` makes: the two sides of its `eq`, or what its `throws` says throws, and the condition of each `implies` around it, from the outside in. */
+type ClaimNodes = { readonly given: readonly Expression[]; readonly lhs: Expression; readonly rhs: Expression | "throws" };
 
 const claimIn = async (cx: Context, e: Expression | undefined): Promise<ClaimNodes | undefined> => {
-  if (!e || !isCallExpression(e) || e.arguments.length !== 2) return undefined;
-  const [first, second] = [e.arguments[0]!, e.arguments[1]!];
+  if (!e || !isCallExpression(e)) return undefined;
+  const [first, second, ...more] = e.arguments;
+  if (!first || more.length) return undefined;
+  if (!second) {
+    const does = isArrowFunction(first) && (await fromRuntime(cx, e.expression, "throws")) ? returnedBy(first) : undefined;
+    return does && { given: [], lhs: does, rhs: "throws" };
+  }
   if (await fromRuntime(cx, e.expression, "eq")) return { given: [], lhs: first, rhs: second };
   if (!isArrowFunction(second) || !(await fromRuntime(cx, e.expression, "implies"))) return undefined;
   const inner = await claimIn(cx, returnedBy(second));
@@ -66,6 +71,10 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
     const v = await cx.read.condition(cx, when, scope);
     if (v) given.push(v);
   }
+  if (claim.rhs === "throws") {
+    const does = await cx.read.operand(cx, claim.lhs, undefined, scope);
+    return does && given.length === claim.given.length ? { given, lhs: does.value, rhs: threw(cx.kOf.outcomes.of(does.k), cx.where(claim.lhs)), k: does.k } : undefined;
+  }
   // A side like `[]` has no type of its own, so the other gives the law's type.
   const sides = await cx.read.both(cx, claim.lhs, claim.rhs, undefined, scope);
   if (!sides || given.length !== claim.given.length) return undefined;
@@ -82,7 +91,7 @@ const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement,
   const arrow = init.arguments[0];
   if (!arrow || !isArrowFunction(arrow)) return cx.refuse(init, `law ${name} doesn't take an arrow function`, "write `law((a: Nat) => eq(lhs, rhs))`");
   const nodes = await claimIn(cx, returnedBy(arrow));
-  if (!nodes) return cx.refuse(arrow, `law ${name} doesn't return eq(lhs, rhs)`, "end the law with `eq(lhs, rhs)`, on its own or inside `implies(when, () => ...)`");
+  if (!nodes) return cx.refuse(arrow, `law ${name} doesn't return eq(lhs, rhs)`, "end the law with `eq(lhs, rhs)` or `throws(() => f(x))`, on its own or inside `implies(when, () => ...)`");
   if (arrow.typeParameters?.length) return refuseGenericLaw(cx, name, nodes.lhs, arrow.typeParameters.length);
   const opening = await openingOf(cx, arrow, name);
   const claim = opening && (await claimOf(cx, nodes, opening.scope));
