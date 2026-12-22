@@ -61,6 +61,8 @@ export type Value =
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
   /** The items of `list`, last first, as a list of their own: `list` stays as it is. */
   | { readonly v: "reverse"; readonly list: Value; readonly at: Where }
+  /** The items of each list in `list`, a list of lists, in order, as one list. */
+  | { readonly v: "flat"; readonly list: Value; readonly at: Where }
   /** The item of `list` at position `index` (a `Nat`), from 0, as an optional value: absent where the list has no such position. */
   | { readonly v: "at"; readonly list: Value; readonly index: Value; readonly at: Where }
   /** The items of `list` from position `from` up to but not including `to`, or up to the end with no `to`. Both are `Nat`; a position past the end is the end. */
@@ -189,7 +191,8 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "tuple": return v.items;
     case "join": return v.parts;
     case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
-    case "reverse": return [v.list];
+    case "reverse":
+    case "flat": return [v.list];
     case "at": return [v.list, v.index];
     case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
     case "lookup": return [v.map, v.key];
@@ -230,7 +233,8 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "tuple": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return mapOver(v, to);
-    case "reverse": return { ...v, list: to(v.list, 0) };
+    case "reverse":
+    case "flat": return { ...v, list: to(v.list, 0) };
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
     case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
     case "lookup": return { ...v, map: to(v.map, 0), key: to(v.key, 1) };
@@ -298,6 +302,10 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     }
     case "reverse":
     case "slice": return kindOf(v.list, kinds);
+    case "flat": {
+      const lists = kindOf(v.list, kinds);
+      return lists?.k === "array" && lists.item.k === "array" ? lists.item : undefined;
+    }
     case "lookup": {
       const map = kindOf(v.map, kinds);
       return map?.k === "map" ? optionalOf(map.value) : undefined;

@@ -1194,6 +1194,33 @@ describe("host IR -> Bend", () => {
         expect([[2, 5], [5, 2], [-3, -3], [-3, 4]].map(([a, b]) => run("apart", a, b))).toEqual([3, 3, 0, 7]);
       }, T);
 
+      test("a list of lists flattened is Base's `List.concat`, of any lists and with no helper def", async () => {
+        const flat = (list: Value): Value => ({ v: "flat", list, at });
+        const { module, run } = await agreed(
+          fn("flattened", { xss: listOf(NATS) }, NATS, ret(flat(v("xss")))),
+          fn("once", { groups: listOf(listOf(ITEMS)) }, listOf(ITEMS), ret(flat(v("groups")))),
+        );
+        expect(module).toContain("def flattened(xss: List<&2, List<&2, Nat>>) -> List<&2, Nat>:\n  List.concat(&2, Nat, xss)");
+        expect(module).toContain("  List.concat(&2, List<&2, T.Item>, groups)");
+        expect(module.match(/^def /gm)).toHaveLength(2);
+        expect([[], [[], []], [[1, 2], [3, 4]]].map((xss) => run("flattened", xss))).toEqual([[], [], [1, 2, 3, 4]]);
+        expect(run("once", [[cart, []], [cart]])).toEqual([cart, [], cart]);
+        const problems = (list: Value) => lower(fn("f", { xs: NATS }, NATS, ret(flat(list)))).problems.map((p) => p.problem);
+        expect([problems(v("xs")), problems(v("ys"))]).toEqual([["the value flattened here isn't a list of lists"], ["`ys` isn't a parameter or local of this function"]]);
+      }, T);
+
+      test("a number as text is Base's `show`, or int.bend's for an Int", async () => {
+        const { module, run } = await agreed(
+          fn("nat", { n: NAT }, STRING, ret(op("nat.show", v("n")))),
+          fn("u32", { n: { k: "num", bend: "U32" } }, STRING, ret(op("u32.show", v("n")))),
+          fn("int", { n: INT }, STRING, ret(op("int.show", v("n")))),
+        );
+        for (const shown of ["  Nat.show(n)", "  U32.show(n)", "  BendBridgeInt.Int.show(n)"]) expect(module).toContain(shown);
+        expect([0, 10, 2 ** 48 - 1].map((n) => run("nat", n))).toEqual(["0", "10", "281474976710655"]);
+        expect([0, 10, 2 ** 32 - 1].map((n) => run("u32", n))).toEqual(["0", "10", "4294967295"]);
+        expect([0, 10, -1, -(2 ** 48 - 1)].map((n) => run("int", n))).toEqual(["0", "10", "-1", "-281474976710655"]);
+      }, T);
+
       test("a fold is the def of the loop that sets one local", async () => {
         const step = op("nat.add", v("acc"), qty);
         const loop: Stmt = { s: "each", item: "i", k: ITEM, list: v("items"), body: [{ s: "set", name: "acc", value: step, at }], at };

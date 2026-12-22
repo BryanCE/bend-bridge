@@ -19,7 +19,7 @@
 import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariable, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
-import type { OpName } from "./ops.ts";
+import { isShow, type OpName, type ShowOp } from "./ops.ts";
 
 /** A range of whole numbers, both ends included. */
 export type Range = { readonly lo: bigint; readonly hi: bigint };
@@ -101,7 +101,7 @@ const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "sta
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.abs" | "int.from_nat" | MethodOp>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.abs" | "int.from_nat" | ShowOp | MethodOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -347,6 +347,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return keyFor(`${v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
       case "reverse":
+      case "flat":
       case "at":
       case "slice":
       case "lookup": return keyFor(`${v.v} ${inner()}`);
@@ -418,6 +419,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return k ? itemReach(reachOf(path, v.list), innerOf(k)) : UNKNOWN;
       }
       case "reverse":
+      case "flat":
       case "slice": return reachOf(path, v.list);
       case "lookup": {
         const k = typeOf(path, v);
@@ -564,7 +566,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? named.get(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs") ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -591,6 +593,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
         return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(path, v.body)})`;
       case "reverse": return `[...${spelled(path, v.list)}].reverse()`;
+      case "flat": return `${operand(v.list)}.flat()`;
       case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
       case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(each).join(", ")})`;
       case "lookup": {
@@ -605,6 +608,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "int.abs") return `Math.abs(${v.args.map(each).join("")})`;
+        if (isShow(v.op)) return `String(${v.args.map(each).join("")})`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
         if (isMethodOp(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${METHODS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;

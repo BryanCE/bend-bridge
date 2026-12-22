@@ -34,7 +34,7 @@
  *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
  *   A `fold` is the exception: it is the loop that sets one local ({@link foldLoop}), and lowers as that loop does, to `f.for_x`.
  * - An `at` is Base's `List.get`, and a `slice` is `List.drop`, inside a `List.take` when it has an end. How many items that takes is
- *   counted as the rounds of a counted loop are. A `reverse` is `List.reverse`.
+ *   counted as the rounds of a counted loop are. A `reverse` is `List.reverse`, and a `flat` is `List.concat`.
  * - A `lookup` is map.bend's `Map.lookup`, however it is written, so both sides of a law read a key by one def. An `entries` is Base's
  *   `Map.set` for each entry, in order, over its base or an empty map.
  * - A `tuple` is its declared type's one constructor, and an `item` is read as a record's field is.
@@ -146,6 +146,7 @@ type When = Extract<Value, { v: "when" }>;
 /** A value read from a list by position. */
 type ByPosition = Extract<Value, { v: "at" | "slice" }>;
 type Reverse = Extract<Value, { v: "reverse" }>;
+type Flat = Extract<Value, { v: "flat" }>;
 type Lookup = Extract<Value, { v: "lookup" }>;
 type Entries = Extract<Value, { v: "entries" }>;
 
@@ -391,6 +392,13 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return k.k === "array" ? baseCall("List.reverse", k.item, value(v.list, k, scope)) : problem(v.at, "the value reversed here isn't a list", "reverse an array");
   };
 
+  const flattened = (v: Flat, want: K, scope: Scope): Expr => {
+    const k = typed(v.list, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return value(v.list, want, scope);
+    return k.k === "array" && k.item.k === "array" ? baseCall("List.concat", k.item.item, value(v.list, k, scope)) : problem(v.at, "the value flattened here isn't a list of lists", "flatten an array of arrays");
+  };
+
   const lookup = (v: Lookup, want: K, scope: Scope): Expr => {
     const k = typed(v.map, scope);
     // A value with no type has a problem, which lowering it reports.
@@ -439,6 +447,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return byPosition(v, want, scope);
       case "reverse":
         return reversed(v, want, scope);
+      case "flat":
+        return flattened(v, want, scope);
       case "lookup":
         return lookup(v, want, scope);
       case "entries":

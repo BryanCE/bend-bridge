@@ -17,8 +17,13 @@ export type OpName =
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
   | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
+  | "nat.show" | "u32.show" | "int.show"
   | "string.eq" | "string.concat" | "string.join"
   | "string.starts_with" | "string.ends_with" | "string.includes";
+
+/** An op that writes a number as text. */
+export type ShowOp = Extract<OpName, `${string}.show`>;
+export const isShow = (op: OpName): op is ShowOp => op.endsWith(".show");
 
 export type Op = {
   readonly args: readonly K[];
@@ -50,6 +55,9 @@ const ge: Ordering = (a, b) => a >= b;
 const comparison = (on: K, bend: string, js: Ordering): Op => ({ args: [on, on], ret: BOOL, bend, js: (a, b) => js(Number(a), Number(b)) });
 
 const arithmetic = (on: K, bend: string, js: (a: number, b: number) => number): Op => ({ args: [on, on], ret: on, bend, js: (a, b) => js(Number(a), Number(b)) });
+
+/** A number as text, as `String(n)` writes it: its digits, after a `-` when it is below 0. */
+const show = (on: K, bend: string): Op => ({ args: [on], ret: STRING, bend, js: (n) => String(Number(n)) });
 
 /**
  * Whether a string starts with, ends with or holds another. JavaScript compares UTF-16 units and Bend compares characters. The
@@ -92,6 +100,9 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.le": comparison(INT, `${INT_ALIAS}.Int.is_le`, le),
   "int.gt": comparison(INT, `${INT_ALIAS}.Int.is_gt`, gt),
   "int.ge": comparison(INT, `${INT_ALIAS}.Int.is_ge`, ge),
+  "nat.show": show(NAT, "Nat.show"),
+  "u32.show": show(U32, "U32.show"),
+  "int.show": show(INT, `${INT_ALIAS}.Int.show`),
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
   "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
   "string.join": { args: [{ k: "array", item: STRING }, STRING], ret: STRING, bend: "String.join", js: (items, between) => (Array.isArray(items) ? items : []).join(String(between)) },

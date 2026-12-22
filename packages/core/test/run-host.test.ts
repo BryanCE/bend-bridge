@@ -249,6 +249,17 @@ describe("host IR, run in TypeScript", () => {
     expect([-3, 0, 3].map(abs)).toEqual([3, 0, 3].map((value) => ({ kind: "value", value })));
   });
 
+  test("a list of lists flattened is one list of their items, and a number as text is its digits", () => {
+    const read = (value: Value) => evalHost(fns(), decls, value, new Map<string, unknown>([["none", []], ["empty", [[], []]], ["two", [[1, 2], [3, 4]]], ["deep", [[[1], [2]], [[3]]]], ["xs", [1]], ["x", 3]]));
+    const flat = (list: string) => read({ v: "flat", list: v(list), at });
+    // Only one level is flattened.
+    expect(["none", "empty", "two", "deep"].map(flat)).toEqual([[], [], [1, 2, 3, 4], [[1], [2], [3]]].map((value) => ({ kind: "value", value })));
+    expect(flat("x")).toEqual({ kind: "stuck", why: "the list isn't an array (payments.ts)" });
+    expect(flat("xs")).toEqual({ kind: "stuck", why: "an item of the list of lists isn't an array (payments.ts)" });
+    const show = (name: OpName, k: K, n: number) => read({ v: "op", op: name, args: [lit(k, n)], at });
+    expect([show("nat.show", NAT, 1_000_000), show("u32.show", { k: "num", bend: "U32" }, 0), show("int.show", { k: "num", bend: "Int" }, -12)]).toEqual(["1000000", "0", "-12"].map((value) => ({ kind: "value", value })));
+  });
+
   test("a map has only its own keys, and a built one is of its type's shape, a later entry winning", () => {
     const mapOf = (style: "record" | "map"): K => ({ k: "map", value: NAT, style, helper: "map_of" });
     const vars = new Map<string, unknown>([["stock", { a: 1, b: 2 }], ["sizes", new Map([["a", 1]])], ["x", 3]]);

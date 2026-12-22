@@ -170,6 +170,14 @@ describe("subtraction needs a >= b", () => {
     expect(less(op("string.eq", joined, "s")).map((x) => (x.kind === "needs-guard" ? x.left : x.kind))).toEqual(["(([s, p].join(p)) === s) ? a : 1"]);
   });
 
+  test("a number as text has no finding of its own, its operand is checked, and it is spelled as the host writes it", () => {
+    for (const show of ["nat.show", "u32.show", "int.show"] as const) expect(f(ret(op(show, "a")))).toEqual([]);
+    expect(f(ret(op("nat.show", minus)))).toEqual([guard("nat.sub", "a", "b")]);
+    const isSeven = op("string.eq", op("nat.show", "a"), { v: "lit", k: { k: "string" }, value: "7", at });
+    expect(f(ret(op("nat.sub", pick(isSeven, "a", 1), 1)))).toMatchObject([{ left: '(String(a) === "7") ? a : 1' }]);
+    expect(f(ret(op("nat.sub", pick(op("string.includes", op("nat.show", "a"), op("nat.show", "b")), "a", 1), 1)))).toMatchObject([{ left: "(String(a).includes(String(b))) ? a : 1" }]);
+  });
+
   test("the second part of && and || runs where the first doesn't settle it", () => {
     expect(f(iff(op("bool.and", op("nat.ge", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);
     expect(f(iff(op("bool.or", op("nat.lt", "a", "b"), op("nat.gt", minus, 5)), [ret(1)]), ret(0))).toEqual([]);
@@ -514,6 +522,15 @@ describe("values computed from every item of a list", () => {
     expect(g(ret(twice(reversed(mapped("xs", "x", NAT, op("nat.mul", "x", 32))))))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
     expect(g(ret(op("nat.sub", count(reversed("xs")), 1)))).toEqual([guard("nat.sub", "[...xs].reverse().length", "1")]);
     expect(g(ret(reversed(mapped("xs", "x", NAT, op("nat.sub", "a", "x")))))).toEqual([guard("nat.sub", "a", "x")]);
+  });
+
+  test("a list of lists flattened holds what its lists do", () => {
+    const flat = (...lists: Operand[]): Value => ({ v: "flat", list: { v: "list", k: NATS, items: lists.map(v), at }, at });
+    const twice = (list: Operand) => mapped(list, "x", NAT, op("nat.mul", "x", 2));
+    expect(g(ret(twice(flat("xs", "xs"))))).toEqual([]);
+    expect(g(ret(twice(flat("xs", mapped("xs", "x", NAT, op("nat.mul", "x", 32))))))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(ret(op("nat.sub", count(flat("xs")), 1)))).toEqual([guard("nat.sub", "[xs].flat().length", "1")]);
+    expect(g(ret(flat(mapped("xs", "x", NAT, op("nat.sub", "a", "x")))))).toEqual([guard("nat.sub", "a", "x")]);
   });
 
   test("a count is 0 to 2^32 - 1", () => {

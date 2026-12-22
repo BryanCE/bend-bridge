@@ -163,6 +163,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return yield* over(value, vars, decls);
     case "reverse":
       return itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at).toReversed();
+    case "flat":
+      return itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at).flatMap((part) => itemsOf(part, "an item of the list of lists", value.at));
     case "at": {
       const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
       return items[Number(yield* evaluate(value.index, vars, decls))];

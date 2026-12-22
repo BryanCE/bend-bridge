@@ -38,11 +38,12 @@ const samples = (k: K): readonly Sample[] => {
     case "bool": return [false, true].map((host) => ({ host, bend: boolInBend(host) }));
     // Empty, longer than another, in the middle of another, past ASCII, and past 16 bits (one character, two UTF-16 units).
     case "string": return ["", "a", "b", "ab", "aabb", "é", "aéb", "😀", "😁", "a😀b"].map((host) => ({ host, bend: JSON.stringify(host) }));
-    case "U32": return [0, 1, 2, 2 ** 32 - 1].map((host) => ({ host, bend: String(host) }));
-    case "Nat": return [...[0, 1, 2].map((host) => ({ host, bend: `${host}n` })), { host: MAX, bend: MAX_IN_BEND }];
+    // The last number of one digit, the first of two, and one of many zeros: a number as text writes them all.
+    case "U32": return [0, 1, 2, 9, 10, 1_000_000, 2 ** 32 - 1].map((host) => ({ host, bend: String(host) }));
+    case "Nat": return [...[0, 1, 2, 9, 10, 1_000_000].map((host) => ({ host, bend: `${host}n` })), { host: MAX, bend: MAX_IN_BEND }];
     case "Int": return [
       { host: -MAX, bend: `${INT_ALIAS}.IntNeg{${MIN_IN_BEND}}` },
-      ...[-2, -1, 0, 1, 2].map((host) => ({ host, bend: intInBend(host) })),
+      ...[-10, -2, -1, 0, 1, 2, 9, 10, 1_000_000].map((host) => ({ host, bend: intInBend(host) })),
       { host: MAX, bend: `${INT_ALIAS}.IntPos{${MAX_IN_BEND}}` },
     ];
     // No item, one, three, an empty one among others, and one past 16 bits.
@@ -95,8 +96,9 @@ test("the Int rows give JavaScript's answers, below zero and at zero too", () =>
   expect(answers("int.neg", [5], [-5])).toEqual([-5, 5]);
   expect(answers("int.abs", [5], [0], [-5])).toEqual([5, 0, 5]);
   expect(answers("int.from_nat", [0], [5])).toEqual([0, 5]);
-  // JavaScript's other zero: the same number to every comparison, and Bend's one zero.
+  // JavaScript's other zero: the same number to every comparison, the same text, and Bend's one zero.
   expect(answers("int.neg", [0])).toEqual([-0]);
+  expect(answers("int.show", [5], [0], [-0], [-5])).toEqual(["5", "0", "0", "-5"]);
   const pairs = [[0, -0], [-1, 0], [0, -1], [-2, -1]] as const;
   expect(answers("int.eq", ...pairs)).toEqual([true, false, false, false]);
   expect(answers("int.ne", ...pairs)).toEqual([false, true, true, true]);

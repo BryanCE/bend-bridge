@@ -12,7 +12,7 @@ import { bendTypeOf } from "./emit-bend.ts";
 import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariable, sourceName, tagsByArm, type Cases, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
-import { OPS } from "./ops.ts";
+import { isShow, OPS } from "./ops.ts";
 
 /** One deliberate change to a function: the changed function, where the change is, and what it is in plain words. */
 export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change: string };
@@ -101,11 +101,13 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "is": return "a condition";
     case "op":
       if (value.op === "int.abs") return "an absolute value";
+      if (isShow(value.op)) return "a number as text";
       return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
     case "join": return "[ ... ]";
     case "over": return GIVEN[value.how];
     case "reverse": return "a list reversed";
+    case "flat": return "a list of lists flattened";
     case "at": return "an item read by position";
     case "slice": return "part of a list";
     case "lookup": return "a value read by key";
@@ -162,6 +164,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "list":
       case "join":
       case "reverse":
+      case "flat":
       case "at":
       case "slice":
       case "lookup":
@@ -213,6 +216,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "join":
       case "over":
       case "reverse":
+      case "flat":
       case "at":
       case "slice":
       case "lookup":

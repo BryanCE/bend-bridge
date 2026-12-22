@@ -93,6 +93,12 @@ def Int.is_neg(x: Int) -> Bool:
     case IntPos{n}: False{}
     case IntNeg{n}: True{}
 
+# The number as text, as JavaScript's String(n) writes it.
+def Int.show(x: Int) -> String:
+  match x:
+    case IntPos{n}: Nat.show(n)
+    case IntNeg{n}: SCon{'-', Nat.show(1n+n)}
+
 # The position of the first match in a list, or -1 when there is none: what the
 # list gives from whether its first item matches and what the `rest` of it gives.
 # `rest` runs only when the first item doesn't match, as in Base's List.find.if.

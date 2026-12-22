@@ -361,6 +361,15 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(runHost(new Map([[back.id, mutantsOf(back, decls)[0]!.fn]]), decls, back.id, [[{ type: "refund" }, { type: "pay", amountCents: 1 }, { type: "decline" }]])).toEqual({ kind: "value", value: [{ type: "decline" }, { type: "refund" }] });
   });
 
+  test("a number as text and a list of lists flattened are changed inside, and named in what is returned in their place", () => {
+    const TEXT: K = { k: "string" };
+    const label = fn("label", { n: NAT, m: NAT, other: TEXT }, TEXT, ret({ v: "op", op: "nat.show", args: [{ v: "pick", cond: same, yes: v("n"), no: v("m"), at }], at }));
+    expect(changes(label)).toEqual(["picks the other side of the condition", "returns other where it returned a number as text"]);
+    const flat = fn("flat", { events, limit: NAT }, events, ret({ v: "flat", list: { v: "list", k: events, items: [v("events"), over("filter", isPay)], at }, at }));
+    expect(changes(flat)).toEqual(["keeps the other items", "returns events where it returned a list of lists flattened"]);
+    expect(refused(mutantsOf(flat, decls))).toEqual([]);
+  }, T);
+
   test("a map is changed in its body, and a count has nothing to change", () => {
     expect(changes(sizes)).toEqual(["picks the other side of the condition", "tests for the other tags"]);
     expect(changes(count)).toEqual([]);

@@ -39,6 +39,7 @@ const values: readonly Value[] = [
   { v: "over", how: "fold", list: { v: "var", name: "ns", at }, item: "x", k: NAT, acc: "sum", init: lit(NAT, 0), to: NAT, body: { v: "var", name: "sum", at }, at },
   { v: "over", how: "count", list: { v: "var", name: "ns", at }, k: NAT, at },
   { v: "reverse", list: { v: "var", name: "ns", at }, at },
+  { v: "flat", list: { v: "list", k: { k: "array", item: NAT }, items: [{ v: "var", name: "ns", at }], at }, at },
   { v: "at", list: { v: "var", name: "ns", at }, index: n, at },
   { v: "slice", list: { v: "var", name: "ns", at }, from: n, at },
   { v: "slice", list: { v: "var", name: "ns", at }, from: lit(NAT, 0), to: n, at },
