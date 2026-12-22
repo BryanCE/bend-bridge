@@ -146,7 +146,7 @@ You trust these parts, and nothing proves them:
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
 | `const`, `let` and assignment | `let k = n; if (k < 10) k += 1;` |
 | object destructuring | `const { id } = order;` |
-| a top-level constant set to a literal | `const LIMIT = 100;` |
+| a top-level constant: a literal, a list, or a lookup table | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]` |
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
 | a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
