@@ -4,7 +4,8 @@
  * @module
  */
 import type { CallExpression, ElementAccessExpression, Expression, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression } from "typescript/ast/is";
+import { SyntaxKind } from "typescript/ast";
+import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
 import { type CallbackForm, callbackIn, NO_ITEM, withIndex } from "./callbacks.ts";
@@ -13,9 +14,9 @@ import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { itemAt, type Items, saidAbsent } from "./items.ts";
 import { valueAt } from "./maps.ts";
-import { comparing, equality, noComparison, pickedBy, related, unlike } from "./operators.ts";
-import { sameRead, usedIn } from "./narrowing.ts";
-import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
+import { BOOL, equality, INT, noComparison, pickedBy, related, unlike } from "./operators.ts";
+import { sameRead, usedIn, whenPresent } from "./narrowing.ts";
+import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { receivedInPlace } from "./patterns.ts";
 import { ordered } from "./sorting.ts";
 import { refuseByUnits, textsJoined } from "./strings.ts";
@@ -82,14 +83,19 @@ const backIn = (list: Value, index: Value): number | undefined => {
   return from?.v === "over" && from.how === "count" && sameRead(from.list, list) && back?.v === "lit" && isBack(back.value) ? back.value : undefined;
 };
 
-/** The item `back` places from the end, which `read` writes: `xs.length >= back ? <the item at xs.length - back> : undefined`. JavaScript finds nothing before an array's start, and Bend's subtraction would stop at its first item. */
-const fromEnd = (cx: Context, read: Expression, items: Items, back: number): Operand | undefined => {
+/** The position `back` places from the end of `items`, which `read` writes, and whether the array `reaches` that far: `xs.length - back`, and `xs.length >= back`. */
+const placeBack = (cx: Context, read: Expression, items: Items, back: number): { readonly place: Value; readonly reaches: Value | undefined } => {
   const at = cx.where(read);
   const count: Operand = { value: countOf(cx, read, items), k: NAT };
   const places: Operand = { value: { v: "lit", k: NAT, value: back, at }, k: NAT };
-  const there = itemAt(cx, read, items, { v: "op", op: "nat.sub", args: [count.value, places.value], at });
-  const reaches = there && related(cx, read, ">=", "ge", [count, places]);
-  const none = reaches && noneOf(cx, read, "undefined", there.k);
+  return { place: { v: "op", op: "nat.sub", args: [count.value, places.value], at }, reaches: related(cx, read, ">=", "ge", [count, places]) };
+};
+
+/** The item `back` places from the end, which `read` writes: `xs.length >= back ? <the item at xs.length - back> : undefined`. JavaScript finds nothing before an array's start, and Bend's subtraction would stop at its first item. */
+const fromEnd = (cx: Context, read: Expression, items: Items, back: number): Operand | undefined => {
+  const { place, reaches } = placeBack(cx, read, items, back);
+  const there = itemAt(cx, read, items, place);
+  const none = there && reaches && noneOf(cx, read, "undefined", there.k);
   return none && { value: pickedBy(cx, read, reaches, [there, { value: none, k: there.k }]), k: there.k };
 };
 
@@ -116,11 +122,24 @@ export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Sc
   return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
-/** `xs.at(-back)`, which `e` writes. The array is read more than once, so it has to be one that a name or a path of fields reads. */
-const atBack = (cx: Context, e: CallExpression, items: Items, back: number): Value | undefined =>
-  sameRead(items.list, items.list)
-    ? fromEnd(cx, e, items, back)?.value
-    : cx.refuse(e, "`at` counts back from the end only of an array that a variable or a field holds", `hold the array in a const first, and write \`xs.at(-${back})\` on that`);
+/** Whether `e`, a call of `how` that counts back from the end of `list`, can: it reads the array more than once, so that has to be one that a name or a path of fields reads. */
+const countsBack = (cx: Context, e: CallExpression, how: PositionMethod, list: Value): true | undefined =>
+  sameRead(list, list) || cx.refuse(e, `\`${how}\` counts back from the end only of an array that a variable or a field holds`, `hold the array in a const first, and write \`xs.${how}(${e.arguments.map((x) => x.getText()).join(", ")})\` on that`);
+
+/** `position`, one that `e`, a call of `slice` on `items`, takes. JavaScript counts a negative one back from the end, and stops at the array's start: `xs.length >= back ? xs.length - back : 0`. */
+const cutAt = (cx: Context, e: CallExpression, items: Items, position: Expression, scope: Scope): Promise<Value | undefined> => {
+  const written = bare(position);
+  const known = negativeIn(position);
+  if (known === undefined && isPrefixUnaryExpression(written) && written.operator === SyntaxKind.MinusToken) {
+    const places = written.operand.getText();
+    return Promise.resolve(cx.refuse(position, `\`${written.getText()}\` counts back from the end by a number that isn't written out`, `write a literal, e.g. \`xs.slice(0, -1)\`, or a guarded subtraction: \`xs.length >= ${places} ? xs.length - ${places} : 0\``));
+  }
+  const back = -(known ?? 0);
+  if (!isBack(back)) return positionIn(cx, position, scope);
+  const { place, reaches } = placeBack(cx, e, items, back);
+  const start: Value = { v: "lit", k: NAT, value: 0, at: cx.where(e) };
+  return Promise.resolve(countsBack(cx, e, "slice", items.list) && reaches && pickedBy(cx, e, reaches, [{ value: place, k: NAT }, { value: start, k: NAT }]));
+};
 
 /** `xs.at(i)`, or `xs.slice()`, which has all the items of `xs`, `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
 const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, scope }) => {
@@ -130,11 +149,11 @@ const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, sc
   if (how === "slice" && !first) return items.list;
   if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "at most two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
   const back = -(negativeIn(first) ?? 0);
-  if (how === "at" && isBack(back)) return atBack(cx, e, items, back);
-  const from = await positionIn(cx, first, scope);
+  if (how === "at" && isBack(back)) return countsBack(cx, e, how, items.list) && fromEnd(cx, e, items, back)?.value;
+  const from = await (how === "at" ? positionIn(cx, first, scope) : cutAt(cx, e, items, first, scope));
   if (!from) return undefined;
   if (how === "at") return itemAt(cx, e, items, from)?.value;
-  const to = second && (await positionIn(cx, second, scope));
+  const to = second && (await cutAt(cx, e, items, second, scope));
   return second && !to ? undefined : { v: "slice", list: items.list, from, ...(to && { to }), at: cx.where(e) };
 };
 
@@ -228,50 +247,59 @@ const tagsListed = (list: Value): readonly string[] | undefined => {
   return tags.every((tag) => tag !== undefined) ? [...new Set(tags)] : undefined;
 };
 
-/** The tag that the method `token`, which `e` calls, looks for among `k`s: `sought`, one of the same set of string literals. */
-const tagGiven = async (cx: Context, e: CallExpression, token: string, sought: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
-  const read = plainOnly(cx, sought, await cx.read.operand(cx, sought, k, scope), scope);
-  if (!read) return undefined;
-  const why = unlike(token, k, read.k);
-  return why ? cx.refuse(e, ...why) : read.value;
-};
+/** What each array method that looks for an item equal to its argument gives: whether there is one, or the position of the first it comes to. */
+const SEEKING = { includes: "some", indexOf: "findIndex", lastIndexOf: "findIndex" } as const;
 
-/** What each array method that looks for an item equal to its argument gives: whether there is one, or the position of the first. */
-const SEEKING = { includes: "some", indexOf: "findIndex" } as const;
+/** What tells whether an array has some item (`some`), or the position of the first (`findIndex`). */
+type Seek = (typeof SEEKING)[keyof typeof SEEKING];
+
+/** A variable for each item, of type `k`, of an array that is looked through at `at`. */
+const itemHeld = (k: K, at: Where, scope: Scope): Extract<Value, { v: "var" }> => ({ v: "var", name: hold(scope, nameFor(innerOf(k)), { k, by: "const" }).name, at });
 
 /** Whether an array has an item that `test` is true of (`some`), or the position of the first (`findIndex`). */
-export const itemWhere = (how: (typeof SEEKING)[keyof typeof SEEKING], { list, item: k }: Items, test: (item: Value) => Value | undefined, at: Where, scope: Scope): Value | undefined => {
-  const { name: item } = hold(scope, nameFor(k), { k, by: "const" });
-  const body = test({ v: "var", name: item, at });
-  return body && { v: "over", how, list, item, k, body, at };
+export const itemWhere = (how: Seek, { list, item: k }: Items, test: (item: Value) => Value | undefined, at: Where, scope: Scope): Value | undefined => {
+  const item = itemHeld(k, at, scope);
+  const body = test(item);
+  return body && { v: "over", how, list, item: item.name, k, body, at };
 };
 
-/** `xs.includes(sought)` or `xs.indexOf(sought)`. */
+/** Whether `item`, one of an array's, is the value `sought`, as the method `token` that `e` calls asks: `===` between the two. An item that is absent is no value that is there. */
+const isSought = async (cx: Context, e: CallExpression, token: string, item: Operand, sought: Operand, scope: Scope): Promise<Value | undefined> => {
+  if (isOpenable(item)) {
+    return whenPresent(cx, e, item, scope, async (inner, inside) => {
+      const some = await isSought(cx, e, token, inner, sought, inside);
+      return some && { some, none: { v: "lit", k: BOOL, value: false, at: cx.where(e) } };
+    });
+  }
+  const wanted = widened(cx, sought, item.k);
+  const { value, k } = widened(cx, item, wanted.k);
+  const same = equality(cx, k);
+  if (!same) return cx.refuse(e, ...noComparison(token, item.k));
+  const why = unlike(token, k, wanted.k);
+  return why ? cx.refuse(e, ...why) : same(value, wanted.value, e, scope);
+};
+
+/** `xs.includes(sought)`, `xs.indexOf(sought)`, or the position `xs.lastIndexOf(sought)` has in the items last first. */
 const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of: from, scope }) => {
   const token = `\`${name}\``;
-  const sought = onlyArgument(cx, e, `write \`xs.${name}(x)\``);
-  const items = sought && (await from());
+  const argument = onlyArgument(cx, e, `write \`xs.${name}(x)\``);
+  const items = argument && (await from());
   if (!items) return undefined;
   const { list, item: k } = items;
   const at = cx.where(e);
-  const where = (test: (item: Value) => Value | undefined): Value | undefined => itemWhere(SEEKING[name], items, test, at, scope);
-  if (declOf(cx, k)?.kind === "enum") {
-    const tags = name === "includes" && (await textOf(cx, sought)) === undefined ? tagsListed(list) : undefined;
-    const tag = await tagGiven(cx, e, token, sought, k, scope);
-    const same = equality(cx, k);
-    if (!tag || !same) return undefined;
-    return tags ? { v: "is", of: tag, type: k, tags, at } : where((of) => same(of, tag, e, scope));
-  }
-  const read = await cx.read.operand(cx, sought, k, scope);
+  const read = await cx.read.operand(cx, argument, innerOf(k), scope);
   if (!read) return undefined;
-  const wanted = widened(cx, read, k);
-  return where((value) => {
-    const item = widened(cx, { value, k }, wanted.k);
-    const how = comparing(item.k, "eq");
-    if (!how) return cx.refuse(e, ...noComparison(token, k));
-    const why = unlike(token, item.k, wanted.k);
-    return why ? cx.refuse(e, ...why) : { v: "op", op: how.op, args: [item.value, wanted.value], at };
-  });
+  if (k.k === "maybe" && isOpenable(read)) return cx.refuse(e, `\`${e.getText()}\` compares two values that may both be absent`, "look for a value that is never absent, or test the items with `some` or `findIndex`");
+  const sought = plainOnly(cx, argument, read, scope);
+  if (!sought) return undefined;
+  const tags = name === "includes" && declOf(cx, k)?.kind === "enum" && (await textOf(cx, argument)) === undefined ? tagsListed(list) : undefined;
+  if (tags) {
+    const why = unlike(token, k, sought.k);
+    return why ? cx.refuse(e, ...why) : { v: "is", of: sought.value, type: k, tags, at };
+  }
+  const item = itemHeld(k, at, scope);
+  const body = await isSought(cx, e, token, { value: item, k }, sought, scope);
+  return body && { v: "over", how: SEEKING[name], list, item: item.name, k, body, at };
 };
 
 /** The list that `argument` of a `concat` adds to an array of type `want`. */
@@ -309,10 +337,42 @@ const uncopied = (list: Value): Value => {
   return copied && !more.length ? copied : list;
 };
 
+/** The items of `list` last first, as `e` reads them. */
+const lastFirst = (cx: Context, e: CallExpression, list: Value): Value => ({ v: "reverse", list: uncopied(list), at: cx.where(e) });
+
 /** `xs.toReversed()`: the items last first, as an array of their own. */
 const reversed: MethodReader = async (cx, { e, of }) => {
   const items = await of();
-  return items && { v: "reverse", list: uncopied(items.list), at: cx.where(e) };
+  return items && lastFirst(cx, e, items.list);
+};
+
+/** The position in `items` of what is at `found` in them last first, where -1 is nowhere in both: `found === -1 ? -1 : xs.length - 1 - found`. */
+const fromStart = (cx: Context, e: CallExpression, items: Items, found: Value): Value => {
+  const at = cx.where(e);
+  const int = (value: number): Value => ({ v: "lit", k: INT, value, at });
+  const less = (from: Value, by: Value): Value => ({ v: "op", op: "int.sub", args: [from, by], at });
+  const length = widened(cx, { value: countOf(cx, e, items), k: NAT }, INT).value;
+  const nowhere: Value = { v: "op", op: "int.eq", args: [found, int(-1)], at };
+  return pickedBy(cx, e, nowhere, [{ value: int(-1), k: INT }, { value: less(less(length, int(1)), found), k: INT }]);
+};
+
+/** A method that looks from an array's end: `look` in its items last first, and `placed`, where it finds a position, turns that into one from the start. */
+const fromLast = (look: MethodReader, placed?: typeof fromStart): MethodReader => async (cx, call) => {
+  const { e } = call;
+  const read = await call.of();
+  if (!read) return undefined;
+  const items: Items = { ...read, list: uncopied(read.list) };
+  const found = await look(cx, { ...call, of: () => Promise.resolve({ ...items, list: lastFirst(cx, e, items.list) }) });
+  return found && placed ? placed(cx, e, items, found) : found;
+};
+
+/** `look`, whose callback can't take the item's position: that counts from the start, and in the items last first it would count from the end. */
+const withoutIndex = (look: MethodReader): MethodReader => async (cx, call) => {
+  const [callback] = call.e.arguments;
+  const read = callback && callbackIn(callback, ITEM_CALLBACK);
+  return read && "index" in read && read.index
+    ? cx.refuse(callback, "the index here counts from the start, and this reads the list from the end", "use findIndex on a reversed copy, or a loop")
+    : look(cx, call);
 };
 
 /** `xs.toSorted((a, b) => a.n - b.n)`: the items in the order the comparator says, as an array of their own. */
@@ -348,12 +408,15 @@ const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>
   ["filter", overEach("filter")],
   ["find", overEach("find")],
   ["findIndex", overEach("findIndex")],
+  ["findLast", withoutIndex(fromLast(overEach("find")))],
+  ["findLastIndex", withoutIndex(fromLast(overEach("findIndex"), fromStart))],
   ["map", overEach("map")],
   ["flat", flat],
   ["flatMap", flatMapped],
   ["reduce", folded],
   ["includes", seeking("includes")],
   ["indexOf", seeking("indexOf")],
+  ["lastIndexOf", fromLast(seeking("lastIndexOf"), fromStart)],
   ["at", byPosition("at")],
   ["slice", byPosition("slice")],
   ["concat", concatenated],

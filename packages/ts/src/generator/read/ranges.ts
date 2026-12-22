@@ -32,6 +32,7 @@ const rangeProblem = (found: RangeFinding, under: (condition: string) => string)
       const reached = hi > SAFE_MAX ? `${hi}, past 2^53 - 1 (${SAFE_MAX})` : `${lo}, below -(2^53 - 1) (-${SAFE_MAX})`;
       return [`this can reach ${reached}, where JavaScript stops being exact`, `bound an operand first, e.g. ${under(lo < 0n ? "x >= -1000000 && x <= 1000000" : "x <= 1000000")}`];
     }
+    case "too-long": return ["this can make a string longer than JavaScript holds (2^29 - 24 characters)", `bound the count first, e.g. ${under("n <= 1000")}`];
     case "needs-guard": {
       const { guard } = found;
       const problem = found.op === "nat.sub" ? `${subtractionIn(guard)} can go below zero, where JavaScript gives a negative number and Bend stops at 0` : `${guard.replace(/ !== 0$/, "")} can be zero here`;

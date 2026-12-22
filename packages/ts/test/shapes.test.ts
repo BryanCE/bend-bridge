@@ -736,3 +736,64 @@ export interface Row { label: Label; note?: Label; size: Size }
     expect(problems.map((p) => [p.problem, p.fix])).toEqual(refusals.map(([, , problem, fix]) => [problem, fix]));
   }, T);
 });
+
+describe("a switch on a string, a number or a boolean", () => {
+  const CODES: Fixture = {
+    file: "codes",
+    imports: 'import type { Int, Nat, U32 } from "@bend-bridge/ts";\nimport type { Fare } from "./types.ts";\n',
+    types: "export interface Fare { code: string; cents: Nat }\n",
+  };
+  const PARAMS = "code: string, n: Nat, small: U32, i: Int, on: boolean, fare: Fare, maybe: string | undefined, ns: Nat[]";
+  const readAll = (name: string, codes: readonly string[]) =>
+    read(CODES, name, `const FREE = "free";\nexport function trimmed(code: string): string { return code.trim(); }\n${codes.map((code, i) => `export function f${i}(${PARAMS}): Nat { ${code} }\n`).join("")}`);
+  /** Checks that both sides of each pair read, and to the same host IR. */
+  const readsAlike = async (name: string, pairs: readonly (readonly [written: string, meant: string])[]): Promise<void> => {
+    const bodiesOf = async (side: 0 | 1) => {
+      const { fns, problems } = await readAll(`${name}-${side}`, pairs.map((pair) => pair[side]));
+      expect(problems).toEqual([]);
+      return pairs.map(([code], i) => [code, plain(fns.find((f) => f.name === `f${i}`)?.body)]);
+    };
+    expect(await bodiesOf(0)).toEqual(await bodiesOf(1));
+  };
+
+  test("is the chain of ifs it means, with one test for the cases that share a body", async () => {
+    const { fns, problems } = await readAll("shapes-switch", ['switch (code) { case "a": case "b": return 1; case "c": return 2; default: return 0; }']);
+    expect(problems).toEqual([]);
+    const is = (text: string) => op("string.eq", v("code"), lit(STRING, text));
+    const when = (cond: unknown, yes: number, no: unknown) => ({ s: "if", cond, yes: [ret(lit(NAT, yes))], no: [no] });
+    expect(plain(fns.find((f) => f.name === "f0")?.body)).toEqual([when(op("bool.or", is("a"), is("b")), 1, when(is("c"), 2, ret(lit(NAT, 0))))]);
+  }, T);
+
+  test("reads as those ifs written out, whatever its type and however its cases end", () =>
+    readsAlike("shapes-switch-alike", [
+      ["let k: Nat = 0; switch (n) { case 1: k = 5; break; case 2: k = 6; } return k;", "let k: Nat = 0; if (n === 1) { k = 5; } else if (n === 2) { k = 6; } return k;"],
+      ["switch (small) { case 3: return 1; } return 0;", "if (small === 3) { return 1; } return 0;"],
+      ["switch (i) { case -1: return 1; case 0: return 2; default: return 0; }", "if (i === -1) return 1; else if (i === 0) return 2; else return 0;"],
+      ["switch (on) { case true: return 1; default: return 0; }", "if (on === true) return 1; else return 0;"],
+      ["switch (on) { case false: return 1; case true: return 0; }", "if (on === false) return 1; else return 0;"],
+      ["switch (fare.code) { case FREE: return 0; default: return fare.cents; }", "if (fare.code === FREE) return 0; else return fare.cents;"],
+      ['switch (code) { case "a": default: return 0; }', "return 0;"],
+      ["let k: Nat = 0; switch (n) { case 1: k = 5; case 2: k = 6; break; default: k = 9; } return k;", "let k: Nat = 0; if (n === 1) { k = 5; k = 6; } else if (n === 2) { k = 6; } else { k = 9; } return k;"],
+      ["let k: Nat = 0; for (const x of ns) { switch (x) { case 0: continue; case 1: break; default: k = x; } } return k;", "let k: Nat = 0; for (const x of ns) { if (x === 0) { continue; } else if (x === 1) {} else { k = x; } } return k;"],
+    ]), T);
+
+  test("reads a subject that computes something once, before the first test", () =>
+    readsAlike("shapes-switch-once", [
+      ['switch (trimmed(code)) { case "a": return 1; case "b": return 2; default: return 0; }', 'const string = trimmed(code); if (string === "a") return 1; else if (string === "b") return 2; else return 0;'],
+      ["const nat = n; switch (ns.length) { case 0: return nat; default: return 1; }", "const nat = n; const nat2 = ns.length; if (nat2 === 0) return nat; else return 1;"],
+    ]), T);
+
+  test("is refused where a case isn't a literal, `default` isn't last, or the subject is no plain value", async () => {
+    const LITERAL = ["a case must be a literal here", "write the test as an `if`"] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["switch (code) { case fare.code: return 1; default: return 0; }", ...LITERAL],
+      ["switch (code) { case trimmed(code): return 1; default: return 0; }", ...LITERAL],
+      ["switch (n) { default: return 0; case 1: return 1; }", "a `default` before the last case isn't translated here", "move it last"],
+      ["switch (n) { case 1: { break; } default: return 1; } return 0;", "a `break` before the end of a case isn't translated", "end the case with its `break` or `return`"],
+      ['switch (maybe) { case "a": return 1; default: return 0; }', "`maybe` may be undefined here", "test it in its own if first, e.g. `if (maybe === undefined) return ...`, and use it after that"],
+      ["switch (fare) { default: return 0; }", "only a switch on a union's tag, a set of string literals, a string, a boolean or a whole number is translated", "switch on the tag field, e.g. `switch (state.status)`"],
+    ];
+    const { problems } = await readAll("shapes-switch-refused", cases.map(([code]) => code));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+});

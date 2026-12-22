@@ -512,15 +512,15 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
 
   test("every other form of one is refused, with its fix", async () => {
     const OUTSIDE = "work on the Map in TypeScript, outside the proven function, and pass the result in";
-    const listed = (what: string, as: string): string => `list the ${what} in TypeScript, and pass them in as an array${as}`;
+    const inAnyOrder = (what: string): string => `use it only through .length, .some, .every or .includes, or pass the ${what} in as an array`;
     const AS_KEY = "use a string as the key";
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
       ["return sku in stock;", "this operator (`in`) isn't translated yet", "read the value and test it, e.g. `stock[key] !== undefined`"],
       ["return limits.has(sku);", "`has` on a Map isn't translated yet", "read the value and test it, e.g. `stock.get(key) !== undefined`"],
       ["delete stock[sku]; return on;", "`delete`, which changes an object in place, isn't translated yet", "build the object without the key in TypeScript, and pass it in"],
-      ["const keys = Object.keys(stock); return on;", "`Object.keys` isn't translated yet", listed("keys", "")],
-      ["const values = Object.values(stock); return on;", "`Object.values` isn't translated yet", listed("values", "")],
-      ["for (const [k, n] of Object.entries(stock)) { if (n > 1) return on; } return on;", "`Object.entries` isn't translated yet", listed("entries", " of records")],
+      ["const keys = Object.keys(stock); return on;", "the order of a record's keys is not translated", inAnyOrder("keys")],
+      ["const values = Object.values(stock); return on;", "the order of a record's keys is not translated", inAnyOrder("values")],
+      ["for (const [k, n] of Object.entries(stock)) { if (n > 1) return on; } return on;", "`Object.entries` gives pairs of a key and a value, and bend-ts has no type for a pair your types don't declare", "use `Object.keys` or `Object.values` through .length, .some, .every or .includes, or pass the entries in as an array of records"],
       ["limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
       ["const more = limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
       ["return limits.delete(sku);", "`delete`, which changes a Map in place, isn't translated yet", OUTSIDE],

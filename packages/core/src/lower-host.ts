@@ -44,6 +44,7 @@
  *   counted as the rounds of a counted loop are. A `reverse` is `List.reverse`, and a `flat` is `List.concat`.
  * - A `lookup` is map.bend's `Map.lookup`, however it is written, so both sides of a law read a key by one def. An `entries` is Base's
  *   `Map.set` for each entry, in order, over its base or an empty map.
+ * - A `listing` is Base's `Map.keys` or `Map.values`, and the count of one is `Map.size`, which lists nothing.
  * - A `tuple` is its declared type's one constructor, and an `item` is read as a record's field is.
  * - A field or tuple element of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
@@ -86,7 +87,7 @@
  * @module
  */
 import { answersHint, childCalls, isAnswerFor, type Answer, type ChildCalls } from "./child-calls.ts";
-import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
+import { hypothesesOf, stringInBend, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
 import { armOf, around, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
@@ -164,6 +165,7 @@ type ByPosition = Extract<Value, { v: "at" | "slice" }>;
 type Reverse = Extract<Value, { v: "reverse" }>;
 type Flat = Extract<Value, { v: "flat" }>;
 type Lookup = Extract<Value, { v: "lookup" }>;
+type Listing = Extract<Value, { v: "listing" }>;
 type Entries = Extract<Value, { v: "entries" }>;
 
 /** Lowers the values that need a helper def to a call of it: a `pick`, a `when` or a `cases` of type `want`, an `is`, an `over`, and a `sort`. */
@@ -332,9 +334,6 @@ export const freshName = (hint: string, visible: ReadonlySet<string>): string =>
   return n;
 };
 
-/** Text Bend reads the same as the host: printable ASCII with no quote or backslash (anything else is refused until its escapes are checked). */
-const PLAIN_TEXT = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
-
 /** For each number type whose literals are translated: its smallest and largest value, what it holds for messages, and a literal of it in Bend. */
 const WHOLE: Readonly<Partial<Record<NumKind, { readonly min: number; readonly max: number; readonly holds: string; readonly write: (n: number) => Expr }>>> = {
   Nat: { min: 0, max: NAT_MAX, holds: "a Nat Bend can hold (a whole number from 0 to 2^48-1)", write: natural },
@@ -441,6 +440,14 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return calling(`${TRANSLATION_ALIASES.maps}.Map.lookup`, text(bendTypeOf(k.value, decls, names.types)), value(v.map, k, scope), value(v.key, STRING, scope));
   };
 
+  /** What Base's `def`, which takes a map and nothing else, gives of the map that `v` lists. */
+  const listed = (def: "Map.keys" | "Map.values" | "Map.size", v: Listing, scope: Scope): Expr => {
+    const k = typed(v.map, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return value(v.map, v.k, scope);
+    return k.k === "map" ? baseCall(def, k.value, value(v.map, k, scope)) : problem(v.at, `the value whose ${v.of} are listed here isn't a map`, `list the ${v.of} of a map from strings`);
+  };
+
   const entries = (v: Entries, scope: Scope): Expr => {
     const { k } = v;
     if (k.k !== "map") return problem(v.at, "the map built here is given a type that isn't a map", "give it the type of a map from strings");
@@ -473,6 +480,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "is":
         return lifted ? lifted.is(v, scope) : undefinable(v.at);
       case "over":
+        if (v.how === "count" && v.list.v === "listing") return listed("Map.size", v.list, scope);
         if (v.how === "count") return baseCall("List.length", v.k, value(v.list, { k: "array", item: v.k }, scope));
         return lifted ? lifted.over(v, scope) : undefinable(v.at);
       case "sort":
@@ -486,6 +494,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return flattened(v, want, scope);
       case "lookup":
         return lookup(v, want, scope);
+      case "listing":
+        return listed(v.of === "keys" ? "Map.keys" : "Map.values", v, scope);
       case "entries":
         return entries(v, scope);
       case "make": {
@@ -559,8 +569,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       return whole.write(v.value);
     }
     if (k.k === "string" && typeof v.value === "string") {
-      if (!PLAIN_TEXT.test(v.value)) return problem(v.at, "this string literal has characters outside printable ASCII (or a quote or backslash)", "use plain ASCII text here, or pass the text in as a parameter");
-      return { t: "lit", text: `"${v.value}"` };
+      const written = stringInBend(v.value);
+      return "literal" in written ? text(written.literal) : problem(v.at, `this string literal has ${JSON.stringify(written.lone).slice(1, -1)}, half of a surrogate pair, and a Bend string holds whole characters`, "write the whole character, e.g. \"\\u{1F600}\"");
     }
     return problem(v.at, `a ${k.k === "num" ? k.bend : k.k} literal isn't translated yet`, "pass the value in as a parameter");
   };

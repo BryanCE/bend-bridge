@@ -6,7 +6,7 @@
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration, WhileStatement } from "typescript/ast";
 import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
-import type { Stmt, Value } from "@bend-bridge/core";
+import type { OpName, Stmt, Value } from "@bend-bridge/core";
 import { countOf, isOnArray, itemsOf, onlyArgument } from "./arrays.ts";
 import { changedBy } from "./assignments.ts";
 import { ROUND, roundIn, withIndex } from "./callbacks.ts";
@@ -67,13 +67,13 @@ const eachRound = async (cx: Context, { loop, over, item: to, index, by, runs }:
   return body && { stmts: [{ s: "each", ...bound.names, list, body: [...item.stmts, ...body.stmts], at: cx.where(loop) }], scope };
 };
 
-/** A counted loop, which `loop` writes: its index, as `inside` has it, the value that starts at, the one it stops before, and the variables its rounds have `assigned`. */
-type Count = { readonly loop: Node; readonly index: string; readonly inside: Scope; readonly from: Value; readonly to: Value; readonly assigned: ReadonlyMap<string, Identifier> };
+/** A counted loop, which `loop` writes: its index, as `inside` has it, the value that starts at, the one it stops before, what each round does `first`, and the variables its rounds have `assigned`. */
+type Count = { readonly loop: Node; readonly index: string; readonly inside: Scope; readonly from: Value; readonly to: Value; readonly first?: Stmt; readonly assigned: ReadonlyMap<string, Identifier> };
 
 /** The counted loop as a host statement. */
-const countRounds = async (cx: Context, { loop, index, inside, from, to, assigned }: Count, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
+const countRounds = async (cx: Context, { loop, index, inside, from, to, first, assigned }: Count, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
   const body = await readBody(inRound(cx, assigned, inside));
-  return body && { stmts: [{ s: "count", index, from, to, body: body.stmts, at: cx.where(loop) }], scope };
+  return body && { stmts: [{ s: "count", index, from, to, body: first ? [first, ...body.stmts] : body.stmts, at: cx.where(loop) }], scope };
 };
 
 /** The array whose positions `e` lists, and the method that lists them: `xs.entries()`, with the items, or `xs.keys()`. Undefined for any other expression. */
@@ -126,9 +126,46 @@ const natCounted = (cx: Context, e: Expression, scope: Scope): Promise<Value | u
   natIn(cx, e, scope, (text, k) => belowNat(text, k, NAT) ?? [`\`${text}\` is a ${kindName(k)}, and a loop counts only with Nat values`, "count with a Nat"]);
 
 /** The value a counted loop stops before, where its bound is `last`: one more than that when it goes `through` it. */
-const stopOf = (cx: Context, bound: Expression, last: Value, through: boolean): Value => {
-  const at = cx.where(bound);
-  return through ? { v: "op", op: "nat.add", args: [last, { v: "lit", k: NAT, value: 1, at }], at } : last;
+const stopOf = (last: Value, through: boolean): Value => (through ? oneMore(last) : last);
+
+const natOp = (op: OpName, args: readonly Value[], at: Value["at"]): Value => ({ v: "op", op, args, at });
+
+const natLit = (value: number, at: Value["at"]): Value => ({ v: "lit", k: NAT, value, at });
+
+/** The number `v` writes out; undefined for any other value. */
+const writtenNat = (v: Value): number | undefined => (v.v === "lit" && typeof v.value === "number" ? v.value : undefined);
+
+/** One more than `v`: the `n` of `n - 1`, which is that even where JavaScript has -1 for `n - 1`. */
+const oneMore = (v: Value): Value => {
+  const [of, taken] = v.v === "op" && v.op === "nat.sub" ? v.args : [];
+  return of && taken && writtenNat(taken) === 1 ? of : natOp("nat.add", [v, natLit(1, v.at)], v.at);
+};
+
+/** A loop that counts down from `start`, as one over a count of its rounds from 0: what that stops before, the loop's own index in the round `counted`, and what the index is after the loop, undefined where that is -1. */
+type Countdown = { readonly to: Value; readonly indexAt: (counted: Value) => Value; readonly after: Value | undefined };
+
+/**
+ * The countdown from `start` to the bound `last`, which it goes `through` or stops before. `start - last` stops at 0, where JavaScript runs no round.
+ * Through its bound a loop runs one round more, so its index is one less than what is left of `start + 1`: that is right for a start of -1 too, which runs none.
+ */
+const countdown = (start: Value, last: Value, through: boolean): Countdown => {
+  const { at } = last;
+  const bound = writtenNat(last);
+  // `i >= 3` is `i > 2`.
+  if (through && bound !== undefined && bound > 0) return countdown(start, natLit(bound - 1, at), false);
+  const top = through ? oneMore(start) : start;
+  const to = bound === 0 ? top : natOp("nat.sub", [top, last], at);
+  const taken = (counted: Value): Value => (through ? natOp("nat.add", [counted, natLit(1, at)], start.at) : counted);
+  const stopped = through ? natOp("nat.sub", [last, natLit(1, at)], at) : last;
+  return { to, indexAt: (counted) => natOp("nat.sub", [top, taken(counted)], start.at), after: bound !== 0 ? natOp("nat.min", [start, stopped], at) : through ? undefined : last };
+};
+
+/** The rounds of a countdown whose index is `index`, as `inside` has it: a count of them from 0, each of which binds the index first. */
+const downRounds = (cx: Context, loop: Node, index: string, { to, indexAt }: Countdown, inside: Scope): Omit<Count, "assigned"> => {
+  const at = cx.where(loop);
+  const counter = hold(inside, "j", { k: NAT, by: "index" });
+  const first: Stmt = { s: "let", name: index, k: NAT, value: indexAt({ v: "var", name: counter.name, at }), at };
+  return { loop, index: counter.name, inside: counter.scope, from: natLit(0, at), to, first };
 };
 
 /** Whether the index of a counted loop is a Nat, as its declaration says or, with no type written, as the loop counts. */
@@ -140,11 +177,11 @@ const countsNats = async (cx: Context, index: Identifier): Promise<boolean> => {
   return false;
 };
 
-/** `for (let i = from; i < bound; i++) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. */
+/** `for (let i = from; i < bound; i++) body`, or `for (let i = from; i > bound; i--) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. Nor may what a countdown starts from: each round takes its index from that. */
 export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
   const head = countingIn(st);
   if (typeof head === "string") return refuseForm(cx, st, { what: head, fix: COUNT_UP });
-  const { index, bound, through } = head;
+  const { index, by, bound, through } = head;
   if (!(await countsNats(cx, index))) return undefined;
   const from = await natCounted(cx, head.from, scope);
   const declared = from && (await cx.checker.getSymbolAtLocation(index));
@@ -157,20 +194,25 @@ export const countedOf = async (cx: Context, st: ForStatement, scope: Scope, rea
   const assigned = await assignedIn(cx, [st.statement], scope);
   const changed = reads.flatMap((read) => assigned.get(read) ?? [])[0];
   if (changed) return cx.refuse(bound, `the loop's bound reads \`${changed.text}\`, and the loop assigns to it`, "copy the bound into a const before the loop");
-  return countRounds(cx, { loop: st, index: name, inside, from, to: stopOf(cx, bound, last, through), assigned }, scope, readBody);
+  if (by === "-") {
+    const moved = readsOf(from).flatMap((read) => assigned.get(read) ?? [])[0];
+    if (moved) return cx.refuse(head.from, `the loop's start reads \`${moved.text}\`, and the loop assigns to it`, "copy the start into a const before the loop");
+    return countRounds(cx, { ...downRounds(cx, st, name, countdown(from, last, through), inside), assigned }, scope, readBody);
+  }
+  return countRounds(cx, { loop: st, index: name, inside, from, to: stopOf(last, through), assigned }, scope, readBody);
 };
 
 /** Refuse `st`, a `while` that nothing says ends. */
 const uncounted = (cx: Context, st: WhileStatement): undefined => cx.refuse(st, "this `while` has no counter that goes up by one to a fixed bound", COUNT_UP);
 
 /**
- * `while (i < bound) { ...; i++; }`, on a `let` local: the counted loop from what `i` is, whose index each round reads for `i`. `i` is set after it, to
- * what stopped the loop: the bound, or what `i` was where that is more. Each round's body is what comes before the step.
+ * `while (i < bound) { ...; i++; }` or `while (i > bound) { ...; i--; }`, on a `let` local: the counted loop from what `i` is, whose index each round reads
+ * for `i`. `i` is set after it, to what stopped the loop: the bound, or what `i` was where that is past it already. Each round's body is what comes before the step.
  */
 export const whileOf = async (cx: Context, st: WhileStatement, scope: Scope, readBody: (rounds: readonly Statement[], inside: Scope) => Promise<Run | undefined>): Promise<Run | undefined> => {
   const counting = countingWhileIn(st);
   if (!counting) return uncounted(cx, st);
-  const { index, stepped, bound, through, rounds } = counting;
+  const { index, stepped, by, bound, through, rounds } = counting;
   const symbol = await symbolRead(cx, index);
   const counter = symbol && scope.names.get(symbol.id);
   // The body can declare a variable of the counter's name, and step that.
@@ -182,8 +224,12 @@ export const whileOf = async (cx: Context, st: WhileStatement, scope: Scope, rea
   if (assigned.has(counter) || readsOf(last).some((read) => read === counter || assigned.has(read))) return uncounted(cx, st);
   const { name, scope: held } = hold(scope, index.text, { k: NAT, by: "index" });
   const inside: Scope = { ...held, names: new Map(held.names).set(symbol.id, name) };
-  const to = stopOf(cx, bound, last, through);
-  const run = await countRounds(cx, { loop: st, index: name, inside, from, to, assigned }, scope, (each) => readBody(rounds, each));
   const at = cx.where(stepped);
-  return run && { ...run, stmts: [...run.stmts, { s: "set", name: counter, value: { v: "op", op: "nat.max", args: [from, to], at }, at }] };
+  const down = by === "-" ? countdown(from, last, through) : undefined;
+  const to = stopOf(last, through);
+  const after = down ? down.after : natOp("nat.max", [from, to], at);
+  if (!after) return cx.refuse(st, `\`${index.text}\` is -1 after this \`while\`, and a Nat can't be`, `write \`for (let ${index.text} = n; ${index.text} >= 0; ${index.text}--)\`, whose index ends with the loop`);
+  const count: Omit<Count, "assigned"> = down ? downRounds(cx, st, name, down, inside) : { loop: st, index: name, inside, from, to };
+  const run = await countRounds(cx, { ...count, assigned }, scope, (each) => readBody(rounds, each));
+  return run && { ...run, stmts: [...run.stmts, { s: "set", name: counter, value: { ...after, at }, at }] };
 };

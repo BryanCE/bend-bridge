@@ -10,7 +10,7 @@ import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
 import { type Advice, type Arithmetic, type Context, type Found, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
-import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
+import { isOnMap, listed, listingNamed, mapCall } from "./maps.ts";
 import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
 import { textRead } from "./operators.ts";
 import { absentIn, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
@@ -40,7 +40,7 @@ const parserIn = async (cx: Context, e: CallExpression): Promise<Refusal | undef
 
 /** Refuse the call `e`, of what is no function of the app's. */
 export const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
-  const known = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "") ?? (await parserIn(cx, e));
+  const known = await parserIn(cx, e);
   return known ? refuseForm(cx, e, known) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
 };
 
@@ -120,7 +120,7 @@ const functionCalled = async (cx: Context, e: CallExpression, callee: Found & { 
   return callee;
 };
 
-/** A call: of an array's, a string's, a number's, a `Map`'s or a local `Set`'s method, of `Math`'s, of `String`, or of a function of the app's. */
+/** A call: of an array's, a string's, a number's, a `Map`'s or a local `Set`'s method, of `Math`'s, of `String`, of what lists a record, or of a function of the app's. */
 export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
@@ -135,6 +135,8 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   const math = await functionOf(cx, "Math", e);
   if (math !== undefined) return mathCall(cx, e, math, want, scope);
   if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, scope);
+  const listing = listingNamed(await functionOf(cx, "Object", e));
+  if (listing) return listed(cx, e, listing, scope);
   const callee = await calleeOf(cx, e);
   if (!callee) return refuseCall(cx, e);
   if (callee.is === "package") return cx.refuse(e, `${e.expression.getText()} comes from ${callee.name}, which bend-ts doesn't read`, "call it outside the proven function and pass its result in");

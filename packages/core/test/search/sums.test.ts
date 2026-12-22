@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { OpName } from "../../src/ops.ts";
 import type { Value } from "../../src/index.ts";
-import { after, gate, INT, intLemmas, law, LIMIT, lit, NAT, natLemmas, NO_EARLIER, of, op, paid, PROVEN, refund, refunded, search, SLOT, spanOf, T, v } from "./fixtures.ts";
+import { after, cardCount, CARDS, gate, INT, intLemmas, law, LIMIT, listLemmas, lit, NAT, natLemmas, NO_EARLIER, of, op, paid, pointedFirst, PROVEN, refund, refunded, search, SLOT, spanOf, T, v } from "./fixtures.ts";
 
 const nats = { a: NAT, b: NAT, c: NAT, d: NAT };
 const [a, b, c, d] = [v("a"), v("b"), v("c"), v("d")];
@@ -53,6 +53,15 @@ test("a sum of Ints is found by sorting the terms", () => {
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found[0]!.how).toMatchObject({ method: "computation", on: [] });
   expect(found[0]!.how.uses).toContain(`${I}.fact.add_left_comm`);
+  expect(gate([l], found)).toBe(PROVEN);
+}, T);
+
+test("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", () => {
+  const l = law("pointed_first_keeps_every_card", { cards: CARDS }, cardCount(of(pointedFirst, v("cards"))), cardCount(v("cards")), [], NAT);
+  const { found, open } = search([l], LIMIT, undefined, [...natLemmas, ...listLemmas]);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.at(-1)!.how).toMatchObject({ method: "induction", on: ["cards"] });
+  expect(found.at(-1)!.how.uses).toContain("E.List.lemma.length_append");
   expect(gate([l], found)).toBe(PROVEN);
 }, T);
 

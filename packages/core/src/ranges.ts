@@ -27,10 +27,15 @@ export type Range = { readonly lo: bigint; readonly hi: bigint };
 /** The largest whole number JavaScript holds exactly. */
 export const SAFE_MAX: bigint = 2n ** 53n - 1n;
 
+/** The most UTF-16 units a string holds in every engine: V8 holds the fewest, and throws a `RangeError` past it. */
+const TEXT_MAX = 2n ** 29n - 24n;
+
 /** What the check found about one operation. `fn` is the id of the function it is in, or the name of the law that needs it exact. */
 export type RangeFinding =
   /** For some input that fits its types, the result leaves the exact range. `range` is what it can reach. */
   | { readonly kind: "may-exceed"; readonly fn: string; readonly at: Where; readonly op: string; readonly range: Range }
+  /** A string written so many times over that it is not shown to stay within {@link TEXT_MAX}: only a literal has a known length, and its count needs a top. */
+  | { readonly kind: "too-long"; readonly fn: string; readonly at: Where; readonly op: string }
   /**
    * A subtraction not shown to stay at zero or above, or a division or remainder whose divisor is not shown non-zero.
    * `guard` is the condition to write, in the host's variable names, e.g. `a >= b` or `b !== 0`; `left` and `right`
@@ -95,9 +100,9 @@ const RELATIONS: Readonly<Partial<Record<OpName, Relation>>> = {
 };
 const OPPOSITE: Readonly<Record<Relation, Relation>> = { eq: "ne", ne: "eq", lt: "ge", ge: "lt", gt: "le", le: "gt" };
 
-type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join" | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
+type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | "string.join" | "string.repeat" | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
 /** The method a guard spells each of these by, called on its first operand with any other. */
-const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split" };
+const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.repeat": "repeat", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split" };
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
 /** The operations that cut one string off an end of another. */
@@ -408,6 +413,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "at":
       case "slice":
       case "lookup": return keyFor(`${v.v} ${inner()}`);
+      case "listing": return keyFor(`${v.of} of ${inner()}`);
       case "entries": return keyFor(`${v.base ? "entries onto" : "entries"} ${inner()}`);
       case "make": return keyFor(`make ${JSON.stringify([v.type, v.tag, ...v.fields.keys()])} ${inner()}`);
     }
@@ -485,6 +491,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const k = typeOf(path, v);
         return k ? itemReach(reachOf(path, v.map), innerOf(k), decls) : UNKNOWN;
       }
+      case "listing": return v.of === "values" ? reachOf(path, v.map) : UNKNOWN;
       case "entries": {
         const set = v.k.k === "map" ? listReach(v.k.value, v.entries.map((x) => reachOf(path, x.value)).reduce(either, UNKNOWN), decls) : UNKNOWN;
         return v.base ? either(reachOf(path, v.base), set) : set;
@@ -668,6 +675,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const map = typeOf(path, v.map);
         return map?.k === "map" && map.style === "map" ? `${operand(v.map)}.get(${each(v.key)})` : `${operand(v.map)}[${each(v.key)}]`;
       }
+      case "listing": return `Object.${v.of}(${each(v.map)})`;
       case "entries":
         if (v.k.k === "map" && v.k.style === "map") return "new Map(...)";
         return v.base || v.entries.length ? "{ ... }" : "{}";
@@ -755,12 +763,21 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     for (const x of partsOf(v)) check(path, x);
     // The callee's own operations are checked with these arguments.
     if (v.v === "call") reachOf(path, v);
-    if (v.v !== "op" || !a || !b || !isArithmetic(v.op)) return;
+    if (v.v !== "op" || !a || !b) return;
+    if (v.op === "string.repeat" && !(a.v === "lit" && typeof a.value === "string" && BigInt(a.value.length) * numberOf(path, b).hi <= TEXT_MAX)) report(v, { kind: "too-long", fn: fn.id, at: v.at, op: v.op });
+    if (!isArithmetic(v.op)) return;
     const about = { fn: fn.id, at: v.at, op: v.op };
     const guard = guardFor(path, v.op, a, b);
     const range = numberOf(path, v);
     if (guard !== undefined) report(v, { kind: "needs-guard", ...about, guard, left: spelled(path, a), right: spelled(path, b) });
     else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range });
+  };
+
+  /** Report each operation in `v`, the bound a counted loop stops before, that might differ here. A difference needs no guard there: below 0 or stopped at it, no round runs. */
+  const checkBound = (path: Path, v: Value): void => {
+    const differences = differencesIn(v);
+    check(path, differences.at(-1)?.from ?? v);
+    for (const { taken } of [...differences].reverse()) check(path, taken);
   };
 
   /** `path` with variable `name` holding a value of its own that reaches `reach`. */
@@ -829,9 +846,17 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   const mostRounds = (path: Path, s: LoopStmt): bigint =>
     s.s === "each" ? numberOf(path, { v: "over", how: "count", list: s.list, k: s.k, at: s.at }).hi : most(0n, numberOf(path, s.to).hi - numberOf(path, s.from).lo);
 
+  /** The differences the bound `v` is taken by, as what each takes `from` and what it takes away: `a - b` and `a`, for `a - b - c`. */
+  const differencesIn = (v: Value): readonly { readonly from: Value; readonly taken: Value }[] => {
+    const [from, taken] = v.v === "op" && v.op === "nat.sub" ? v.args : [];
+    return from && taken ? [{ from, taken }, ...differencesIn(from)] : [];
+  };
+
   /**
    * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variables hold an item of the
-   * list and a position in it, or its variable a number from `from` up to `to`, as those were before the loop. Undefined for a loop that has no round.
+   * list and a position in it, or its variable a number from `from` up to `to`, as those were before the loop. A round runs only where that
+   * number is below `to`: one more than it is at most `to`, and at most what a difference that is `to` takes from, which is then at least
+   * what it takes away. Undefined for a loop that has no round.
    */
   const entering = (path: Path, s: LoopStmt): ((start: Path) => Path) | undefined => {
     if (s.s === "each") {
@@ -842,11 +867,16 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const { lo } = numberOf(path, s.from);
     const { hi } = numberOf(path, s.to);
     if (hi <= lo) return undefined;
-    const [from, to] = [keyOf(path, s.from), keyOf(path, s.to)];
+    const from = keyOf(path, s.from);
+    const differences = differencesIn(s.to);
+    const above = [s.to, ...differences.map((d) => d.from)].map((x) => keyOf(path, x));
+    const exact = differences.map((d) => fact(keyOf(path, d.from), keyOf(path, d.taken)));
     return (start) => {
       const inside = holding(start, name, k, { range: { lo, hi: hi - 1n }, over: NOTHING_OVER });
-      const index = keyOf(inside, { v: "var", name, at: s.at });
-      return { ...inside, atLeast: new Set([...inside.atLeast, fact(index, from), fact(to, index)]) };
+      const index: Value = { v: "var", name, at: s.at };
+      const next: Value = { v: "op", op: "nat.add", args: [index, { v: "lit", k: NAT, value: 1, at: s.at }], at: s.at };
+      const below = [index, next].map((x) => keyOf(inside, x));
+      return { ...inside, atLeast: new Set([...inside.atLeast, fact(keyOf(inside, index), from), ...exact, ...above.flatMap((big) => below.map((small) => fact(big, small)))]) };
     };
   };
 
@@ -929,7 +959,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return bound(path, s.name, path.names.get(s.name)?.k ?? fn.ret, s.value);
       case "each":
       case "count":
-        for (const v of ownValues(s)) check(path, v);
+        if (s.s === "each") check(path, s.list);
+        else {
+          check(path, s.from);
+          checkBound(path, s.to);
+        }
         for (const name of setIn(s.body)) inRound?.steps.set(name, undefined);
         return looped(path, s);
       case "continue":
@@ -995,7 +1029,7 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
   const report = (op: OpValue, finding: RangeFinding): void => {
     const was = found.get(op);
     if (was?.kind === "needs-guard") return;
-    found.set(op, was && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);
+    found.set(op, was?.kind === "may-exceed" && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);
   };
 
   /** How far `fn` returns when its parameters reach `params`. */

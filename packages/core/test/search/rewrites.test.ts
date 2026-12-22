@@ -1,7 +1,7 @@
 // Rewrites: a goal Bend refuses is rewritten with a lemma, or with a law found before this one.
 import { describe, expect, test } from "bun:test";
 import type { BendLaw } from "../../src/index.ts";
-import { amountIsKept, gate, LIMIT, natLemmas, PROVEN, refundedIsFinal, search, stepsWith, T } from "./fixtures.ts";
+import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v } from "./fixtures.ts";
 
 test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", (_, laws) => {
   const { found, open, printed } = search(laws);
@@ -11,6 +11,14 @@ test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept,
   expect(found[1]!.how.uses).toEqual(["L.refunded_is_final"]);
   expect(printed).toEqual(["L.refunded_is_final"]);
   expect(gate(laws, found)).toBe(PROVEN);
+}, T);
+
+test("a string joined with an empty one is itself, by the lemma that says so", () => {
+  const l = law("nothing_more_to_say", { title: STRING }, op("string.concat", v("title"), { v: "lit", k: STRING, value: "", at }), v("title"), [], STRING);
+  const { found, open } = search([l], LIMIT, undefined, stringLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["S.String.lemma.append_empty"] }]);
+  expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
 describe("by rewriting with a lemma", () => {

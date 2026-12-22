@@ -65,10 +65,10 @@ function tallyOf(operator: Operator, x: Term): string {
 export type Sorting = { readonly fact: string; readonly known: Lemma };
 
 /**
- * The next rewrite that brings `x` nearer to its terms nested to the right, in the order of their text; undefined when they are. A
+ * The next rewrite that brings `x` nearer to its terms nested to the right, in the order of their text, those in `last` after the others; undefined when they are. A
  * literal's text comes before a name's, so `Nat` literals end up first, where Bend adds them up.
  */
-function sortingOf(operator: Operator, x: Term): Sorting | undefined {
+function sortingOf(operator: Operator, x: Term, last: ReadonlySet<string> = new Set()): Sorting | undefined {
   const operands = operandsOf(operator, x);
   if (!operands) return undefined;
   const [left, right] = operands;
@@ -79,11 +79,46 @@ function sortingOf(operator: Operator, x: Term): Sorting | undefined {
     const [a, b] = grouped;
     return by(operator.assoc, [a, b, right], on(a, on(b, right)));
   }
-  const inside = sortingOf(operator, right);
+  const inside = sortingOf(operator, right, last);
   if (inside) return inside;
   const [next, rest] = operandsOf(operator, right) ?? [right];
-  if (showTerm(left) <= showTerm(next)) return undefined;
+  const place = (term: Term): string => `${last.has(showTerm(term)) ? 1 : 0} ${showTerm(term)}`;
+  if (place(left) <= place(next)) return undefined;
   return rest ? by(operator.leftComm, [left, next, rest], on(next, on(left, rest))) : by(operator.comm, [left, right], on(right, left));
+}
+
+/** The operators whose lemmas are in `facts`: only those are sorted. */
+function operatorsBy(facts: readonly Fact[]): readonly Operator[] {
+  const names = new Set(facts.flatMap((fact) => (fact.kind === "lemma" ? [fact.lemma.name] : [])));
+  return OPERATORS.filter(({ assoc, comm }) => names.has(assoc) && names.has(comm));
+}
+
+/** The next rewrite that sorts the terms of `x`, one operator put together; undefined when they are sorted, or it is no such operator. */
+export function nextSorted(x: Term, facts: readonly Fact[]): Sorting | undefined {
+  const operator = operatorsBy(facts).find((o) => operandsOf(o, x));
+  return operator && sortingOf(operator, x);
+}
+
+/**
+ * The next rewrite that brings the terms of `part`, sorted, together in a sum of `goal` that has them all, whatever else it has: nested to the right, the terms put last are a sum of their own.
+ * `1n+(b+a)` has `a+b` once it is `1n+(a+b)`. Undefined when they are together, or no sum has them.
+ */
+export function nextGathered({ lhs, rhs }: Goal, part: Term, facts: readonly Fact[]): Sorting | undefined {
+  const operator = operatorsBy(facts).find((o) => operandsOf(o, part));
+  if (!operator) return undefined;
+  const wanted = termsOf(operator, part).map(showTerm);
+  for (const x of [lhs, rhs].flatMap((side) => [...termsIn(side)])) {
+    if (!operandsOf(operator, x)) continue;
+    const others = termsOf(operator, x).map(showTerm);
+    const hasAll = wanted.every((term) => {
+      const at = others.indexOf(term);
+      if (at >= 0) others.splice(at, 1);
+      return at >= 0;
+    });
+    const next = hasAll ? sortingOf(operator, x, new Set(wanted)) : undefined;
+    if (next) return next;
+  }
+  return undefined;
 }
 
 /**
@@ -91,8 +126,7 @@ function sortingOf(operator: Operator, x: Term): Sorting | undefined {
  * operators; undefined when they are sorted, or the sides differ in any other way. Only an operator whose lemmas are in `facts` is sorted.
  */
 export function nextSorting({ lhs, rhs }: Goal, facts: readonly Fact[]): Sorting | undefined {
-  const names = new Set(facts.flatMap((fact) => (fact.kind === "lemma" ? [fact.lemma.name] : [])));
-  const operators = OPERATORS.filter(({ assoc, comm }) => names.has(assoc) && names.has(comm));
+  const operators = operatorsBy(facts);
   const trees = differencesBetween(lhs, rhs, (a, b) => {
     const operator = operators.find((o) => (operandsOf(o, a) ?? operandsOf(o, b)) && tallyOf(o, a) === tallyOf(o, b));
     return operator && { operator, sides: [a, b] };

@@ -81,6 +81,11 @@ export type Value =
   | { readonly v: "lookup"; readonly map: Value; readonly key: Value; readonly at: Where }
   /** A value of the map type `k`: `base` (a map of the same values), or an empty map with no `base`, with each of `entries` set in order. A key set twice has its last value. */
   | { readonly v: "entries"; readonly entries: readonly { readonly key: Value; readonly value: Value }[]; readonly base?: Value; readonly k: K; readonly at: Where }
+  /**
+   * The keys or the values of `map`, each of type `k`, as a list in no promised order: Bend lists a map in another order than the host does.
+   * A frontend writes it only where the answer is the same in any order: how many there are, or whether some or every one passes a test that reads no position.
+   */
+  | { readonly v: "listing"; readonly of: "keys" | "values"; readonly map: Value; readonly k: K; readonly at: Where }
   /** The absent value of the optional type `k` (`undefined` or `null` in the host). */
   | { readonly v: "none"; readonly k: K; readonly at: Where }
   /** `value`, present, as a value of the optional type `k`. A frontend writes it wherever a plain value goes where an optional one is expected. */
@@ -232,6 +237,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "at": return [v.list, v.index];
     case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
     case "lookup": return [v.map, v.key];
+    case "listing": return [v.map];
     case "entries": return [...(v.base ? [v.base] : []), ...v.entries.flatMap(({ key, value }) => [key, value])];
     case "var":
     case "none":
@@ -276,6 +282,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
     case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
     case "lookup": return { ...v, map: to(v.map, 0), key: to(v.key, 1) };
+    case "listing": return { ...v, map: to(v.map, 0) };
     case "entries": {
       const first = v.base ? 1 : 0;
       return { ...v, ...(v.base && { base: to(v.base, 0) }), entries: v.entries.map(({ key, value }, i) => ({ key: to(key, first + 2 * i), value: to(value, first + 2 * i + 1) })) };
@@ -334,7 +341,8 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "op": return OPS[v.op].ret;
     case "list":
     case "join":
-    case "sort": return { k: "array", item: v.k };
+    case "sort":
+    case "listing": return { k: "array", item: v.k };
     case "over": return overKind(v);
     case "at": {
       const list = kindOf(v.list, kinds);

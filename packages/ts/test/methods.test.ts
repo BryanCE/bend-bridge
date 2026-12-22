@@ -220,6 +220,61 @@ test("a callback's parameter after the item is the item's position", () => {
   expect(lawOf("same_positions")).toMatchObject({ lhs: { how: "map", item: "n", index: "i", body: v("i") }, k: { k: "array", item: NAT } });
 });
 
+describe("an array literal where its place expects no type", () => {
+  const PARAMS = "a: Nat, b: Nat, i: Int, name: string, ns: Nat[], lines: LineItem[]";
+  const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
+    read(METHODS, name, bodies.map(([type, code], at) => `export function f${at}(${PARAMS}): ${type} { ${code} }\n`).join(""));
+  const list = (k: unknown, ...items: unknown[]) => ({ v: "list", k, items });
+  const join = (k: unknown, ...parts: unknown[]) => ({ v: "join", k, parts });
+  const ret = (value: unknown) => ({ s: "return", value });
+  const AB = list(NAT, v("a"), v("b"));
+
+  test("has the type TypeScript gives it, and a copy that of the array it copies", async () => {
+    const skuOf = over("map", v("lines"), "line", LINE, field("line", "sku"));
+    const forms: readonly (readonly [ret: string, code: string, body: unknown])[] = [
+      ["string", 'return [name, ...lines.map((line) => line.sku)].join(",");', [ret(op("string.join", join(STRING, list(STRING, v("name")), { ...skuOf, to: STRING }), text(",")))]],
+      ["Nat", "return [a, b].length;", [ret(count(AB, NAT))]],
+      ["boolean", 'return ["ada", name].includes(name);', [ret(over("some", list(STRING, text("ada"), v("name")), "string", STRING, op("string.eq", v("string"), v("name"))))]],
+      ["Nat[]", "return [a, b].map((n) => n);", [ret({ ...over("map", AB, "n", NAT, v("n")), to: NAT })]],
+      ["Nat[]", "return [a, b].filter((n) => n > 1);", [ret(over("filter", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
+      ["boolean", "return [a, b].some((n) => n > 1);", [ret(over("some", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
+      ["boolean", "return [a, b].every((n) => n > 1);", [ret(over("every", AB, "n", NAT, op("nat.gt", v("n"), nat(1))))]],
+      ["boolean", "for (const n of [a, b]) { if (n > 1) return true; } return false;", [{ s: "each", item: "n", k: NAT, list: AB, body: [{ s: "if", cond: op("nat.gt", v("n"), nat(1)), body: [ret({ v: "lit", k: { k: "bool" }, value: true })], otherwise: [] }] }, ret({ v: "lit", k: { k: "bool" }, value: false })]],
+      ["Nat", "return [a, ...ns, b].length;", [ret(count(join(NAT, list(NAT, v("a")), v("ns"), list(NAT, v("b"))), NAT))]],
+      ["Nat", "return [{ sku: name, priceCents: a, qty: b }].length;", [ret(count(list(LINE, { v: "make", type: LINE, fields: { sku: v("name"), priceCents: v("a"), qty: v("b") } }), LINE))]],
+      ["Nat", "return [...ns].length;", [ret(count(join(NAT, v("ns")), NAT))]],
+      // TypeScript gives `n + 1` the type `number`, so only the array it copies says that this is one of Nats.
+      ["Nat", "return [...ns.map((n) => n + 1)].length;", [ret(count(join(NAT, { ...over("map", v("ns"), "n", NAT, op("nat.add", v("n"), nat(1))), to: NAT }), NAT))]],
+    ];
+    const { fns: read, problems: refused } = await readAll("methods-literals", forms);
+    expect(refused).toEqual([]);
+    for (const [at, [, code, body]] of forms.entries()) expect([code, plain(read.find((f) => f.name === `f${at}`)?.body)]).toEqual([code, body]);
+  }, T);
+
+  test("is refused where TypeScript gives it a type that isn't read", async () => {
+    const UNTYPED = ["this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"] as const;
+    const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
+      ["Nat", "return [].length;", ...UNTYPED],
+      ["Nat", "return [a, name].length;", ...UNTYPED],
+      ["Nat", "return [a, i].length;", ...UNTYPED],
+    ];
+    const { problems: refused } = await readAll("methods-literals-refused", cases);
+    expect(refused.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
+  }, T);
+
+  test("refuses a union's value among items that are one of its cases", async () => {
+    const PAID: Fixture = { file: "paid", imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Cash, Paid } from "./types.ts";\n', types: '\nexport interface Cash { type: "cash"; cents: Nat }\nexport interface Card { type: "card"; last4: string }\nexport type Paid = Cash | Card;\n' };
+    const WIDER = ["`paid` is a Paid, and it is put in a Cash[]", "give the array the type of its items, e.g. a typed local: `const held: Paid[] = [...]`"];
+    const refused = await read(PAID, "methods-literals-narrowed", `
+export function untyped(paid: Paid): Nat { if (paid.type === "cash") return [paid].length; return 0; }
+export function typed(paid: Paid): Nat { if (paid.type === "cash") { const held: Cash[] = [paid]; return held.length; } return 0; }
+export function whole(paid: Paid): Nat { if (paid.type === "cash") { const held: Paid[] = [paid]; return held.length; } return 0; }
+`);
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual([WIDER, WIDER]);
+    expect(refused.fns.map((f) => f.name)).toContain("whole");
+  }, T);
+});
+
 describe("a pattern as a callback's item", () => {
   const ENTRIES: Fixture = {
     ...METHODS,
@@ -911,8 +966,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["const one = ns[-1]; return on;", "`-1` is a negative position", POSITIONS],
     ["const one = ns.filter((n) => n > 1).at(-1); return on;", "`at` counts back from the end only of an array that a variable or a field holds", "hold the array in a const first, and write `xs.at(-1)` on that"],
-    ["const some = ns.slice(-2); return on;", "`-2` is a negative position", POSITIONS],
-    ["const some = ns.slice(0, -1); return on;", "`-1` is a negative position", POSITIONS],
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
     ["const some = ns.slice(a, small); return on;", "`small` is a U32, and a position in an array is a Nat", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],

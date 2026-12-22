@@ -9,10 +9,10 @@ import type { CallExpression, Expression, PropertyAccessExpression } from "types
 import { isBinaryExpression, isIdentifier, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { constantIn, textOf } from "./constants.ts";
-import { type Affix, type Context, isAll, kindName, nameIn, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
+import { type Affix, type Context, isAll, kindName, nameIn, NAT, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
 import { openedIn, sameRead } from "./narrowing.ts";
-import { STRING } from "./operators.ts";
-import { plainOnly } from "./optional.ts";
+import { pickedBy, related, STRING } from "./operators.ts";
+import { natIn, plainOnly } from "./optional.ts";
 import { bare, textIn } from "./syntax.ts";
 
 /** A call of a string's `method`: the call, and the string `of` it is on, which was read before it; undefined when that was refused. */
@@ -45,6 +45,37 @@ const testing = (op: OpName): TextReader => async (cx, { e, method: { expression
 const trimming = (op: OpName): TextReader => (cx, { e, method, of, scope }) => {
   const text = textOnly(cx, method.expression, method.name.text, of, TAKE_TEXT, scope);
   return Promise.resolve(text && { v: "op", op, args: [text], at: cx.where(e) });
+};
+
+/** The count that `e`, the first argument of `method`, gives. */
+const timesIn = (cx: Context, e: Expression, method: string, scope: Scope): Promise<Value | undefined> =>
+  natIn(cx, e, scope, (text, k) => [`\`${text}\` is a ${kindName(k)}, and \`${method}\` counts by a Nat`, "pass a whole number that is not negative"]);
+
+/** `s.repeat(n)`: the string written `n` times over. */
+const repeating: TextReader = async (cx, { e, method: { expression }, of, scope }) => {
+  const [count, ...more] = e.arguments;
+  if (!count || more.length) return cx.refuse(e, `\`repeat\` is translated only with one argument, and it is given ${e.arguments.length}`, "write `s.repeat(n)`");
+  const text = textOnly(cx, expression, "repeat", of, TAKE_TEXT, scope);
+  const times = text && (await timesIn(cx, count, "repeat", scope));
+  return times && { v: "op", op: "string.repeat", args: [text, times], at: cx.where(e) };
+};
+
+/** `s.padStart(n, "0")` or `s.padEnd(n, "0")`: the string with as many of the one character `at` that end as make it `n` long, which is none where it is that long already. */
+const padding = (end: Affix["end"]): TextReader => async (cx, { e, method: { expression, name: { text: method } }, of, scope }) => {
+  const [size, fill, ...more] = e.arguments;
+  if (!size || more.length) return cx.refuse(e, `\`${method}\` is translated only with a length and a character, and it is given ${e.arguments.length} argument(s)`, `write \`s.${method}(n, "0")\``);
+  const unit = fill ? textIn(fill) : " ";
+  if (unit?.length !== 1) return cx.refuse(e, "padding with more than one character cuts the last copy by UTF-16 position", "pad with one character");
+  const text = textOnly(cx, expression, method, of, TAKE_TEXT, scope);
+  const wanted = text && (await timesIn(cx, size, method, scope));
+  if (!wanted) return undefined;
+  const at = cx.where(e);
+  const has: Value = { v: "op", op: "string.length", args: [text], at };
+  const short = related(cx, e, ">=", "ge", [{ value: wanted, k: NAT }, { value: has, k: NAT }]);
+  if (!short) return undefined;
+  const missing = pickedBy(cx, e, short, [{ value: { v: "op", op: "nat.sub", args: [wanted, has], at }, k: NAT }, { value: { v: "lit", k: NAT, value: 0, at }, k: NAT }]);
+  const pad: Value = { v: "op", op: "string.repeat", args: [{ v: "lit", k: STRING, value: unit, at }, missing], at };
+  return { v: "op", op: "string.concat", args: end === "start" ? [pad, text] : [text, pad], at };
 };
 
 /** `s.split(",")`: the parts of a string between each `,`. JavaScript splits at every UTF-16 unit by an empty separator, so it has to be seen that this one isn't. */
@@ -137,6 +168,9 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map<string, TextReader>([
   ["trimStart", trimming("string.trim_start")],
   ["trimEnd", trimming("string.trim_end")],
   ["split", splitting],
+  ["repeat", repeating],
+  ["padStart", padding("start")],
+  ["padEnd", padding("end")],
   ...["at", "charAt", "charCodeAt", "codePointAt", "substr"].map((name) => [name, byUnits] as const),
   ["slice", slicing],
   ["substring", slicing],

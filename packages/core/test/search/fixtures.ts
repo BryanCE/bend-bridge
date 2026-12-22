@@ -289,8 +289,11 @@ export const removeCard = fnOf("removeCard", { cards: CARDS, id: STRING }, CARDS
 export const removeTitled = fnOf("removeTitled", { cards: CARDS, id: STRING, title: STRING }, CARDS, ret(overCards("filter", op("bool.not", op("bool.and", hasThatId, op("string.eq", field("card", "title"), v("title")))))));
 // `return cards.some((card) => card.id === id);`
 export const hasCard = fnOf("hasCard", { cards: CARDS, id: STRING }, BOOL, ret(overCards("some", hasThatId)));
+const isPointed = op("nat.gt", field("card", "points"), lit(NAT, 0));
 // `return cards.filter((card) => card.points > 0);`
-export const pointedCards = fnOf("pointedCards", { cards: CARDS }, CARDS, ret(overCards("filter", op("nat.gt", field("card", "points"), lit(NAT, 0)))));
+export const pointedCards = fnOf("pointedCards", { cards: CARDS }, CARDS, ret(overCards("filter", isPointed)));
+// `return [...cards.filter((card) => card.points > 0), ...cards.filter((card) => !(card.points > 0))];`
+export const pointedFirst = fnOf("pointedFirst", { cards: CARDS }, CARDS, ret({ v: "join", k: CARD, parts: [overCards("filter", isPointed), overCards("filter", op("bool.not", isPointed))], at }));
 /** `<list>.length`. */
 export const cardCount = (list: Value): Value => ({ v: "over", how: "count", list, k: CARD, at });
 const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
@@ -388,7 +391,7 @@ export const reach = fnOf("reach", { xs: NATS, start: NAT }, NAT, local("at", NA
   s: "each", item: "x", k: NAT, list: v("xs"), at,
   body: [{ s: "if", cond: op("nat.gt", v("x"), v("at")), yes: [{ s: "break", at }], no: [], at }, set("at", op("nat.max", v("at"), v("x")))],
 }, ret(v("at")));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

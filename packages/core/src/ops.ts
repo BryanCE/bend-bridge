@@ -19,7 +19,7 @@ export type OpName =
   | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "nat.show" | "u32.show" | "int.show"
-  | "string.eq" | "string.concat" | "string.join"
+  | "string.eq" | "string.concat" | "string.join" | "string.repeat"
   | "string.starts_with" | "string.ends_with" | "string.includes"
   | "string.trim" | "string.trim_start" | "string.trim_end" | "string.drop_start" | "string.drop_end" | "string.split" | "string.length";
 
@@ -115,6 +115,8 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "string.eq": { args: [STRING, STRING], ret: BOOL, bend: "String.eq", js: (a, b) => a === b },
   "string.concat": { args: [STRING, STRING], ret: STRING, bend: "String.append", js: (a, b) => String(a) + String(b) },
   "string.join": { args: [{ k: "array", item: STRING }, STRING], ret: STRING, bend: "String.join", js: (items, between) => (Array.isArray(items) ? items : []).join(String(between)) },
+  // A count that makes a string longer than JavaScript holds throws there.
+  "string.repeat": { args: [STRING, NAT], ret: STRING, bend: "String.repeat", js: (s, n) => String(s).repeat(Number(n)) },
   "string.starts_with": stringTest("String.starts_with", (s, sought) => s.startsWith(sought)),
   "string.ends_with": stringTest("String.ends_with", (s, sought) => s.endsWith(sought)),
   "string.includes": stringTest("String.contains", (s, sought) => s.includes(sought)),

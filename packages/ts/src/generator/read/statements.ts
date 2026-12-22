@@ -4,7 +4,7 @@
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, BindingName, CallExpression, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement } from "typescript/ast";
+import type { ArrowFunction, BindingName, CallExpression, CaseOrDefaultClause, Expression, IfStatement, Node, PropertyAccessExpression, ReturnStatement, Statement, SwitchStatement } from "typescript/ast";
 import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
 import { tagsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
@@ -12,13 +12,13 @@ import { affixesAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { addToSet, assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets } from "./bindings.ts";
-import { caseNamed, sidesOf } from "./constants.ts";
-import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, nameIn, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
+import { caseNamed, constantIn, fixedIn, sidesOf } from "./constants.ts";
+import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, hold, nameFor, nameIn, type Operand, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
 import { readUntold } from "./narrowing.ts";
-import { allOf, negatedIf, settled } from "./operators.ts";
-import { asksWhetherAbsent, leftAfter, presenceTest, whereKnown } from "./optional.ts";
+import { allOf, comparing, negatedIf, related, settled } from "./operators.ts";
+import { asksWhetherAbsent, leftAfter, plainOnly, presenceTest, whereKnown } from "./optional.ts";
 import { received } from "./patterns.ts";
 import { askedPlain, plainNamed } from "./plains.ts";
 import { signatureOf } from "./select.ts";
@@ -173,13 +173,21 @@ const openedIf = async (cx: Context, st: IfStatement, test: TagTest, rest: Tests
   return no && branchOn(cx, st, on, [{ tags, run: when ? yes : no }], when ? no : yes, scope);
 };
 
-/** `st` as an `if` on the value `cond`, or the one side it runs where that is settled. */
-const ifOn = async (cx: Context, st: IfStatement, cond: Value, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
+/** Reads what one side of a condition runs, in the scope it has there. */
+type SideReader = (inside: Scope) => Promise<Run | undefined>;
+
+/** An `if` that `n` writes, on the value `cond`, or the one side it runs where that is settled. */
+const chosenBy = async (cx: Context, n: Node, cond: Value, sides: { readonly yes: SideReader; readonly no: SideReader }, inside: Scope, scope: Scope): Promise<Run | undefined> => {
   const answered = settled(cond);
-  if (answered !== undefined) return answered ? stmts(cx, [st.thenStatement], ret, inside) : elseOf(cx, st, ret, inside);
-  const sides = await sidesOfIf(cx, st, ret, whereTold(inside, cond, true), whereTold(inside, cond, false));
-  return sides && { stmts: [{ s: "if", cond, yes: sides.yes.stmts, no: sides.no.stmts, at: cx.where(st) }], scope };
+  if (answered !== undefined) return answered ? sides.yes(inside) : sides.no(inside);
+  const yes = await sides.yes(whereTold(inside, cond, true));
+  const no = await sides.no(whereTold(inside, cond, false));
+  return yes && no && { stmts: [{ s: "if", cond, yes: yes.stmts, no: no.stmts, at: cx.where(n) }], scope };
 };
+
+/** `st` as an `if` on the value `cond` ({@link chosenBy}). */
+const ifOn = (cx: Context, st: IfStatement, cond: Value, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> =>
+  chosenBy(cx, st, cond, { yes: (here) => stmts(cx, [st.thenStatement], ret, here), no: (here) => elseOf(cx, st, ret, here) }, inside, scope);
 
 /** `st` as an `if` on the value of `tests` ({@link ifOn}). */
 const plainIf = async (cx: Context, st: IfStatement, tests: Tests, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
@@ -251,25 +259,87 @@ const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise
   return alternatives ? inOrder(cx, alternatives, (alternative, here) => ifAlternative(cx, st, alternative, ret, here), scope) : ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
 };
 
-/** A switch on a tag. A clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. */
+/** What a switch runs from the clause at `from` on: a clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. Undefined where the clause has a `break` before its end (already reported). */
+const bodyFrom = (cx: Context, clauses: readonly CaseOrDefaultClause[], from: number): readonly Statement[] | undefined => {
+  const first = clauses[from];
+  if (first?.statements.some((s, j) => isBreakStatement(s) && j < first.statements.length - 1)) return cx.refuse(first, ...EARLY_BREAK);
+  const body: Statement[] = [];
+  for (const c of clauses.slice(from)) {
+    const last = c.statements.at(-1);
+    if (last && isBreakStatement(last)) return [...body, ...c.statements.slice(0, -1)];
+    body.push(...c.statements);
+    if (isLast(last)) return body;
+  }
+  return body;
+};
+
+/** Whether `v` reads a variable, or a field of one by a path of any length: reading it again computes nothing. */
+const isPath = (v: Value): boolean => v.v === "var" || ((v.v === "field" || v.v === "item") && isPath(v.of));
+
+/** The value of `label`, the label of a case of a switch on `subject`, and the `test` of it against that, as `===` compares them. */
+const labelTest = async (cx: Context, label: Expression, subject: Operand, scope: Scope): Promise<{ readonly test: Value; readonly value: Value } | undefined> => {
+  if (!(await fixedIn(cx, (await constantIn(cx, label))?.literal ?? label))) return cx.refuse(label, "a case must be a literal here", "write the test as an `if`");
+  const read = await cx.read.operand(cx, label, subject.k, scope);
+  const test = read && related(cx, label, "===", "eq", [subject, read]);
+  return test && { test, value: read.value };
+};
+
+/** The clauses of a switch that share one body, with nothing between them: the `test` that is true where it runs, or none for the one that runs where no other does. */
+type Group = { readonly at: Node; readonly test: Value | undefined; readonly body: readonly Statement[] };
+
+/** The groups of a switch on `subject`, in source order. */
+const groupsOf = async (cx: Context, clauses: readonly CaseOrDefaultClause[], subject: Operand, scope: Scope): Promise<readonly Group[] | undefined> => {
+  const groups: Group[] = [];
+  const booleans = new Set<boolean>();
+  let test: Value | undefined;
+  for (const [i, c] of clauses.entries()) {
+    const isEnd = i === clauses.length - 1;
+    if (isCaseClause(c)) {
+      const label = await labelTest(cx, c.expression, subject, scope);
+      if (!label) return undefined;
+      test = test ? { v: "op", op: "bool.or", args: [test, label.test], at: test.at } : label.test;
+      const answer = settled(label.value);
+      if (answer !== undefined) booleans.add(answer);
+    } else if (!isEnd) return cx.refuse(c, "a `default` before the last case isn't translated here", "move it last");
+    if (!c.statements.length && !isEnd) continue;
+    const body = bodyFrom(cx, clauses, i);
+    if (!body) return undefined;
+    // With `true` and `false` both listed, the last group runs wherever none before it does, as a `default` would.
+    groups.push({ at: c, test: isEnd && (isDefaultClause(c) || booleans.size === 2) ? undefined : test, body });
+    test = undefined;
+  }
+  return groups;
+};
+
+/** A switch on a string, a number or a boolean: the chain of `if`s it means, on a subject that is read once. */
+const plainSwitch = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const subj = st.expression;
+  const read = plainOnly(cx, subj, await cx.read.operand(cx, subj, undefined, scope), scope);
+  if (!read) return undefined;
+  const { k, value } = read;
+  if (k.k !== "bool" && !comparing(k, "eq")) return cx.refuse(subj, "only a switch on a union's tag, a set of string literals, a string, a boolean or a whole number is translated", "switch on the tag field, e.g. `switch (state.status)`");
+  const at = cx.where(subj);
+  const held = isPath(value) || value.v === "lit" ? undefined : hold(scope, nameFor(k), { k, by: "const" });
+  const inside = held?.scope ?? scope;
+  const groups = await groupsOf(cx, [...st.caseBlock.clauses], held ? { value: { v: "var", name: held.name, at }, k } : read, inside);
+  const chain = async ([group, ...rest]: readonly Group[], here: Scope): Promise<Run | undefined> => {
+    if (!group) return { stmts: [], scope: here };
+    const runs: SideReader = (within) => stmts(cx, group.body, ret, within);
+    return group.test ? chosenBy(cx, group.at, group.test, { yes: runs, no: (within) => chain(rest, within) }, here, here) : runs(here);
+  };
+  const run = groups && (await chain(groups, inside));
+  return run && { stmts: [...(held ? [{ s: "let", name: held.name, k, value, at } as const] : []), ...run.stmts], scope };
+};
+
+/** A switch: a branch on the tag of a variable, or else {@link plainSwitch}. */
 const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
   const subj = st.expression;
   const on = await tagReadBy(cx, subj, scope);
   const asked = typeofIn(subj);
   if (!on && asked) return (await askedPlain(cx, asked, scope)) && cx.refuse(subj, `\`${subj.getText()}\` is switched on, and only the \`typeof\` of a variable can be`, "hold the value in a const first, and switch on the `typeof` of that");
-  if (!on) return cx.refuse(subj, "only a switch on a union's tag (or on a set of string literals) is translated", "switch on the tag field, e.g. `switch (state.status)`");
+  if (!on) return plainSwitch(cx, st, ret, scope);
   scope.tested.delete(on);
-  const clauses = st.caseBlock.clauses;
-  const bodyFrom = (i: number): Statement[] => {
-    const body: Statement[] = [];
-    for (const c of clauses.slice(i)) {
-      const last = c.statements.at(-1);
-      if (last && isBreakStatement(last)) return [...body, ...c.statements.slice(0, -1)];
-      body.push(...c.statements);
-      if (isLast(last)) return body;
-    }
-    return body;
-  };
+  const clauses = [...st.caseBlock.clauses];
   const k = heldKind(scope, on);
   const labels = new Map<Node, string>();
   for (const c of clauses) {
@@ -282,8 +352,8 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
   let otherwise: Run = { stmts: [], scope };
   for (const [i, c] of clauses.entries()) {
     const label = labels.get(c);
-    if (c.statements.some((s, j) => isBreakStatement(s) && j < c.statements.length - 1)) return cx.refuse(c, ...EARLY_BREAK);
-    const run = await stmts(cx, bodyFrom(i), ret, whereKnown(cx, label === undefined ? { on, tags: [...labels.values()], not: true } : { on, tags: [label] }, scope));
+    const body = bodyFrom(cx, clauses, i);
+    const run = body && (await stmts(cx, body, ret, whereKnown(cx, label === undefined ? { on, tags: [...labels.values()], not: true } : { on, tags: [label] }, scope)));
     if (!run) return undefined;
     if (label === undefined) otherwise = run;
     else arms.push({ tags: [label], run });

@@ -201,6 +201,10 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       const map = entriesOf(yield* evaluate(value.map, vars, decls), value.at);
       return map.get(String(yield* evaluate(value.key, vars, decls)));
     }
+    case "listing": {
+      const map = entriesOf(yield* evaluate(value.map, vars, decls), value.at);
+      return [...(value.of === "keys" ? map.keys() : map.values())];
+    }
     case "entries":
       return yield* mapped(value, vars, decls);
     case "none":

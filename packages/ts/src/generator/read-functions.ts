@@ -20,11 +20,17 @@ import { reportRanges } from "./read/ranges.ts";
 import { selectTargets, signatureOf } from "./read/select.ts";
 import { readFunction } from "./read/statements.ts";
 import { both, condition, kindOf, operand, value, withOther } from "./read/values.ts";
-import type { ProveEntry } from "./select.ts";
-import type { TsProject } from "./ts-project.ts";
+import { isLawsFile, listed, type ProveEntry } from "./select.ts";
+import type { SourceFile, TsProject } from "./ts-project.ts";
 
 /** The JSDoc tag that selects one function for translation. */
 export const TARGET_TAG = "bend-ts";
+
+/** The tag where a doc comment can write it: first on its line. It is looked for in the text, so a syntax error around it doesn't hide it. */
+const WRITTEN_TAG = new RegExp(`^\\s*(?:/\\*\\*|\\*)\\s*@${TARGET_TAG}(?![\\w-])`, "m");
+
+/** Whether the app asks bend-ts to read `file`: it is a laws file, `prove` lists it, or it tags a function. The files of the helpers those call are known only once they are read. */
+export const isAskedFor = (file: SourceFile, prove: readonly ProveEntry[]): boolean => isLawsFile(file.fileName) || listed(prove, file.fileName) || WRITTEN_TAG.test(file.text);
 
 /**
  * An app function bend-ts translates, selected or called by one that is: where it is (its declaration's and its name's start), and the symbol every reference to it resolves to.

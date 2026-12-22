@@ -181,18 +181,25 @@ const spreadIn = async (cx: Context, e: Expression, want: ArrayKind, scope: Scop
   return read && sameItems(cx, e, read, want, { joins: "spread into", mark: "..." });
 };
 
+/** The one item that `e` writes into an array of `k`s. TypeScript takes a union's value for one of its cases where it knows which it is, and Bend doesn't. */
+const itemIn = async (cx: Context, e: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
+  const item = await cx.read.value(cx, e, k, scope);
+  const own = item && (await cx.read.kindOf(cx, item, e, scope));
+  if (!own || sameKind(cx, own, k)) return own && item;
+  return cx.refuse(e, `\`${e.getText()}\` is a ${kindName(own)}, and it is put in a ${kindName({ k: "array", item: k })}`, `give the array the type of its items, e.g. a typed local: \`const held: ${kindName({ k: "array", item: own })} = [...]\``);
+};
+
 /** The lists that `elements` write for an array of type `want`, in order: each spread array, and each run of items between them. */
 const listsIn = async (cx: Context, elements: readonly Expression[], want: ArrayKind, scope: Scope): Promise<readonly Value[] | undefined> => {
-  const k = want.item;
   const parts: Value[] = [];
   let run: Value[] = [];
   const endRun = (): void => {
     const [first] = run;
-    if (first) parts.push({ v: "list", k, items: run, at: first.at });
+    if (first) parts.push({ v: "list", k: want.item, items: run, at: first.at });
     run = [];
   };
   for (const element of elements) {
-    const read = isSpreadElement(element) ? await spreadIn(cx, element.expression, want, scope) : await cx.read.value(cx, element, k, scope);
+    const read = isSpreadElement(element) ? await spreadIn(cx, element.expression, want, scope) : await itemIn(cx, element, want.item, scope);
     if (!read) return undefined;
     if (isSpreadElement(element)) {
       endRun();
@@ -203,19 +210,28 @@ const listsIn = async (cx: Context, elements: readonly Expression[], want: Array
   return parts;
 };
 
-/** An array literal, read as a list of the item type its place expects. With a spread in it, it is the lists it is written from, joined. Where its place expects no type, a copy (`[...xs]`) has the type of the array it copies. */
-export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+/** The array that `e` copies, where it is `[...xs]` alone; undefined for any other literal. */
+const copiedIn = ({ elements: [only, ...more] }: ArrayLiteralExpression): Expression | undefined => (only && !more.length && isSpreadElement(only) ? only.expression : undefined);
+
+/** An array literal of type `want`. With a spread in it, it is the lists it is written from, joined. */
+const listAs = async (cx: Context, e: ArrayLiteralExpression, want: ArrayKind, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
-  if (want?.k !== "array") {
-    const [only, ...more] = e.elements;
-    if (!only || more.length || !isSpreadElement(only)) return cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
-    const copied = await arrayIn(cx, only.expression, undefined, scope);
-    return copied && { v: "join", k: copied.k.item, parts: [copied.value], at };
-  }
   const k = want.item;
   const parts = await listsIn(cx, e.elements, want, scope);
   if (!parts) return undefined;
   return e.elements.some(isSpreadElement) ? { v: "join", k, parts, at } : { ...(parts[0] ?? { v: "list", k, items: [] }), at };
+};
+
+/** An array literal, of the type its place expects. Where that is no array, it is of the type TypeScript gives it, and a copy (`[...xs]`) is of the type `xs` is read as: TypeScript says `number` for a `Nat` that is computed, and narrows what a `filter` keeps. */
+export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (want?.k === "array") return listAs(cx, e, want, scope);
+  const from = copiedIn(e);
+  if (from) {
+    const copied = await arrayIn(cx, from, undefined, scope);
+    return copied && { v: "join", k: copied.k.item, parts: [copied.value], at: cx.where(e) };
+  }
+  const type = await cx.kindLike(e);
+  return type?.k === "array" ? listAs(cx, e, type, scope) : cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
 };
 
 /** `list`, an array of `item`s, with what `added` writes put in at one of its ends: `[...list, a, b]`, or `[a, b, ...list]`. */

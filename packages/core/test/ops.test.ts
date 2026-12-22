@@ -7,6 +7,7 @@ import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeBend } from "../src/bend.ts";
+import { stringInBend } from "../src/bend-term.ts";
 import { INT_ALIAS } from "../src/emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../src/emit-translation.ts";
 import type { K } from "../src/ir.ts";
@@ -82,7 +83,9 @@ const inputsOf = (name: string, args: readonly K[]): readonly (readonly Sample[]
   if (agrees) return small.flatMap((a) => small.filter((b) => agrees(Number(a.host), Number(b.host))).map((b) => [a, b]));
   return args.reduce<readonly (readonly Sample[])[]>((rows, k) => rows.flatMap((row) => samples(k).map((x) => [...row, x])), [[]])
     // A frontend refuses to split by "".
-    .filter((row) => name !== "string.split" || row[1]?.host !== "");
+    .filter((row) => name !== "string.split" || row[1]?.host !== "")
+    // The largest Nat makes a string no engine holds.
+    .filter((row) => name !== "string.repeat" || Number(row[1]?.host) <= 10);
 };
 
 /** A result type as a compiled program's list: its Bend element type, and how one element prints. */
@@ -174,6 +177,13 @@ describe("the ops table agrees with Bend", () => {
     }
   }, T);
 
+  test("a string written so many times over", () => {
+    const { bend: def, js } = OPS["string.repeat"];
+    const rows = [["ab", 0, ""], ["ab", 1, "ab"], ["ab", 3, "ababab"], ["", 3, ""], ["a😀", 0, ""], ["a😀", 1, "a😀"], ["a😀", 3, "a😀a😀a😀"]] as const;
+    expect(rows.map(([s, n]) => js(s, n))).toEqual(rows.map(([, , all]) => all));
+    expect(printed("String", rows.map(([s, n]) => `${def}(${JSON.stringify(s)}, ${n}n)`))).toBe(`[${rows.map(([, , all]) => JSON.stringify(all)).join(", ")}]`);
+  }, T);
+
   test("a string split at every separator, left to right, with no two overlapping", () => {
     const { bend: def, js } = OPS["string.split"];
     const parts = [["a,b", ",", ["a", "b"]], ["", ",", [""]], ["a,", ",", ["a", ""]], ["aXXXb", "XX", ["a", "Xb"]], [",,", ",", ["", "", ""]], ["XXXX", "XX", ["", "", ""]], ["ab", "abc", ["ab"]], ["a😀b", "😀", ["a", "b"]]] as const;
@@ -187,6 +197,27 @@ describe("the ops table agrees with Bend", () => {
     const texts = ["", "a", "héllo", "😀", "a😀b", "\uFFFF", "\u{10000}", "\u{10FFFF}", "a".repeat(300), "é😀".repeat(150)];
     expect(texts.map((s) => js(s))).toEqual([0, 1, 5, 2, 4, 1, 2, 2, 300, 450]);
     expect(printed("Nat", texts.map((s) => `${def}(${JSON.stringify(s)})`))).toBe(`[${texts.map((s) => `${String(js(s))}n`).join(", ")}]`);
+  }, T);
+
+  test("a literal with any character is the string JavaScript has", () => {
+    const literal = (s: string): string => {
+      const written = stringInBend(s);
+      if ("lone" in written) throw new Error(`${JSON.stringify(s)} is no Bend string`);
+      return written.literal;
+    };
+    const each = ["\n", "\t", '"', "\\", "\u00e9", "\u{1F600}"];
+    const all = `a${each.join("b")}c`;
+    const texts = [...each, all, "\\n"];
+    const pairs = texts.flatMap((a) => texts.map((b) => [a, b] as const));
+    const { "string.length": length, "string.concat": concat, "string.eq": eq, "string.split": split } = OPS;
+    const list = (ret: K, op: (typeof OPS)[OpName], rows: readonly (readonly string[])[]): void => {
+      const { type, print } = listOf(ret);
+      expect(printed(type, rows.map((row) => `${op.bend}(${row.map(literal).join(", ")})`))).toBe(`[${rows.map((row) => print(op.js(...row))).join(", ")}]`);
+    };
+    list(length.ret, length, texts.map((s) => [s]));
+    list(concat.ret, concat, pairs);
+    list(eq.ret, eq, pairs);
+    list(split.ret, split, pairs);
   }, T);
 
   test("off those pairs, JavaScript and Bend give different answers", () => {

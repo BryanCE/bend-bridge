@@ -42,6 +42,19 @@ export const usesOf = (x: Tail, name: string): number =>
 /** `name`, marked `+` (reusable) when one path uses it more than once; Bend is affine. */
 const binder = (name: string, uses: number): string => (uses > 1 ? `+${name}` : name);
 
+/** The characters a Bend string literal has an escape of their own for. */
+const ESCAPES: ReadonlyMap<string, string> = new Map([["\0", "\\0"], ["\t", "\\t"], ["\n", "\\n"], ["\r", "\\r"], ['"', '\\"'], ["\\", "\\\\"]]);
+
+/**
+ * The host string `s` as a Bend string literal, each character as Bend itself prints it, so a literal in a goal reads the same as the one written here.
+ * `lone` is a half of a surrogate pair without its other half: that is no character, and no Bend string has it. The one writer of string literals.
+ */
+export const stringInBend = (s: string): { readonly literal: string } | { readonly lone: string } => {
+  const lone = /\p{Surrogate}/u.exec(s)?.[0];
+  if (lone !== undefined) return { lone };
+  return { literal: `"${s.replace(/[^ -~\x80-\u{10FFFF}]|["\\]/gu, (c) => ESCAPES.get(c) ?? `\\u{${c.charCodeAt(0).toString(16)}}`)}"` };
+};
+
 /** An expression as Bend text. */
 export const printExpr = (e: Expr): string => {
   switch (e.t) {

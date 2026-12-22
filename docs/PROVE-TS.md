@@ -38,7 +38,8 @@ compares the translation with the original. `examples/access` is the test bed, a
   and record literals (`stock[sku]`, `{ ...stock, [sku]: n }`), optional values (`T | undefined`,
   `null`, `??`, `?.`, a test for absence, also on the left of `&&` and `||`), template literals, string
   concat, a number in text, `startsWith`, `endsWith`, `includes`, `trim`, `split` and `length` on
-  strings,
+  strings, a prefix or suffix cut off after the test for it (`s.startsWith("#") ? s.slice(1) : s`),
+  two booleans compared, a pattern as a callback's parameter,
   comparisons on `Nat`, `U32`, `Int` and strings, `&&`, `||`, `!`, `Nat` arithmetic (`+`, `-`, `*`, `%`,
   `Math.floor(a / b)`, `Math.ceil(a / b)`, `Math.min`, `Math.max`, `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`,
   `Math.abs`). It refuses what JavaScript means differently, with the fix. The reader is one file per
@@ -55,8 +56,13 @@ compares the translation with the original. `examples/access` is the test bed, a
   loop it states and proves the helper law itself. When a goal is stuck on a condition it can't compute,
   wherever the condition sits in the goal, it states the helper law that makes the condition a variable
   and keeps the condition as a fact. A comparison of two `Nat`s is closed from the facts in hand by an
-  order lemma that takes them, as `a <= b` gives `a <= 1 + b`. When a
-  goal is stuck on a variable, a field, a nested record or an optional value, it splits on that. A goal that is only
+  order lemma that takes them, as `a <= b` gives `a <= 1 + b`, also where the comparison is one part of
+  the goal. A condition that is the whole test of a `filter` is split once, before its parts. When a
+  goal is stuck on a variable, a field, a nested record, an optional value, a list or a call's result,
+  it splits on that. When it is stuck on a helper applied to a call, it states the helper's law for
+  every value in that place. In an induction step it uses the law at the values the loop carries on.
+  Lemmas that leave less to compute bring a goal to one form first, and `min` and `max` reorder as sums
+  do. A goal that is only
   boolean algebra over stuck terms is closed by its truth table, and one that differs only in how a sum
   or product is grouped and ordered by a written chain of rewrites. It closes a case a law's condition
   rules out by refuting the condition. A law Bend shows false in one case is reported as false, with the

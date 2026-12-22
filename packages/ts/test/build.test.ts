@@ -373,8 +373,8 @@ describe("the build stops", () => {
     addDisputed(dir);
     const r = build(dir);
     expect(r.code).toBe(1);
-    // The TS step's switch doesn't handle "disputed", so the translation has a path with no result.
-    expect(r.out).toContain("a path through this function reaches its end without returning");
+    // The TS step's switch doesn't handle "disputed", so TypeScript finds a path with no result.
+    expect(r.out).toContain("Function lacks ending return statement and return type does not include 'undefined'.");
     expect(tsSide(dir)).toEqual(before);
   }, T);
 

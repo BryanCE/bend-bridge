@@ -1,9 +1,11 @@
 /**
- * Normal form: a goal with every lemma that only simplifies used wherever it applies, until none does.
+ * Normal form: a goal, or a fact in hand, with every lemma that only simplifies used wherever it applies, until none does.
  *
  * @module
  */
 import { rewriteWith, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
+import { rewritten, type Known } from "./in-hand.ts";
+import { instanceFor } from "./instances.ts";
 import { isSummed } from "./sums.ts";
 import { termsIn, type Call } from "./terms.ts";
 
@@ -35,12 +37,12 @@ export function isSimplifying({ params, lhs, rhs }: Lemma): boolean {
 /** One rewrite of a goal: the lemma it is with, by name, its proof line, and the goal after it. */
 type Simplified = { readonly fact: string; readonly line: string; readonly goal: Goal };
 
-/** The next rewrite of one of `sides` of `goal` with one of `lemmas`; undefined when none applies. */
-function nextOf(goal: Goal, lemmas: readonly Lemma[], sides: readonly Side[]): Simplified | undefined {
+/** The next rewrite of one of `sides` of `goal` with one of `lemmas`, with that lemma and side; undefined when none applies. */
+function nextOf(goal: Goal, lemmas: readonly Lemma[], sides: readonly Side[]): Simplified & { readonly lemma: Lemma; readonly side: Side } | undefined {
   for (const lemma of lemmas) {
     for (const side of sides) {
       const made = rewriteWith(lemma, goal, side);
-      if (made) return { fact: lemma.name, ...made };
+      if (made) return { fact: lemma.name, lemma, side, ...made };
     }
   }
   return undefined;
@@ -50,4 +52,17 @@ function nextOf(goal: Goal, lemmas: readonly Lemma[], sides: readonly Side[]): S
 export function* simplifying(goal: Goal, lemmas: readonly Lemma[], sides: readonly Side[]): Generator<Simplified> {
   const simplest = lemmas.filter(isSimplifying);
   for (let next = nextOf(goal, simplest, sides); next; next = nextOf(next.goal, simplest, sides)) yield next;
+}
+
+/** `known`, a fact in hand, in the normal form {@link simplifying} brings a goal to; `known` itself where it is in it. */
+export function normalFact(known: Known, lemmas: readonly Lemma[]): Known {
+  const simplest = lemmas.filter(isSimplifying);
+  let normal = known;
+  for (let next = nextOf(normal, simplest, ["lhs", "rhs"]); next; next = nextOf(normal, simplest, ["lhs", "rhs"])) {
+    const by = instanceFor(next.lemma, normal, next.side);
+    const simpler = by && rewritten(normal, { ...by, facts: [next.fact] });
+    if (!simpler) break;
+    normal = simpler;
+  }
+  return normal;
 }

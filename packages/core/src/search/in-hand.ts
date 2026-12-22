@@ -4,10 +4,11 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { printedLemma, readTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
+import { printedLemma, readTerm, replaceTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import type { BendLaw, Param } from "../bend-term.ts";
+import { freshName } from "../lower-host.ts";
 import { toldTo, type Computed } from "./candidate.ts";
-import { isTranslated, readSignature, termsIn, type Call } from "./terms.ts";
+import { isTranslated, namesIn, readSignature, termsIn, type Call } from "./terms.ts";
 
 /** What using a fact takes: the law's hypotheses, by name, each of which Bend lets a proof use once, and the smaller values the law under proof is called on. */
 export type Uses = { readonly hypotheses: readonly string[]; readonly smaller: readonly string[] };
@@ -15,11 +16,29 @@ export type Uses = { readonly hypotheses: readonly string[]; readonly smaller: r
 /** What a step that rewrites with a lemma or a found law alone takes. */
 export const NO_USES: Uses = { hypotheses: [], smaller: [] };
 
-/** A fact an arm knows: an equality with no parameters, whose `name` is the term that proves it. */
-export type Known = Lemma & Uses;
+/** A fact an arm knows: an equality with no parameters, whose `name` is the term that proves it, and the lemmas and laws that term is by, by name. */
+export type Known = Lemma & Uses & { readonly facts: readonly string[] };
 
 /** `known` read right to left. */
 export const flipped = (known: Known): Known => ({ ...known, name: `Equal.sym(${known.type}, ${showTerm(known.lhs)}, ${showTerm(known.rhs)}, ${known.name})`, lhs: known.rhs, rhs: known.lhs });
+
+/** `known` with the right side of `by`, an equality with no parameters, at every place its left side is; undefined where it is nowhere. */
+export function rewritten(known: Known, by: Lemma & Pick<Known, "facts">): Known | undefined {
+  const hole = freshName("x", new Set([known.lhs, known.rhs, by.lhs, by.rhs].flatMap((side) => [...namesIn(side)])));
+  const trans = (from: Term, through: Term, to: Term, first: string, then: string): string => `Equal.trans(${known.type}, ${[from, through, to].map(showTerm).join(", ")}, ${first}, ${then})`;
+  let made = known;
+  for (const side of ["lhs", "rhs"] as const) {
+    const before = made[side];
+    const after = replaceTerm(before, by.lhs, by.rhs);
+    if (showTerm(after) === showTerm(before)) continue;
+    const same = `Equal.cong(${by.type}, ${known.type}, ${hole} => ${showTerm(replaceTerm(before, by.lhs, { t: "var", name: hole }))}, ${showTerm(by.lhs)}, ${showTerm(by.rhs)}, ${by.name})`;
+    const name = side === "lhs"
+      ? trans(after, before, made.rhs, `Equal.sym(${known.type}, ${showTerm(before)}, ${showTerm(after)}, ${same})`, made.name)
+      : trans(made.lhs, before, after, made.name, same);
+    made = { ...made, name, [side]: after };
+  }
+  return made === known ? undefined : { ...made, facts: [...known.facts, ...by.facts] };
+}
 
 /**
  * A fact an arm knows for every value of the variables `over`: what the law says of a smaller value whatever its other parameters are, or what a helper law is told of that.
@@ -82,7 +101,7 @@ function toldOpen({ name, type }: Param): Open | undefined {
   const known = printedLemma(name, ret);
   return known && openFact(params, (values) => ({
     ...known, name: `${name}(${params.map((p) => showTerm(values.get(p.name) ?? { t: "var", name: p.name })).join(", ")})`,
-    lhs: substitute(known.lhs, values), rhs: substitute(known.rhs, values), hypotheses: [name], smaller: [],
+    lhs: substitute(known.lhs, values), rhs: substitute(known.rhs, values), hypotheses: [name], smaller: [], facts: [],
   }));
 }
 
@@ -93,7 +112,7 @@ export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller, open: 
   const hypotheses = told.flatMap(({ name, type }): Known[] => {
     const known = printedLemma(name, type);
     // A condition that is a variable is split instead: each side then says more than this one value of it.
-    return known?.params.length === 0 && known.lhs.t === "call" ? [{ ...known, hypotheses: [name], smaller: [] }] : [];
+    return known?.params.length === 0 && known.lhs.t === "call" ? [{ ...known, hypotheses: [name], smaller: [], facts: [] }] : [];
   });
   const isLeft = (uses: Uses): boolean => fitTogether([usesOf(steps), uses]);
   const open = [...assumed, ...told.flatMap((p) => toldOpen(p) ?? [])].filter(isLeft);

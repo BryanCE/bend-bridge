@@ -280,6 +280,14 @@ describe("host IR, run in TypeScript", () => {
     expect([show("nat.show", NAT, 1_000_000), show("u32.show", { k: "num", bend: "U32" }, 0), show("int.show", { k: "num", bend: "Int" }, -12)]).toEqual(["1000000", "0", "-12"].map((value) => ({ kind: "value", value })));
   });
 
+  test("a map lists its own keys and its values, and one of either shape does", () => {
+    const vars = new Map<string, unknown>([["stock", { b: 2, a: 1, c: 1 }], ["sizes", new Map([["z", 4]])], ["none", {}], ["x", 3]]);
+    const listed = (of: "keys" | "values", map: string) => evalHost(fns(), decls, { v: "listing", of, map: v(map), k: of === "keys" ? STRING : NAT, at }, vars);
+    expect(["stock", "sizes", "none"].map((map) => listed("keys", map))).toEqual([["b", "a", "c"], ["z"], []].map((value) => ({ kind: "value", value })));
+    expect(["stock", "sizes", "none"].map((map) => listed("values", map))).toEqual([[2, 1, 1], [4], []].map((value) => ({ kind: "value", value })));
+    expect(listed("keys", "x")).toEqual({ kind: "stuck", why: "the value read as a map isn't one (payments.ts)" });
+  });
+
   test("a map has only its own keys, and a built one is of its type's shape, a later entry winning", () => {
     const mapOf = (style: "record" | "map"): K => ({ k: "map", value: NAT, style, helper: "map_of" });
     const vars = new Map<string, unknown>([["stock", { a: 1, b: 2 }], ["sizes", new Map([["a", 1]])], ["x", 3]]);

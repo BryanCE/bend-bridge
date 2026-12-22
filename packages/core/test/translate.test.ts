@@ -634,6 +634,33 @@ describe("host IR -> Bend", () => {
       expect(values.map((n) => run(`n${n}`))).toEqual(values);
     }, T);
 
+    test("a string literal is written as Bend writes each of its characters", async () => {
+      const STRING: K = { k: "string" };
+      const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
+      const written = [
+        ["plain", "it's 5 # {a}", '"it\'s 5 # {a}"'],
+        ["newline", "a\nb", String.raw`"a\nb"`],
+        ["carriage", "a\r\nb", String.raw`"a\r\nb"`],
+        ["tab", "a\tb", String.raw`"a\tb"`],
+        ["quote", 'say "a"', String.raw`"say \"a\""`],
+        ["backslash", "a\\nb", String.raw`"a\\nb"`],
+        ["zero", "\u00005", String.raw`"\05"`],
+        ["control", "\u001b[0m\u007f", String.raw`"\u{1b}[0m\u{7f}"`],
+        ["accent", "h\u00e9llo", '"h\u00e9llo"'],
+        ["separator", "a\u2028b", '"a\u2028b"'],
+        ["emoji", "a\u{1F600}b", '"a\u{1F600}b"'],
+      ] as const;
+      const { module, run } = await agreed(...written.map(([name, value]) => fn(name, {}, STRING, ret(text(value)))));
+      for (const [name, value, literal] of written) {
+        expect(module).toContain(`def ${name}() -> String:\n  ${literal}\n`);
+        expect([name, run(name)]).toEqual([name, value]);
+      }
+      const lone = (value: string) => lower(fn("f", {}, STRING, ret(text(value)))).problems.map((p) => [p.problem, p.fix]);
+      const refusal = (half: string) => [[`this string literal has ${half}, half of a surrogate pair, and a Bend string holds whole characters`, String.raw`write the whole character, e.g. "\u{1F600}"`]];
+      expect(lone("a\ud83d")).toEqual(refusal(String.raw`\ud83d`));
+      expect(lone("\ude00\ud83d")).toEqual(refusal(String.raw`\ude00`));
+    }, T);
+
     test("a local is passed to a helper that can branch on it", async () => {
       const { module, run } = await compiled(fn("tier", TWO, SIZE, local("over", BOOL, over), iff(v("over"), [large]), small));
       expect([run("tier", 5, 3), run("tier", 3, 5), run("tier", 3, 3)]).toEqual(["Large", "Small", "Small"]);
@@ -1792,6 +1819,40 @@ describe("host IR -> Bend", () => {
         expect(run("empty")).toEqual({});
         expect([run("record", "a", 7), run("record", "c", 7)]).toEqual([{ a: 9, b: 2 }, { a: 7, b: 2, c: 9 }]);
         expect([run("map", "a", 7), run("map", "b", 7)]).toEqual([new Map([["a", 7], ["b", 2]]), new Map([["b", 2]])]);
+      }, T);
+
+      const listing = (of: "keys" | "values", k: K = of === "keys" ? STRING : NAT, map = v("stock")): Value => ({ v: "listing", of, map, k, at });
+      const count = (list: Value, k: K): Value => ({ v: "over", how: "count", list, k, at });
+
+      test("a map's keys and values are Base's lists of them, and how many there are is Base's Map.size", () => {
+        const module = proven([
+          fn("keys", { stock: STOCK }, { k: "array", item: STRING }, ret(listing("keys"))),
+          fn("values", { stock: mapOf(ITEM, "map") }, { k: "array", item: ITEM }, ret(listing("values", ITEM))),
+          fn("size", { stock: STOCK }, NAT, ret(count(listing("keys"), STRING))),
+          fn("held", { stock: STOCK }, NAT, ret(count(listing("values"), NAT))),
+        ], []);
+        expect(module).toContain("  Map.keys(&2, Nat, stock)");
+        expect(module).toContain("  Map.values(&2, T.Item, stock)");
+        expect(module.split("  Map.size(&2, Nat, stock)")).toHaveLength(3);
+        expect(module).not.toContain("List.length");
+        expect(lower(fn("f", { stock: NAT }, NAT, ret(count(listing("keys"), STRING)))).problems.map((p) => p.problem)).toEqual(["the value whose keys are listed here isn't a map"]);
+      }, T);
+
+      test("a question about a map's keys or values has the host's answer, on three keys and on none", async () => {
+        const asks = (how: "some" | "every", of: "keys" | "values", body: Value): Value => ({ v: "over", how, list: listing(of), item: "x", k: of === "keys" ? STRING : NAT, body, at });
+        // A map is built in Bend, since a host object is no Bend map.
+        const three = built(STOCK, [[text("b"), nat(1)], [text("a"), v("n")], [text("10"), nat(2)]]);
+        const over = (name: string, map: Value, r: K, value: Value) => fn(name, { n: NAT, sku: STRING }, r, local("stock", STOCK, map), ret(value));
+        const questions = [
+          ["big", BOOL, asks("some", "values", op("nat.gt", v("x"), nat(2)))],
+          ["small", BOOL, asks("every", "values", op("nat.le", v("x"), nat(2)))],
+          ["has", BOOL, asks("some", "keys", op("string.eq", v("x"), v("sku")))],
+          ["size", NAT, count(listing("keys"), STRING)],
+        ] as const;
+        const { run } = await agreed(...questions.flatMap(([name, r, value]) => [over(`${name}3`, three, r, value), over(`${name}0`, built(STOCK, []), r, value)]));
+        const answers = (n: number, sku: string) => questions.map(([name]) => [run(`${name}3`, n, sku), run(`${name}0`, n, sku)]);
+        expect(answers(3, "a")).toEqual([[true, false], [false, true], [true, false], [3, 0]]);
+        expect(answers(2, "c")).toEqual([[false, false], [true, true], [false, false], [3, 0]]);
       }, T);
 
       test("a key and a value read from a record's fields, and a map set in a loop", async () => {

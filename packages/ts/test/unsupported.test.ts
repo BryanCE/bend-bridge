@@ -219,3 +219,49 @@ test("arithmetic that can pass what JavaScript holds exactly is refused", () => 
   expect(b.out).toMatch(/- src\/payments\.ts:\d+\n {6}this can reach \d+, past 2\^53 - 1 \(9007199254740991\), where JavaScript stops being exact\n {6}fix: bound an operand first, e\.g\. if \(x <= 1000000\) \{ \.\.\. \}/);
   expect(existsSync(join(dir, "src", "bend"))).toBe(false);
 }, 60_000);
+
+describe("TypeScript's own errors in the files bend-ts reads", () => {
+  const FIX = "fix: fix the TypeScript error and rebuild";
+  /** The build of a copy of the access example once `change` has edited it, which has to stop in its first step and write nothing. */
+  const stopped = (name: string, change: (src: string) => void): string => {
+    const dir = workCopy(name, "access");
+    change(join(dir, "src"));
+    const b = build(dir);
+    expect(b.code).toBe(1);
+    expect(b.out).toContain("error(s) in the files bend-ts reads; fix them and rebuild (nothing was written)");
+    expect(b.out).not.toContain("[2]");
+    expect(existsSync(join(dir, "bend-ts"))).toBe(false);
+    return b.out;
+  };
+
+  test("a syntax error stops the build before anything is read", () => {
+    const out = stopped("ts-syntax", (src) => appendFileSync(join(src, "access.ts"), "}\n"));
+    expect(out).toMatch(/- src\/access\.ts:\d+\n {6}Declaration or statement expected\.\n {6}/);
+    expect(out).toContain(FIX);
+  }, 60_000);
+
+  test("so does a type error, in a tagged function's file, a laws file and a helper's file", () => {
+    const NOT_NUMBER = "Type 'string' is not assignable to type 'number'.";
+    const tagged = stopped("ts-type", (src) => writeFileSync(join(src, "wrong.ts"), 'import type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function wrong(s: string): Nat {\n  return s;\n}\n'));
+    expect(tagged).toContain(`- src/wrong.ts:4\n      Type 'string' is not assignable to type 'Nat'. ${NOT_NUMBER}`);
+    const laws = stopped("ts-type-laws", (src) => writeFileSync(join(src, "more.laws.ts"), 'export const n: number = "text";\n'));
+    expect(laws).toContain(`- src/more.laws.ts:1\n      ${NOT_NUMBER}`);
+    const helper = stopped("ts-type-helper", (src) => {
+      writeFileSync(join(src, "helper.ts"), 'export function twice(on: boolean): boolean {\n  const n: number = "text";\n  return on;\n}\n');
+      writeFileSync(join(src, "caller.ts"), 'import { twice } from "./helper.ts";\n/** @bend-ts */\nexport function caller(on: boolean): boolean {\n  return twice(on);\n}\n');
+    });
+    expect(helper).toContain(`- src/helper.ts:2\n      ${NOT_NUMBER}`);
+  }, 60_000);
+
+  test("an error in a file bend-ts doesn't read doesn't stop it", () => {
+    const dir = join(WORK, "ts-elsewhere");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true, noEmit: true, types: [] }, include: ["src"] }));
+    writeFileSync(join(dir, "bend-ts.json"), '{ "types": "src/types.ts" }\n');
+    writeFileSync(join(dir, "src", "types.ts"), "export interface User { name: string }\n");
+    writeFileSync(join(dir, "src", "elsewhere.ts"), '// Not a tag: @bend-ts\nexport const n: number = "text";\n');
+    const b = build(dir);
+    expect([b.code, existsSync(join(dir, "bend-ts", "types.bend"))]).toEqual([0, true]);
+  }, 60_000);
+});

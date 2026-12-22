@@ -1,7 +1,9 @@
 // How `let`, assignment, `for...of`, counted loops and array literals read into the host IR, in functions and in laws,
 // and which forms of them are refused because Bend can't keep what JavaScript means by them.
 import { describe, expect, test } from "bun:test";
-import type { Stmt } from "@bend-bridge/core";
+import { join } from "node:path";
+import { runHost, type Stmt } from "@bend-bridge/core";
+import { importGenerated, WORK } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
@@ -155,6 +157,54 @@ describe("a counted loop", () => {
   });
 });
 
+describe("a loop that counts down", () => {
+  const op = (name: string, ...args: unknown[]) => ({ v: "op", op: name, args });
+  const LENGTH = { v: "over", how: "count", list: v("ns"), k: NAT };
+  /** The count of rounds up to `to`, each with `i` as its first local and then set as `last`. */
+  const rounds = (to: unknown, i: unknown) => ({ s: "count", index: "j", from: nat(0), to, body: [{ s: "let", name: "i", k: NAT, value: i }, { s: "set", name: "last", value: v("i") }] });
+
+  test("is a count of its rounds, each of which has the index first", async () => {
+    const left = op("nat.sub", v("a"), v("j"));
+    const next = op("nat.add", v("j"), nat(1));
+    const cases: readonly (readonly [head: string, loop: unknown])[] = [
+      ["let i = a; i > 0; i--", rounds(v("a"), left)],
+      ["let i = a; (i > 0); --i", rounds(v("a"), left)],
+      ["let i: Nat = a; i > 0; i -= 1", rounds(v("a"), left)],
+      ["let i = a; i > ns.length; i--", rounds(op("nat.sub", v("a"), LENGTH), left)],
+      ["let i = a; i >= 1; i--", rounds(v("a"), left)],
+      ["let i = a; i >= 3; i--", rounds(op("nat.sub", v("a"), nat(2)), left)],
+      ["let i = a; i >= 0; i--", rounds(op("nat.add", v("a"), nat(1)), op("nat.sub", op("nat.add", v("a"), nat(1)), next))],
+      ["let i = a; i >= ns.length; i--", rounds(op("nat.sub", op("nat.add", v("a"), nat(1)), LENGTH), op("nat.sub", op("nat.add", v("a"), nat(1)), next))],
+      // With no item there is no round, so the `- 1` needs no guard.
+      ["let i = ns.length - 1; i >= 0; i--", rounds(LENGTH, op("nat.sub", LENGTH, next))],
+      ["let i = ns.length - 1; i > 0; i--", rounds(op("nat.sub", LENGTH, nat(1)), op("nat.sub", op("nat.sub", LENGTH, nat(1)), v("j")))],
+    ];
+    const found = await read(LOOPS, "loops-down", listing(cases.map(([head]) => `let last: Nat = 0; for (${head}) last = i; return [last];`)));
+    expect(found.problems).toEqual([]);
+    for (const [i, [head, loop]] of cases.entries()) expect([head, plain(found.fns.find((f) => f.name === `f${i}`)?.body[1])]).toEqual([head, loop]);
+  }, T);
+
+  test("computes what JavaScript does, with `break` and `continue`, and with no item", async () => {
+    const codes = [
+      "const out: Nat[] = []; for (let i = ns.length - 1; i >= 0; i--) out.push(ns[i] ?? 0); return out;",
+      "const out: Nat[] = []; for (let i = a; i > 1; i--) { if (i === 4) continue; if (i === 2) break; out.push(i); } return out;",
+      "const out: Nat[] = []; for (let i = a; i >= ns.length; i--) out.push(i); return out;",
+      "const out: Nat[] = []; let i: Nat = a; while (i > ns.length) { out.push(i); i--; } return [...out, i];",
+      "const out: Nat[] = []; let i: Nat = a; while (i >= 2) { out.push(i); i -= 1; } return [...out, i];",
+    ];
+    const found = await read(LOOPS, "loops-down-run", listing(codes));
+    expect(found.problems).toEqual([]);
+    const fnsById = new Map(found.fns.map((f) => [f.id, f]));
+    const originals = await importGenerated<Record<string, (...args: readonly unknown[]) => unknown>>(join(WORK, "loops-down-run", "src", "loops.ts"));
+    for (const [i, code] of codes.entries())
+      for (const ns of [[], [7, 8, 9]])
+        for (const a of [0, 1, 3, 6]) {
+          const args = [ns, [], [], [], undefined, a, false];
+          expect([code, args, runHost(fnsById, new Map(), `src/loops.ts#f${i}`, args)]).toEqual([code, args, { kind: "value", value: originals[`f${i}`]?.(...args) }]);
+        }
+  }, T);
+});
+
 describe("the position of an item in a loop", () => {
   const last = (value: unknown) => ({ s: "set", name: "last", value });
   /** The loops of functions with these bodies, each after a `let last`. */
@@ -250,6 +300,13 @@ describe("a while loop that counts", () => {
       [`${LAST} let i: Nat = 0; while (i < 9) { for (const e of events) { switch (e.type) { case "pay": last = i; break; default: last = 1; } } i++; } return [last];`, `${LAST} let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { for (const e of events) { switch (e.type) { case "pay": last = i2; break; default: last = 1; } } } i = Math.max(i, 9); return [last];`],
       ["let i: Nat = 0; while (i < 9) { if (i > a) return [i]; i++; } return ns;", "let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { if (i2 > a) return [i2]; } i = Math.max(i, 9); return ns;"],
       ["const out: Nat[] = []; let i: Nat = 0; while (i < 9) { let j: Nat = i; while (j < 9) { out.push(j); j++; } i++; } return out;", "let out: Nat[] = []; let i: Nat = 0; for (let i2 = i; i2 < 9; i2++) { let j: Nat = i2; for (let j2 = j; j2 < 9; j2++) { out = [...out, j2]; } j = Math.max(j, 9); } i = Math.max(i, 9); return out;"],
+    ]), T);
+
+  test("down, it is the for loop that counts down, and the counter is left at what stopped it", () =>
+    readsAlike("while-down", [
+      [`${LAST} let i: Nat = a; while (i > 0) { last = i; i--; } return [last, i];`, `${LAST} let i: Nat = a; for (let i2 = i; i2 > 0; i2--) { last = i2; } i = 0; return [last, i];`],
+      [`${LAST} let i: Nat = a; while (i > ns.length) { last = i; i -= 1; } return [last, i];`, `${LAST} let i: Nat = a; for (let i2 = i; i2 > ns.length; i2--) { last = i2; } i = Math.min(i, ns.length); return [last, i];`],
+      [`${LAST} let i: Nat = a; while (i >= 3) { last = i; --i; } return [last, i];`, `${LAST} let i: Nat = a; for (let i2 = i; i2 >= 3; i2--) { last = i2; } i = Math.min(i, 2); return [last, i];`],
     ]), T);
 
   test("a round runs again after the one before it, as in any loop", async () => {
@@ -409,7 +466,14 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["for (let i = 0; ; i++) {}", "a `for` loop with no condition isn't translated yet", COUNT_UP],
     ["for (let i = 0; i < a; ) {}", "a `for` loop with no update isn't translated yet", COUNT_UP],
     ["for (let i = 0; i < a; i += 2) {}", "a `for` loop with a step other than one isn't translated yet", COUNT_UP],
-    ["for (let i = a; i > 0; i--) {}", "a `for` loop that counts down isn't translated yet", COUNT_UP],
+    ["for (let i = a; i > 0; i -= 2) {}", "a `for` loop with a step other than one isn't translated yet", COUNT_UP],
+    ["for (let i = a; i < 9; i--) {}", "a `for` loop that counts down with a condition other than `i > n` or `i >= n` isn't translated yet", COUNT_UP],
+    ["for (let i = a; i !== 0; i--) {}", "a `for` loop that counts down with a condition other than `i > n` or `i >= n` isn't translated yet", COUNT_UP],
+    ["for (let i = 0; i > a; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],
+    ["for (let i = a; i > a - i; i--) {}", "a `for` loop whose bound reads `i` isn't translated yet", COUNT_UP],
+    ["for (let i = a; i > 0; i--) { i = 3; }", "the loop's own update is the only place `i` changes", COPY],
+    ["let n = a; for (let i = 9; i > n; i--) { n = 3; }", "the loop's bound reads `n`, and the loop assigns to it", COPY_BOUND],
+    ["let n = a; for (let i = n; i > 0; i--) { n = 3; }", "the loop's start reads `n`, and the loop assigns to it", "copy the start into a const before the loop"],
     ["for (let i = 0, n = a; i < n; i++) {}", "a `for` loop with more than one variable isn't translated yet", COUNT_UP],
     ["for (let i = 0; i !== a; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],
     ["for (let i = 0; a > i; i++) {}", "a `for` loop with a condition other than `i < n` or `i <= n` isn't translated yet", COUNT_UP],
@@ -427,6 +491,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let i = 0; while (i < a) { if (i > 3) break; i++; }", ...UNCOUNTED],
     ["let i = 0; while (i < a) { i += 2; }", ...UNCOUNTED],
     ["let i = a; while (i < 9) { i--; }", ...UNCOUNTED],
+    ["let i = a; while (i > 0) { if (i > 3) break; i--; }", ...UNCOUNTED],
+    ["let i = a; while (i > 0) { i++; }", ...UNCOUNTED],
+    ["let i = a; while (i >= 0) { i--; }", "`i` is -1 after this `while`, and a Nat can't be", "write `for (let i = n; i >= 0; i--)`, whose index ends with the loop"],
     ["let i = 0; while (i < a) { i++; i++; }", ...UNCOUNTED],
     ["let i = 0; let j = 0; while (i < a) { i++; j++; }", ...UNCOUNTED],
     ["let i = 0; while (i < a) { if (small > 1) i++; }", ...UNCOUNTED],
@@ -444,7 +511,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["for (const { type } of events) {}", "a pattern takes apart a PaymentEvent here, and only a record can be", "name the value and read its fields"],
     ["for (const c of order.id) {}", "`order.id` is a string, and only an array can be looped over", "loop over an array, or build one in TypeScript and pass it in"],
     ["for (const e of events) { switch (e.type) { case \"pay\": { break; } } }", "a `break` before the end of a case isn't translated", END_CASE],
-    ["const xs = [a];", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
+    ["const xs = [1];", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
   ];
   const params = "a: Nat, small: U32, order: Order, events: PaymentEvent[], other: PaymentEvent, state: PaymentState";
   const refused = await read(LOOPS, "loops-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} return true; }\n`).join(""));

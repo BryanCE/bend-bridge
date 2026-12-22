@@ -118,6 +118,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "at": return "an item read by position";
     case "slice": return "part of a list";
     case "lookup": return "a value read by key";
+    case "listing": return `the ${value.of} of a map`;
     case "entries": return "a map";
     case "tuple": return "a tuple";
     case "item": return "a tuple's item";
@@ -180,6 +181,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "at":
       case "slice":
       case "lookup":
+      case "listing":
       case "entries":
       case "none":
       case "some":
@@ -234,6 +236,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "at":
       case "slice":
       case "lookup":
+      case "listing":
       case "entries":
       case "when":
       case "cases": return undefined;

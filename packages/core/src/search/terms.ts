@@ -91,16 +91,20 @@ function computedType(type: string, printedType: PrintedType): string {
   return equal ? showTerm(equal.lhs) : type;
 }
 
+/** The Bend type `type` with the value of each parameter in `values` in its place. */
+export const withValues = (type: string, values: ReadonlyMap<string, Term | undefined>): string =>
+  type.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
+    const value = values.get(name);
+    return value ? showTerm(value) : name;
+  });
+
 /** The Bend type of what a call gives, by its def's type; undefined for one short of arguments, which is a function. */
 export function resultOf({ fn, args }: Call, printedType: PrintedType): string | undefined {
   const signature = readSignature(printedType(fn) ?? "");
   if (signature?.params.length !== args.length) return undefined;
   const given = new Map(signature.params.map((p, i) => [p.name, args[i]]));
   // Base's defs name the types they are over as parameters: `List.get(&2, T.Job, xs, i)` gives a `Maybe<a, A>`.
-  const gives = signature.ret.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
-    const arg = given.get(name);
-    return arg ? showTerm(arg) : name;
-  });
+  const gives = withValues(signature.ret, given);
   // The def that walks a declared type gives another type at each step: `P.matches.out_condition(0n)` is `Bool`.
   return readTerm(gives)?.t === "call" ? computedType(gives, printedType) : gives;
 }

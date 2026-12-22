@@ -1,7 +1,8 @@
 /**
  * The `bend-ts build` pipeline, usable from code as well as from the CLI.
  *
- *   1. read your TS types (TS 7 native API) -> types.bend (+ int.bend and map.bend if used)
+ *   1. stop at TypeScript's own errors in the files bend-ts reads, then read your TS types (TS 7 native API)
+ *      -> types.bend (+ int.bend and map.bend if used)
  *   2. run the TS laws against your own functions
  *   3. translate the selected functions and their laws to Bend
  *   4. prove the laws file (each law with its proof under it), then find a proof of each TS law
@@ -62,13 +63,13 @@ import { drawnParams, type CheckReport } from "../runtime/check.ts";
 import { emitRunner, parseReport, type Run, type RunTs } from "./checks.ts";
 import { emitBindings, emitCodecs, typesLabel, type EmitOptions } from "./emit.ts";
 import { LOCK_FILE, lockChanges, lockOf, lockText, parseLock } from "./lock.ts";
-import { readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
+import { isAskedFor, readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
 import { inWords, REPORT_FILE, reportJson, reportLines, type BuildReport, type LawReport } from "./report.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
 import { lawTargets, selectedFns, translate, translationPaths, type Translation, type TranslationPaths } from "./translation.ts";
 import { relativeSpecifier, specifierProblem } from "./ts-text.ts";
-import { withProject } from "./ts-project.ts";
+import { errorsIn, withProject } from "./ts-project.ts";
 import { weakLaws, type WeakLaws } from "./weak-laws.ts";
 
 /** The `bend-ts.json` config, with every default filled in by {@link parseConfig}. Paths are relative to the config file. */
@@ -384,7 +385,9 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
 
   const typesFile = typesFileOf(cfg, root);
   log(`[1] reading TS from ${typesFile === undefined ? "your project" : show(typesFile)}: your types, @${TARGET_TAG} functions and laws`);
-  const app = await readApp(files, root, typesFile, bendBaseNames(bend, root), tsc, pkg.name, show, prove);
+  const app = await readApp(files, root, typesFile, bendBaseNames(bend, root), tsc, pkg.name, show, prove, (errors) => {
+    if (errors.length) throw new BuildError(`TypeScript reports ${errors.length} error(s) in the files bend-ts reads; fix them and rebuild (nothing was written)`, listed(errors), errors);
+  });
   const types = app.types;
   if (types.problems.length) throw new BuildError(`${types.problems.length} type(s) can't cross into Bend; fix them and rebuild (nothing was written)`, listed(types.problems), types.problems);
   const { frontend } = app;
@@ -649,13 +652,17 @@ type AppReading = { readonly types: TypeSet; readonly frontend: Frontend; readon
  * The app's selected functions (tagged `@bend-ts`, or in a file `prove` lists), its laws, and its
  * types: those `typesFile` exports and those the functions and laws mention. Read in one session of
  * the TS project that holds `typesFile`, or without one, of the tsconfig.json in `root`.
+ * `typed`, where it is given, gets TypeScript's own errors in the files this reads, and throws to stop at them: what is read
+ * relies on the checker's types. It is called before anything is read, and again for the files of the helpers, which only reading finds.
  */
-async function readApp(files: Files, root: string, typesFile: string | undefined, baseNames: Set<string>, tsc: string, runtime: string, show: (f: string) => string, prove: readonly ProveEntry[]): Promise<AppReading> {
+async function readApp(files: Files, root: string, typesFile: string | undefined, baseNames: Set<string>, tsc: string, runtime: string, show: (f: string) => string, prove: readonly ProveEntry[], typed?: (errors: readonly Problem[]) => void): Promise<AppReading> {
   const tsconfig = join(root, "tsconfig.json");
   if (typesFile === undefined && files.read(tsconfig) === undefined) throw new BuildError(`there is no tsconfig.json in ${root}, so bend-ts can't tell which files are your project's (nothing was written)`);
   return withProject(typesFile ?? tsconfig, tsc, async (project) => {
+    typed?.(await errorsIn(project, [...(typesFile === undefined ? [] : [typesFile]), ...project.appFiles.filter((f) => isAskedFor(f, prove)).map((f) => f.fileName)], show));
     const reading = await readTypes(project, typesFile, baseNames);
     const frontend = await readFunctions(project, reading.kOf, reading.decls, runtime, show, prove);
+    typed?.(await errorsIn(project, frontend.helpers.map(({ file }) => file), show));
     const types = reading.finish();
     return { types, frontend, sources: await reading.filesBehind([...frontend.targets.map(({ file, declared }) => ({ file, name: declared })), ...frontend.lawExports]) };
   });

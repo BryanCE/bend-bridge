@@ -90,7 +90,9 @@ export type SearchInput = {
  * In steps 5 and 6, after those, a goal is brought to normal form in one attempt: each lemma or law that only simplifies, leaving less to compute (`search/simplify.ts`), is used
  * wherever it applies on the sides that step rewrites, until none does. Then, where its sides are the same but for the order and the grouping of the terms of some sums or their like
  * (`Nat` sums, products, minimums and maximums, `Int` sums), those are all sorted, in that same attempt. Where Bend computes further after it and still refuses, the goal it then has is brought there too.
- * A goal that this neither closes nor leaves with one of those has no such attempt.
+ * Each fact in hand (an induction hypothesis, a condition a split kept, one of the law's conditions) is brought to that normal form too, by the same lemmas, before it rewrites that goal or settles a comparison in it. Where the goal has a fact's left side
+ * but for the order and the grouping of its terms, or with other terms among them, those are brought together first: `length(append(xs, ys)) == n` rewrites `1n+(length(ys) + length(xs))` to `1n+n`.
+ * A goal that this neither closes nor rewrites with a fact, nor leaves with one of those, has no such attempt.
  *
  * An induction arm calls the law on its first smaller value, passing the law's hypotheses on. When Bend refuses that, its goal is rewritten
  * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm

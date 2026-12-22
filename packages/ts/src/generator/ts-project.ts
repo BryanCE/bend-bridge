@@ -5,9 +5,10 @@
  *
  * @module
  */
-import { API } from "typescript/async";
+import { API, flattenDiagnosticMessage } from "typescript/async";
 import type { Checker, Program } from "typescript/async";
 import { dirname } from "node:path";
+import type { Problem } from "@bend-bridge/core";
 
 /** A source file of the program. */
 export type SourceFile = NonNullable<Awaited<ReturnType<Program["getSourceFile"]>>>;
@@ -45,4 +46,25 @@ export async function withProject<R>(at: string, tsc: string | undefined, read: 
   } finally {
     await api.close();
   }
+}
+
+/**
+ * TypeScript's own errors in `files`, each as a problem: the syntax errors, and the type errors of every file that has none of those.
+ * @param show a file's path as messages show it
+ */
+export async function errorsIn({ program }: TsProject, files: Iterable<string>, show: (file: string) => string): Promise<readonly Problem[]> {
+  const asked = [...new Set(files)];
+  // Asked about no file, TypeScript answers for every one.
+  if (!asked.length) return [];
+  const syntax = await program.getSyntacticDiagnostics(asked);
+  const broken = new Set<string | undefined>(syntax.map((d) => d.fileName));
+  const parsed = asked.filter((file) => !broken.has(file));
+  const types = parsed.length ? [...(await program.getBindDiagnostics(parsed)), ...(await program.getSemanticDiagnostics(parsed))] : [];
+  const problems = new Map<string, Problem>();
+  for (const d of [...syntax, ...types]) {
+    const where = `${d.fileName === undefined ? "tsconfig" : show(d.fileName)}${d.startPosition ? `:${d.startPosition.line + 1}` : ""}`;
+    const problem = flattenDiagnosticMessage(d, "\n").replace(/\s*\n\s*/g, " ");
+    problems.set(`${where} ${problem}`, { where, problem, fix: "fix the TypeScript error and rebuild" });
+  }
+  return [...problems.values()];
 }

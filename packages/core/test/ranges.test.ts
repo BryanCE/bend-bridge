@@ -210,6 +210,22 @@ describe("subtraction needs a >= b", () => {
     expect(g(op("nat.sub", op("nat.mul", size, 2), op("string.length", op("string.concat", "s", "s"))))).toEqual([guard("nat.sub", "s.length * 2", "(s + s).length")]);
   });
 
+  test("a string written so many times over is refused unless it is a literal whose count keeps it within the longest string", () => {
+    const LONGEST = 2 ** 29 - 24;
+    const text = (value: string): Value => ({ v: "lit", k: { k: "string" }, value, at });
+    const g = (...body: Stmt[]) => check(fn("f", { s: { k: "string" }, a: NAT }, body, { k: "string" }));
+    const tooLong: RangeFinding = { kind: "too-long", fn: "f", at, op: "string.repeat" };
+    expect(g(ret(op("string.repeat", text("#"), "a")))).toEqual([tooLong]);
+    expect(g(iff(op("nat.le", "a", 1000), [ret(op("string.repeat", text("#"), "a"))]), ret("s"))).toEqual([]);
+    expect(g(ret(op("string.repeat", text("#"), LONGEST)))).toEqual([]);
+    expect(g(ret(op("string.repeat", text("#"), LONGEST + 1)))).toEqual([tooLong]);
+    // A character past U+FFFF is two units.
+    expect(g(ret(op("string.repeat", text("😀"), LONGEST / 2)))).toEqual([]);
+    expect(g(ret(op("string.repeat", text("😀"), LONGEST / 2 + 1)))).toEqual([tooLong]);
+    expect(g(ret(op("string.repeat", "s", 2)))).toEqual([tooLong]);
+    expect(g(ret(op("string.repeat", text(""), "a")))).toEqual([]);
+  });
+
   test("a number as text has no finding of its own, its operand is checked, and it is spelled as the host writes it", () => {
     for (const show of ["nat.show", "u32.show", "int.show"] as const) expect(f(ret(op(show, "a")))).toEqual([]);
     expect(f(ret(op("nat.show", minus)))).toEqual([guard("nat.sub", "a", "b")]);
@@ -543,6 +559,27 @@ describe("loops", () => {
       expect(g(count("b", "a", ret(op("nat.sub", "a", "i"))), ret(0))).toEqual([]);
       expect(g(count(0, "a", ret(op("nat.sub", "i", 1))), ret(0))).toEqual([guard("nat.sub", "i", "1")]);
       expect(g(local("n", "a"), count(0, "n", set("n", op("nat.sub", "n", "i"))), ret("n"))).toEqual([guard("nat.sub", "n", "i")]);
+    });
+
+    test("the index is below `to`, and below what a difference that is `to` takes from", () => {
+      const next = op("nat.add", "i", 1);
+      expect(g(count(0, "a", ret(op("nat.sub", "a", next))), ret(0))).toEqual([]);
+      expect(g(count(0, "a", ret(op("nat.sub", "a", op("nat.add", "i", 2)))), ret(0))).toEqual([guard("nat.sub", "a", "i + 2")]);
+      for (const to of [minus, op("nat.sub", minus, 1)]) {
+        expect(g(count(0, to, ret(op("nat.sub", "a", "i"))), ret(0))).toEqual([]);
+        expect(g(count(0, to, ret(op("nat.sub", "a", next))), ret(0))).toEqual([]);
+        expect(g(count(0, to, ret(minus)), ret(0))).toEqual([]);
+        expect(g(count(0, to, ret(op("nat.sub", "b", "i"))), ret(0))).toEqual([guard("nat.sub", "b", "i")]);
+      }
+    });
+
+    test("a difference needs no guard as `to`, where below zero is no round; it does as `from`, inside `to`, and as what `to` takes away", () => {
+      expect(g(count(0, minus), ret(0))).toEqual([]);
+      expect(g(count(0, minus), ret(minus))).toEqual([guard("nat.sub", "a", "b")]);
+      expect(g(count(0, op("nat.sub", minus, 1)), ret(0))).toEqual([]);
+      expect(g(count(minus, "a"), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
+      expect(g(count(0, op("nat.add", minus, 1)), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
+      expect(g(count(0, op("nat.sub", 9, minus)), ret(0))).toEqual([guard("nat.sub", "a", "b")]);
     });
 
     test("a local that stops at a limit doesn't exceed, nor one a `break` stops there", () => {

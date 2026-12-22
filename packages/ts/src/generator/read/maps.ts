@@ -5,10 +5,10 @@
  */
 import { SymbolFlags } from "typescript/async";
 import type { CallExpression, Expression, NewExpression, PropertyAccessExpression } from "typescript/ast";
-import { isIdentifier } from "typescript/ast/is";
+import { isArrowFunction, isCallExpression, isIdentifier, isParenthesizedExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Context, declOf, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Advice, type Context, declOf, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { tagWritten } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
@@ -30,12 +30,23 @@ const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
 /** Why method `name` of a `Map` is refused; undefined for `get`, the one that is translated. */
 const noMapMethod = (name: string): Refusal | undefined => (name === "get" ? undefined : (REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a Map`, fix: OUTSIDE }));
 
-/** The refusal of each function of `Object`'s that lists what a map holds, by its name. */
-export const LISTINGS: ReadonlyMap<string, Refusal> = new Map([
-  ["keys", { what: "`Object.keys`", fix: "list the keys in TypeScript, and pass them in as an array" }],
-  ["values", { what: "`Object.values`", fix: "list the values in TypeScript, and pass them in as an array" }],
-  ["entries", { what: "`Object.entries`", fix: "list the entries in TypeScript, and pass them in as an array of records" }],
-]);
+/** The functions of `Object`'s that list what a map holds. */
+const LISTINGS = ["keys", "values", "entries"] as const;
+type ListingName = (typeof LISTINGS)[number];
+
+/** The one of {@link LISTINGS} that `name` is; undefined for any other function of `Object`'s. */
+export const listingNamed = (name: string | undefined): ListingName | undefined => LISTINGS.find((listing) => listing === name);
+
+/** The methods of an array whose answer is the same whatever order its items are in. */
+const IN_ANY_ORDER: ReadonlySet<string> = new Set(["some", "every", "includes"]);
+
+/** Bend lists a map in another order than JavaScript does. */
+const orderShows = (of: "keys" | "values"): Advice => ["the order of a record's keys is not translated", `use it only through .length, .some, .every or .includes, or pass the ${of} in as an array`];
+
+const NO_PAIR: Advice = [
+  "`Object.entries` gives pairs of a key and a value, and bend-ts has no type for a pair your types don't declare",
+  "use `Object.keys` or `Object.values` through .length, .some, .every or .includes, or pass the entries in as an array of records",
+];
 
 /** Whether `method` is one of a `Map`'s, which may be absent. */
 export const isOnMap = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => {
@@ -81,4 +92,30 @@ export const newMap = async (cx: Context, e: NewExpression, want: K | undefined)
   return want?.k === "map" && want.style === "map"
     ? { v: "entries", entries: [], k: want, at: cx.where(e) }
     : cx.refuse(e, "this `new Map()` isn't where a Map type is expected", "give it a type, e.g. a typed local: `const stock: Map<string, Nat> = new Map()`");
+};
+
+/** Whether what is read of `list`, an array, is the same in any order of its items: how many there are, or what a method of {@link IN_ANY_ORDER} says of them, by a callback that takes no position. */
+const readInAnyOrder = (list: Expression): boolean => {
+  const { parent } = list;
+  if (isParenthesizedExpression(parent)) return readInAnyOrder(parent);
+  if (!isPropertyAccessExpression(parent)) return false;
+  if (parent.name.text === "length") return true;
+  const call = parent.parent;
+  if (!IN_ANY_ORDER.has(parent.name.text) || !isCallExpression(call) || call.expression !== parent) return false;
+  const [callback] = call.arguments.map(bare);
+  return !callback || !isArrowFunction(callback) || callback.parameters.length < 2;
+};
+
+/** `Object.keys(stock)` or `Object.values(stock)`, where its order can't show. */
+export const listed = async (cx: Context, e: CallExpression, of: ListingName, scope: Scope): Promise<Value | undefined> => {
+  if (of === "entries") return cx.refuse(e, ...NO_PAIR);
+  if (!readInAnyOrder(e)) return cx.refuse(e, ...orderShows(of));
+  const [only, ...more] = e.arguments;
+  if (!only || more.length) return cx.refuse(e, `\`Object.${of}\` takes one record, and it is given ${e.arguments.length} arguments`, `write \`Object.${of}(stock)\``);
+  const map = plainOnly(cx, only, await cx.read.operand(cx, only, undefined, scope), scope);
+  if (!map) return undefined;
+  const { value, k } = map;
+  return k.k === "map" && k.style === "record"
+    ? { v: "listing", of, map: value, k: of === "keys" ? STRING : k.value, at: cx.where(e) }
+    : cx.refuse(only, `\`${only.getText()}\` is a ${kindName(k)}, and \`Object.${of}\` is translated only of a Record<string, T>`, "hold the values in a Record, or read the fields by name");
 };

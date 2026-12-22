@@ -188,21 +188,27 @@ const updateIn = (e: Expression): Step | undefined => {
   return stepIn(update) ?? longStepIn(update);
 };
 
-/** What a counted loop goes up to: its bound, which is itself counted when the loop goes `through` it (`i <= b`). */
-type UpTo = { readonly bound: Expression; readonly through: boolean };
+/** What a counted loop goes up or down to, `by` one a round: its bound, which is itself counted when the loop goes `through` it (`i <= b`, `i >= b`). */
+type Limit = { readonly by: Step["by"]; readonly bound: Expression; readonly through: boolean };
 
-/** What the test `i < b` or `i <= b` says that `index` goes up to; undefined for any other test. */
-const upToIn = (condition: Expression): (UpTo & { readonly index: Identifier }) | undefined => {
+/** The tests that go on until a loop which steps that way gets to its bound: the one that stops before it, and the one that goes through it. */
+const LIMITS = {
+  "+": { before: SyntaxKind.LessThanToken, through: SyntaxKind.LessThanEqualsToken, written: "a `for` loop with a condition other than `i < n` or `i <= n`" },
+  "-": { before: SyntaxKind.GreaterThanToken, through: SyntaxKind.GreaterThanEqualsToken, written: "a `for` loop that counts down with a condition other than `i > n` or `i >= n`" },
+} as const;
+
+/** What the test `condition` says that `index` goes to, in a loop that steps `by` one: `i < b` or `i <= b` up, `i > b` or `i >= b` down; undefined for any other test. */
+const limitIn = (condition: Expression, by: Step["by"]): (Limit & { readonly index: Identifier }) | undefined => {
   const test = bare(condition);
   if (!isBinaryExpression(test)) return undefined;
   const index = bare(test.left);
   const { kind } = test.operatorToken;
-  if (!isIdentifier(index) || (kind !== SyntaxKind.LessThanToken && kind !== SyntaxKind.LessThanEqualsToken)) return undefined;
-  return { index, bound: test.right, through: kind === SyntaxKind.LessThanEqualsToken };
+  const { before, through } = LIMITS[by];
+  return isIdentifier(index) && (kind === before || kind === through) ? { index, by, bound: test.right, through: kind === through } : undefined;
 };
 
-/** What the head of a counted loop writes: its index, the value that starts at, and what it goes up to. */
-type Counting = UpTo & { readonly index: Identifier; readonly from: Expression };
+/** What the head of a counted loop writes: its index, the value that starts at, and what it goes to. */
+type Counting = Limit & { readonly index: Identifier; readonly from: Expression };
 
 /** The index `st` declares and the value it starts at; or what the loop is called, when it declares anything else. */
 const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | "from"> | string => {
@@ -214,7 +220,7 @@ const startIn = ({ initializer: head }: ForStatement): Pick<Counting, "index" | 
   return only.initializer ? { index: only.name, from: only.initializer } : "a `for` loop with no start";
 };
 
-/** The head of `st`, when that is `let i = a; i < b; i++` or its like; or what the loop is called, when it is any other. */
+/** The head of `st`, when that is `let i = a; i < b; i++`, `let i = a; i > b; i--` or their like; or what the loop is called, when it is any other. */
 export const countingIn = (st: ForStatement): Counting | string => {
   const start = startIn(st);
   if (typeof start === "string") return start;
@@ -222,9 +228,8 @@ export const countingIn = (st: ForStatement): Counting | string => {
   if (!st.incrementor) return "a `for` loop with no update";
   const step = updateIn(st.incrementor);
   if (!step || !isNamed(step.target, start.index.text)) return "a `for` loop with a step other than one";
-  if (step.by === "-") return "a `for` loop that counts down";
-  const upTo = upToIn(st.condition);
-  return upTo?.index.text === start.index.text ? { ...upTo, ...start } : "a `for` loop with a condition other than `i < n` or `i <= n`";
+  const limit = limitIn(st.condition, step.by);
+  return limit?.index.text === start.index.text ? { ...limit, ...start } : LIMITS[step.by].written;
 };
 
 /** Whether `n` is a loop that bend-ts reads. */
@@ -234,18 +239,18 @@ export const isLoop = (n: Node): n is ForOfStatement | ForStatement | WhileState
 const cutsShort = (n: Node, inSwitch = false): boolean =>
   isContinueStatement(n) || (isBreakStatement(n) && !inSwitch) || (!isLoop(n) && (n.forEachChild((part) => cutsShort(part, inSwitch || isSwitchStatement(n)) || undefined) ?? false));
 
-/** What a `while` that counts writes: its counter where the test reads it and where the last statement steps it, what that goes up to, and the statements each round runs before the step. */
-type CountingWhile = UpTo & { readonly index: Identifier; readonly stepped: Identifier; readonly rounds: readonly Statement[] };
+/** What a `while` that counts writes: its counter where the test reads it and where the last statement steps it, what that goes to, and the statements each round runs before the step. */
+type CountingWhile = Limit & { readonly index: Identifier; readonly stepped: Identifier; readonly rounds: readonly Statement[] };
 
-/** What `st` writes, when it is `while (i < b) { ...; i++; }` or its like, and nothing in it skips the step or leaves the loop early; undefined for any other `while`. */
+/** What `st` writes, when it is `while (i < b) { ...; i++; }`, `while (i > b) { ...; i--; }` or their like, and nothing in it skips the step or leaves the loop early; undefined for any other `while`. */
 export const countingWhileIn = (st: WhileStatement): CountingWhile | undefined => {
-  const upTo = upToIn(st.expression);
   const body = isBlock(st.statement) ? [...st.statement.statements] : [st.statement];
   const last = body.pop();
   const step = last && isExpressionStatement(last) ? updateIn(last.expression) : undefined;
-  const stepped = step?.by === "+" ? bare(step.target) : undefined;
-  if (!upTo || !stepped || !isIdentifier(stepped) || body.some((part) => cutsShort(part))) return undefined;
-  return { ...upTo, stepped, rounds: body };
+  const limit = step && limitIn(st.expression, step.by);
+  const stepped = step && bare(step.target);
+  if (!limit || !stepped || !isIdentifier(stepped) || body.some((part) => cutsShort(part))) return undefined;
+  return { ...limit, stepped, rounds: body };
 };
 
 /** The names that pattern `to` gives the parts of an entry of `xs.entries()`: `i` and `x` for `[i, x]`, where either may be left out; undefined for any other pattern. */

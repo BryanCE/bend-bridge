@@ -140,6 +140,7 @@ You trust these parts, and nothing proves them:
 | Form | Example |
 |---|---|
 | `switch` on a union's tag or a string-literal union | `switch (state.status) { case "open": ... }` |
+| `switch` on a `string`, a `boolean`, a `Nat`, a `U32` or an `Int`, with a literal in each `case` and any `default` last | `switch (code) { case "a": case "b": return 1; default: return 0; }` |
 | `if` on a tag or a boolean | `if (state.status !== "open") return 0;` |
 | `typeof` on a union of `string`, `boolean` and one number type, in an `if`, a `switch`, `? :`, `&&` or `\|\|` | `if (typeof value === "string") return value;`, where `value` is a `string \| Nat` |
 | a tag test as a value | `return size !== "small";` |
@@ -152,22 +153,24 @@ You trust these parts, and nothing proves them:
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
 | a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
-| array literals, with spreads | `[a, b]`, `[first, ...rest]` |
+| array literals, with spreads, where TypeScript gives them an array type that bend-ts reads; an empty one, or one with a plain number in it, needs a typed place | `[a, b]`, `[first, ...rest]`, `[header, ...rows].join("\n")`, `const none: Nat[] = [];` |
 | a list built with `push` or `unshift` on a fresh local array | `const out: Nat[] = []; for (const x of xs) { if (x > 0) out.push(x); }` |
 | `for...of` over an array, with each item's index from `entries` or `keys` | `for (const x of xs) last = x;`, `for (const [i, x] of xs.entries()) if (x > i) last = i;`, `for (const i of xs.keys()) last = i;` |
 | `forEach` over an array, where `return` goes on to the next item, with the index as the second parameter | `xs.forEach((x) => { if (x > 0) out.push(x); });`, `xs.forEach((x, i) => { if (x > i) out.push(i); });` |
-| a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
-| a `while` that counts a `let` local up by one, as its last statement, to a bound the body leaves alone | `let i = 0; while (i < n) { on = !on; i++; }` |
+| a counted loop, up or down by one | `for (let i = 0; i < n; i++) on = !on;`, `for (let i = xs.length - 1; i >= 0; i--) out.push(xs[i] ?? 0);` |
+| a `while` that counts a `let` local up or down by one, as its last statement, to a bound the body leaves alone | `let i = 0; while (i < n) { on = !on; i++; }`, `let i = n; while (i > 0) { on = !on; i--; }` |
 | `break` and `continue` in a `for` or `for...of` loop | `if (x.done) break;` |
-| `findIndex` and `indexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")` |
+| `findIndex`, `indexOf`, `findLastIndex` and `lastIndexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")`, `xs.findLastIndex((x) => x > 5)`, `names.lastIndexOf("ada")` |
+| `includes`, `indexOf` and `lastIndexOf` for an item of any type that `===` compares, one that may be absent included | `flags.includes(true)`, `roles.indexOf("owner")` |
 | `toReversed`, and `reverse` on a copy or a fresh local array | `xs.toReversed()`, `[...xs].reverse()`, `const out = [...xs]; out.reverse();` |
 | `toSorted`, and `sort` on a copy or a fresh local array, by the difference of a number of each item, with `\|\|` before what settles a tie | `xs.toSorted((a, b) => b - a)`, `[...users].sort((a, b) => a.age - b.age \|\| a.id - b.id)` |
 | `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
-| `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
+| `some`, `every`, `filter`, `find`, `findLast`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.findLast((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
 | the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
 | a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
+| the keys or the values of a `Record<string, T>`, only through `length`, `some`, `every` or `includes`, with no index in the callback | `Object.keys(stock).length`, `Object.keys(stock).includes(sku)`, `Object.values(stock).some((n) => n > 2)` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
-| an item taken apart by a pattern in a callback of `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap`, `reduce`, `forEach`, `sort` and `toSorted`, with defaults | `log.filter(({ allowed }) => !allowed)`, `users.toSorted(({ age: a }, { age: b }) => a - b)` |
+| an item taken apart by a pattern in a callback of `some`, `every`, `filter`, `find`, `findIndex`, `findLast`, `findLastIndex`, `map`, `flatMap`, `reduce`, `forEach`, `sort` and `toSorted`, with defaults | `log.filter(({ allowed }) => !allowed)`, `users.toSorted(({ age: a }, { age: b }) => a - b)` |
 | `===` and `!==` between a value that may be absent and one that never is: a string, a number, a boolean or a string literal | `roleOf(doc, id) === "editor"`, `user.nickname !== name`, `user.verified === true` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)`, `Math.ceil(a / b)` |
@@ -175,7 +178,9 @@ You trust these parts, and nothing proves them:
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
+| a string literal, with any character but half of a surrogate pair | `"\n"`, `"\t"`, `'"'`, `"\\"`, `"café"`, `"😀"` |
 | strings: `===`, `!==`, `+`, templates, `length`, `startsWith`, `endsWith`, `includes`, `trim`, `trimStart`, `trimEnd`, and `split` by a literal | `` `${first} ${last}` ``, `name.length <= 20`, `sku.startsWith("gift-")`, `line.trim().split(",")` |
+| `repeat` on a string literal, and `padStart` and `padEnd` with one character, by a count with an upper bound | `"#".repeat(3)`, `if (n <= 1000) return "-".repeat(n);`, `code.padStart(4, "0")`, `name.padEnd(20)` |
 | `slice` or `substring` that cuts off a string literal the string variable was just tested to start or end with | `tag.startsWith("#") ? tag.slice(1) : tag`, `if (!file.endsWith(".ts")) return file; return file.slice(0, -3);` |
 | a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
@@ -184,6 +189,7 @@ You trust these parts, and nothing proves them:
 | generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
 | string enums | `user.level === Level.Pro` |
 | an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `const [first = 0] = xs`, `xs.slice(1)`, `xs.slice()` |
+| `slice` and `at` by a literal position from the end, on an array that a variable or a field holds | `xs.slice(0, -1)`, `history.past.slice(-2)`, `xs.at(-1)` |
 
 A function that a selected function calls is translated with it and needs no tag. Export every named
 type your functions use, because the generated code names it. A type written inline in a signature,
@@ -203,7 +209,9 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `<` on a string, or a part of one by position: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)` | JavaScript goes by UTF-16 units, and Bend has characters. | For `slice` and `substring`, test `s.startsWith("...")` first and cut by that length. Compute any other outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
-| `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
+| `Object.keys(stock)` or `Object.values(stock)` held in a local, looped over, mapped, joined or indexed | Bend lists a record's keys in another order than JavaScript. | Use it only through `.length`, `.some`, `.every` or `.includes`, or pass the keys or values in as an array. |
+| `Object.entries(stock)` | It gives `[key, value]` pairs, and bend-ts has no type for a pair your types don't declare. | Use `Object.keys` or `Object.values` as above, or pass the entries in as an array of records. |
+| `do...while`, a `while` or `for` that doesn't count up or down by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 
@@ -505,6 +513,7 @@ TypeScript. It has nested objects, dates, optional fields, signed numbers, maps 
 |---|---|
 | A law isn't proven, or a change broke a proof | The failing proof step. No TS file is written. |
 | A law has no proof at all | `this law has no proof: <name>` |
+| TypeScript reports an error in a file bend-ts reads: your types file, a file with a selected function or a helper one calls, or a laws file | Each error, with its file and line, before any law runs. Nothing is written. |
 | A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
 | A selected function has no law, a selection rule is broken, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
 | A TS law is false in a case the generated inputs missed, and Bend shows it | `this law is false: <name> (<file>:<line>)`, the case, and what each side is there. No TS file is written. |
@@ -527,7 +536,7 @@ TypeScript. It has nested objects, dates, optional fields, signed numbers, maps 
 | `T[]` | `List<T>` | |
 | `T \| null`, `x?: T`, `x?: T \| null` | `Maybe<T>` | Comes back as `null` or a missing field, as your type says (`x?: T \| null` comes back as `null`). A required `T \| null` field that is missing is an error, and so is `null` in an `x?: T` field. |
 | `[A, B]` (fixed length) | a generated record | |
-| `Record<string, T>`, `Map<string, T>` | Bend `Map<T>` | Comes back as the same JS shape. A `Record` takes plain objects only (not a `Set`, `Date` or class instance). |
+| `Record<string, T>`, `Map<string, T>` | Bend `Map<T>` | Comes back as the same JS shape, with its keys in any order. A `Record` takes plain objects only (not a `Set`, `Date` or class instance). |
 | `Date` | `Nat` (ms since 1970) | Also takes an ISO date string (`2026-12-20`). Dates before 1970 are rejected. |
 | `any`, `unknown`, plain `number`, `bigint`, `Set`, number-keyed maps, optional/rest tuple elements, functions, `Promise`, classes, template literal types, symbols, open generics, untagged unions of objects | | Build error, with a fix for each. |
 
