@@ -1289,13 +1289,13 @@ describe("host IR -> Bend", () => {
         expect(problems(NAT, folded(v("xs"), "x", NAT, NAT, nat(0), v("x")))).toEqual(["`acc` is bound again where it already has a value"]);
         const own = (item: string, acc: string, body: Value): Value => ({ v: "over", how: "fold", list: v("xs"), item, k: NAT, acc, init: nat(0), to: NAT, body, at });
         expect(problems(NAT, own("n", "n", v("n")))).toEqual(["`n` is bound again where it already has a value"]);
-        expect(problems(NAT, own("x", "sum", { v: "call", fn: "f", args: [v("xs"), v("ms"), v("sum")], at }))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+        expect(problems(NAT, own("x", "sum", { v: "call", fn: "f", args: [v("xs"), v("ms"), v("sum")], at }))).toEqual(["f calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends"]);
       });
 
       test("an item named as a variable already there, and a call to itself in a body, are refused", () => {
         const problems = (value: Value) => lower(fn("f", { xs: NATS, x: NAT }, BOOL, ret(value))).problems.map((p) => p.problem);
         expect(problems(over("some", v("xs"), "x", NAT, op("nat.eq", v("x"), nat(1))))).toEqual(["`x` is bound again where it already has a value"]);
-        expect(problems(over("some", v("xs"), "y", NAT, { v: "call", fn: "f", args: [v("xs"), v("y")], at }))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+        expect(problems(over("some", v("xs"), "y", NAT, { v: "call", fn: "f", args: [v("xs"), v("y")], at }))).toEqual(["f calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends"]);
       });
 
       test("in a law, the length of a list is written in the law itself", () => {
@@ -2007,6 +2007,19 @@ describe("host IR -> Bend", () => {
           expect(run("cost", tree, 10)).toBe(20 + (60 + 20) + 20 + 50 + (10 + 10));
           expect([run("cost", part(2), 1), run("cost", part(2, [part(1)]), 1), run("cost", part(2, [], [part(1)]), 1)]).toEqual([2, 4, 3]);
           expect(run("twice", part(1, [part(2, [part(3)])]))).toBe(1 + 2 * (2 + 6));
+        }, T);
+
+        test("the position of a child beside its answer, and an argument read from another record", async () => {
+          const placed: Value = { v: "over", how: "fold", list: needs, item: "c", index: "i", k: PART, acc: "sum", init: nat(0), to: NAT, body: plus(v("sum"), op("nat.mul", plus(v("i"), field("c", "qty")), callOf("placed", v("c")))), at };
+          const less = make(CART, undefined, { qty: op("nat.sub", field("cart", "qty"), nat(1)) });
+          const { module, run } = await agreed(
+            ofPart("placed", NAT, ret(plus(nat(1), placed))),
+            fn("fits", { cart: CART, part: PART }, BOOL, ret(op("bool.and", op("nat.le", field("part", "qty"), field("cart", "qty")), over("every", needs, PART, callOf("fits", less, v("c")))))),
+          );
+          expect(module).toContain("def fits.pass_cart(cart: T.Cart) -> T.Cart:");
+          expect(run("placed", part(0, [part(2), part(3, [part(1)]), part(1)]))).toBe(1 + 2 + 4 * 2 + 3);
+          const tree = part(3, [part(2, [part(1)]), part(1)]);
+          expect([run("fits", { qty: 3 }, tree), run("fits", { qty: 2 }, tree), run("fits", { qty: 3 }, part(3, [part(2, [part(2)])]))]).toEqual([true, false, false]);
         }, T);
 
         test("a call on what isn't a part of the parameter, and one given what the loop changes, are refused", () => {
