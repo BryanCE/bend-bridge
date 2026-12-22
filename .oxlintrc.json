@@ -129,7 +129,8 @@
         "examples/**"
       ],
       "rules": {
-        "typescript/consistent-type-definitions": "off"
+        "typescript/consistent-type-definitions": "off",
+        "typescript/switch-exhaustiveness-check": "off"
       }
     },
     {

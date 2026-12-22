@@ -22,6 +22,7 @@ bun run compile    # bend-ts compiled ahead of time -> packages/ts-<platform>-<a
 | `packages/core` | `@bend-bridge/core`: the language-neutral half. The type description (IR), Bend code generation, reading compiled Bend modules, the prove/compile steps, `int.bend`. No host-language code. |
 | `packages/ts` | `@bend-bridge/ts`: the TypeScript target. Runtime (what apps import), generator (TS types -> IR, IR -> TS), the `bend-ts` CLI. |
 | `examples/payments` | A real app using `@bend-bridge/ts`. The end-to-end tests build copies of it. |
+| `examples/*` | Small apps with laws. `packages/ts/test/examples.test.ts` builds every folder here and expects every proof to check. |
 | `docs/DESIGN.md` | Design notes, type coverage, what was tested and why. |
 | `experiments/` | The prototypes this grew from. History only; not part of the workspace. |
 

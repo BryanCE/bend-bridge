@@ -1,0 +1,20 @@
+import { eq, implies, law } from "@bend-bridge/ts";
+import type { Nat } from "@bend-bridge/ts";
+import { book, cancel, contains, firstFree, forRoom, isEmpty, overlaps, span, taken, type Booking, type Slot } from "./slots.ts";
+
+export const overlap_is_symmetric = law((a: Slot, b: Slot) => eq(overlaps(a, b), overlaps(b, a)));
+export const an_empty_slot_overlaps_nothing_it_contains = law((a: Slot) => implies(isEmpty(a), () => eq(overlaps(a, a), false)));
+export const a_real_slot_overlaps_itself = law((a: Slot) => implies(!isEmpty(a), () => eq(overlaps(a, a), true)));
+export const a_slot_contains_itself = law((a: Slot) => eq(contains(a, a), true));
+export const a_span_contains_its_first = law((a: Slot, b: Slot) => eq(contains(span(a, b), a), true));
+export const a_span_contains_its_second = law((a: Slot, b: Slot) => eq(contains(span(a, b), b), true));
+export const span_is_symmetric = law((a: Slot, b: Slot) => eq(span(a, b), span(b, a)));
+export const nothing_is_taken_in_an_empty_calendar = law((room: string, slot: Slot) => eq(taken([], room, slot), false));
+export const an_empty_slot_cannot_be_booked = law((bookings: Booking[], booking: Booking) => implies(isEmpty(booking.slot), () => eq(book(bookings, booking), { ok: false, reason: "empty" })));
+export const a_taken_slot_cannot_be_booked = law((bookings: Booking[], booking: Booking) => implies(!isEmpty(booking.slot) && taken(bookings, booking.room, booking.slot), () => eq(book(bookings, booking), { ok: false, reason: "taken" })));
+export const cancel_never_adds = law((bookings: Booking[], id: string, owner: string) => eq(cancel(bookings, id, owner).length <= bookings.length, true));
+export const cancel_twice_is_cancel = law((bookings: Booking[], id: string, owner: string) => eq(cancel(cancel(bookings, id, owner), id, owner), cancel(bookings, id, owner)));
+export const a_room_never_has_more_than_all = law((bookings: Booking[], room: string) => eq(forRoom(bookings, room).length <= bookings.length, true));
+export const first_free_is_never_earlier = law((bookings: Booking[], room: string, from: Nat) => eq(firstFree(bookings, room, from) >= from, true));
+export const first_free_in_an_empty_calendar = law((room: string, from: Nat) => eq(firstFree([], room, from), from));
+export const a_backwards_slot_is_empty = law((start: Nat) => eq(isEmpty({ start, end: 0 }), true));

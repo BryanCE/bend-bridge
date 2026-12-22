@@ -1,0 +1,21 @@
+import { eq, law } from "@bend-bridge/ts";
+import type { Nat } from "@bend-bridge/ts";
+import { column, fields, isComment, isRagged, longest, nonEmpty, parse, render, toLine, withoutComments, wordCount, type Table } from "./text.ts";
+
+export const fields_are_trimmed = law(() => eq(fields(" a, b ,c"), ["a", "b", "c"]));
+export const a_line_of_one_value_is_the_value = law((value: string) => eq(toLine([value]), value));
+export const a_line_round_trips = law(() => eq(toLine(fields("a,b,c")), "a,b,c"));
+export const filtering_blank_lines_twice_is_once = law((lines: string[]) => eq(nonEmpty(nonEmpty(lines)), nonEmpty(lines)));
+export const no_blank_line_is_kept = law((lines: string[]) => eq(nonEmpty(lines).includes(""), false));
+export const nothing_has_no_words = law(() => eq(wordCount(""), 0));
+export const three_words = law(() => eq(wordCount("a  b c"), 3));
+export const no_words_no_length = law(() => eq(longest([]), 0));
+export const the_longest_is_at_least_the_first = law((word: string, rest: string[]) => eq(longest([word, ...rest]) >= word.length, true));
+export const a_hash_line_is_a_comment = law(() => eq(isComment("  # note"), true));
+export const no_comment_is_kept = law((lines: string[]) => eq(withoutComments(lines).some((line) => isComment(line)), false));
+export const dropping_comments_never_adds = law((lines: string[]) => eq(withoutComments(lines).length <= lines.length, true));
+export const nothing_parses_to_an_empty_table = law(() => eq(parse([]), { header: [], rows: [] }));
+export const only_comments_parse_to_an_empty_table = law(() => eq(parse(["# a", "", "#b"]), { header: [], rows: [] }));
+export const a_column_has_one_value_for_each_row = law((table: Table, index: Nat) => eq(column(table, index).length, table.rows.length));
+export const a_table_with_no_rows_is_not_ragged = law((header: string[]) => eq(isRagged({ header, rows: [] }), false));
+export const a_header_alone_renders_as_its_line = law((header: string[]) => eq(render({ header, rows: [] }), toLine(header)));

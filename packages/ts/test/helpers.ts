@@ -36,14 +36,11 @@ const GENERATED_JSON = ["bend-ts.lock.json", "bend-ts.report.json"];
 /** The folder a build generates into when the config names no other. */
 const GENERATED_FOLDER = "bend-ts";
 
-/** The apps under examples/ the end-to-end tests build. */
-export type Example = "payments" | "access";
-
 /**
  * A fresh copy of `example` in `dir`, WITHOUT any generated file, so every test starts from what
  * a developer writes by hand. Its packages are installed in `installedIn`.
  */
-export function copyExample(example: Example, dir: string, installedIn = dir): void {
+export function copyExample(example: string, dir: string, installedIn = dir): void {
   const source = join(REPO, "examples", example);
   rmSync(dir, { recursive: true, force: true });
   cpSync(source, dir, {
@@ -65,7 +62,7 @@ export function copyExample(example: Example, dir: string, installedIn = dir): v
 }
 
 /** A fresh copy of `example` in {@link WORK}, by `name`. */
-export function workCopy(name: string, example: Example = "payments"): string {
+export function workCopy(name: string, example = "payments"): string {
   const dir = join(WORK, name);
   copyExample(example, dir);
   return dir;

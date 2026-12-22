@@ -1,0 +1,31 @@
+import type { Nat } from "@bend-bridge/ts";
+
+export type Stock = Record<string, Nat>;
+export type Item = { sku: string; qty: Nat };
+
+/** @bend-ts */
+export function inStock(stock: Stock, sku: string): boolean {
+  const have = stock[sku];
+  return have === undefined ? false : have > 0;
+}
+
+/** @bend-ts */
+export function available(stock: Stock, item: Item): boolean {
+  return (stock[item.sku] ?? 0) >= item.qty;
+}
+
+/** @bend-ts */
+export function isGift(sku: string): boolean {
+  return sku.startsWith("gift-");
+}
+
+/** @bend-ts */
+export function skus(items: Item[]): string[] {
+  return items.map((item) => item.sku);
+}
+
+/** @bend-ts */
+export function find(items: Item[], sku: string): Item | undefined {
+  return items.find((item) => item.sku === sku);
+}
+

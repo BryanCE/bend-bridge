@@ -22,8 +22,305 @@
         "typescript": "7.1.2",
       },
     },
+    "examples/account": {
+      "name": "@bend-bridge/example-account",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/acl": {
+      "name": "@bend-bridge/example-acl",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/big-numbers": {
+      "name": "@bend-bridge/example-big-numbers",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/board": {
+      "name": "@bend-bridge/example-board",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/cards": {
+      "name": "@bend-bridge/example-cards",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/cart": {
+      "name": "@bend-bridge/example-cart",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/checkout": {
+      "name": "@bend-bridge/example-checkout",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/flags": {
+      "name": "@bend-bridge/example-flags",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/form": {
+      "name": "@bend-bridge/example-form",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/history": {
+      "name": "@bend-bridge/example-history",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/ledger": {
+      "name": "@bend-bridge/example-ledger",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/notes": {
+      "name": "@bend-bridge/example-notes",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/pages": {
+      "name": "@bend-bridge/example-pages",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/pair": {
+      "name": "@bend-bridge/example-pair",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
     "examples/payments": {
       "name": "@bend-bridge/example-payments",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/plan": {
+      "name": "@bend-bridge/example-plan",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/queue": {
+      "name": "@bend-bridge/example-queue",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/rules": {
+      "name": "@bend-bridge/example-rules",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/seats": {
+      "name": "@bend-bridge/example-seats",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/shapes": {
+      "name": "@bend-bridge/example-shapes",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/slots": {
+      "name": "@bend-bridge/example-slots",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/stock": {
+      "name": "@bend-bridge/example-stock",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/tags": {
+      "name": "@bend-bridge/example-tags",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/tasks": {
+      "name": "@bend-bridge/example-tasks",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/text": {
+      "name": "@bend-bridge/example-text",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/throws": {
+      "name": "@bend-bridge/example-throws",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/throws-in-loops": {
+      "name": "@bend-bridge/example-throws-in-loops",
+      "version": "0.0.0",
+      "dependencies": {
+        "@bend-bridge/ts": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/node": "^22.0.0",
+        "typescript": "7.1.2",
+      },
+    },
+    "examples/users": {
+      "name": "@bend-bridge/example-users",
       "version": "0.0.0",
       "dependencies": {
         "@bend-bridge/ts": "workspace:*",
@@ -83,7 +380,61 @@
 
     "@bend-bridge/example-access": ["@bend-bridge/example-access@workspace:examples/access"],
 
+    "@bend-bridge/example-account": ["@bend-bridge/example-account@workspace:examples/account"],
+
+    "@bend-bridge/example-acl": ["@bend-bridge/example-acl@workspace:examples/acl"],
+
+    "@bend-bridge/example-big-numbers": ["@bend-bridge/example-big-numbers@workspace:examples/big-numbers"],
+
+    "@bend-bridge/example-board": ["@bend-bridge/example-board@workspace:examples/board"],
+
+    "@bend-bridge/example-cards": ["@bend-bridge/example-cards@workspace:examples/cards"],
+
+    "@bend-bridge/example-cart": ["@bend-bridge/example-cart@workspace:examples/cart"],
+
+    "@bend-bridge/example-checkout": ["@bend-bridge/example-checkout@workspace:examples/checkout"],
+
+    "@bend-bridge/example-flags": ["@bend-bridge/example-flags@workspace:examples/flags"],
+
+    "@bend-bridge/example-form": ["@bend-bridge/example-form@workspace:examples/form"],
+
+    "@bend-bridge/example-history": ["@bend-bridge/example-history@workspace:examples/history"],
+
+    "@bend-bridge/example-ledger": ["@bend-bridge/example-ledger@workspace:examples/ledger"],
+
+    "@bend-bridge/example-notes": ["@bend-bridge/example-notes@workspace:examples/notes"],
+
+    "@bend-bridge/example-pages": ["@bend-bridge/example-pages@workspace:examples/pages"],
+
+    "@bend-bridge/example-pair": ["@bend-bridge/example-pair@workspace:examples/pair"],
+
     "@bend-bridge/example-payments": ["@bend-bridge/example-payments@workspace:examples/payments"],
+
+    "@bend-bridge/example-plan": ["@bend-bridge/example-plan@workspace:examples/plan"],
+
+    "@bend-bridge/example-queue": ["@bend-bridge/example-queue@workspace:examples/queue"],
+
+    "@bend-bridge/example-rules": ["@bend-bridge/example-rules@workspace:examples/rules"],
+
+    "@bend-bridge/example-seats": ["@bend-bridge/example-seats@workspace:examples/seats"],
+
+    "@bend-bridge/example-shapes": ["@bend-bridge/example-shapes@workspace:examples/shapes"],
+
+    "@bend-bridge/example-slots": ["@bend-bridge/example-slots@workspace:examples/slots"],
+
+    "@bend-bridge/example-stock": ["@bend-bridge/example-stock@workspace:examples/stock"],
+
+    "@bend-bridge/example-tags": ["@bend-bridge/example-tags@workspace:examples/tags"],
+
+    "@bend-bridge/example-tasks": ["@bend-bridge/example-tasks@workspace:examples/tasks"],
+
+    "@bend-bridge/example-text": ["@bend-bridge/example-text@workspace:examples/text"],
+
+    "@bend-bridge/example-throws": ["@bend-bridge/example-throws@workspace:examples/throws"],
+
+    "@bend-bridge/example-throws-in-loops": ["@bend-bridge/example-throws-in-loops@workspace:examples/throws-in-loops"],
+
+    "@bend-bridge/example-users": ["@bend-bridge/example-users@workspace:examples/users"],
 
     "@bend-bridge/ts": ["@bend-bridge/ts@workspace:packages/ts"],
 

@@ -54,7 +54,9 @@ Ask Bryan a question once.
 
 ## Scratch
 
-Task files, reports and trial apps go in `~/bend-bridge-scratch`, never in `/tmp`.
+Tests, sample apps and anything the project depends on go in this repo and are committed. Sample apps go in
+`examples/`; `packages/ts/test/examples.test.ts` builds every one. Only your own small scripts, task files and logs go in
+`~/bend-bridge-scratch`, never in `/tmp`.
 
 ## Stop
 

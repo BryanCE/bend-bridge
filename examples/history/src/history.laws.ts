@@ -1,0 +1,20 @@
+import { eq, implies, law } from "@bend-bridge/ts";
+import type { Nat } from "@bend-bridge/ts";
+import { apply, canRedo, canUndo, commit, depth, redo, replay, start, undo, type Doc, type Edit, type History } from "./history.ts";
+
+export const a_new_history_has_nothing_to_undo = law((doc: Doc) => eq(canUndo(start(doc)), false));
+export const a_new_history_has_nothing_to_redo = law((doc: Doc) => eq(canRedo(start(doc)), false));
+export const clear_empties_the_doc = law((doc: Doc) => eq(apply(doc, { type: "clear" }), { text: "", cursor: 0 }));
+export const a_move_stays_inside_the_text = law((doc: Doc, to: Nat) => eq(apply(doc, { type: "move", to }).cursor <= doc.text.length, true));
+export const a_commit_can_be_undone = law((history: History, edit: Edit) => eq(canUndo(commit(history, edit)), true));
+export const a_commit_drops_the_future = law((history: History, edit: Edit) => eq(canRedo(commit(history, edit)), false));
+export const undo_after_commit_restores_the_present = law((history: History, edit: Edit) => eq(undo(commit(history, edit)).present, history.present));
+export const undo_after_commit_restores_the_past = law((history: History, edit: Edit) => eq(undo(commit(history, edit)).past, history.past));
+export const undo_with_no_past_changes_nothing = law((present: Doc, future: Doc[]) => eq(undo({ past: [], present, future }), { past: [], present, future }));
+export const redo_with_no_future_changes_nothing = law((past: Doc[], present: Doc) => eq(redo({ past, present, future: [] }), { past, present, future: [] }));
+export const redo_undoes_undo = law((history: History) => implies(canUndo(history), () => eq(redo(undo(history)), history)));
+export const undo_undoes_redo = law((history: History) => implies(canRedo(history), () => eq(undo(redo(history)), history)));
+export const undo_keeps_the_depth = law((history: History) => eq(depth(undo(history)), depth(history)));
+export const redo_keeps_the_depth = law((history: History) => eq(depth(redo(history)), depth(history)));
+export const a_replay_has_one_past_for_each_edit = law((doc: Doc, edits: Edit[]) => eq(replay(doc, edits).past.length, edits.length));
+export const a_replay_has_no_future = law((doc: Doc, edits: Edit[]) => eq(canRedo(replay(doc, edits)), false));
