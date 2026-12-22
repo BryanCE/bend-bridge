@@ -67,7 +67,7 @@ describe("a number among the plain values of a type", () => {
   test("a choice by case has it too, and its guard spells the value", () => {
     const less: Value = { v: "cases", on: v("label"), name: "it", type: LABEL, arms: [{ tags: ["string"], value: v(0) }], otherwise: op("nat.sub", "it", "b"), at };
     expect(check(fn("f", { label: LABEL, b: NAT }, [ret(less)]))).toEqual([guard("nat.sub", "label", "b")]);
-    expect(check(fn("f", { label: LABEL, b: NAT }, [ret(op("nat.div", "b", less))]))).toContainEqual(guard("nat.div", "b", '(typeof label === "string" ? 0 : (label - b))'));
+    expect(check(fn("f", { label: LABEL, b: NAT }, [ret(op("nat.div", "b", less))]))).toContainEqual({ ...guard("nat.div", "b", '(typeof label === "string" ? 0 : (label - b))'), right: 'typeof label === "string" ? 0 : (label - b)' });
   });
 
   test("a wrapped number keeps its range, and one of two values has the range of both", () => {

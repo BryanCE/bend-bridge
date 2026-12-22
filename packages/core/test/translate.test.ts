@@ -492,11 +492,11 @@ describe("host IR -> Bend", () => {
       test("with the other cases gone, what is left is the plain value: after returns in a row, and in a value chosen after one", async () => {
         const plusOne = op("nat.add", v("cell"), nat(1));
         const inRow = fn("inRow", { cell: CELL }, NAT, when("cell", "string", ret(op("string.length", v("cell")))), when("cell", "boolean", ret(nat(0))), ret(plusOne));
-        const after = fn("after", { cell: CELL, limit: NAT }, NAT, when("cell", "string", ret(nat(9))), ret(op("nat.add", v("limit"), byCase(v("cell"), CELL, { boolean: nat(0) }, v("it")))));
+        const after = fn("after", { cell: CELL, limit: NAT }, NAT, when("cell", "string", ret(nat(9))), { s: "let", name: "more", k: NAT, value: op("nat.add", v("limit"), nat(1)), at }, ret(op("nat.add", v("more"), byCase(v("cell"), CELL, { boolean: nat(0) }, v("it")))));
         // Two cases go on, so the value is still the whole there.
         const kept = fn("kept", { cell: CELL }, CELL, when("cell", "string", ret(wrap("Cell", "boolean", { v: "lit", k: BOOL, value: false, at }))), ret(v("cell")));
         const { run } = await agreed(inRow, after, kept);
-        expect(["home", true, 7].flatMap((x) => [run("inRow", x), run("after", x, 2), run("kept", x)])).toEqual([4, 9, false, 0, 2, true, 8, 9, 7]);
+        expect(["home", true, 7].flatMap((x) => [run("inRow", x), run("after", x, 2), run("kept", x)])).toEqual([4, 9, false, 0, 3, true, 8, 10, 7]);
       }, T);
 
       test("a local, a loop and a helper def carry it", async () => {

@@ -224,13 +224,13 @@ const callsInside = (x: Term): readonly Call[] =>
 
 /**
  * The helper laws about conditions wherever they are in a refused goal of Bend type `type`, the innermost first: one for each call in it
- * that `isCondition` says is a Bool Bend can't compute, told what the law says of smaller values. A side that is itself a condition
- * isn't split: the goal says what it is.
+ * that `isCondition` says is a Bool Bend can't compute, told what the law says of smaller values. A side that is itself a condition, or
+ * puts conditions together with `&&`, `||` and `!`, isn't split on those: the goal says what they are, and {@link tableHelpers} is about them.
  */
 export function* conditionHelpers(stuck: Stuck, type: string, isCondition: (at: Call) => boolean): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  const calls = new Map(sides.flatMap(callsInside).map((at) => [showTerm(at), at]));
+  const calls = new Map(sides.flatMap(atomsOf).flatMap(callsInside).map((at) => [showTerm(at), at]));
   for (const c of calls.values()) if (isCondition(c)) yield helperOn(c, sides, stuck, type);
 }
 

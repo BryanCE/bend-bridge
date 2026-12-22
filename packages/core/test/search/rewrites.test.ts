@@ -116,7 +116,8 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
     const { found, open, attempts } = find([l]);
     expect(found).toEqual([]);
     expect(open.map((r) => r.law)).toEqual([l]);
-    expect(attempts).toBeLessThanOrEqual(LIMIT);
+    // A turn for the law and one for each of at most three helper laws: `tier` waits on `a > b`, which gets one.
+    expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
   }, T);
 
   test("the proofs check in the files the gate reads, also with --verdict", () => {

@@ -1009,7 +1009,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
 
   /** Match the value `v` tests over every case of its type, in a helper that returns whether it is one of the tags; and the call of it. */
   const is = (v: Is, scope: Scope): Expr => {
-    if (!l.tagged(v.type)) return l.problem(v.at, "the value tested here isn't a union, a set of string literals, one of several plain values or a boolean, so it has no tag to test", "test a tagged union's tag");
+    if (!l.tagged(v.type)) return l.problem(v.at, "the value tested here isn't a union, a set of string literals or a boolean, so it has no tag to test", "test a tagged union's tag");
     const reads = readNames(v.of, scope);
     const tested = `is_${reads}`;
     const answer = (value: boolean): readonly Stmt[] => [{ s: "return", value: { v: "lit", k: { k: "bool" }, value, at: v.at }, at: v.at }];

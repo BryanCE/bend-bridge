@@ -511,7 +511,7 @@ describe("mutants of a function on one of several plain values", () => {
   });
 
   test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
-    const whole = fn("whole", { label: LABEL, other: LABEL }, LABEL, on("label", { string: [ret(v("other"))] }), ret(v("label")));
+    const whole = fn("whole", { label: LABEL, other: LABEL }, LABEL, on("label", { string: [ret(v("other"))] }), ret(wrap("number", v("label"))));
     const given = new Map([[amount, [["a", 2], [1, 2]]], [held, [["a", "b"], [1, "b"]]], [whole, [["a", 2], [1, "b"], [1, 2], ["a", "b"]]]]);
     expect(refused([...given.keys()].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
     for (const [f, inputs] of given) {

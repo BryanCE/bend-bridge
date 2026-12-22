@@ -482,7 +482,7 @@ describe("host IR, run in TypeScript", () => {
   test("a value of an `either` is held bare, and told apart by its `typeof`", () => {
     const LABEL: K = { k: "ref", name: "Label" };
     const wrap = (is: "string" | "number", value: Value): Value => ({ v: "wrap", type: "Label", is, value, at });
-    const next = fn("next", { label: LABEL }, LABEL, { s: "branch", on: "label", at, otherwise: [], arms: [{ tags: ["number"], body: [ret(wrap("number", { v: "op", op: "nat.add", args: [v("label"), lit(NAT, 1)], at }))] }] }, ret(v("label")));
+    const next = fn("next", { label: LABEL }, LABEL, { s: "branch", on: "label", at, otherwise: [], arms: [{ tags: ["number"], body: [ret(wrap("number", { v: "op", op: "nat.add", args: [v("label"), lit(NAT, 1)], at }))] }] }, ret(wrap("string", v("label"))));
     expect([4, "4", ""].map((x) => runHost(fns(next), decls, "next", [x]))).toEqual([5, "4", ""].map((value) => ({ kind: "value", value })));
     const isText: Value = { v: "is", of: v("label"), type: LABEL, tags: ["string"], at };
     const size: Value = { v: "cases", on: v("label"), name: "it", type: LABEL, arms: [{ tags: ["string"], value: { v: "op", op: "string.length", args: [v("it")], at } }], otherwise: v("it"), at };
