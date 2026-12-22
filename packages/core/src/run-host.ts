@@ -93,14 +93,14 @@ function* mapped(value: Extract<Value, { v: "entries" }>, vars: ReadonlyMap<stri
   return value.k.k === "map" && value.k.style === "map" ? entries : Object.fromEntries(entries);
 }
 
-/** What `value` computes from its items, each bound to its name in turn. `some`, `every` and `find` stop at the first item that settles them. */
+/** What `value` computes from its items, each bound to its name in turn. `some`, `every`, `find` and `findIndex` stop at the first item that settles them. */
 function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
   if (value.how === "fold") return yield* folded(value, vars, decls);
   const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
   if (value.how === "count") return items.length;
   const inner = new Map(vars);
   const made: unknown[] = [];
-  for (const item of items) {
+  for (const [place, item] of items.entries()) {
     inner.set(value.item, item);
     const got = yield* evaluate(value.body, inner, decls);
     switch (value.how) {
@@ -116,6 +116,9 @@ function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, u
       case "find":
         if (got === true) return item;
         break;
+      case "findIndex":
+        if (got === true) return place;
+        break;
       case "map":
         made.push(got);
         break;
@@ -125,6 +128,7 @@ function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, u
     case "some": return false;
     case "every": return true;
     case "find": return undefined;
+    case "findIndex": return -1;
     case "filter":
     case "map": return made;
   }
@@ -157,6 +161,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return (yield* evaluateAll(value.parts, vars, decls)).flatMap((part) => itemsOf(part, "a list joined to others", value.at));
     case "over":
       return yield* over(value, vars, decls);
+    case "reverse":
+      return itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at).toReversed();
     case "at": {
       const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
       return items[Number(yield* evaluate(value.index, vars, decls))];

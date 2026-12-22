@@ -495,6 +495,27 @@ describe("values computed from every item of a list", () => {
     expect(g(ret(op("nat.sub", orNone("xs"), 1)))).toEqual([{ ...guard("nat.sub", "xs.find((x) => x > 0) ?? 0", "1"), guard: "(xs.find((x) => x > 0) ?? 0) >= 1" }]);
   });
 
+  test("a position is -1 to 2^32 - 1, and its body is checked like a some's", () => {
+    const position = (body: Value): Value => ({ v: "over", how: "findIndex", list: v("xs"), item: "x", k: NAT, body, at });
+    expect(g(ret(position(op("nat.gt", op("nat.sub", "a", "x"), 0))))).toEqual([guard("nat.sub", "a", "x")]);
+    const first = position(op("nat.gt", "x", 4));
+    expect(g(ret(op("int.mul", first, 2 ** 21)))).toEqual([]);
+    expect(g(ret(op("int.mul", first, 2 ** 22)))).toEqual([exceeds("f", "int.mul", (2n ** 32n - 1n) * 2n ** 22n, -(2n ** 22n))]);
+    // It is one value wherever it is written, and is spelled as the host does.
+    const less = op("nat.sub", first, 1);
+    expect(g(ret(less))).toEqual([guard("nat.sub", "xs.findIndex((x) => x > 4)", "1")]);
+    expect(g(iff(op("int.ge", first, 1), [ret(less)]), ret(0))).toEqual([]);
+  });
+
+  test("a reversed list holds what the list does", () => {
+    const reversed = (list: Operand): Value => ({ v: "reverse", list: v(list), at });
+    const twice = (list: Operand) => mapped(list, "x", NAT, op("nat.mul", "x", 2));
+    expect(g(ret(twice(reversed("xs"))))).toEqual([]);
+    expect(g(ret(twice(reversed(mapped("xs", "x", NAT, op("nat.mul", "x", 32))))))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(ret(op("nat.sub", count(reversed("xs")), 1)))).toEqual([guard("nat.sub", "[...xs].reverse().length", "1")]);
+    expect(g(ret(reversed(mapped("xs", "x", NAT, op("nat.sub", "a", "x")))))).toEqual([guard("nat.sub", "a", "x")]);
+  });
+
   test("a count is 0 to 2^32 - 1", () => {
     expect(g(ret(op("nat.add", count("xs"), 1)))).toEqual([]);
     expect(g(ret(op("nat.mul", count("xs"), 2 ** 21)))).toEqual([]);
@@ -656,6 +677,17 @@ describe("an Int goes below zero", () => {
   test("a result past the exact range only below zero is found", () => {
     const below = op("int.mul", op("int.neg", "a"), "b");
     expect(g(iff(op("bool.and", op("int.ge", "a", 0), op("int.ge", "b", 0)), [ret(below)]), ret(0))).toEqual([exceeds("f", "int.mul", 0n, -(NAT_TOP ** 2n))]);
+  });
+
+  test("an absolute value goes from zero up to the larger magnitude of its operand's ends", () => {
+    const size = op("int.abs", "a");
+    const between = (lo: number, hi: number) => op("bool.and", op("int.ge", "a", lo), op("int.le", "a", hi));
+    const scaled = ret(op("int.mul", size, 2 ** 50));
+    expect(g(ret(size))).toEqual([]);
+    expect(g(iff(between(-9, 3), [scaled]), ret(0))).toEqual([exceeds("f", "int.mul", 9n * 2n ** 50n)]);
+    expect(g(iff(between(-3, 9), [scaled]), ret(0))).toEqual([exceeds("f", "int.mul", 9n * 2n ** 50n)]);
+    expect(g(iff(between(-7, 7), [scaled]), ret(0))).toEqual([]);
+    expect(g(ret(op("nat.sub", size, "b")))).toEqual([guard("nat.sub", "Math.abs(a)", "b")]);
   });
 
   test("a negation is spelled as a prefix", () => {

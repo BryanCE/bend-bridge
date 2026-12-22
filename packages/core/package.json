@@ -28,6 +28,7 @@
       "default": "./dist/index.js"
     },
     "./int.bend": "./bend/int.bend",
+    "./list.bend": "./bend/list.bend",
     "./map.bend": "./bend/map.bend",
     "./nat.bend": "./bend/nat.bend",
     "./string.bend": "./bend/string.bend",

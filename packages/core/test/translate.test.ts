@@ -39,6 +39,7 @@ import {
 
 const T = { timeout: 120_000 };
 const NAT: K = { k: "num", bend: "Nat" };
+const INT: K = { k: "num", bend: "Int" };
 const STATE: K = { k: "ref", name: "PaymentState" };
 const EVENT: K = { k: "ref", name: "PaymentEvent" };
 const types: TypeSet = {
@@ -472,7 +473,6 @@ describe("host IR -> Bend", () => {
     }, T);
 
     test("an Int literal is int.bend's constructor for its sign", async () => {
-      const INT: K = { k: "num", bend: "Int" };
       const int = (value: number): Value => ({ v: "lit", k: INT, value, at });
       const { module, run } = await agreed(
         fn("positive", { a: INT }, BOOL, ret(op("int.gt", v("a"), int(0)))),
@@ -1143,6 +1143,55 @@ describe("host IR -> Bend", () => {
         // The rest of the list is never read once an item is found.
         const found = { $: "Con", head: 7, tail: { get $(): unknown { throw new Error("the rest of the list was read"); } } };
         expect(call("firstBig", found)).toBe(7);
+      }, T);
+
+      test("findIndex is the position of the first item its body holds for, and -1 when there is none", async () => {
+        const position = (list: Value, item: string, k: K, body: Value): Value => ({ v: "over", how: "findIndex", list, item, k, body, at });
+        const { module, call, run } = await agreed(
+          fn("whereOver", { items: ITEMS, limit: NAT }, INT, ret(position(v("items"), "i", ITEM, op("nat.gt", qty, v("limit"))))),
+          fn("hasBig", { xs: NATS }, BOOL, ret(op("int.ge", position(v("xs"), "x", NAT, op("nat.gt", v("x"), nat(4))), { v: "lit", k: INT, value: 0, at }))),
+        );
+        expect(module).toContain([
+          "# whereOver, the position of the first i that passes its test.",
+          "def whereOver.findIndex_i(items: List<&2, T.Item>, +limit: Nat, unit: Unit) -> BendBridgeInt.Int:",
+          "  match items:",
+          "    case Nil{}: BendBridgeInt.IntNeg{0n}",
+          "    case Con{i, rest}:",
+          "      match i:",
+          "        case T.Item{i_sku, i_qty, i_priceCents}: BendBridgeInt.Int.position.if(whereOver.findIndex_i(rest, limit), Nat.is_gt(i_qty, limit))",
+        ].join("\n"));
+        // First, last, absent, and in a list with no items.
+        expect([1, 2, 5].map((limit) => run("whereOver", cart, limit))).toEqual([0, 2, -1]);
+        expect(run("whereOver", [], 0)).toBe(-1);
+        expect([run("whereOver", long, 1), run("whereOver", long, 2)]).toEqual([1, -1]);
+        expect([[], [7], [1, 6], [1, 2]].map((xs) => run("hasBig", xs))).toEqual([false, true, true, false]);
+        // The rest of the list is never read once an item is found.
+        const found = { $: "Con", head: 7, tail: { get $(): unknown { throw new Error("the rest of the list was read"); } } };
+        expect(call("hasBig", found)).toBe(true);
+      }, T);
+
+      test("a list reversed is Base's `List.reverse`, of any list and with no helper def", async () => {
+        const reversed = (list: Value): Value => ({ v: "reverse", list, at });
+        const { module, run } = await agreed(
+          fn("back", { xs: NATS }, NATS, ret(reversed(v("xs")))),
+          fn("lastStocked", { items: ITEMS }, listOf(STRING), ret(mapped(reversed(inStock), "i", ITEM, STRING, field(v("i"), "sku")))),
+        );
+        expect(module).toContain("def back(xs: List<&2, Nat>) -> List<&2, Nat>:\n  List.reverse(&2, Nat, xs)");
+        expect(module).toContain("List.reverse(&2, T.Item, lastStocked.filter_i(items))");
+        expect([[], [7], [4, 5, 6]].map((xs) => run("back", xs))).toEqual([[], [7], [6, 5, 4]]);
+        expect([[], cart].map((items) => run("lastStocked", items))).toEqual([[], ["c", "a"]]);
+        const problems = (list: Value) => lower(fn("f", { n: NAT }, NATS, ret(reversed(list)))).problems.map((p) => p.problem);
+        expect([problems(v("n")), problems(v("ys"))]).toEqual([["the value reversed here isn't a list"], ["`ys` isn't a parameter or local of this function"]]);
+      }, T);
+
+      test("an absolute value is int.bend's", async () => {
+        const { module, run } = await agreed(
+          fn("size", { a: INT }, INT, ret(op("int.abs", v("a")))),
+          fn("apart", { a: INT, b: INT }, INT, ret(op("int.abs", op("int.sub", v("a"), v("b"))))),
+        );
+        expect(module).toContain("  BendBridgeInt.Int.abs(a)");
+        expect([-7, -1, 0, 7].map((a) => run("size", a))).toEqual([7, 1, 0, 7]);
+        expect([[2, 5], [5, 2], [-3, -3], [-3, 4]].map(([a, b]) => run("apart", a, b))).toEqual([3, 3, 0, 7]);
       }, T);
 
       test("a fold is the def of the loop that sets one local", async () => {

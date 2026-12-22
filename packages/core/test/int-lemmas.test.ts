@@ -22,6 +22,8 @@ const LEMMAS: Readonly<Record<string, string>> = {
   mul_zero_right: "Int.mul(x, IntPos{0n}) == IntPos{0n} : Int",
   mul_one_right: "Int.mul(x, IntPos{1n}) == x : Int",
   neg_neg: "Int.neg(Int.neg(x)) == x : Int",
+  abs_zero: "Int.abs(IntPos{0n}) == IntPos{0n} : Int",
+  abs_neg: "Int.abs(Int.neg(x)) == Int.abs(x) : Int",
 };
 
 /** Each fact the search sorts the terms of a sum or a product with, by its name after `Int.fact.`, with what it states. */

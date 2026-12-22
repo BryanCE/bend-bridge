@@ -15,7 +15,7 @@ export type OpName =
   | "nat.min" | "nat.max"
   | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
-  | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.from_nat"
+  | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "string.eq" | "string.concat" | "string.join"
   | "string.starts_with" | "string.ends_with" | "string.includes";
@@ -31,9 +31,11 @@ export type Op = {
 
 const BOOL: K = { k: "bool" };
 const STRING: K = { k: "string" };
-const NAT: K = { k: "num", bend: "Nat" };
+/** The type of a position `at` and `slice` read, of a list's length, and of a loop's count. */
+export const NAT: K = { k: "num", bend: "Nat" };
 const U32: K = { k: "num", bend: "U32" };
-const INT: K = { k: "num", bend: "Int" };
+/** The type of the position a `findIndex` gives, which is -1 where nothing matches. */
+export const INT: K = { k: "num", bend: "Int" };
 
 const connective = (bend: string, js: (a: boolean, b: boolean) => boolean): Op => ({ args: [BOOL, BOOL], ret: BOOL, bend, js: (a, b) => js(a === true, b === true) });
 
@@ -82,6 +84,7 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.sub": arithmetic(INT, `${INT_ALIAS}.Int.sub`, (a, b) => a - b),
   "int.mul": arithmetic(INT, `${INT_ALIAS}.Int.mul`, (a, b) => a * b),
   "int.neg": { args: [INT], ret: INT, bend: `${INT_ALIAS}.Int.neg`, js: (a) => -Number(a) },
+  "int.abs": { args: [INT], ret: INT, bend: `${INT_ALIAS}.Int.abs`, js: (a) => Math.abs(Number(a)) },
   "int.from_nat": { args: [NAT], ret: INT, bend: `${INT_ALIAS}.Int.from_nat`, js: (a) => Number(a) },
   "int.eq": comparison(INT, `${INT_ALIAS}.Int.is_eq`, eq),
   "int.ne": comparison(INT, `${INT_ALIAS}.Int.is_ne`, ne),

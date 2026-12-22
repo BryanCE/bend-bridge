@@ -62,9 +62,6 @@ export const belowNat = (text: string, k: K, want: K): Advice | undefined =>
 /** Two values as one type: beside an Int, a Nat is the Int of the same value, and beside an optional one, a plain one is a value that is present. */
 export const alike = ([a, b]: readonly [Operand, Operand]): readonly [Operand, Operand] => [lifted(a, b.k), lifted(b, a.k)];
 
-/** The type of a value that is one of type `a` or one of type `b`, which differ at most in how they spell absent. */
-export const eitherKind = (a: K, b: K): K => (a.k === "maybe" && b.k === "maybe" && a.style !== b.style ? { ...a, style: "nullish" } : a);
-
 /** Whether `of` may be absent. */
 export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
 
@@ -88,7 +85,7 @@ export const openedIn = (scope: Scope, read: Value): Value => {
 };
 
 /** What `e` gives where `of` is present, and where it is absent. `arms` reads both, given the inner value of `of` and the scope where every read of `of` is that value. */
-export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Scope, arms: (inner: Operand, inside: Scope) => Promise<{ readonly some: Value; readonly none: Value } | undefined>): Promise<Value | undefined> => {
+export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Scope, arms: (inner: Operand, inside: Scope) => Promise<{ readonly some: Value; readonly none: Value } | undefined>): Promise<Extract<Value, { v: "when" }> | undefined> => {
   const { inner: k } = of.k;
   const at = cx.where(e);
   const { name, scope: held } = hold(scope, nameFor(k), { k, by: "const" });

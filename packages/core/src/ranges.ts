@@ -46,7 +46,7 @@ type Checked = OpValue | Slice;
 type Pick = Extract<Value, { v: "pick" }>;
 type When = Extract<Value, { v: "when" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
-type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg";
+type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
 /** Any whole number from 0 both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
@@ -68,7 +68,7 @@ const isInside = (inner: Range, outer: Range): boolean => inner.lo >= outer.lo &
 /** All that a number reaching `r` could be: {@link SIGNED} when `r` goes below 0, else {@link EXACT}. */
 const widest = (r: Range): Range => (r.lo < 0n ? SIGNED : EXACT);
 
-/** The results each operation can give on operands in `a` and `b` (for a negation, `a` alone), where it is guarded. */
+/** The results each operation can give on operands in `a` and `b` (for a negation or an absolute value, `a` alone), where it is guarded. */
 const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = {
   "nat.add": (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi }),
   "nat.sub": (a, b) => ({ lo: most(0n, a.lo - b.hi), hi: most(0n, a.hi - b.lo) }),
@@ -84,6 +84,7 @@ const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = 
     return { lo: ends.reduce(least, first), hi: ends.reduce(most, first) };
   },
   "int.neg": (a) => ({ lo: -a.hi, hi: -a.lo }),
+  "int.abs": (a) => ({ lo: 0n, hi: most(-a.lo, a.hi) }),
 };
 const isArithmetic = (op: OpName): op is Arithmetic => op in ARITHMETIC;
 
@@ -100,7 +101,7 @@ const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "sta
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.from_nat" | MethodOp>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg" | "int.abs" | "int.from_nat" | MethodOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -137,6 +138,8 @@ const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
 
 /** How many items a list can have: a JavaScript array holds no more. */
 const COUNT: Range = { lo: 0n, hi: 2n ** 32n - 1n };
+/** Where in a list something is found: -1 is nowhere. */
+const POSITION: Range = { lo: -1n, hi: COUNT.hi };
 
 /** What a value of type `k` holds, where it is present; undefined for a type that isn't a whole number. */
 const rangeOf = (k: K): Range | undefined => {
@@ -343,6 +346,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         for (const { name, k } of own) names.set(name, { key: keyFor(`item ${name}`), k, from: undefined, over: NOTHING_OVER });
         return keyFor(`${v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
+      case "reverse":
       case "at":
       case "slice":
       case "lookup": return keyFor(`${v.v} ${inner()}`);
@@ -401,6 +405,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
           case "every": return UNKNOWN;
           case "filter": return reachOf(path, v.list);
           case "find": return itemReach(reachOf(path, v.list), v.k);
+          case "findIndex": return { range: POSITION, over: NOTHING_OVER };
           case "map": return listReach(v.to, reachOf(withItem(path, v), v.body));
           case "fold": {
             const end = folded(path, v);
@@ -412,6 +417,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const k = typeOf(path, v);
         return k ? itemReach(reachOf(path, v.list), innerOf(k)) : UNKNOWN;
       }
+      case "reverse":
       case "slice": return reachOf(path, v.list);
       case "lookup": {
         const k = typeOf(path, v);
@@ -558,7 +564,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? named.get(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs") ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -584,6 +590,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.how === "count") return `${operand(v.list)}.length`;
         if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
         return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(path, v.body)})`;
+      case "reverse": return `[...${spelled(path, v.list)}].reverse()`;
       case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
       case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(each).join(", ")})`;
       case "lookup": {
@@ -597,6 +604,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "int.from_nat") return v.args.map(each).join("");
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
+        if (v.op === "int.abs") return `Math.abs(${v.args.map(each).join("")})`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
         if (isMethodOp(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${METHODS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
@@ -629,7 +637,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "int.add":
       case "int.sub":
       case "int.mul":
-      case "int.neg": return undefined;
+      case "int.neg":
+      case "int.abs": return undefined;
       case "nat.sub": return guardAtLeast(path, a, b);
       case "nat.div":
       case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(path, b)} !== 0`;

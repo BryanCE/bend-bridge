@@ -10,7 +10,7 @@ import { overRead, PASS_RESULT } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
 import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
-import { eitherKind, isOpenable, lifted, openedIn, plainOnly, whenPresent, widened } from "./optional.ts";
+import { isOpenable, lifted, openedIn, plainOnly, whenPresent, widened } from "./optional.ts";
 import { textTest, textTestOf } from "./strings.ts";
 import type { Link } from "./syntax.ts";
 
@@ -75,13 +75,16 @@ export const chained = async (cx: Context, e: Expression, [link, ...rest]: reado
     return plain && from(plain, scope);
   }
   if (!isOpenable(of)) return cx.refuse(link.e, `\`${before.getText()}\` is a ${kindName(of.k)}, which is never absent`, "write `.` in place of `?.`");
-  return whenPresent(cx, e, of, scope, async (inner, inside) => {
+  const at = cx.where(e);
+  const read = await whenPresent(cx, e, of, scope, async (inner, inside) => {
     const value = await from(inner, inside);
     const k = value && (await cx.read.kindOf(cx, value, e, inside));
     if (!k) return undefined;
-    const read = want ? widened({ value, k }, want) : { value, k };
-    const absent = optionalOf(innerOf(read.k));
-    const some = lifted(read, absent);
-    return { some: some.value, none: { v: "none", k: eitherKind(some.k, absent), at: cx.where(e) } };
+    const present = want ? widened({ value, k }, want) : { value, k };
+    const absent = optionalOf(innerOf(present.k));
+    return { some: lifted(present, absent).value, none: { v: "none", k: absent, at } };
   });
+  // The absent side has the type of the whole, where what is present can spell absent another way.
+  const k = read && (await cx.read.kindOf(cx, read, e, scope));
+  return k && { ...read, none: { v: "none", k, at } };
 };

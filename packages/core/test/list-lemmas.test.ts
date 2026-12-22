@@ -1,0 +1,38 @@
+// The List lemma library: Bend proves every law in list.bend, and every law the proof search rewrites with is there.
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname } from "node:path";
+import { lemmasOf, LIST_BEND_PATH, listBendFile, nodeBend, type Files } from "../src/index.ts";
+
+/** Each lemma's name after `List.lemma.`, with what it states. */
+const LEMMAS: Readonly<Record<string, string>> = {
+  reverse_reverse: "List.reverse(&2, A, List.reverse(&2, A, xs)) == xs : List<&2, A>",
+};
+
+describe("list.bend", () => {
+  const source = readFileSync(LIST_BEND_PATH, "utf8");
+
+  test.each(Object.entries(LEMMAS))("states List.lemma.%s, for items of any type", (name, statement) => {
+    const law = source.split("\n\n").find((block) => block.startsWith(`law List.lemma.${name}:\n  for -A: Data\n`));
+    expect(law?.split("\n").at(-1)?.trim()).toBe(`{${statement}}`);
+  });
+
+  test("lemmasOf lists every lemma, and none of the steps of their proofs", () => {
+    expect(lemmasOf(source, "Li").map((lemma) => lemma.name)).toEqual(Object.keys(LEMMAS).map((name) => `Li.List.lemma.${name}`));
+  });
+
+  test("goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
+    const filesWith = (there: Record<string, string>): Files => ({ read: (p) => new Map(Object.entries({ [LIST_BEND_PATH]: source, ...there })).get(p), write: () => undefined, remove: () => undefined, identity: (p) => p });
+    const placed = (there: Record<string, string>) => listBendFile(filesWith(there), "/app/bend/types.bend");
+    for (const there of [{}, { "/app/bend/list.bend": "# bend-bridge List: older\n" }]) expect(placed(there)).toEqual({ path: "/app/bend/list.bend", text: source });
+    expect(placed({ "/app/bend/list.bend": "type MyList:\n" })).toEqual({ path: "/app/bend/list.bend", taken: "a file of your own is there (bend-bridge's list.bend starts with `# bend-bridge List:`)" });
+  });
+
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
+    const { ok, out } = bend([basename(LIST_BEND_PATH), flag], dirname(LIST_BEND_PATH));
+    expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
+    expect(ok).toBe(true);
+  }, { timeout: 120_000 });
+});

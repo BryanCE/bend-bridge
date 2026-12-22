@@ -18,7 +18,7 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
 
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
- * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with those the app didn't write:
+ * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with its type, those the app didn't write included:
  * the IR binds a name once, so a shadowing `x` is named `x2`.
  * `tested` holds each union variable whose tag was tested as a value, with the cases it could be there: TypeScript narrows the
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
@@ -26,7 +26,7 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * TypeScript's narrowing, which knows more.
  * `opened` holds each optional value that a `?:`, `?.`, `&&` or `||` around this shows is present, a variable or a field path, with the name of its inner value.
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string }[]; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string }[]; readonly law: string | undefined };
 
 /** A variable just bound: its name in the IR, and the scope that holds it. */
 type Named = { readonly name: string; readonly scope: Scope };
@@ -130,6 +130,8 @@ export type Context = Given & {
   readonly signatures: Map<string, Signature | undefined>;
   /** Each name's constant by its symbol's id, looked up once. */
   readonly constants: Map<number, Constant | undefined>;
+  /** The type of each field that its union's cases disagree on, as the checker narrows it where it is read: by the value it is read from, then by its name. */
+  readonly narrowed: WeakMap<Value, ReadonlyMap<string, K>>;
 };
 
 /** A new run's context, with nothing read yet. */
@@ -169,6 +171,7 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, gi
     helpers: new Map(),
     signatures: new Map(),
     constants: new Map(),
+    narrowed: new WeakMap(),
   };
 };
 
@@ -176,7 +179,7 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, gi
 export const hold = (scope: Scope, written: string, local: Local): Named => {
   let name = written;
   for (let i = 2; scope.used.has(name); i++) name = `${written}${i}`;
-  scope.used.add(name);
+  scope.used.set(name, local.k);
   return { name, scope: { ...scope, locals: new Map(scope.locals).set(name, local) } };
 };
 
@@ -187,7 +190,7 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Set(), tested: new Map(), present: new Set(), opened: [], law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), present: new Set(), opened: [], law });
 
 /** The type variable `name` has here: an optional one that is known to be present has its inner type. */
 export const heldKind = (scope: Scope, name: string): K | undefined => {

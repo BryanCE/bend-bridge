@@ -26,6 +26,11 @@ def Int.neg(x: Int) -> Int:
         case 1n+p: IntNeg{p}
     case IntNeg{n}: IntPos{1n+n}
 
+def Int.abs(x: Int) -> Int:
+  match x:
+    case IntPos{n}: IntPos{n}
+    case IntNeg{n}: IntPos{1n+n}
+
 # a - b for two naturals, as an Int. Built from Base's Nat.is_lt / Nat.sub,
 # which Bend compiles to one JS operation each, so this is O(1) at run time.
 def Int.nat_sub.pick(lt: Bool, a: Nat, b: Nat) -> Int:
@@ -87,6 +92,19 @@ def Int.is_neg(x: Int) -> Bool:
   match x:
     case IntPos{n}: False{}
     case IntNeg{n}: True{}
+
+# The position of the first match in a list, or -1 when there is none: what the
+# list gives from whether its first item matches and what the `rest` of it gives.
+# `rest` runs only when the first item doesn't match, as in Base's List.find.if.
+def Int.position.next(found: Int) -> Int:
+  match found:
+    case IntPos{n}: IntPos{1n+n}
+    case IntNeg{n}: IntNeg{n}
+
+def Int.position.if(rest: Unit -> Int, hit: Bool) -> Int:
+  match hit:
+    case True{}: IntPos{0n}
+    case False{}: Int.position.next(rest(Unit{}))
 
 # --- laws, proven here, so every project that uses Int gets them ---------------
 
@@ -458,6 +476,24 @@ law Int.lemma.neg_neg:
   {Int.neg(Int.neg(x)) == x : Int}
 
 def Int.lemma.neg_neg(x):
+  match x:
+    case IntPos{n}:
+      match n:
+        case 0n: {==}
+        case 1n+p: {==}
+    case IntNeg{n}: {==}
+
+law Int.lemma.abs_zero:
+  {Int.abs(IntPos{0n}) == IntPos{0n} : Int}
+
+def Int.lemma.abs_zero():
+  {==}
+
+law Int.lemma.abs_neg:
+  for x: Int
+  {Int.abs(Int.neg(x)) == Int.abs(x) : Int}
+
+def Int.lemma.abs_neg(x):
   match x:
     case IntPos{n}:
       match n:

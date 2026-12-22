@@ -350,6 +350,17 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(refused([first, last].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
+  test("a position, an absolute value and a reversed list are changed inside, and named in what is returned in their place", () => {
+    const INT: K = { k: "num", bend: "Int" };
+    const where = fn("where", { events, other: INT }, INT, ret({ v: "over", how: "findIndex", list: v("events"), item: "e", k: EVENT, body: isPay, at }));
+    expect(changes(where)).toEqual(["tests for the other tags", "returns other where it returned the position of the first match"]);
+    const size = fn("size", { a: INT }, INT, ret({ v: "op", op: "int.abs", args: [v("a")], at }));
+    expect(changes(size)).toEqual(["returns a where it returned an absolute value"]);
+    const back = fn("back", { events }, events, ret({ v: "reverse", list: over("filter", isPay), at }));
+    expect(changes(back)).toEqual(["keeps the other items", "returns events where it returned a list reversed"]);
+    expect(runHost(new Map([[back.id, mutantsOf(back, decls)[0]!.fn]]), decls, back.id, [[{ type: "refund" }, { type: "pay", amountCents: 1 }, { type: "decline" }]])).toEqual({ kind: "value", value: [{ type: "decline" }, { type: "refund" }] });
+  });
+
   test("a map is changed in its body, and a count has nothing to change", () => {
     expect(changes(sizes)).toEqual(["picks the other side of the condition", "tests for the other tags"]);
     expect(changes(count)).toEqual([]);

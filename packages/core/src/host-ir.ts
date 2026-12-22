@@ -17,7 +17,7 @@
  * @module
  */
 import type { K } from "./ir.ts";
-import { OPS, type OpName } from "./ops.ts";
+import { INT, NAT, OPS, type OpName } from "./ops.ts";
 
 /** Where in the host source something is, for messages: e.g. `src/payments.ts:12 step`. */
 export type Where = string;
@@ -51,13 +51,16 @@ export type Value =
    * shadows a name `body` can see.
    * `some`: whether `body` (a bool) holds for an item. `every`: whether it holds for all. `filter`: the items it holds for.
    * `find`: the first item it holds for, as an optional value: absent when it holds for none.
+   * `findIndex`: the position of the first item it holds for, from 0, as an `Int`: -1 when it holds for none.
    * `map`: `body` of each item, a list of `to`. `count`: how many items; it has no `item`, `body` or `to`.
    * `fold`: the last value of `acc`, of type `to`. `acc` starts as `init`, which can't see it, and each item makes it `body`. It is named as `item` is.
    */
-  | { readonly v: "over"; readonly how: "some" | "every" | "filter" | "find"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "some" | "every" | "filter" | "find" | "findIndex"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "fold"; readonly list: Value; readonly item: string; readonly k: K; readonly acc: string; readonly init: Value; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
+  /** The items of `list`, last first, as a list of their own: `list` stays as it is. */
+  | { readonly v: "reverse"; readonly list: Value; readonly at: Where }
   /** The item of `list` at position `index` (a `Nat`), from 0, as an optional value: absent where the list has no such position. */
   | { readonly v: "at"; readonly list: Value; readonly index: Value; readonly at: Where }
   /** The items of `list` from position `from` up to but not including `to`, or up to the end with no `to`. Both are `Nat`; a position past the end is the end. */
@@ -133,9 +136,6 @@ export type OverItems = Exclude<Over, { how: "count" }>;
 /** An {@link Over} that builds one value up. */
 export type Fold = Extract<Over, { how: "fold" }>;
 
-/** The type of a position in a list, and of a loop's count. */
-export const NAT: K = { k: "num", bend: "Nat" };
-
 /** The variable loop `s` binds anew in each round, and its type. Only the body sees it. */
 export const roundVariable = (s: LoopStmt): { readonly name: string; readonly k: K } => (s.s === "each" ? { name: s.item, k: s.k } : { name: s.index, k: NAT });
 
@@ -189,6 +189,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "tuple": return v.items;
     case "join": return v.parts;
     case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
+    case "reverse": return [v.list];
     case "at": return [v.list, v.index];
     case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
     case "lookup": return [v.map, v.key];
@@ -207,6 +208,7 @@ const mapOver = (v: Over, to: (part: Value, place: number) => Value): Value => {
     case "every":
     case "filter":
     case "find":
+    case "findIndex":
     case "map": return { ...v, list: to(v.list, 0), body: to(v.body, 1) };
   }
 };
@@ -228,6 +230,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "tuple": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return mapOver(v, to);
+    case "reverse": return { ...v, list: to(v.list, 0) };
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
     case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
     case "lookup": return { ...v, map: to(v.map, 0), key: to(v.key, 1) };
@@ -248,6 +251,7 @@ export const overKind = (v: Over): K => {
     case "every": return { k: "bool" };
     case "filter": return { k: "array", item: v.k };
     case "find": return optionalOf(v.k);
+    case "findIndex": return INT;
     case "map": return { k: "array", item: v.to };
     case "fold": return v.to;
     case "count": return NAT;
@@ -259,6 +263,9 @@ export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 
 /** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, a key a map lacks, and where it finds none. */
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+
+/** The type of a value that is one of type `a` or one of type `b`, which differ at most in how they spell absent. Where only one is known, it is that one. */
+const eitherKind = (a: K | undefined, b: K | undefined): K | undefined => (a?.k === "maybe" && b?.k === "maybe" && a.style !== b.style ? { ...a, style: "nullish" } : (a ?? b));
 
 /**
  * What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field, or a tuple's element by its {@link partName}.
@@ -277,7 +284,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "var": return kinds.variable(v.name);
     case "field":
     case "item": return kinds.field(v.of, partName(v));
-    case "pick": return kindOf(v.yes, kinds) ?? kindOf(v.no, kinds);
+    case "pick": return eitherKind(kindOf(v.yes, kinds), kindOf(v.no, kinds));
     case "is": return { k: "bool" };
     case "make": return v.type;
     case "call": return kinds.result(v.fn);
@@ -289,6 +296,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
       const list = kindOf(v.list, kinds);
       return list?.k === "array" ? optionalOf(list.item) : undefined;
     }
+    case "reverse":
     case "slice": return kindOf(v.list, kinds);
     case "lookup": {
       const map = kindOf(v.map, kinds);
@@ -299,9 +307,9 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "none":
     case "some":
     case "lit": return v.k;
-    // `kinds` doesn't know the inner value, which only `some` reads.
-    case "when": return kindOf(v.none, kinds) ?? kindOf(v.some, kinds);
-    case "cases": return v.arms.reduce((k, arm) => k ?? kindOf(arm.value, kinds.inCase(v, arm.tags[0])), kindOf(v.otherwise, kinds.inCase(v, undefined)));
+    // `kinds` may not know the inner value, which only `some` reads.
+    case "when": return eitherKind(kindOf(v.none, kinds), kindOf(v.some, kinds));
+    case "cases": return v.arms.reduce((k, arm) => eitherKind(k, kindOf(arm.value, kinds.inCase(v, arm.tags[0]))), kindOf(v.otherwise, kinds.inCase(v, undefined)));
   }
 };
 

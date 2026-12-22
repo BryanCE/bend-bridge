@@ -26,15 +26,15 @@
  *   and branches on it. A variable it branches on is that value too, so its case is known in each arm by either name.
  * - An `over` is a call of a helper def named after its item, which takes the list first, then the
  *   variables its body reads, and recurses on the rest of the list: `f.some_x`, `f.every_x`,
- *   `f.filter_x`, `f.find_x`, `f.map_x`. A count has no body, so it is Base's `List.length`, with no helper def.
- *   `some`, `every` and `find` take the rest as a function (Base's `List.any.if`, `List.all.if` and `List.find.if`), which
+ *   `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`. A count has no body, so it is Base's `List.length`, with no helper def.
+ *   `some`, `every`, `find` and `findIndex` take the rest as a function (Base's `List.any.if`, `List.all.if` and `List.find.if`, and int.bend's `Int.position.if`), which
  *   runs only when the item doesn't settle the answer, so they end in a `Unit`. The others build on
  *   what the rest gives, so none is tail-recursive: a proof by induction needs that plain shape (with the items so far in a
  *   parameter, its hypothesis says nothing about the goal), and compiled Bend only meets small lists, those the build compares on.
  *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
  *   A `fold` is the exception: it is the loop that sets one local ({@link foldLoop}), and lowers as that loop does, to `f.for_x`.
  * - An `at` is Base's `List.get`, and a `slice` is `List.drop`, inside a `List.take` when it has an end. How many items that takes is
- *   counted as the rounds of a counted loop are.
+ *   counted as the rounds of a counted loop are. A `reverse` is `List.reverse`.
  * - A `lookup` is map.bend's `Map.lookup`, however it is written, so both sides of a law read a key by one def. An `entries` is Base's
  *   `Map.set` for each entry, in order, over its base or an empty map.
  * - A `tuple` is its declared type's one constructor, and an `item` is read as a record's field is.
@@ -73,9 +73,9 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, beforeItems, callsOf, direct, fallsBack, foldLoop, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, NAT, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, beforeItems, callsOf, direct, fallsBack, foldLoop, innerOf, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
-import { OPS } from "./ops.ts";
+import { NAT, OPS } from "./ops.ts";
 
 /** The Bend def name of a translated function, from its id; undefined when it isn't translated. */
 export type DefName = (id: string) => string | undefined;
@@ -145,13 +145,14 @@ type OwnForm = Exclude<OverItems, Fold>;
 type When = Extract<Value, { v: "when" }>;
 /** A value read from a list by position. */
 type ByPosition = Extract<Value, { v: "at" | "slice" }>;
+type Reverse = Extract<Value, { v: "reverse" }>;
 type Lookup = Extract<Value, { v: "lookup" }>;
 type Entries = Extract<Value, { v: "entries" }>;
 
 /** Lowers the values that need a helper def to a call of it: a `pick`, a `when` or a `cases` of type `want`, an `is`, and an `over`. */
 type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.map_x`, `f.each_x`. */
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.each_x`. */
 type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "times" | "body" | "end" | OwnForm["how"] | "each";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
@@ -172,6 +173,7 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   every: { doc: (on) => `whether every ${on} passes its test`, needs: "loop" },
   filter: { doc: (on) => `each ${on} that passes its test`, needs: "loop" },
   find: { doc: (on) => `the first ${on} that passes its test`, needs: "loop" },
+  findIndex: { doc: (on) => `the position of the first ${on} that passes its test`, needs: "loop" },
   map: { doc: (on) => `the list it makes from each ${on}`, needs: "loop" },
   each: { doc: (on) => `what it computes from each ${on}`, needs: "loop" },
 };
@@ -183,12 +185,23 @@ const ABSENT: Expr = { t: "ctor", ctor: MAYBE.none, args: [] };
 const NO_ITEMS: Expr = { t: "ctor", ctor: LIST.empty, args: [] };
 const itemBefore = (head: Expr, tail: Expr): Expr => ({ t: "ctor", ctor: LIST.item, args: [head, tail] });
 
+/** The largest `Nat` that crosses into Bend; an `Int` goes as far from 0 on either side. */
+const NAT_MAX = 2 ** 48 - 1;
+const HALF = 2 ** 24;
+
+/** `n`, from 0 to {@link NAT_MAX}, as a `Nat`. Bend reads no `Nat` literal above 2^32-1, so a larger one is computed from its two halves. */
+const natural = (n: number): Expr => (n < 2 ** 32 ? text(`${n}n`) : calling("Nat.add", calling("Nat.mul", natural(Math.floor(n / HALF)), natural(HALF)), natural(n % HALF)));
+
+/** `n`, from -{@link NAT_MAX} to {@link NAT_MAX}, by int.bend's two constructors: `IntPos{n}` is n, and `IntNeg{n}` is -(n + 1). */
+const integer = (n: number): Expr => ({ t: "ctor", ctor: `${INT_ALIAS}.${n < 0 ? "IntNeg" : "IntPos"}`, args: [natural(n < 0 ? -n - 1 : n)] });
+
 /** For each {@link OwnForm}, what its def returns for no items, and whether an item can settle the answer: such a def runs on the rest of the list only when it is given a `Unit`. */
 const FORMS: Readonly<Record<OwnForm["how"], { readonly none: Expr; readonly settles: boolean }>> = {
   some: { none: text("False{}"), settles: true },
   every: { none: text("True{}"), settles: true },
   filter: { none: NO_ITEMS, settles: false },
   find: { none: ABSENT, settles: true },
+  findIndex: { none: integer(-1), settles: true },
   map: { none: NO_ITEMS, settles: false },
 };
 
@@ -199,6 +212,7 @@ const stepOf = (how: OwnForm["how"], type: string, item: Expr, body: Expr, rest:
     case "every": return calling("List.all.if", rest, body);
     case "filter": return calling("List.filter.put", text(type), item, rest, body);
     case "find": return calling("List.find.if", text(type), item, rest, body);
+    case "findIndex": return calling(`${INT_ALIAS}.Int.position.if`, rest, body);
     case "map": return itemBefore(body, rest);
   }
 };
@@ -298,19 +312,11 @@ export const freshName = (hint: string, visible: ReadonlySet<string>): string =>
 /** Text Bend reads the same as the host: printable ASCII with no quote or backslash (anything else is refused until its escapes are checked). */
 const PLAIN_TEXT = /^[\x20-\x21\x23-\x5b\x5d-\x7e]*$/;
 
-/** The largest `Nat` that crosses into Bend; an `Int` goes as far from 0 on either side. */
-const NAT_MAX = 2 ** 48 - 1;
-const HALF = 2 ** 24;
-
-/** `n`, from 0 to {@link NAT_MAX}, as a `Nat`. Bend reads no `Nat` literal above 2^32-1, so a larger one is computed from its two halves. */
-const natural = (n: number): Expr => (n < 2 ** 32 ? text(`${n}n`) : calling("Nat.add", calling("Nat.mul", natural(Math.floor(n / HALF)), natural(HALF)), natural(n % HALF)));
-
 /** For each number type whose literals are translated: its smallest and largest value, what it holds for messages, and a literal of it in Bend. */
 const WHOLE: Readonly<Partial<Record<NumKind, { readonly min: number; readonly max: number; readonly holds: string; readonly write: (n: number) => Expr }>>> = {
   Nat: { min: 0, max: NAT_MAX, holds: "a Nat Bend can hold (a whole number from 0 to 2^48-1)", write: natural },
   U32: { min: 0, max: 2 ** 32 - 1, holds: "a U32 Bend can hold (a whole number from 0 to 2^32-1)", write: (n) => text(`${n}`) },
-  // int.bend's two constructors: `IntPos{n}` is n, and `IntNeg{n}` is -(n + 1).
-  Int: { min: -NAT_MAX, max: NAT_MAX, holds: "an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)", write: (n) => ({ t: "ctor", ctor: `${INT_ALIAS}.${n < 0 ? "IntNeg" : "IntPos"}`, args: [natural(n < 0 ? -n - 1 : n)] }) },
+  Int: { min: -NAT_MAX, max: NAT_MAX, holds: "an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)", write: integer },
 };
 
 const STRING: K = { k: "string" };
@@ -378,6 +384,13 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return baseCall("List.take", k.item, baseCall("List.drop", k.item, list, from), count);
   };
 
+  const reversed = (v: Reverse, want: K, scope: Scope): Expr => {
+    const k = typed(v.list, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return value(v.list, want, scope);
+    return k.k === "array" ? baseCall("List.reverse", k.item, value(v.list, k, scope)) : problem(v.at, "the value reversed here isn't a list", "reverse an array");
+  };
+
   const lookup = (v: Lookup, want: K, scope: Scope): Expr => {
     const k = typed(v.map, scope);
     // A value with no type has a problem, which lowering it reports.
@@ -424,6 +437,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "at":
       case "slice":
         return byPosition(v, want, scope);
+      case "reverse":
+        return reversed(v, want, scope);
       case "lookup":
         return lookup(v, want, scope);
       case "entries":

@@ -6,8 +6,8 @@
 import { SyntaxKind } from "typescript/ast";
 import type { ConditionalExpression, Expression, Identifier } from "typescript/ast";
 import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
-import { innerOf, OPS, optionalOf, overKind } from "@bend-bridge/core";
-import type { K, Value } from "@bend-bridge/core";
+import { innerOf, kindOf as typeOf } from "@bend-bridge/core";
+import type { K, Kinds, Value } from "@bend-bridge/core";
 import { indexed } from "./arrays.ts";
 import { called } from "./calls.ts";
 import { constantIn, constantValue, memberIn, memberValue, sidesOf, tableIn } from "./constants.ts";
@@ -16,8 +16,8 @@ import { chained, fieldOf } from "./fields.ts";
 import { listOf, made } from "./literals.ts";
 import { newMap } from "./maps.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, STRING } from "./operators.ts";
-import { absenceTest, absentIn, belowNat, eitherKind, forPlace, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_INDEX, refuseTruthiness, testedBy, whenPresent } from "./optional.ts";
-import { bare, booleanIn, chainIn, objectIn, stepIn, textIn } from "./syntax.ts";
+import { absenceTest, absentIn, belowNat, forPlace, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_INDEX, refuseTruthiness, testedBy, whenPresent } from "./optional.ts";
+import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
 import { tupleIn, tupleMade } from "./tuples.ts";
 
@@ -130,80 +130,49 @@ const picked = async (cx: Context, e: ConditionalExpression, want: K | undefined
   return sides && pickedBy(cx, e, cond, sides);
 };
 
+/** The types that part `part` has in the cases of a `k`, each once: a field by its name, or a tuple's item by its position. */
+const partKinds = (cx: Context, k: K | undefined, part: string): readonly K[] => {
+  const d = declOf(cx, k);
+  if (d?.kind === "tuple") return d.items.filter((_, i) => String(i) === part);
+  const fields = d?.kind === "union" ? d.cases.flatMap((c) => c.fields) : d?.kind === "record" ? d.fields : [];
+  return [...new Map(fields.filter((f) => f.ts === part).map((f) => [JSON.stringify(f.type), f.type])).values()];
+};
+
+/** What the reader knows of the types in a value. A name a value gives a part of its own is in no scope outside it, and `scope.used` has its type. */
+const kindsIn = (cx: Context, scope: Scope): Kinds => {
+  const kinds: Kinds = {
+    variable: (name) => heldKind(scope, name) ?? scope.used.get(name),
+    result: (fn) => cx.signatures.get(fn)?.ret,
+    field: (of, part) => {
+      const [k, ...others] = partKinds(cx, typeOf(of, kinds), part);
+      return others.length ? cx.narrowed.get(of)?.get(part) : k;
+    },
+    inCase: () => kinds,
+  };
+  return kinds;
+};
+
 /** A field's declared type. The checker is asked only when a union's cases disagree on it, because it narrows a compared field to a literal. */
 const kindOfField = async (cx: Context, v: Extract<Value, { v: "field" }>, e: Expression, scope: Scope): Promise<K | undefined> => {
-  const of = await kindOf(cx, v.of, objectIn(e), scope);
+  const of = typeOf(v.of, kindsIn(cx, scope));
   if (!of) return undefined;
   const d = declOf(cx, of);
   const text = e.getText();
   if (d?.kind === "union" && d.tagKey === v.field) return cx.refuse(e, `\`${text}\` is a union's tag, and it is read here as a value`, isOptionalChain(bare(e)) ? "test what it is read from for undefined first, then compare the tag against a literal" : `compare it against a literal, e.g. \`${text} === ${JSON.stringify(d.cases[0]?.tag)}\``);
-  const fields = d?.kind === "union" ? d.cases.flatMap((c) => c.fields) : d?.kind === "record" ? d.fields : [];
-  const kinds = new Map(fields.filter((f) => f.ts === v.field).map((f) => [JSON.stringify(f.type), f.type]));
-  if (kinds.size > 1) return cx.kindAt(e, text);
-  const [k] = kinds.values();
-  return k ?? cx.refuse(e, `\`${text}\` isn't a field of one of your declared types`, "read a field the type declares");
+  const [declared, ...others] = partKinds(cx, of, v.field);
+  if (!declared) return cx.refuse(e, `\`${text}\` isn't a field of one of your declared types`, "read a field the type declares");
+  if (!others.length) return declared;
+  const k = await cx.kindAt(e, text);
+  if (k) cx.narrowed.set(v.of, new Map(cx.narrowed.get(v.of)).set(v.field, k));
+  return k;
 };
 
-/** A value, the expression it was read from, and the scope that was in. */
-type Side = readonly [v: Value, e: Expression, scope: Scope];
-
-/** The type of a value that is one of two sides. */
-const kindOfSides = async (cx: Context, first: Side, second: Side): Promise<K | undefined> => {
-  const k = await kindOf(cx, ...first);
-  const other = k?.k === "maybe" ? await kindOf(cx, ...second) : k;
-  return k && other && eitherKind(k, other);
-};
-
-/** The type of `v`, which was read from the `?:`, the `??` or the chain `e`. */
-const kindOfWhen = async (cx: Context, v: Extract<Value, { v: "when" }>, e: Expression, scope: Scope): Promise<K | undefined> => {
-  // The absent side of a `??` or a chain has the type of the whole.
-  if (!isConditionalExpression(e)) return kindOf(cx, v.none, isBinaryExpression(e) ? e.right : e, scope);
-  const test = await absenceTest(cx, e.condition);
-  const of = test && (await kindOf(cx, v.of, test.of, scope));
-  if (!of) return undefined;
-  const [some, none] = test.absent ? [e.whenFalse, e.whenTrue] : [e.whenTrue, e.whenFalse];
-  const inside: Scope = { ...scope, locals: new Map(scope.locals).set(v.name, { k: innerOf(of), by: "const" }) };
-  return kindOfSides(cx, [v.none, none, scope], [v.some, some, inside]);
-};
-
-/** The type of `v`, which was read from `e`; undefined when it has none (already reported). */
-export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<K | undefined> => {
-  switch (v.v) {
-    case "var": return heldKind(scope, v.name);
-    case "field": return kindOfField(cx, v, e, scope);
-    case "pick": {
-      const read = bare(e);
-      const [whenTrue, whenFalse] = isConditionalExpression(read) ? [read.whenTrue, read.whenFalse] : [read, read];
-      return kindOfSides(cx, [v.yes, whenTrue, scope], [v.no, whenFalse, scope]);
-    }
-    case "is": return BOOL;
-    case "make": return v.type;
-    case "over": return overKind(v);
-    case "list":
-    case "join": return { k: "array", item: v.k };
-    case "at": {
-      const list = await kindOf(cx, v.list, objectIn(e), scope);
-      return list?.k === "array" ? optionalOf(list.item) : undefined;
-    }
-    case "slice": return kindOf(cx, v.list, objectIn(e), scope);
-    case "item": {
-      const tuple = tupleIn(cx, await kindOf(cx, v.of, objectIn(e), scope));
-      return tuple?.items[v.index];
-    }
-    case "lookup": {
-      const map = await kindOf(cx, v.map, objectIn(e), scope);
-      return map?.k === "map" ? optionalOf(map.value) : undefined;
-    }
-    case "call": return cx.signatures.get(v.fn)?.ret;
-    case "op": return OPS[v.op].ret;
-    case "when": return kindOfWhen(cx, v, bare(e), scope);
-    case "tuple":
-    case "entries":
-    case "none":
-    case "some":
-    case "lit": return v.k;
-  }
-};
+/**
+ * The type of `v`, which was read from `e`; undefined when it has none (already reported). Core has the rule for every value.
+ * Only a `field` needs `e`: to refuse it there, and to ask the checker for the type of one that a union's cases disagree on.
+ * A field inside `v` was asked about when it was read itself.
+ */
+export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope): Promise<K | undefined> => (v.v === "field" ? kindOfField(cx, v, e, scope) : typeOf(v, kindsIn(cx, scope)));
 
 /** `e` read as a boolean. JavaScript also takes any other value as a condition; Bend doesn't. `whenOptional` is the fix for an optional value, where a comparison isn't the way to write it. */
 export const condition = async (cx: Context, e: Expression, scope: Scope, whenOptional?: string): Promise<Value | undefined> => {
