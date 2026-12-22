@@ -896,11 +896,11 @@ describe("host IR -> Bend", () => {
 
       const item = (sku: string, units: number, priceCents = 100) => ({ sku, qty: units, priceCents });
       const cart = [item("a", 2), item("b", 0), item("c", 5, 0)];
-      const LONG = 100_000;
+      const LONG = 1_000;
       const long = Array.from({ length: LONG }, (_, i) => item(`s${i}`, 1 + (i % 2)));
       const inStock = over("filter", v("items"), "i", ITEM, op("nat.gt", qty, nat(0)));
 
-      test("some, every, filter, map and a count, on no items, a few, and 100,000", async () => {
+      test("some, every, filter, map and a count, on no items, a few, and 1,000", async () => {
         const { module, call, run } = await agreed(
           fn("anyOut", { items: ITEMS }, BOOL, ret(over("some", v("items"), "i", ITEM, op("nat.eq", qty, nat(0))))),
           fn("allPriced", { items: ITEMS }, BOOL, ret(over("every", v("items"), "i", ITEM, op("nat.gt", field(v("i"), "priceCents"), nat(0))))),
@@ -920,7 +920,18 @@ describe("host IR -> Bend", () => {
           "def anyOut(items: List<&2, T.Item>) -> Bool:",
           "  anyOut.some_i(items, Unit{})",
         ].join("\n"));
-        expect(defsOf(module).filter((name) => name!.includes("."))).toEqual(["anyOut.some_i", "allPriced.every_i", "inStock.filter_i", "skus.map_i", "size.count_items"]);
+        // What the rest of the list gives is built on in place, with no parameter for the items so far.
+        expect(module).toContain([
+          "def inStock.filter_i(items: List<&2, T.Item>) -> List<&2, T.Item>:",
+          "  match items:",
+          "    case Nil{}: Nil{}",
+          "    case Con{i, rest}:",
+          "      match i:",
+          "        case T.Item{i_sku, +i_qty, i_priceCents}: List.filter.put(T.Item, T.Item{i_sku, i_qty, i_priceCents}, inStock.filter_i(rest), Nat.is_gt(i_qty, 0n))",
+        ].join("\n"));
+        expect(module).toContain("        case T.Item{i_sku, i_qty, i_priceCents}: Con{i_sku, skus.map_i(rest)}");
+        expect(module).toContain("def size(items: List<&2, T.Item>) -> Nat:\n  List.length(&2, T.Item, items)");
+        expect(defsOf(module).filter((name) => name!.includes("."))).toEqual(["anyOut.some_i", "allPriced.every_i", "inStock.filter_i", "skus.map_i"]);
         const all = (items: unknown) => ["anyOut", "allPriced", "inStock", "skus", "size"].map((name) => run(name, items));
         expect(all([])).toEqual([false, true, [], [], 0]);
         expect(all(cart)).toEqual([true, false, [cart[0], cart[2]], ["a", "b", "c"], 3]);
@@ -983,6 +994,12 @@ describe("host IR -> Bend", () => {
         const problems = (value: Value) => lower(fn("f", { xs: NATS, x: NAT }, BOOL, ret(value))).problems.map((p) => p.problem);
         expect(problems(over("some", v("xs"), "x", NAT, op("nat.eq", v("x"), nat(1))))).toEqual(["`x` is bound again where it already has a value"]);
         expect(problems(over("some", v("xs"), "y", NAT, { v: "call", fn: "f", args: [v("xs"), v("y")], at }))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
+      });
+
+      test("in a law, the length of a list is written in the law itself", () => {
+        const { laws, defs, problems } = lowerLaws([{ name: "sized", doc: [], at, k: NAT, params: [{ name: "xs", k: NATS }], given: [], lhs: count(v("xs"), NAT), rhs: count(v("xs"), NAT) }], new Map(), hostDecls, () => undefined);
+        expect([problems, defs]).toEqual([[], []]);
+        expect(printLaw(laws[0]!).at(-1)).toBe("  {List.length(&2, Nat, xs) == List.length(&2, Nat, xs) : Nat}");
       });
 
       test("in a law, it is computed in the side's def, and induction on the list proves it", () => {
@@ -1236,24 +1253,34 @@ describe("host IR -> Bend", () => {
           const { module, run } = await agreed(countTo, fn("between", { a: NAT, b: NAT }, NAT, local("last", NAT, nat(0)), count("i", v("a"), v("b"), set("last", v("i"))), ret(v("last"))));
           expect(module).toContain([
             "# countTo, its loop that counts i.",
-            "def countTo.count_i(left: Nat, i: Nat, c: Nat) -> Nat:",
+            "def countTo.times_i(left: Nat, i: Nat, c: Nat) -> Nat:",
             "  match left:",
             "    case Zero{}: c",
-            "    case Succ{rest}: countTo.count_i(rest, Succ{i}, Nat.add(1n, c))",
+            "    case Succ{rest}: countTo.times_i(rest, Succ{i}, Nat.add(1n, c))",
             "",
             "# countTo, after its local c.",
             "def countTo.let_c(c: Nat, n: Nat) -> Nat:",
-            "  countTo.count_i(n, 0n, c)",
+            "  countTo.times_i(n, 0n, c)",
           ].join("\n"));
-          expect(module).toContain("  between.count_i(Nat.sub(b, a), a, last)");
+          expect(module).toContain("  between.times_i(Nat.sub(b, a), a, last)");
           expect([0, 1, 7, 100_000].map((n) => run("countTo", n))).toEqual([0, 1, 7, 100_000]);
           expect([[2, 5], [5, 5], [5, 2], [0, 100_000]].map(([a, b]) => run("between", a, b))).toEqual([4, 0, 0, 99_999]);
+        }, T);
+
+        test("one with index `i` and the length of a filtered list that reads `i` take defs of different names", async () => {
+          const higher: Value = { v: "over", how: "filter", list: v("xs"), item: "x", k: NAT, body: op("nat.gt", v("x"), v("i")), at };
+          const { module, run } = await agreed(
+            fn("above", { xs: NATS, n: NAT }, NAT, local("c", NAT, nat(0)), count("i", nat(0), v("n"), set("c", plus({ v: "over", how: "count", list: higher, k: NAT, at }, v("c")))), ret(v("c"))),
+          );
+          expect(helpers(module, "above")).toEqual(["above.filter_x", "above.times_i", "above.let_c"]);
+          expect(module).toContain("List.length(&2, Nat, above.filter_x(xs, i))");
+          expect([run("above", [1, 2, 3], 0), run("above", [1, 2, 3], 2), run("above", [], 2)]).toEqual([0, 5, 0]);
         }, T);
 
         test("one counts what a condition on the index holds for, into a local that stops at a limit", async () => {
           const third = op("nat.eq", op("nat.mod", v("i"), nat(3)), nat(0));
           const { module, run } = await agreed(fn("thirds", N, NAT, local("hits", NAT, nat(0)), count("i", nat(0), v("n"), iff(op("bool.and", third, op("nat.lt", v("hits"), nat(1000))), [oneMore("hits")])), ret(v("hits"))));
-          expect(helpers(module, "thirds")).toEqual(["thirds.if_i_hits", "thirds.body_i", "thirds.count_i", "thirds.let_hits"]);
+          expect(helpers(module, "thirds")).toEqual(["thirds.if_i_hits", "thirds.body_i", "thirds.times_i", "thirds.let_hits"]);
           expect([0, 1, 3, 10, 100_000].map((n) => run("thirds", n))).toEqual([0, 1, 1, 4, 1000]);
         }, T);
 
@@ -1312,13 +1339,13 @@ describe("host IR -> Bend", () => {
             "  for left: Nat",
             "  for +i: Nat",
             "  for +c: Nat",
-            "  {P.countTo.count_i(left, i, c) == Nat.add(left, c) : Nat}",
+            "  {P.countTo.times_i(left, i, c) == Nat.add(left, c) : Nat}",
             "",
             "def adds(left, i, c):",
             "  match left:",
             "    case 0n: {==}",
             "    case 1n++p:",
-            "      %N.Nat.lemma.add_succ(p, c) : {P.countTo.count_i(p, 1n+i, 1n+c) == _ : Nat}",
+            "      %N.Nat.lemma.add_succ(p, c) : {P.countTo.times_i(p, 1n+i, 1n+c) == _ : Nat}",
             "      adds(p, 1n+i, 1n+c)",
             "",
             ...proofStub(laws[0]!, TRANSLATION_ALIASES.laws),

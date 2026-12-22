@@ -1,0 +1,137 @@
+// The proof search on laws about array methods: a small task list whose functions map, filter and test
+// their list, and the laws a developer would write about them, found with the lemmas the build uses.
+import { describe, expect, test } from "bun:test";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { lemmasOf } from "../../src/bend-read.ts";
+import {
+  declsByName,
+  emitAttempt,
+  emitBend,
+  emitFoundProofs,
+  emitLawStatements,
+  emitProofsEntry,
+  emitTranslatedModule,
+  findProofs,
+  lowerFunctions,
+  lowerLaws,
+  NAT_BEND_PATH,
+  nodeBend,
+  nodeFiles,
+  proveLaws,
+  TRANSLATION_ALIASES,
+  type BendLaw,
+  type FoundProof,
+  type HostFn,
+  type K,
+  type OpName,
+  type TypeSet,
+  type Value,
+} from "../../src/index.ts";
+
+const T = { timeout: 120_000 };
+/** As many attempts as the build gives a law. */
+const LIMIT = 40;
+const at = "tasks.ts";
+const BOOL: K = { k: "bool" };
+const STRING: K = { k: "string" };
+const PRIORITY: K = { k: "ref", name: "Priority" };
+const TASK: K = { k: "ref", name: "Task" };
+const TASKS: K = { k: "array", item: TASK };
+const types: TypeSet = {
+  decls: [
+    { kind: "enum", name: "Priority", bendName: "Priority", tsExpr: "App.Priority", values: [{ value: "low", ctor: "Low" }, { value: "normal", ctor: "Normal" }, { value: "urgent", ctor: "Urgent" }] },
+    { kind: "record", name: "Task", bendName: "Task", tsExpr: "App.Task", ctor: "Task", fields: [{ ts: "title", bend: "title", type: STRING }, { ts: "priority", bend: "priority", type: PRIORITY }, { ts: "done", bend: "done", type: BOOL }] },
+  ],
+  problems: [], renames: [], maps: [], inline: [], aliases: [],
+};
+const decls = declsByName(types);
+
+const v = (name: string): Value => ({ v: "var", name, at });
+const field = (name: string): Value => ({ v: "field", of: v("task"), field: name, at });
+const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
+const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+const overTasks = (how: "some" | "every" | "filter", body: Value): Value => ({ v: "over", how, list: v("tasks"), item: "task", k: TASK, body, at });
+/** `function <name>(<param>) { return <value>; }` */
+const fn = (name: string, param: string, k: K, ret: K, value: Value): HostFn => ({ id: name, name, doc: [], at, params: [{ name: param, k }], ret, body: [{ s: "return", value, at }] });
+const call = (f: HostFn, ...args: Value[]): Value => ({ v: "call", fn: f.id, args, at });
+
+// `return { ...task, done: true };`
+const complete = fn("complete", "task", TASK, TASK, { v: "make", type: TASK, tag: undefined, fields: new Map([["title", field("title")], ["priority", field("priority")], ["done", bool(true)]]), at });
+// `return tasks.map((task) => complete(task));`
+const completeAll = fn("completeAll", "tasks", TASKS, TASKS, { v: "over", how: "map", list: v("tasks"), item: "task", k: TASK, to: TASK, body: call(complete, v("task")), at });
+// `return tasks.filter((task) => !task.done);`
+const openTasks = fn("openTasks", "tasks", TASKS, TASKS, overTasks("filter", op("bool.not", field("done"))));
+// `return tasks.every((task) => task.done);`
+const allDone = fn("allDone", "tasks", TASKS, BOOL, overTasks("every", field("done")));
+// `return tasks.some((task) => task.priority === "urgent" && !task.done);`
+const hasUrgent = fn("hasUrgent", "tasks", TASKS, BOOL, overTasks("some", op("bool.and", { v: "is", of: field("priority"), type: PRIORITY, tags: ["urgent"], at }, op("bool.not", field("done")))));
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent];
+const names = (id: string) => fns.find((f) => f.id === id)?.name;
+
+/** The law that `f` of a completed list is `rhs`, for every list. */
+const onceCompleted = (name: string, f: HostFn, rhs: Value): BendLaw => {
+  const sigs = new Map(fns.map((g) => [g.id, { params: g.params.map((p) => p.k), ret: g.ret }]));
+  const { laws: [law], problems } = lowerLaws([{ name, doc: [], at, k: f.ret, params: [{ name: "tasks", k: TASKS }], given: [], lhs: call(f, call(completeAll, v("tasks"))), rhs }], sigs, decls, names);
+  expect(problems).toEqual([]);
+  return law!;
+};
+
+describe("laws about array methods", () => {
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  const files = nodeFiles(process.platform);
+  const imports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
+  const lemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), TRANSLATION_ALIASES.lemmas);
+  const lowered = lowerFunctions(fns, decls, names);
+
+  /** A temp folder with the types, the lemmas and the translated functions, and a writer into it. */
+  const workspace = () => {
+    const dir = mkdtempSync(join(tmpdir(), "bend-bridge-arrays-"));
+    const write = (name: string, text: string): string => {
+      const path = join(dir, name);
+      writeFileSync(path, text);
+      return path;
+    };
+    write("types.bend", emitBend(types, "types.ts"));
+    write("tasks-ts.bend", emitTranslatedModule(lowered.defs, at, imports));
+    copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+    return write;
+  };
+
+  const search = (law: BendLaw) => {
+    const write = workspace();
+    const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
+      const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./tasks-ts.bend", imports, proven)));
+      return r.ok ? undefined : r.output;
+    };
+    return findProofs({ laws: [law], decls, lemmas, earlier: new Map(), accepts, limit: LIMIT });
+  };
+
+  /** What the build's proof gate says of `found`, in the files it reads. */
+  const gate = (law: BendLaw, found: readonly FoundProof[]): string => {
+    const write = workspace();
+    write("tasks-laws.bend", emitLawStatements([law, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "tasks.laws.ts", "./tasks-ts.bend", imports));
+    write("tasks-found.bend", emitFoundProofs(found, "./tasks-laws.bend", "./tasks-ts.bend", imports));
+    const r = proveLaws(files, bend, write("tasks-entry.bend", emitProofsEntry("./tasks-found.bend", undefined)), { verdict: true });
+    return r.ok ? r.status : r.output;
+  };
+
+  test("the task-list functions lower, each list method to a def that recurses on its list alone", () => {
+    expect(lowered.problems).toEqual([]);
+    const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
+    expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]]]);
+  });
+
+  test.each([
+    ["every task of a completed list is done", onceCompleted("all_done", allDone, bool(true))],
+    ["a completed list has no open task", onceCompleted("none_open", openTasks, { v: "list", k: TASK, items: [], at })],
+    ["a completed list has nothing urgent", onceCompleted("none_urgent", hasUrgent, bool(false))],
+  ])("%s: found by induction on the list", (_, law) => {
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => f.how.method)).toEqual(["induction"]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+});

@@ -1,0 +1,57 @@
+// Laws stuck on a field of a record: the field is split, below the split of the record.
+import { expect, test } from "bun:test";
+import { ACCOUNT, ACTION, BOOL, canInvite, field, FLAGS, gate, lawWithDefs, LIMIT, lit, make, NAT, of, op, PROVEN, reduce, search, seatLimit, T, v } from "./fixtures.ts";
+
+const yes = lit(BOOL, true);
+const no = lit(BOOL, false);
+const [account, action] = [v("account"), v("action")];
+const both = { account: ACCOUNT, action: ACTION };
+const suspended = field("account", "suspended");
+const suspend = of(reduce, account, make(ACTION, "suspend"));
+
+const neverChanges = lawWithDefs("suspended_never_changes", both, of(reduce, account, action), account, [suspended], ACCOUNT);
+const cantInvite = lawWithDefs("suspended_cant_invite", { account: ACCOUNT }, of(canInvite, account), no, [suspended], BOOL);
+const isFinal = lawWithDefs("suspending_is_final", both, of(reduce, suspend, action), suspend, [], ACCOUNT);
+const inviterIsntSuspended = lawWithDefs("inviter_isnt_suspended", { account: ACCOUNT }, suspended, no, [of(canInvite, account)], BOOL);
+const someSeats = lawWithDefs("some_seats", { account: ACCOUNT }, op("nat.ge", of(seatLimit, field("account", "plan")), lit(NAT, 3)), yes, [], BOOL);
+
+test("a suspended account never changes: the field is split, and its false side refuted", () => {
+  const { l, module } = neverChanges;
+  const { found, open } = search([l], LIMIT, module);
+  expect(open).toEqual([]);
+  expect(found).toEqual([{
+    law: l,
+    body: [
+      "  match account:",
+      "    case T.Account{account_id, account_plan, account_seats, account_suspended}:",
+      "      match account_suspended:",
+      "        case True{}: {==}",
+      "        case False{}:",
+      "          %h1 : {Bool.pick(T.Account, _, P.reduce(account, action), account) == account : T.Account}",
+      "          {==}",
+    ],
+    how: { method: "cases", on: ["account", "account.suspended"], uses: [] },
+  }]);
+}, T);
+
+test.each([
+  { name: "a suspended account can't invite", ...cantInvite, on: ["account", "account.suspended"] },
+  { name: "suspending is final, with the field split before the later parameter", ...isFinal, on: ["account", "account.suspended", "action"] },
+  { name: "an account that can invite isn't suspended: only the condition waits on the field", ...inviterIsntSuspended, on: ["account", "account.suspended"] },
+  { name: "every plan has some seats: a translated function waits on a string-literal field", ...someSeats, on: ["account", "account.plan"] },
+])("$name", ({ l, module, on }) => {
+  const { found, open } = search([l], LIMIT, module);
+  expect(open).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on, uses: [] }]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("an arm is split at most three times below its parameters", () => {
+  // `x || (y || ... || !z)` is true, and waits on each of its flags in turn.
+  const someFlag = (name: string, flags: readonly string[]) =>
+    lawWithDefs(name, { flags: FLAGS }, flags.map((f) => field("flags", f)).reduceRight((rest, flag) => op("bool.or", flag, rest), op("bool.not", field("flags", flags.at(-1)!))), yes, [], BOOL);
+  const three = someFlag("three_flags", ["a", "b", "c"]);
+  expect(search([three.l], LIMIT, three.module).found.map((f) => f.how.on)).toEqual([["flags", "flags.a", "flags.b", "flags.c"]]);
+  const four = someFlag("four_flags", ["a", "b", "c", "d"]);
+  expect(search([four.l], LIMIT, four.module).open.map((x) => x.law)).toEqual([four.l]);
+}, T);

@@ -35,5 +35,11 @@ function breaks a law.
 | `replay` | orders.ts | `let`, `for...of` over an array, assignment in the loop |
 | `withFee` | orders.ts | `+` on `Nat` |
 | `refundDue` | orders.ts | `>=` guard, then `-` on `Nat` |
+| `adjustment` | orders.ts | `-` on `Int` |
+| `shipNow` | orders.ts | `Math.min` |
+| `hasCancel` | orders.ts | `some` with a tag test |
+| `openOrders` | orders.ts | `filter`, `!`, a call in the callback |
+| `firstShippedTotal` | orders.ts | `for...of` with `break`, a field read after a tag test |
+| `displayName` | orders.ts | an optional field, `??` |
 
 `final_order_ignores_events` in `src/orders.laws.ts` is a law with a condition, written with `implies`.

@@ -1,0 +1,252 @@
+// What the proof search's tests share: a payments module as host IR, laws about it, and a search and a gate that run the real Bend.
+import { expect } from "bun:test";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { lemmasOf } from "../../src/bend-read.ts";
+import type { How } from "../../src/find-proof.ts";
+import type { OpName } from "../../src/ops.ts";
+import {
+  declsByName,
+  emitAttempt,
+  emitBend,
+  emitFoundProofs,
+  emitLawStatements,
+  emitProofsEntry,
+  emitTranslatedModule,
+  findProofs,
+  lowerFunctions,
+  lowerLaws,
+  nodeBend,
+  nodeFiles,
+  proveLaws,
+  type BendLaw,
+  type FoundProof,
+  type HostFn,
+  type HostLaw,
+  type K,
+  type Stmt,
+  type TypeSet,
+  type Value,
+} from "../../src/index.ts";
+
+export const T = { timeout: 120_000 };
+export const LIMIT = 20;
+const NAT_BEND_PATH = fileURLToPath(new URL("../../bend/nat.bend", import.meta.url));
+export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
+/** No proofs from an earlier search. */
+export const NO_EARLIER: ReadonlyMap<string, FoundProof> = new Map();
+
+// --- types ---------------------------------------------------------------------
+
+export const NAT: K = { k: "num", bend: "Nat" };
+export const BOOL: K = { k: "bool" };
+export const STRING: K = { k: "string" };
+export const ref = (name: string): K => ({ k: "ref", name });
+export const STATE = ref("PaymentState");
+export const EVENT = ref("PaymentEvent");
+export const EVENTS: K = { k: "array", item: EVENT };
+export const COUNT = ref("Count");
+export const ITEM = ref("Item");
+export const COUPON = ref("Coupon");
+const PLAN = ref("Plan");
+export const ACCOUNT = ref("Account");
+export const ACTION = ref("Action");
+export const FLAGS = ref("Flags");
+const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
+const types: TypeSet = {
+  decls: [
+    { kind: "union", name: "PaymentState", bendName: "PaymentState", tsExpr: "App.PaymentState", tagKey: "status", cases: [{ tag: "pending", ctor: "Pending", fields: [] }, { tag: "paid", ctor: "Paid", fields: cents }, { tag: "refunded", ctor: "Refunded", fields: cents }, { tag: "failed", ctor: "Failed", fields: [] }] },
+    { kind: "union", name: "PaymentEvent", bendName: "PaymentEvent", tsExpr: "App.PaymentEvent", tagKey: "type", cases: [{ tag: "pay", ctor: "Pay", fields: cents }, { tag: "refund", ctor: "Refund", fields: [] }, { tag: "decline", ctor: "Decline", fields: [] }] },
+    { kind: "record", name: "Line", bendName: "Line", tsExpr: "App.Line", ctor: "Line", fields: [{ ts: "gift", bend: "gift", type: BOOL }, { ts: "qty", bend: "qty", type: NAT }] },
+    { kind: "tuple", name: "Span", bendName: "Span", tsExpr: "App.Span", ctor: "Span", items: [NAT, BOOL] },
+    { kind: "enum", name: "Nine", bendName: "Nine", tsExpr: "App.Nine", values: Array.from({ length: 9 }, (_, i) => ({ value: `n${i}`, ctor: `N${i}` })) },
+    { kind: "enum", name: "Size", bendName: "Size", tsExpr: "App.Size", values: [{ value: "large", ctor: "Large" }, { value: "small", ctor: "Small" }] },
+    { kind: "enum", name: "Count", bendName: "Count", tsExpr: "App.Count", values: [{ value: "none", ctor: "CountNone" }, { value: "some", ctor: "CountSome" }] },
+    { kind: "record", name: "Item", bendName: "Item", tsExpr: "App.Item", ctor: "Item", fields: [{ ts: "sku", bend: "sku", type: STRING }, { ts: "priceCents", bend: "priceCents", type: NAT }, { ts: "qty", bend: "qty", type: NAT }] },
+    { kind: "union", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", tagKey: "kind", cases: [{ tag: "none", ctor: "NoCoupon", fields: [] }, { tag: "flat", ctor: "Flat", fields: cents }] },
+    { kind: "enum", name: "Plan", bendName: "Plan", tsExpr: "App.Plan", values: [{ value: "free", ctor: "Free" }, { value: "team", ctor: "Team" }, { value: "business", ctor: "Business" }] },
+    { kind: "record", name: "Account", bendName: "Account", tsExpr: "App.Account", ctor: "Account", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "suspended", bend: "suspended", type: BOOL }] },
+    { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
+    { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
+  ],
+  problems: [], renames: [], maps: [], inline: [], aliases: [],
+};
+export const decls = declsByName(types);
+
+// --- values and statements -----------------------------------------------------
+
+export const at = "payments.ts";
+export const v = (name: string): Value => ({ v: "var", name, at });
+export const field = (of: string, name: string): Value => ({ v: "field", of: v(of), field: name, at });
+export const make = (type: K, tag: string, fields: Record<string, Value> = {}): Value => ({ v: "make", type, tag, fields: new Map(Object.entries(fields)), at });
+export const lit = (k: K, value: number | boolean): Value => ({ v: "lit", k, value, at });
+export const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+export const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
+const ret = (value: Value): Stmt => ({ s: "return", value, at });
+const on = (name: string, arms: Record<string, Stmt[]>): Stmt => ({ s: "branch", on: name, at, otherwise: [], arms: Object.entries(arms).map(([tag, body]) => ({ tags: [tag], body })) });
+export const pending = make(STATE, "pending");
+export const refund = make(EVENT, "refund");
+export const paid = (amountCents: Value) => make(STATE, "paid", { amountCents });
+export const refunded = (amountCents: Value) => make(STATE, "refunded", { amountCents });
+export const pay = (amountCents: Value) => make(EVENT, "pay", { amountCents });
+
+// --- functions -----------------------------------------------------------------
+
+// examples/payments/src/payments.ts's step; what no arm returns keeps the state.
+const step: HostFn = {
+  id: "payments.ts#step", name: "step", doc: [], at, params: [{ name: "state", k: STATE }, { name: "event", k: EVENT }], ret: STATE,
+  body: [
+    on("state", {
+      pending: [on("event", { pay: [ret(paid(field("event", "amountCents")))], decline: [ret(make(STATE, "failed"))] })],
+      paid: [on("event", { refund: [ret(refunded(field("state", "amountCents")))] })],
+    }),
+    ret(v("state")),
+  ],
+};
+export const after = (state: Value, event: Value): Value => of(step, state, event);
+/** A function of a payment that returns `then` for the states in `tags`, and `other` for the rest. */
+const ofState = (name: string, k: K, tags: readonly string[], then: Value, other: Value): HostFn => ({
+  id: `payments.ts#${name}`, name, doc: [], at, params: [{ name: "state", k: STATE }], ret: k,
+  body: [{ s: "branch", on: "state", at, otherwise: [], arms: [{ tags, body: [ret(then)] }] }, ret(other)],
+});
+const whether = (name: string, ...tags: string[]): HostFn => ofState(name, BOOL, tags, lit(BOOL, true), lit(BOOL, false));
+export const isPaid = whether("isPaid", "paid");
+export const isRefunded = whether("isRefunded", "refunded");
+export const isLive = whether("isLive", "pending", "paid");
+const amountOf = ofState("amountOf", NAT, ["paid"], field("state", "amountCents"), lit(NAT, 0));
+const amountKept = ofState("amountKept", NAT, ["paid", "refunded"], field("state", "amountCents"), lit(NAT, 0));
+
+const fnOf = (name: string, params: Record<string, K>, k: K, ...body: Stmt[]): HostFn => ({ id: `payments.ts#${name}`, name, doc: [], at, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), ret: k, body });
+const local = (name: string, k: K, value: Value): Stmt => ({ s: "let", name, k, value, at });
+const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+const eachEvent = (...body: Stmt[]): Stmt => ({ s: "each", item: "e", k: EVENT, list: v("events"), body, at });
+export const none = make(COUNT, "none");
+export const some = make(COUNT, "some");
+const isPay = fnOf("isPay", { e: EVENT }, BOOL, on("e", { pay: [ret(lit(BOOL, true))] }), ret(lit(BOOL, false)));
+const ifPay = (yes: Stmt[], no: Stmt[]): Stmt => ({ s: "if", cond: of(isPay, v("e")), yes, no, at });
+// `for (const e of events) state = step(state, e);`
+export const replay = fnOf("replay", { events: EVENTS, start: STATE }, STATE, local("state", STATE, v("start")), eachEvent(set("state", after(v("state"), v("e")))), ret(v("state")));
+// `for (const e of events) if (isPay(e)) seen = "some";`
+export const countFrom = fnOf("countFrom", { events: EVENTS, start: COUNT }, COUNT, local("seen", COUNT, v("start")), eachEvent(ifPay([set("seen", some)], [])), ret(v("seen")));
+export const count = fnOf("count", { events: EVENTS }, COUNT, ret(of(countFrom, v("events"), none)));
+/** Whether there are events and each is a payment. */
+export const onlyPays = fnOf("onlyPays", { events: EVENTS }, BOOL, local("only", BOOL, lit(BOOL, false)), eachEvent(ifPay([set("only", lit(BOOL, true))], [ret(lit(BOOL, false))])), ret(v("only")));
+/** `let <carried> = start; for (let i = 0; i < n; i++) { <carried> = next; } return <carried>;` */
+const counts = (name: string, params: Record<string, K>, k: K, carried: string, start: Value, next: Value): HostFn =>
+  fnOf(name, { n: NAT, ...params }, k, local(carried, k, start), { s: "count", index: "i", from: lit(NAT, 0), to: v("n"), body: [set(carried, next)], at }, ret(v(carried)));
+// `for (let i = 0; i < n; i++) { out = out + x; }`
+export const repeat = counts("repeat", { x: NAT }, NAT, "out", lit(NAT, 0), op("nat.add", v("out"), v("x")));
+// `for (let i = 0; i < n; i++) { up = !up; }`
+export const flip = counts("flip", { start: BOOL }, BOOL, "up", v("start"), op("bool.not", v("up")));
+// `for (let i = 0; i < n; i++) { up = up || i > 3; }`
+export const latch = counts("latch", { start: BOOL }, BOOL, "up", v("start"), op("bool.or", v("up"), op("nat.gt", v("i"), lit(NAT, 3))));
+// `if (item.priceCents <= 100000000 && item.qty <= 10000) return item.priceCents * item.qty; return 0;`
+export const lineTotal = fnOf("lineTotal", { item: ITEM }, NAT, {
+  s: "if", at, no: [],
+  cond: op("bool.and", op("nat.le", field("item", "priceCents"), lit(NAT, 100_000_000)), op("nat.le", field("item", "qty"), lit(NAT, 10_000))),
+  yes: [ret(op("nat.mul", field("item", "priceCents"), field("item", "qty")))],
+}, ret(lit(NAT, 0)));
+// A flat coupon gives `amountCents > total ? 0 : total - amountCents`; no coupon gives `total`.
+export const applyCoupon = fnOf("applyCoupon", { total: NAT, coupon: COUPON }, NAT, on("coupon", {
+  flat: [ret({ v: "pick", cond: op("nat.gt", field("coupon", "amountCents"), v("total")), yes: lit(NAT, 0), no: op("nat.sub", v("total"), field("coupon", "amountCents")), at })],
+}), ret(v("total")));
+/** `return cond ? yes : no;` */
+const picks = (name: string, params: Record<string, K>, cond: Value, yes: Value, no: Value): HostFn => fnOf(name, params, NAT, ret({ v: "pick", cond, yes, no, at }));
+export const seats = { seats: NAT };
+export const twoNats = { a: NAT, b: NAT };
+export const higher = picks("higher", twoNats, op("nat.gt", v("a"), v("b")), v("a"), v("b"));
+export const capped = picks("capped", seats, op("nat.gt", v("seats"), lit(NAT, 3)), lit(NAT, 3), v("seats"));
+export const cappedFlipped = picks("cappedFlipped", seats, op("nat.lt", lit(NAT, 3), v("seats")), lit(NAT, 3), v("seats"));
+export const lower = picks("lower", twoNats, op("nat.lt", v("a"), v("b")), v("a"), v("b"));
+export const oneInOrder = picks("oneInOrder", twoNats, op("nat.le", v("a"), v("b")), lit(NAT, 1), lit(NAT, 2));
+export const seatLimit = fnOf("seatLimit", { plan: PLAN }, NAT, on("plan", { free: [ret(lit(NAT, 3))], team: [ret(lit(NAT, 20))], business: [ret(lit(NAT, 100))] }));
+/** `{ ...account, <changed> }`. */
+const accountWith = (changed: Record<string, Value>): Value => ({ v: "make", type: ACCOUNT, tag: undefined, fields: new Map([...["id", "plan", "seats", "suspended"].map((name) => [name, field("account", name)] as const), ...Object.entries(changed)]), at });
+// `if (account.suspended) return account; switch (action.type) { ... }`
+export const reduce = fnOf("reduce", { account: ACCOUNT, action: ACTION }, ACCOUNT, { s: "if", at, cond: field("account", "suspended"), yes: [ret(v("account"))], no: [] }, on("action", {
+  upgrade: [ret(accountWith({ plan: make(PLAN, "business") }))],
+  addSeat: [ret(accountWith({ seats: op("nat.add", field("account", "seats"), lit(NAT, 1)) }))],
+  suspend: [ret(accountWith({ suspended: lit(BOOL, true) }))],
+}));
+// `return !account.suspended && account.seats < seatLimit(account.plan);`
+export const canInvite = fnOf("canInvite", { account: ACCOUNT }, BOOL, ret(op("bool.and", op("bool.not", field("account", "suspended")), op("nat.lt", field("account", "seats"), of(seatLimit, field("account", "plan"))))));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite];
+const names = (id: string) => fns.find((f) => f.id === id)?.name;
+const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
+export const lowered = lowerFunctions(fns, decls, names);
+
+// --- laws ----------------------------------------------------------------------
+
+/** The Bend law `lhs == rhs` of two values of type `k`, for every value of `params` that makes each condition in `given` true, and the defs it has of its own. */
+const lawAndDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
+  const host: HostLaw = { name, doc: [], at, k, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), given, lhs, rhs };
+  const { laws, defs, problems } = lowerLaws([host], sigs, decls, names);
+  expect(problems).toEqual([]);
+  return { l: laws[0]!, defs };
+};
+export const law = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[] = [], k: K = STATE): BendLaw => lawAndDefs(name, params, lhs, rhs, given, k).l;
+
+export const firstPayWins = law("first_pay_wins", twoNats, after(after(pending, pay(v("a"))), pay(v("b"))), paid(v("a")));
+export const refundReturns = law("refund_returns_the_amount", { a: NAT }, after(paid(v("a")), refund), refunded(v("a")));
+export const refundOf = after(v("state"), refund);
+export const refundedAmount = refunded(of(amountOf, v("state")));
+export const refundOfPaid = law("refund_of_paid", { state: STATE }, refundOf, refundedAmount, [of(isPaid, v("state"))]);
+export const refundedIsFinal = law("refunded_is_final", { events: EVENTS, n: NAT }, of(replay, v("events"), refunded(v("n"))), refunded(v("n")));
+export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of(amountKept, of(replay, v("events"), paid(v("n")))), v("n"), [], NAT);
+
+// --- the real Bend -------------------------------------------------------------
+
+export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+export const files = nodeFiles(process.platform);
+export const o = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
+
+/** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
+export const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
+  const { l, defs } = lawAndDefs(name, params, lhs, rhs, given, k);
+  return { l, module: emitTranslatedModule([...lowered.defs, ...defs], "payments.ts", o) };
+};
+
+/** A temp folder holding the types and the translated module, and a writer into it. */
+export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.ts", o)) => {
+  const dir = mkdtempSync(join(tmpdir(), "bend-bridge-find-"));
+  const write = (name: string, text: string): string => {
+    const path = join(dir, name);
+    writeFileSync(path, text);
+    return path;
+  };
+  write("types.bend", emitBend(types, "types.ts"));
+  write("payments-ts.bend", module);
+  copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+  return write;
+};
+
+/** Search for proofs of `laws` with the real Bend, counting the attempts, and naming the facts and defs Bend is asked to print. */
+export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER) => {
+  const write = workspace(module);
+  let attempts = 0;
+  const printed: string[] = [];
+  const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
+    const asked = body.join("\n").trim();
+    if (/^[NLP]\.[\w.]+$/.test(asked)) printed.push(asked);
+    else attempts++;
+    const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", o, proven)));
+    return r.ok ? undefined : r.output;
+  };
+  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts, printed };
+};
+
+/** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
+export const gate = (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): string => {
+  const write = workspace(module);
+  write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", o));
+  write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", o));
+  const r = proveLaws(files, bend, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });
+  return r.ok ? r.status : r.output;
+};
+export const PROVEN = "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)";
+/** How a proof that is only `{==}` goes. */
+export const computed: How = { method: "computation", on: [], uses: [] };
+/** How many steps of `body` rewrite with `name`. */
+export const stepsWith = (body: readonly string[] | undefined, name: string): number => body?.filter((line) => line.includes(`${name}(`) && line.trimStart().startsWith("%")).length ?? 0;

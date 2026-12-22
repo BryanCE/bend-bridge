@@ -24,3 +24,6 @@ export type OrderEvent =
   | { type: "place"; totalCents: Nat }
   | { type: "ship" }
   | { type: "cancel" };
+
+/** Who placed an order. A nickname, when there is one, is what the shop shows. */
+export type Customer = { name: string; nickname?: string };

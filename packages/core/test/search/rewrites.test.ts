@@ -1,0 +1,126 @@
+// Rewrites: a goal Bend refuses is rewritten with a lemma, or with a law found before this one.
+import { describe, expect, test } from "bun:test";
+import type { BendLaw } from "../../src/index.ts";
+import { amountIsKept, gate, LIMIT, natLemmas, PROVEN, refundedIsFinal, search, stepsWith, T } from "./fixtures.ts";
+
+test.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", (_, laws) => {
+  const { found, open, printed } = search(laws);
+  expect(open).toEqual([]);
+  expect(found.map((f) => f.law.name)).toEqual(["refunded_is_final", "amount_is_kept"]);
+  expect(stepsWith(found[1]!.body, "L.refunded_is_final")).toBe(1);
+  expect(found[1]!.how.uses).toEqual(["L.refunded_is_final"]);
+  expect(printed).toEqual(["L.refunded_is_final"]);
+  expect(gate(laws, found)).toBe(PROVEN);
+}, T);
+
+describe("by rewriting with a lemma", () => {
+  // `const over = amount > limit; if (over) return large; return small;` lowers to a helper def that takes the Bool.
+  const module = `import Base
+import ./types.bend as T
+
+def tier.over(over: Bool) -> T.Size:
+  match over:
+    case True{}: T.Large{}
+    case False{}: T.Small{}
+
+def tier(amount: Nat, limit: Nat) -> T.Size:
+  tier.over(Nat.is_gt(amount, limit))
+
+def tier_unless(vip: Bool, amount: Nat, limit: Nat) -> T.Size:
+  match vip:
+    case True{}: T.Small{}
+    case False{}: tier(amount, limit)
+
+def tier_of(state: T.PaymentState) -> T.Size:
+  match state:
+    case T.Pending{}: T.Small{}
+    case T.Paid{+cents}: tier(cents, cents)
+    case T.Refunded{cents}: T.Small{}
+    case T.Failed{}: T.Small{}
+
+def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
+  tier.over(Bool.or(Nat.is_gt(a, b), Nat.is_gt(c, d)))
+`;
+  const nats = (...params: string[]) => params.map((name) => ({ name, type: "Nat" }));
+  const small = (name: string, params: BendLaw["params"], fn: string, ...args: string[]): BendLaw =>
+    ({ doc: [], name, params, given: [], lhs: { t: "call", fn: `P.${fn}`, args: args.map((text) => ({ t: "lit", text })) }, rhs: { t: "ctor", ctor: "T.Small", args: [] }, type: "T.Size" });
+  const atLimit = small("at_limit", nats("a"), "tier", "a", "a");
+  // Induction doesn't settle a product against itself: the law on the smaller value is about another product.
+  const total = "Nat.mul(q, p)";
+  const totalAtLimit = small("total_at_limit", nats("q", "p"), "tier", total, total);
+  const vipAtLimit = small("vip_at_limit", [{ name: "vip", type: "Bool" }, ...nats("q", "p")], "tier_unless", "vip", total, total);
+  const everyState = small("every_state", [{ name: "s", type: "T.PaymentState" }], "tier_of", "s");
+  const eitherAtLimit = small("either_at_limit", nats("a", "b"), "tier_either", "a", "a", "b", "b");
+  const find = (laws: readonly BendLaw[], lemmas = natLemmas) => search(laws, LIMIT, module, lemmas);
+  const laws = [atLimit, totalAtLimit, vipAtLimit, everyState, eitherAtLimit];
+  let searched: ReturnType<typeof find> | undefined;
+  /** The one search over every law here, run by the first test that needs it. */
+  const all = () => (searched ??= find(laws));
+  const bodyOf = (law: BendLaw): readonly string[] | undefined => all().found.find((f) => f.law === law)?.body;
+  /** The step that rewrites `of > of`, the goal's whole argument to `tier.over`. */
+  const step = (of: string): string => `%Equal.sym(Bool, Cmp.is_gt(Nat.cmp(${of}, ${of})), False{}, N.Nat.lemma.gt_self(${of})) : {P.tier.over(_) == T.Small{} : T.Size}`;
+
+  test("a value at its own limit is found by induction, before any lemma is tried", () => {
+    const { found, printed } = find([atLimit]);
+    expect(found.map((f) => f.body)).toEqual([["  match a:", "    case Zero{}: {==}", "    case Succ{a_pred}: L.at_limit(a_pred)"]]);
+    expect(printed).toEqual([]);
+  }, T);
+
+  test("every law here is found, and each lemma is printed at most once over all of them", () => {
+    const { refuted, open, printed } = all();
+    expect(refuted).toEqual([]);
+    expect(open).toEqual([]);
+    expect(printed).toContain("N.Nat.lemma.gt_self");
+    expect(printed).toEqual([...new Set(printed)]);
+  }, T);
+
+  test("a total at its own limit takes one rewrite, and stays open without the lemma", () => {
+    expect(bodyOf(totalAtLimit)).toEqual([`  ${step(total)}`, "  {==}"]);
+    expect(find([totalAtLimit], natLemmas.filter((l) => l.name === "N.Nat.lemma.not_not")).open.map((r) => r.law)).toEqual([totalAtLimit]);
+  }, T);
+
+  test("one arm of a split rewrites, the others compute", () => {
+    expect(bodyOf(vipAtLimit)).toEqual(["  match vip:", "    case True{}: {==}", "    case False{}:", `      ${step(total)}`, "      {==}"]);
+    expect(bodyOf(everyState)).toEqual(["  match s:", "    case T.Pending{}: {==}", "    case T.Paid{+s_amountCents}:", `      ${step("s_amountCents")}`, "      {==}", "    case T.Refunded{+s_amountCents}: {==}", "    case T.Failed{}: {==}"]);
+  }, T);
+
+  test("a stuck term on the right is rewritten there, once the left side has had its turn", () => {
+    const l: BendLaw = { ...totalAtLimit, name: "limit_at_total", lhs: totalAtLimit.rhs, rhs: totalAtLimit.lhs };
+    const { found, open } = find([l], natLemmas.filter((x) => x.name === "N.Nat.lemma.gt_self"));
+    expect(open).toEqual([]);
+    expect(found[0]!.body).toEqual([`  %Equal.sym(Bool, Cmp.is_gt(Nat.cmp(${total}, ${total})), False{}, N.Nat.lemma.gt_self(${total})) : {T.Small{} == P.tier.over(_) : T.Size}`, "  {==}"]);
+    expect(gate([l], found, module)).toBe(PROVEN);
+  }, T);
+
+  test("two rewrites in a row, with one lemma, which how the proof goes names once", () => {
+    expect(bodyOf(eitherAtLimit)?.filter((line) => line.includes("gt_self"))).toHaveLength(2);
+    expect(all().found.find((f) => f.law === eitherAtLimit)?.how.uses).toEqual(["N.Nat.lemma.gt_self"]);
+  }, T);
+
+  test("how a proof with two rewrites goes names both lemmas, in the order the proof has them", () => {
+    const l = small("neither_over", nats("q", "p"), "tier_either", total, total, "0n", "p");
+    const { found, open } = find([l]);
+    expect(open).toEqual([]);
+    expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.gt_self", "N.Nat.lemma.zero_gt"] }]);
+  }, T);
+
+  test("a lemma that applies and doesn't close the goal gives way to the next one that applies to the same goal", () => {
+    const l: BendLaw = { doc: [], name: "less_is_no_more", params: nats("a", "b"), given: [], lhs: { t: "lit", text: "Nat.is_le(Nat.sub(a, b), a)" }, rhs: { t: "lit", text: "True{}" }, type: "Bool" };
+    const { found, open } = find([l]);
+    expect(open).toEqual([]);
+    expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["N.Nat.lemma.sub_le"] }]);
+  }, T);
+
+  test("a false law stays open", () => {
+    const l = small("always_small", nats("a", "b"), "tier", "a", "b");
+    const { found, open, attempts } = find([l]);
+    expect(found).toEqual([]);
+    expect(open.map((r) => r.law)).toEqual([l]);
+    expect(attempts).toBeLessThanOrEqual(LIMIT);
+  }, T);
+
+  test("the proofs check in the files the gate reads, also with --verdict", () => {
+    const { found } = all();
+    expect(gate(laws, found, module)).toBe(PROVEN);
+  }, T);
+});

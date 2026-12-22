@@ -1,0 +1,175 @@
+// Laws found by induction, on a number or a list, alone and with another split.
+import { expect, test } from "bun:test";
+import type { BendLaw, Expr } from "../../src/index.ts";
+import { gate, LIMIT, PROVEN, search, T } from "./fixtures.ts";
+
+// Recursive defs written by hand, to cover shapes the translated loops don't have. This step looks at the event first, so replay is stuck until the head is split.
+const module = `import Base
+import ./types.bend as T
+
+def step(event: T.PaymentEvent, state: T.PaymentState) -> T.PaymentState:
+  match event:
+    case T.Pay{cents}:
+      match state:
+        case T.Pending{}: T.Paid{cents}
+        case T.Paid{n}: T.Paid{n}
+        case T.Refunded{n}: T.Refunded{n}
+        case T.Failed{}: T.Failed{}
+    case T.Refund{}:
+      match state:
+        case T.Pending{}: T.Pending{}
+        case T.Paid{n}: T.Refunded{n}
+        case T.Refunded{n}: T.Refunded{n}
+        case T.Failed{}: T.Failed{}
+    case T.Decline{}:
+      match state:
+        case T.Pending{}: T.Failed{}
+        case T.Paid{n}: T.Paid{n}
+        case T.Refunded{n}: T.Refunded{n}
+        case T.Failed{}: T.Failed{}
+
+def replay(events: List<&2, T.PaymentEvent>, state: T.PaymentState) -> T.PaymentState:
+  match events:
+    case Nil{}: state
+    case Con{event, rest}: replay(rest, step(event, state))
+
+def is_refunded(state: T.PaymentState) -> Bool:
+  match state:
+    case T.Pending{}: False{}
+    case T.Paid{n}: False{}
+    case T.Refunded{n}: True{}
+    case T.Failed{}: False{}
+
+def is_eq(a: Nat, b: Nat) -> Bool:
+  match a:
+    case 0n:
+      match b:
+        case 0n: True{}
+        case 1n+q: False{}
+    case 1n+p:
+      match b:
+        case 0n: False{}
+        case 1n+q: is_eq(p, q)
+
+def stops_at_pay(events: List<&2, T.PaymentEvent>) -> Bool:
+  match events:
+    case Nil{}: True{}
+    case Con{event, rest}:
+      match event:
+        case T.Pay{cents}: True{}
+        case T.Refund{}: stops_at_pay(rest)
+        case T.Decline{}: stops_at_pay(rest)
+
+def drains(fast: Bool, events: List<&2, T.PaymentEvent>) -> Bool:
+  match fast:
+    case True{}:
+      match events:
+        case Nil{}: True{}
+        case Con{event, rest}: drains(True{}, rest)
+    case False{}:
+      match events:
+        case Nil{}: True{}
+        case Con{event, rest}: drains(False{}, rest)
+
+def no_pay_first(events: List<&2, T.PaymentEvent>) -> Bool:
+  match events:
+    case Nil{}: True{}
+    case Con{event, rest}:
+      match event:
+        case T.Pay{cents}: False{}
+        case T.Refund{}: True{}
+        case T.Decline{}: True{}
+`;
+const x = (name: string): Expr => ({ t: "var", name });
+const call = (fn: string, ...args: Expr[]): Expr => ({ t: "call", fn, args });
+const state = (ctor: string, ...args: Expr[]): Expr => ({ t: "ctor", ctor: `T.${ctor}`, args });
+const yes: Expr = { t: "lit", text: "True{}" };
+const events = { name: "events", type: "List<&2, T.PaymentEvent>" };
+const n = { name: "n", type: "Nat" };
+const fast = { name: "fast", type: "Bool" };
+/** The law that replaying any events from `from` ends at `from`. */
+const stays = (name: string, params: BendLaw["params"], from: Expr): BendLaw => ({ doc: [], name, params, given: [], lhs: call("P.replay", x("events"), from), rhs: from, type: "T.PaymentState" });
+const holds = (name: string, params: BendLaw["params"], lhs: Expr): BendLaw => ({ doc: [], name, params, given: [], lhs, rhs: yes, type: "Bool" });
+
+const refundedStays = stays("refunded_stays", [events, n], state("Refunded", x("n")));
+const failedStays = stays("failed_stays", [events], state("Failed"));
+const eqSelf = holds("eq_self", [{ name: "a", type: "Nat" }], call("P.is_eq", x("a"), x("a")));
+const stops = holds("stops", [events], call("P.stops_at_pay", x("events")));
+const drainsFirst = holds("drains_first", [fast, events], call("P.drains", x("fast"), x("events")));
+const drainsLast = holds("drains_last", [events, fast], call("P.drains", x("fast"), x("events")));
+
+/** `refundedStays`, with the start state a parameter and "it is refunded" a condition. */
+const refundedStart: BendLaw = { ...stays("refunded_start", [events, { name: "s", type: "T.PaymentState" }], x("s")), given: [call("P.is_refunded", x("s"))] };
+
+/** How many attempts each law takes. */
+const ATTEMPTS: Readonly<Record<string, number>> = { refunded_stays: 5, failed_stays: 4, eq_self: 2, stops: 5, drains_first: 5, drains_last: 5 };
+/** The one proof found for `l`. */
+const proofOf = (l: BendLaw): string => {
+  const { found, open, attempts } = search([l], LIMIT, module);
+  expect(open).toEqual([]);
+  const expected = ATTEMPTS[l.name];
+  expect(expected).toBeDefined();
+  expect<number | undefined>(attempts).toBe(expected);
+  return found.map((f) => f.body.join("\n")).join("\n\n");
+};
+/** An induction on `events` with its head split, each head case with the body given for it. */
+const headSplit = (pay: string, refundArm: string, decline: string): string =>
+  ["  match events:", "    case Nil{}: {==}", "    case Con{events_head, events_tail}:", "      match events_head:", `        case T.Pay{events_head_amountCents}: ${pay}`, `        case T.Refund{}: ${refundArm}`, `        case T.Decline{}: ${decline}`].join("\n");
+
+test("a law over every list of events is found with the head split", () => {
+  const refundedCall = "L.refunded_stays(events_tail, n)";
+  expect(proofOf(refundedStays)).toBe(headSplit(refundedCall, refundedCall, refundedCall));
+  const failedCall = "L.failed_stays(events_tail)";
+  expect(proofOf(failedStays)).toBe(headSplit(failedCall, failedCall, failedCall));
+}, T);
+
+test("a law with a condition on the start state passes its hypothesis on, and refutes the arms it rules out", () => {
+  const { found, open } = search([refundedStart], 40, module);
+  expect(open).toEqual([]);
+  const body = found[0]!.body.join("\n");
+  expect(body).toContain("L.refunded_start(events_tail, T.Refunded{s_amountCents}, h1)");
+  expect(body).toContain("%h1 : {Bool.pick(T.PaymentState, _, P.replay(events, s), s) == s : T.PaymentState}");
+}, T);
+
+test("a law over every Nat is found", () => {
+  expect(proofOf(eqSelf)).toBe(["  match a:", "    case Zero{}: {==}", "    case Succ{a_pred}: L.eq_self(a_pred)"].join("\n"));
+}, T);
+
+test("an arm that only computes doesn't call the law", () => {
+  expect(proofOf(stops)).toBe(headSplit("{==}", "L.stops(events_tail)", "L.stops(events_tail)"));
+}, T);
+
+test("how a proof goes names every parameter it splits, in the order the law declares them", () => {
+  const { found } = search([drainsFirst, drainsLast], LIMIT, module);
+  expect(found.map((f) => f.how)).toEqual([{ method: "induction", on: ["fast", "events"], uses: [] }, { method: "induction", on: ["events", "fast"], uses: [] }]);
+}, T);
+
+test("another parameter is split too, wherever it is declared", () => {
+  expect(proofOf(drainsFirst)).toContain("case Con{events_head, events_tail}: L.drains_first(False{}, events_tail)");
+  expect(proofOf(drainsLast)).toContain("case False{}: L.drains_last(events_tail, False{})");
+}, T);
+
+test.each([
+  [holds("only_zero", [{ name: "a", type: "Nat" }], call("P.is_eq", x("a"), { t: "lit", text: "0n" })), "a", "1n+a_pred"],
+  [holds("never_pays_first", [events], call("P.no_pay_first", x("events"))), "events", "T.Pay{events_head_amountCents} <> events_tail"],
+  [{ ...holds("nothing_drains", [events], call("P.drains", yes, x("events"))), rhs: { t: "lit", text: "False{}" } } satisfies BendLaw, "events", "[]"],
+])("a false law is refuted by an arm of an induction, with the value as Bend prints it: %#", (l, param, value) => {
+  const { found, refuted, open } = search([l], LIMIT, module);
+  expect(found).toEqual([]);
+  expect(open).toEqual([]);
+  expect(refuted.map((r) => [r.law, r.when])).toEqual([[l, [{ param, value }]]]);
+}, T);
+
+test("a false law stays open when a call is left in every case", () => {
+  const l = stays("ends_paid", [events, n], state("Paid", x("n")));
+  const { found, refuted, open } = search([l], LIMIT, module);
+  expect(found).toEqual([]);
+  expect(refuted).toEqual([]);
+  expect(open.map((o) => o.law)).toEqual([l]);
+}, T);
+
+test("the proofs check in the files the gate reads, also with --verdict", () => {
+  const laws = [refundedStays, failedStays, eqSelf, stops, drainsFirst, drainsLast, refundedStart];
+  const { found } = search(laws, 40, module);
+  expect(gate(laws, found, module)).toBe(PROVEN);
+}, T);

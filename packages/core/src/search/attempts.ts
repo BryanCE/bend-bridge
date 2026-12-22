@@ -1,0 +1,89 @@
+/**
+ * The attempts of one turn: every shape in order, each arm Bend refuses given its next ending, or split when it has none left.
+ *
+ * @module
+ */
+import { readBendOutcome, type BendOutcome, type Refusal } from "../bend-failure.ts";
+import { showTerm } from "../bend-read.ts";
+import type { BendLaw } from "../bend-term.ts";
+import type { Disproof } from "../find-proof.ts";
+import { armsIn, proofWith, type Arm, type Ending, type Matches, type Proof } from "./candidate.ts";
+import { disproofOf } from "./disproofs.ts";
+import { endingsOf, type Rewrites } from "./endings.ts";
+import { openingFor } from "./openings.ts";
+import { MAX_ARMS, type PatternsOf, type Shape } from "./shapes.ts";
+
+/** The proofs to try, in order. Each `yield` hands one over, and resumes with Bend's output when Bend refuses it. A refusal that shows the law is false ends them, with the case. */
+type Attempts = Generator<Proof, Disproof | undefined, string>;
+
+/** One go over every shape: the rewrites for the arms Bend refuses, and how to split a variable that an arm with no ending left waits on; no `choices` for a pass that splits none. */
+export type Pass = { readonly rewrites: Rewrites; readonly choices?: PatternsOf };
+
+/** Why Bend refused a candidate: its output, what that says, the arm it points at, and where the candidate's shape is among the law's, simplest first. */
+export type Answer = { readonly output: string; readonly outcome: BendOutcome; readonly arm: number | undefined; readonly shape: number };
+
+/** An arm being settled: how it ends now, the endings left to try, and Bend's refusal of its goal before any rewrite, once there is one. */
+type Unsettled = { readonly arm: Arm; readonly left: ReturnType<typeof endingsOf>; ending: Ending; goal: Refusal | undefined };
+
+/** What an arm is told apart by: the constructor each variable matched there is. */
+const keyOf = ({ matched }: Arm): string => [...matched].map(([name, x]) => `${name} = ${showTerm(x)}`).join("\n");
+
+/** `arm` of a proof of `law`, with its first ending. */
+function unsettled(law: BendLaw, arm: Arm, rewrites: Rewrites): Unsettled {
+  const left = endingsOf(law, arm, rewrites);
+  return { arm, left, ending: left.next().value ?? { by: "computation", steps: [] }, goal: undefined };
+}
+
+/**
+ * The proofs of `law` to try in one turn, in order: for each of `passes`, every shape by computation and induction, where that
+ * pass rewrites the arms Bend refuses, and may split them further. A candidate in `answers` was refused in an earlier turn, and isn't handed over again: a law found
+ * since then doesn't change what Bend says of a proof that doesn't name it. `moved` is whether it moved the line proofs start at. The first refusal that shows `law` is false ends them.
+ */
+export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readonly Pass[], answers: Map<string, Answer>, moved: boolean): Attempts {
+  // `{==}` alone is one line, so where Bend refuses it is where every body of this turn starts.
+  const bare = proofWith(law, { shape: [], openings: [] }, [{ by: "computation", steps: [] }]);
+  const known = moved ? undefined : answers.get(bare.body.lines.join("\n"));
+  const refusal = known?.output ?? (yield bare);
+  const computed = readBendOutcome(refusal);
+  const start = computed.kind === "mismatch" ? computed.line : 0;
+  /** Keep Bend's `output` for `proof`, which has the law's shape number `shape`. */
+  const answered = ({ body: { lines, arms } }: Proof, output: string, shape: number): Answer => {
+    const outcome = readBendOutcome(output);
+    const answer: Answer = { output, outcome, arm: "line" in outcome ? arms[outcome.line - start] : undefined, shape };
+    answers.set(lines.join("\n"), answer);
+    return answer;
+  };
+  answered(bare, refusal, 0);
+  /** Proofs of one shape: each arm Bend refuses changes its ending, or is split when it has none left, until none is refused, one has nothing left, or one shows the law is false. */
+  const settle = function* (shape: Shape, nth: number, { rewrites, choices }: Pass): Attempts {
+    let matches: Matches = { shape, openings: [] };
+    let arms = armsIn(law, matches).map((arm) => unsettled(law, arm, rewrites));
+    while (arms.length <= MAX_ARMS) {
+      const proof = proofWith(law, matches, arms.map((a) => a.ending));
+      const { outcome, arm: at } = answers.get(proof.body.lines.join("\n")) ?? answered(proof, yield proof, nth);
+      const refused = at === undefined ? undefined : arms[at];
+      if (!refused) return undefined;
+      const disproof = disproofOf(law, refused.arm, outcome);
+      if (disproof) return disproof;
+      if (outcome.kind === "mismatch") refused.goal ??= outcome;
+      const next = refused.left.next(outcome);
+      if (!next.done) {
+        refused.ending = next.value;
+        continue;
+      }
+      const opening = choices && openingFor(refused.arm, refused.goal, choices);
+      if (!opening) return undefined;
+      matches = { shape, openings: [...matches.openings, opening] };
+      const kept = new Map(arms.map((a) => [keyOf(a.arm), a]));
+      arms = armsIn(law, matches).map((arm) => kept.get(keyOf(arm)) ?? unsettled(law, arm, rewrites));
+    }
+    return undefined;
+  };
+  for (const pass of passes) {
+    for (const [nth, shape] of shapes.entries()) {
+      const disproof = yield* settle(shape, nth, pass);
+      if (disproof) return disproof;
+    }
+  }
+  return undefined;
+}

@@ -24,11 +24,11 @@
  *   the variables the optional value reads.
  * - An `over` is a call of a helper def named after its item, which takes the list first, then the
  *   variables its body reads, and recurses on the rest of the list: `f.some_x`, `f.every_x`,
- *   `f.filter_x`, `f.map_x`; a count is `f.count_a_b`, named after the variables its list reads.
+ *   `f.filter_x`, `f.map_x`. A count has no body, so it is Base's `List.length`, with no helper def.
  *   `some` and `every` take the rest as a function (Base's `List.any.if` and `List.all.if`), which
- *   runs only when the item doesn't settle the answer, so they end in a `Unit`. The others end in
- *   `done`, what the items so far gave: compiled Bend runs out of stack on a long list when the
- *   work is left for after the recursion. A list is built backwards and reversed at the end.
+ *   runs only when the item doesn't settle the answer, so they end in a `Unit`. The others build on
+ *   what the rest gives, so none is tail-recursive: a proof by induction needs that plain shape (with the items so far in a
+ *   parameter, its hypothesis says nothing about the goal), and compiled Bend only meets small lists, those the build compares on.
  *   The item's record is opened in the def itself; a body that needs more than that is a def `f.each_x`.
  * - A field of a value that isn't a variable is read from a local: the value is bound to one first,
  *   as a `let` binds it. So `a.b.c` binds `a.b`, and reads `c` from that.
@@ -37,7 +37,7 @@
  * - A loop becomes a helper def `f.for_x` that takes the list first (Bend recurses on it) and then
  *   the variables the loop and the code after it use. The empty list runs the code after the loop.
  *   An item runs the body, which ends by calling `f.for_x` on the rest of the list.
- * - A counted loop becomes a helper def `f.count_i` of the same two shapes. It takes how many rounds are left first (Bend recurses
+ * - A counted loop becomes a helper def `f.times_i` of the same two shapes. It takes how many rounds are left first (Bend recurses
  *   on it, and `Nat` induction works on it), then the index, then what a loop over a list carries. That count is `Nat.sub(to, from)`,
  *   or `to` itself from 0, since Bend doesn't compute `Nat.sub(n, 0n)` for a variable `n`.
  * - Bend has no mutual recursion, so a loop body that needs a helper def can't call `f.for_x` from
@@ -132,18 +132,19 @@ type Branch = Extract<Stmt, { s: "branch" }>;
 type Jump = Extract<Stmt, { s: "continue" | "break" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Is = Extract<Value, { v: "is" }>;
-type Over = Extract<Value, { v: "over" }>;
+/** An `over` with a body. A count has none, and needs no def. */
+type Over = Exclude<Extract<Value, { v: "over" }>, { how: "count" }>;
 type Or = Extract<Value, { v: "or" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
 
 /** Lowers the values that need a helper def to a call of it: a `pick` or an `or` of type `want`, an `is`, and an `over`. */
 type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly or: (v: Or, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.or_a_b`, `f.is_a_b`, `f.for_x`, `f.count_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.count_a_b`, `f.each_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "or" | "is" | "for" | "rounds" | "body" | "end" | Over["how"] | "each";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.or_a_b`, `f.is_a_b`, `f.for_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.each_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "or" | "is" | "for" | "times" | "body" | "end" | Over["how"] | "each";
 
-/** For each role, what a lifted def holds, for its doc line, the statement that needs it, for messages, and the word its name starts with, when that isn't the role. */
-const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string; readonly word?: string }>> = {
+/** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
+const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
   on: { doc: (on) => `from its branch on ${on}`, needs: "branch" },
   after: { doc: (on) => `after its branch on ${on}`, needs: "branch" },
   let: { doc: (on) => `after its local ${on}`, needs: "local" },
@@ -152,14 +153,13 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   or: { doc: (on) => `its fallback for ${on}`, needs: "fallback" },
   is: { doc: (on) => `its tag test on ${on}`, needs: "tag test" },
   for: { doc: (on) => `its loop over each ${on}`, needs: "loop" },
-  rounds: { doc: (on) => `its loop that counts ${on}`, needs: "loop", word: "count" },
+  times: { doc: (on) => `its loop that counts ${on}`, needs: "loop" },
   body: { doc: (on) => `what its loop does with each ${on}`, needs: "loop" },
   end: { doc: (on) => `after its loop over each ${on}`, needs: "loop" },
   some: { doc: (on) => `whether some ${on} passes its test`, needs: "loop" },
   every: { doc: (on) => `whether every ${on} passes its test`, needs: "loop" },
   filter: { doc: (on) => `each ${on} that passes its test`, needs: "loop" },
   map: { doc: (on) => `the list it makes from each ${on}`, needs: "loop" },
-  count: { doc: (on) => `how many items there are in ${on}`, needs: "loop" },
   each: { doc: (on) => `what it computes from each ${on}`, needs: "loop" },
 };
 
@@ -169,39 +169,21 @@ const UNIT = text("Unit{}");
 const NO_ITEMS: Expr = { t: "ctor", ctor: LIST.empty, args: [] };
 const itemBefore = (head: Expr, tail: Expr): Expr => ({ t: "ctor", ctor: LIST.item, args: [head, tail] });
 
-/**
- * How the def of an `over` goes through its list. Its last parameter is named after `last`, and the first call passes it `start`.
- * It returns `ends` of that parameter for no items, and `goOn` for an item, where `again` calls the def on the rest of the list
- * and `step` is what {@link stepOf} makes of the item.
- */
-type Fold = {
-  readonly last: string;
-  readonly type: string;
-  readonly start: Expr;
-  readonly ends: (last: Expr) => Expr;
-  readonly goOn: (again: (...last: readonly Expr[]) => Expr, step: Expr) => Expr;
+/** For each form of `over`, what its def returns for no items, and whether an item can settle the answer: such a def runs on the rest of the list only when it is given a `Unit`. */
+const FOLDS: Readonly<Record<Over["how"], { readonly none: Expr; readonly settles: boolean }>> = {
+  some: { none: text("False{}"), settles: true },
+  every: { none: text("True{}"), settles: true },
+  filter: { none: NO_ITEMS, settles: false },
+  map: { none: NO_ITEMS, settles: false },
 };
 
-/** The {@link Fold} of `how`, whose def returns the Bend type `ret`. `made` is the type of the items it returns, for a list. */
-const foldOf = (how: Over["how"], ret: string, made: string): Fold => {
-  const settledBy = (base: string, none: string): Fold => ({ last: "unit", type: "Unit", start: UNIT, ends: () => text(none), goOn: (again, step) => calling(base, again(), step) });
-  const adding = (start: Expr, ends: Fold["ends"]): Fold => ({ last: "done", type: ret, start, ends, goOn: (again, step) => again(step) });
+/** What an `over` gives for a list, from its `body` for the first item and what it gives for the `rest`. `type` is the item's Bend type. */
+const stepOf = (how: Over["how"], type: string, item: Expr, body: Expr, rest: Expr): Expr => {
   switch (how) {
-    case "some": return settledBy("List.any.if", "False{}");
-    case "every": return settledBy("List.all.if", "True{}");
-    case "filter":
-    case "map": return adding(NO_ITEMS, (done) => calling("List.reverse", text("&2"), text(made), done));
-    case "count": return adding(text("0n"), (done) => done);
-  }
-};
-
-/** What an `over` makes of one item, whose body is `body`: the answer it gives, or `done` with it added. `type` is the item's Bend type. */
-const stepOf = (how: Exclude<Over["how"], "count">, type: string, item: Expr, body: Expr, done: Expr): Expr => {
-  switch (how) {
-    case "some":
-    case "every": return body;
-    case "filter": return calling("List.filter.put", text(type), item, done, body);
-    case "map": return itemBefore(body, done);
+    case "some": return calling("List.any.if", rest, body);
+    case "every": return calling("List.all.if", rest, body);
+    case "filter": return calling("List.filter.put", text(type), item, rest, body);
+    case "map": return itemBefore(body, rest);
   }
 };
 
@@ -210,7 +192,7 @@ const stepOf = (how: Exclude<Over["how"], "count">, type: string, item: Expr, bo
  * constructor `none` when no round is left, `more` when one is. Every other parameter is carried from round to round.
  */
 type Rounds = {
-  readonly role: "for" | "rounds";
+  readonly role: "for" | "times";
   readonly on: string;
   readonly type: string;
   readonly none: string;
@@ -371,6 +353,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       case "is":
         return lifted ? lifted.is(v, scope) : undefinable(v.at);
       case "over":
+        if (v.how === "count") return calling("List.length", text("&2"), text(bendTypeOf(v.k, decls, names.types)), value(v.list, { k: "array", item: v.k }, scope));
         return lifted ? lifted.over(v, scope) : undefinable(v.at);
       case "make": {
         const decl = declOf(v.type);
@@ -483,7 +466,7 @@ const unnamed = (v: Value): FieldRead | undefined => {
 };
 
 /** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field, to compute a fallback and to go through a list, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || v.v === "over" || (v.v === "or" && !isCheap(v.otherwise)) || partsOf(v).some(needsDef);
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || (v.v === "over" && v.how !== "count") || (v.v === "or" && !isCheap(v.otherwise)) || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]).map(bendName))].join("_") || "literal";
@@ -504,6 +487,10 @@ const unopened = (v: Value, scope: Scope, declOf: (k: K) => Decl | undefined): s
 /** `x` with each result replaced by what `to` makes of it. */
 const mapResults = (x: Tail, to: (result: Expr) => Expr): Tail =>
   x.t === "match" ? { ...x, arms: x.arms.map((a) => ({ ...a, body: mapResults(a.body, to) })), ...(x.rest && { rest: mapResults(x.rest, to) }) } : to(x);
+
+/** `x` with `to` in place of variable `name`. */
+const putFor = (x: Expr, name: string, to: Expr): Expr =>
+  x.t === "var" ? (x.name === name ? to : x) : x.t === "lit" ? x : { ...x, args: x.args.map((a) => putFor(a, name, to)) };
 
 /** `x` with each result that calls `fn` replaced by what `to` makes of the arguments. */
 const replaceCalls = (x: Tail, fn: string, to: (args: readonly Expr[]) => Expr): Tail => mapResults(x, (result) => (result.t === "call" && result.fn === fn ? to(result.args) : result));
@@ -565,7 +552,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
 
   /** Write the def for `role`, with a name no other def of this function has; `bodyOf` gets that name. */
   const define = (role: Role, on: string, params: readonly { readonly name: string; readonly type: string }[], bodyOf: (own: string) => Tail): string => {
-    const base = `${name}.${ROLES[role].word ?? role}_${on}`;
+    const base = `${name}.${role}_${on}`;
     let own = base;
     for (let i = 2; helpers.some((h) => h.name === own); i++) own = `${base}${i}`;
     helpers.push({ doc: [docOf(role, on)], name: own, params: params.map((p) => ({ name: p.name, type: p.type })), ret, body: bodyOf(own) });
@@ -685,7 +672,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }
     const { k } = roundVariable(s);
     return {
-      role: "rounds", on: "left", type: typeOf(k), none: COUNTING.zero, more: COUNTING.next,
+      role: "times", on: "left", type: typeOf(k), none: COUNTING.zero, more: COUNTING.next,
       binds: (_, rest) => [rest], counter: (name) => [{ name, type: typeOf(k) }], step: (name) => [{ t: "ctor", ctor: COUNTING.next, args: [{ t: "var", name }] }],
       reads: { v: "op", op: "nat.sub", args: [s.to, s.from], at: s.at },
       start: (at) => {
@@ -802,37 +789,34 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
 
   /** Go through the list of `v` in a helper that takes the list first, then the variables the body reads; and the call of it. */
   const over = (v: Over, scope: Scope): Expr => {
-    const reads = new Set(v.how === "count" ? [] : readsOf(v.body));
+    const reads = new Set(readsOf(v.body));
     const inner: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
     const list = l.fresh(v.list.v === "var" ? v.list.name : "items", inner);
-    const item = l.fresh(v.how === "count" ? "item" : v.item, inner, [list]);
+    const item = l.fresh(v.item, inner, [list]);
     const left = l.fresh("rest", inner, [list, item]);
     const type = typeOf(v.k);
-    const fold = foldOf(v.how, ret, v.how === "map" ? typeOf(v.to) : type);
-    const last = l.fresh(fold.last, inner, [list, item, left]);
-    const done: Expr = { t: "var", name: last };
+    const { none, settles } = FOLDS[v.how];
+    // A step is lowered before its def has a name, so `rest` stands there for what the def gives for the rest of the list.
+    const rest: Expr = { t: "var", name: left };
 
     const params = unique(carriable(inner));
-    const eachItem = (x: Exclude<Over, { how: "count" }>): Tail => {
-      refuseSelfCall(x.how, [{ s: "return", value: x.body, at: x.at }]);
-      const bodyKind: K = x.how === "map" ? x.to : { k: "bool" };
-      const step = (body: Expr, at: Scope): Expr => stepOf(x.how, type, l.value({ v: "var", name: x.item, at: x.at }, x.k, at), body, done);
-      const inDef = (at: Scope): Tail => step(pathsTo(bodyKind, fn, name, l, typeOf, helpers).once("each", item, x.body, at), at);
-      const inBody: Scope = { ...withLocal(inner, x.item, item, x.k), matchable: [item, ...params.map((p) => p.name)] };
-      return unnamed(x.body) ? inDef(inBody) : opening(x.body, inBody, (_, at) => inDef(at), (at) => step(l.value(x.body, bodyKind, at), at));
-    };
+    refuseSelfCall(v.how, [{ s: "return", value: v.body, at: v.at }]);
+    const bodyKind: K = v.how === "map" ? v.to : { k: "bool" };
+    const step = (body: Expr, at: Scope): Expr => stepOf(v.how, type, l.value({ v: "var", name: v.item, at: v.at }, v.k, at), body, rest);
+    const inDef = (at: Scope): Tail => step(pathsTo(bodyKind, fn, name, l, typeOf, helpers).once("each", item, v.body, at), at);
+    const inBody: Scope = { ...withLocal(inner, v.item, item, v.k), matchable: [item, ...params.map((p) => p.name)] };
     // The body is lowered before the def is named, so an `over` inside it takes the earlier name.
-    const steps = v.how === "count" ? calling("Nat.add", text("1n"), done) : eachItem(v);
+    const steps = unnamed(v.body) ? inDef(inBody) : opening(v.body, inBody, (_, at) => inDef(at), (at) => step(l.value(v.body, bodyKind, at), at));
     const carried = params.filter((p) => takes(steps, p.name));
     const passed = carried.map((p): Expr => ({ t: "var", name: p.name }));
     const listType = typeOf({ k: "array", item: v.k });
-    const own = define(v.how, v.how === "count" ? readNames(v.list, scope) : item, [{ name: list, type: listType }, ...carried, { name: last, type: fold.type }], (self) => ({
+    const own = define(v.how, item, [{ name: list, type: listType }, ...carried, ...(settles ? [{ name: l.fresh("unit", inner, [list, item, left]), type: "Unit" }] : [])], (self) => ({
       t: "match", on: list, arms: [
-        { ctor: LIST.empty, binds: [], body: fold.ends(done) },
-        { ctor: LIST.item, binds: [item, left], body: mapResults(steps, (step) => fold.goOn((...then) => calling(self, { t: "var", name: left }, ...passed, ...then), step)) },
+        { ctor: LIST.empty, binds: [], body: none },
+        { ctor: LIST.item, binds: [item, left], body: mapResults(steps, (step) => putFor(step, left, calling(self, rest, ...passed))) },
       ],
     }));
-    return calling(own, l.value(v.list, { k: "array", item: v.k }, scope), ...call({ name: own, params: carried }, scope).args, fold.start);
+    return calling(own, l.value(v.list, { k: "array", item: v.k }, scope), ...call({ name: own, params: carried }, scope).args, ...(settles ? [UNIT] : []));
   };
 
   /** `scope` where variable `on` is case `c`, whose first field is Bend variable `bend`: the inner value of an optional has a name of its own there. */

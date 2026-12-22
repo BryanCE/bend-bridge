@@ -1,0 +1,93 @@
+/**
+ * Candidate shapes: which of a law's parameters a proof splits, and into what, simplest first.
+ *
+ * @module
+ */
+import type { BendLaw } from "../bend-term.ts";
+import { bendTypeOf } from "../emit-bend.ts";
+import { TRANSLATION_ALIASES } from "../emit-translation.ts";
+import type { Decl, K } from "../ir.ts";
+import { casesOf, ctorOf } from "../lower-host.ts";
+
+/** The most arms a candidate may have; a larger one is skipped. */
+export const MAX_ARMS = 64;
+
+/** One field a constructor binds: its Bend name, how the developer writes it after the value it is read from (`.suspended`), and what the proof does with it. */
+type Slot = { readonly name: string; readonly read: string } & (
+  | { readonly use: "bound" }
+  /** A smaller value of the type being matched: the law is called on it. */
+  | { readonly use: "smaller" }
+  /** Matched in turn, right inside the arm. */
+  | { readonly use: "opened"; readonly patterns: readonly Pattern[] }
+);
+
+/** One constructor a variable is split into: its Bend name, and its fields. */
+type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] };
+
+/** A variable to match on, and the constructors of its type. */
+export type Split = { readonly on: string; readonly patterns: readonly Pattern[] };
+
+/** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
+export type PatternsOf = (type: string) => readonly Pattern[] | undefined;
+
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` splits only a type a def picks its result by: a Bool, a union or a set of string literals. */
+export type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
+
+/** The parameters a proof matches on, in order; none for a proof with no match. */
+export type Shape = readonly Split[];
+
+const NAT: K = { k: "num", bend: "Nat" };
+
+/** How a parameter of each type can be split, over the types in `decls`. */
+export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
+  const types = `${TRANSLATION_ALIASES.types}.`;
+  const bool = bendTypeOf({ k: "bool" }, decls);
+  const byType = new Map<string, readonly Pattern[]>([[bool, [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
+  const choices = new Set([bool]);
+  for (const [name, decl] of decls) {
+    const type = bendTypeOf({ k: "ref", name }, decls, types);
+    const read = (field: string): string => (decl.kind === "tuple" ? `[${field}]` : `.${field}`);
+    byType.set(type, casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, read: read(f.ts), use: "bound" })) })));
+    if (decl.kind === "union" || decl.kind === "enum") choices.add(type);
+  }
+  const nat = bendTypeOf(NAT, decls);
+  const [open = "", close = ""] = bendTypeOf({ k: "array", item: NAT }, decls).split(nat);
+  const itemOf = (type: string): string | undefined => (type.startsWith(open) && type.endsWith(close) ? type.slice(open.length, -close.length) : undefined);
+  const list = (head: Slot): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: "smaller" }] }];
+  return {
+    cases: (type) => byType.get(type),
+    choices: (type) => (choices.has(type) ? byType.get(type) : undefined),
+    inductions: [
+      (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", read: " - 1", use: "smaller" }] }] : undefined),
+      (type) => (itemOf(type) === undefined ? undefined : list({ name: "head", read: "[0]", use: "bound" })),
+      (type) => {
+        const patterns = byType.get(itemOf(type) ?? "");
+        return patterns && list({ name: "head", read: "[0]", use: "opened", patterns });
+      },
+    ],
+  };
+}
+
+/** How many arms matching on every one of `splits` gives. */
+const armsOf = (splits: Shape): number =>
+  splits.reduce((n, s) => n * s.patterns.reduce((sum, p) => sum + armsOf(p.fields.flatMap((f) => (f.use === "opened" ? [{ on: f.name, patterns: f.patterns }] : []))), 0), 1);
+
+/** The shapes of a proof of `law`, simplest first. */
+export function shapesOf(law: BendLaw, ways: Ways): readonly Shape[] {
+  const splitsBy = (way: PatternsOf): Shape =>
+    law.params.flatMap((p) => {
+      const patterns = way(p.type);
+      return patterns ? [{ on: p.name, patterns }] : [];
+    });
+  const cases = splitsBy(ways.cases);
+  const inductions = ways.inductions.flatMap(splitsBy);
+  // Bend matches parameters only in the order they are declared.
+  const inOrder = (splits: Shape): Shape => law.params.flatMap((p) => splits.filter((s) => s.on === p.name));
+  return [
+    [],
+    ...cases.map((s) => [s]),
+    ...cases.flatMap((a, i) => cases.slice(i + 1).map((b) => [a, b])),
+    ...inductions.map((s) => [s]),
+    ...inductions.flatMap((s) => cases.filter((c) => c.on !== s.on).map((c) => inOrder([c, s]))),
+  ].filter((shape) => armsOf(shape) <= MAX_ARMS);
+}

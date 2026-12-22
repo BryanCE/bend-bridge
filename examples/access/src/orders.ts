@@ -1,7 +1,7 @@
 // An order's life, written as ordinary TypeScript with no tags: bend-ts.json lists this file
 // under "prove", so every exported function in it is proven against orders.laws.ts.
-import type { Nat } from "@bend-bridge/ts";
-import type { OrderEvent, OrderState } from "./types.ts";
+import type { Int, Nat } from "@bend-bridge/ts";
+import type { Customer, OrderEvent, OrderState } from "./types.ts";
 
 export type Tier = "small" | "large";
 
@@ -55,4 +55,41 @@ export function withFee(totalCents: Nat, feeCents: Nat): Nat {
 export function refundDue(paidCents: Nat, keptCents: Nat): Nat {
   if (paidCents >= keptCents) return paidCents - keptCents;
   return 0;
+}
+
+/** What an account moves by: credits less debits. It can go below zero. */
+export function adjustment(creditCents: Int, debitCents: Int): Int {
+  return creditCents - debitCents;
+}
+
+/** How many units ship now when stock is short. */
+export function shipNow(wanted: Nat, inStock: Nat): Nat {
+  return Math.min(wanted, inStock);
+}
+
+/** Whether a history cancels the order at any point. */
+export function hasCancel(events: OrderEvent[]): boolean {
+  return events.some((event) => event.type === "cancel");
+}
+
+/** The orders an event can still change. */
+export function openOrders(orders: OrderState[]): OrderState[] {
+  return orders.filter((order) => !isFinal(order));
+}
+
+/** The first shipped order's total, or zero when nothing has shipped. */
+export function firstShippedTotal(orders: OrderState[]): Nat {
+  let total = 0;
+  for (const order of orders) {
+    if (order.status === "shipped") {
+      total = order.totalCents;
+      break;
+    }
+  }
+  return total;
+}
+
+/** The name the shop shows for a customer. */
+export function displayName(customer: Customer): string {
+  return customer.nickname ?? customer.name;
 }

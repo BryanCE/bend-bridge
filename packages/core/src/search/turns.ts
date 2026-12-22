@@ -1,0 +1,95 @@
+/**
+ * Turns: one go at a law not found yet, and one at the helper laws for it.
+ *
+ * @module
+ */
+import type { BendLaw } from "../bend-term.ts";
+import type { Disproof, FoundProof } from "../find-proof.ts";
+import { attempts, type Answer, type Pass } from "./attempts.ts";
+import { provenName } from "./candidate.ts";
+import type { Context } from "./context.ts";
+import { rewritesFor } from "./endings.ts";
+import { choiceHelpers, claimOf, loopHelpers, type Helper } from "./helper-laws.ts";
+import { shapesOf, type Shape } from "./shapes.ts";
+
+/** The most helper laws tried for one law. */
+const MAX_HELPERS = 3;
+
+/**
+ * A law not found yet: the shapes its proof may have, Bend's answers so far, in the order they came, how many found laws its last
+ * turn could rewrite with (undefined before its first), how many proofs had been found when that turn or a later one that splits
+ * further began, how many attempts it has left, and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ */
+export type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; proven: number | undefined; left: number; helpers: number };
+
+/** `law` before its first turn, to be proven in one of `shapes`. */
+export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shape[]): Unproven => ({ law, shapes, answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 });
+
+/** Bend's last answer about a law; undefined before its first. */
+export const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
+
+/** Give `open` a turn, one that splits further when `deeper`: whether a proof was found, or the case that makes the law false. */
+export function prove(context: Context, open: Unproven, deeper = false): boolean | Disproof {
+  const { accepts, facts, found, keep, known, limit, ways } = context;
+  const { law, answers } = open;
+  if (!deeper && open.facts === facts.length) return false;
+  const withFound = rewritesFor(context, law, { facts: [...facts, ...known], sides: ["lhs", "rhs"] });
+  const first: readonly Pass[] = open.facts === undefined ? [{ rewrites: rewritesFor(context, law, { facts: [], sides: [] }) }, { rewrites: rewritesFor(context, law, { facts: known, sides: ["lhs"] }) }] : [];
+  const passes: readonly Pass[] = deeper ? [{ rewrites: withFound, choices: ways.choices }] : [...first, { rewrites: withFound }];
+  const moved = open.proven !== found.length;
+  open.proven = found.length;
+  if (!deeper) {
+    open.facts = facts.length;
+    open.left = limit;
+  }
+  const search = attempts(law, open.shapes, passes, answers, moved);
+  let next = search.next();
+  for (; !next.done && open.left > 0; open.left--) {
+    const { how, body: { lines } } = next.value;
+    const refused = accepts(law, lines, found);
+    if (refused === undefined) {
+      keep({ law, body: lines, how, ...(open.helps && { helps: open.helps }) });
+      return true;
+    }
+    next = search.next(refused);
+  }
+  return next.done ? (next.value ?? false) : false;
+}
+
+/** The first `<law>.helper<n>` that no proof in `found` has. */
+function helperName(law: BendLaw, found: readonly FoundProof[]): string {
+  const taken = new Set(found.map((p) => p.law.name));
+  let n = 1;
+  while (taken.has(`${law.name}.helper${n}`)) n++;
+  return `${law.name}.helper${n}`;
+}
+
+/** The helper laws for the goals `open` is stuck on, first the one to try. */
+function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
+  const { law, answers } = open;
+  const last = lastAnswer(open)?.outcome;
+  if (last?.kind === "mismatch") yield* loopHelpers(last, (fn) => typeOf(fn, law));
+  // A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone.
+  for (const { outcome } of [...answers.values()].toSorted((a, b) => a.shape - b.shape)) if (outcome.kind === "mismatch") yield* choiceHelpers(outcome, law.type);
+}
+
+/** Try the helper laws for `open`; whether one was found. */
+export function help(context: Context, open: Unproven): boolean {
+  const { found, stated, ways } = context;
+  const { law } = open;
+  for (const helper of helpersFor(context, open)) {
+    if (open.helpers === MAX_HELPERS) return false;
+    const claim = claimOf(helper.law);
+    if (stated.has(claim)) continue;
+    stated.add(claim);
+    open.helpers++;
+    const named: BendLaw = { ...helper.law, name: helperName(law, found) };
+    const shapes = shapesOf(named, ways).filter((shape) => shape.some((split) => split.on === helper.splits));
+    if (prove(context, { ...unproven(context, named, shapes), helps: law }) === true) return true;
+  }
+  return false;
+}
+
+/** `proofs` without the helper laws that no proof after them uses. */
+export const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
+  proofs.reduceRight<readonly FoundProof[]>((later, p) => (p.helps && !later.some((q) => q.how.uses.includes(provenName(p.law))) ? later : [p, ...later]), []);

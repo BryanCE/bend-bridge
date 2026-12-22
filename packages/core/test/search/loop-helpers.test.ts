@@ -1,0 +1,99 @@
+// Laws about loops: the helper laws the search states for a goal stuck in one, and when it needs none.
+import { describe, expect, test } from "bun:test";
+import { printExpr } from "../../src/bend-term.ts";
+import { findProofs, type BendLaw } from "../../src/index.ts";
+import { amountIsKept, at, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lowered, NO_EARLIER, none, of, onlyPays, PROVEN, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
+
+test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
+  const refusal = (expected: string, observed: string, note = ""): string =>
+    `SOME PROOFS FAIL\nError:\n- expected : ${expected}\n- observed : ${observed}\nContext:\n- n      : Nat\n- events : List<&2, T.PaymentEvent>\nLocation: stuck\n12 | def stuck(n):\n13>|   {==}\n   |   ^^^^\n${note}`;
+  const printed: Readonly<Record<string, string>> = {
+    "P.f.for_e": "@events:List<&2, T.PaymentEvent> -> @seen:T.PaymentState -> @n:Nat -> T.PaymentState",
+    "P.f.if_e": "@if_e:Bool -> @seen:T.PaymentState -> @n:Nat -> @next:(@_:T.PaymentState -> Nat -> T.PaymentState) -> T.PaymentState",
+  };
+  const inBody = (seen: string): string => `P.f.if_e(Nat.is_gt(n, 5n), ${seen}, 0n, P.f.for_e(events))`;
+  const goal = `P.pair(${["n", "T.Paid{n}", "T.Failed{}", "T.Pending{}", "T.Refunded{0n}"].map(inBody).join(", ")})`;
+  const helpers = new Map<string, BendLaw>();
+  const { found, open } = findProofs({
+    laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1,
+    accepts: (l, body) => {
+      const type = printed[body.join("").trim()];
+      if (type !== undefined) return refusal("{n == n : Nat}", type);
+      if (l.name !== "stuck") helpers.set(printExpr(l.lhs), l);
+      return refusal(goal, "T.Failed{}", "Note: the left side of the equality is the expected, the right side is the observed.\n");
+    },
+  });
+  expect(found).toEqual([]);
+  expect(open.map((o) => o.law.name)).toEqual(["stuck"]);
+  expect([...helpers.keys()]).toEqual(["P.f.for_e(events, T.Paid{n}, n2)", "P.f.for_e(events, T.Failed{}, n)", "P.f.for_e(events, T.Pending{}, n)"]);
+  expect(helpers.get("P.f.for_e(events, T.Paid{n}, n2)")).toEqual({
+    doc: [], name: "stuck.helper1", given: [], type: "T.PaymentState", lhs: { t: "call", fn: "P.f.for_e", args: [{ t: "var", name: "events" }, { t: "lit", text: "T.Paid{n}" }, { t: "var", name: "n2" }] }, rhs: { t: "lit", text: "T.Paid{n}" },
+    params: [{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n2", type: "Nat" }, { name: "n", type: "Nat" }],
+  });
+});
+
+describe("about real loops", () => {
+  test("the lowered loops have the shapes these laws are about", () => {
+    const loops = lowered.defs.map((d) => d.name).filter((name) => /\.(?:for|body)_/.test(name));
+    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e"]);
+  });
+
+  test("a loop that only steps: found by induction on its list, with no helper law", () => {
+    const { found, open, attempts } = search([refundedIsFinal]);
+    expect(open).toEqual([]);
+    expect(found.map((f) => f.helps)).toEqual([undefined]);
+    expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
+    expect(found.map((f) => f.body)).toEqual([["  match events:", "    case Nil{}: {==}", "    case Con{events_head, events_tail}: L.refunded_is_final(events_tail, n)"]]);
+    expect(attempts).toBe(3);
+  }, T);
+
+  test("a law that needs to know the loop keeps a payment's state is found with that as a helper law", () => {
+    const { found, open } = search([amountIsKept]);
+    expect(open).toEqual([]);
+    expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["amount_is_kept.helper1", "amount_is_kept"], ["amount_is_kept", undefined]]);
+    expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n", type: "Nat" }]);
+    expect(printExpr(found[0]!.law.lhs)).toBe("P.replay.for_e(events, T.Refunded{n})");
+    expect(gate([amountIsKept], found)).toBe(PROVEN);
+  }, T);
+
+  describe("with a computed `if` in its body", () => {
+    const noneOfNothing = law("none_of_nothing", {}, of(count, { v: "list", k: EVENT, items: [], at }), none, [], COUNT);
+    // An empty list has only matching items too, and gives none: `onlyPays` is false for it.
+    const paysGiveSome = law("pays_give_some", { events: EVENTS }, of(count, v("events")), some, [of(onlyPays, v("events"))], COUNT);
+    const someStays = law("some_stays", { events: EVENTS }, of(countFrom, v("events"), some), some, [], COUNT);
+
+    test("an empty list gives none, by computation", () => {
+      expect(search([noneOfNothing])).toEqual({ found: [{ law: noneOfNothing, body: ["  {==}"], how: computed }], reused: 0, refuted: [], open: [], attempts: 1, printed: [] });
+    }, T);
+
+    test("only matching items never give none: found with a helper law, what the loop does once it has seen one", () => {
+      const { found, open } = search([paysGiveSome], 40);
+      expect(open).toEqual([]);
+      expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["pays_give_some.helper1", "pays_give_some"], ["pays_give_some", undefined]]);
+      expect(printExpr(found[0]!.law.lhs)).toBe("P.countFrom.for_e(events, T.CountSome{})");
+      expect(printExpr(found[0]!.law.rhs)).toBe("T.CountSome{}");
+      expect(stepsWith(found[1]!.body, "L.pays_give_some.helper1")).toBe(1);
+      expect(found[1]!.how.uses).toEqual(["L.pays_give_some.helper1"]);
+      expect(gate([paysGiveSome], found)).toBe(PROVEN);
+    }, T);
+
+    test("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", () => {
+      const paysGiveNone = law("pays_give_none", { events: EVENTS }, of(count, v("events")), none, [of(onlyPays, v("events"))], COUNT);
+      const { found, refuted, open, attempts } = search([paysGiveNone], 40);
+      expect(found).toEqual([]);
+      expect(refuted).toEqual([]);
+      expect(open.map((o) => o.law)).toEqual([paysGiveNone]);
+      // A turn for the law, one for each of three helper laws, and one more for the law after each that is found.
+      expect(attempts).toBeLessThanOrEqual(40 * 7);
+    }, T);
+
+    test("no helper law is stated when one of the developer's laws says it", () => {
+      const laws = [paysGiveSome, noneOfNothing, someStays];
+      const { found, open } = search(laws, 40);
+      expect(open).toEqual([]);
+      expect(found.map((f) => f.law.name)).toEqual(["none_of_nothing", "some_stays", "pays_give_some"]);
+      expect(stepsWith(found[2]!.body, "L.some_stays")).toBe(1);
+      expect(gate(laws, found)).toBe(PROVEN);
+    }, T);
+  });
+});
