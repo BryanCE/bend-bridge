@@ -104,7 +104,7 @@ const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | "nat.div" | "int.neg
   "int.eq": "===", "int.ne": "!==", "int.lt": "<", "int.le": "<=", "int.gt": ">", "int.ge": ">=",
 };
 
-/** Fields and list items that can hold more than their type does, as `Type.field` and `Nat[]`, with all each can reach (its type's own range included). */
+/** Fields, and the items of lists and values of maps, that can hold more than their type does, as `Type.field` and `Nat[]`, with all each can reach (its type's own range included). */
 type PastType = ReadonlyMap<string, Range>;
 
 /** How far a value reaches: its range when it is a number, and the fields and items anywhere inside it that go past their type. */
@@ -142,13 +142,13 @@ const rangeOf = (k: K): Range | undefined => {
 /** Any value of type `k`. */
 const ofType = (k: K): Reach => ({ range: rangeOf(k), over: NOTHING_OVER });
 
-/** The place in {@link PastType} of a list's items of type `k`; undefined when they aren't whole numbers. */
+/** The place in {@link PastType} of a list's items, or a map's values, of type `k`; undefined when they aren't whole numbers. */
 const itemsOf = (k: K): string | undefined => {
   const inner = innerOf(k);
   return inner.k === "num" && rangeOf(inner) ? `${inner.bend}[]` : undefined;
 };
 
-/** How far an item of type `k` of a list reaching `list` reaches. */
+/** How far an item of type `k` of a list, or a value of a map, reaching `list` reaches. */
 const itemReach = (list: Reach, k: K): Reach => {
   const own = rangeOf(k);
   return { range: own && (list.over.get(itemsOf(k) ?? "") ?? own), over: list.over };
@@ -160,7 +160,7 @@ const exactly = ({ lo, hi }: Range): Range => ({ lo: most(-SAFE_MAX, least(lo, S
 /** Where `held` can go past a type holding `own`: all it reaches with the type's own range, at `place`; else nothing. */
 const pastType = (place: string, own: Range | undefined, held: Range | undefined): PastType => (own && held && !isInside(held, own) ? new Map([[place, hull(own, exactly(held))]]) : NOTHING_OVER);
 
-/** How far a list of `k` reaches whose items reach `items`. */
+/** How far a list of `k`, or a map with values of `k`, reaches whose items reach `items`. */
 const listReach = (k: K, items: Reach): Reach => {
   const place = itemsOf(k);
   return { range: undefined, over: place === undefined ? items.over : bothOver(items.over, pastType(place, rangeOf(k), items.range)) };
@@ -324,7 +324,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return keyFor(`${v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
       case "at":
-      case "slice": return keyFor(`${v.v} ${inner()}`);
+      case "slice":
+      case "lookup": return keyFor(`${v.v} ${inner()}`);
+      case "entries": return keyFor(`${v.base ? "entries onto" : "entries"} ${inner()}`);
       case "make": return keyFor(`make ${JSON.stringify([v.type, v.tag, ...v.fields.keys()])} ${inner()}`);
     }
   };
@@ -385,6 +387,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return k ? itemReach(reachOf(path, v.list), innerOf(k)) : UNKNOWN;
       }
       case "slice": return reachOf(path, v.list);
+      case "lookup": {
+        const k = typeOf(path, v);
+        return k ? itemReach(reachOf(path, v.map), innerOf(k)) : UNKNOWN;
+      }
+      case "entries": {
+        const set = v.k.k === "map" ? listReach(v.k.value, v.entries.map((x) => reachOf(path, x.value)).reduce(either, UNKNOWN)) : UNKNOWN;
+        return v.base ? either(reachOf(path, v.base), set) : set;
+      }
     }
   };
 
@@ -491,60 +501,68 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   /** `v` as the host spells it. */
-  const spelled = (v: Value): string => {
+  const spelled = (path: Path, v: Value): string => {
+    const each = (x: Value): string => spelled(path, x);
     const operand = (x: Value): string => {
       const same = sameNumber(x);
       if (same) return operand(same);
       const of = x.v === "var" ? optionals.get(x.name) : undefined;
       if (of) return operand(of);
-      return x.v === "pick" || x.v === "when" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x);
+      return x.v === "pick" || x.v === "when" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
         const of = optionals.get(v.name);
-        return of ? spelled(of) : sourceName(v.name);
+        return of ? spelled(path, of) : sourceName(v.name);
       }
       case "none": return v.k.k === "maybe" && v.k.style === "null" ? "null" : "undefined";
-      case "some": return spelled(v.value);
+      case "some": return spelled(path, v.value);
       // `== null` is true of both spellings of absent.
       case "when": return fallsBack(v) ? `${operand(v.of)} ?? ${operand(v.none)}` : `${operand(v.of)} == null ? ${operand(v.none)} : ${operand(v.some)}`;
       case "field": return `${operand(v.of)}.${v.field}`;
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
       case "is": return spelledTest(v, operand(v.of));
       case "lit": return JSON.stringify(v.value);
-      case "call": return `${nameOf(v.fn)}(${v.args.map(spelled).join(", ")})`;
+      case "call": return `${nameOf(v.fn)}(${v.args.map(each).join(", ")})`;
       case "make": return declOf(v.type)?.kind === "enum" ? JSON.stringify(v.tag) : "{ ... }";
-      case "list": return `[${v.items.map(spelled).join(", ")}]`;
-      case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(spelled) : [`...${spelled(part)}`])).join(", ")}]`;
+      case "list": return `[${v.items.map(each).join(", ")}]`;
+      case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(each) : [`...${spelled(path, part)}`])).join(", ")}]`;
       case "over":
         if (v.how === "count") return `${operand(v.list)}.length`;
-        if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(v.body)}, ${spelled(v.init)})`;
-        return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(v.body)})`;
-      case "at": return `${operand(v.list)}[${spelled(v.index)}]`;
-      case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(spelled).join(", ")})`;
+        if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
+        return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(path, v.body)})`;
+      case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
+      case "slice": return `${operand(v.list)}.slice(${[v.from, ...(v.to ? [v.to] : [])].map(each).join(", ")})`;
+      case "lookup": {
+        const map = typeOf(path, v.map);
+        return map?.k === "map" && map.style === "map" ? `${operand(v.map)}.get(${each(v.key)})` : `${operand(v.map)}[${each(v.key)}]`;
+      }
+      case "entries":
+        if (v.k.k === "map" && v.k.style === "map") return "new Map(...)";
+        return v.base || v.entries.length ? "{ ... }" : "{}";
       case "op":
-        if (v.op === "int.from_nat") return v.args.map(spelled).join("");
+        if (v.op === "int.from_nat") return v.args.map(each).join("");
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "nat.div") return `Math.floor(${v.args.map(operand).join(" / ")})`;
-        if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(spelled).join(", ")})`;
+        if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
   };
 
   /** `v` as the host spells it beside a comparison, which binds tighter than `?:` and `??`. */
-  const compared = (v: Value): string => {
+  const compared = (path: Path, v: Value): string => {
     const same = sameNumber(v);
-    if (same) return compared(same);
+    if (same) return compared(path, same);
     const of = v.v === "var" ? optionals.get(v.name) : undefined;
-    if (of) return compared(of);
-    return v.v === "pick" || v.v === "when" ? `(${spelled(v)})` : spelled(v);
+    if (of) return compared(path, of);
+    return v.v === "pick" || v.v === "when" ? `(${spelled(path, v)})` : spelled(path, v);
   };
 
   /** The condition that `a - b` stays at zero or above still needs here; undefined when it is shown. */
   const guardAtLeast = (path: Path, a: Value, b: Value): string | undefined => {
     const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
-    return shown ? undefined : `${compared(a)} >= ${compared(b)}`;
+    return shown ? undefined : `${compared(path, a)} >= ${compared(path, b)}`;
   };
 
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
@@ -560,7 +578,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "int.neg": return undefined;
       case "nat.sub": return guardAtLeast(path, a, b);
       case "nat.div":
-      case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(b)} !== 0`;
+      case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(path, b)} !== 0`;
     }
   };
 
@@ -596,14 +614,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (v.v === "call") reachOf(path, v);
     if (v.v === "slice" && v.to) {
       const guard = guardAtLeast(path, v.to, v.from);
-      if (guard !== undefined) report(v, { kind: "needs-guard", fn: fn.id, at: v.at, op: "nat.sub", guard, left: spelled(v.to), right: spelled(v.from) });
+      if (guard !== undefined) report(v, { kind: "needs-guard", fn: fn.id, at: v.at, op: "nat.sub", guard, left: spelled(path, v.to), right: spelled(path, v.from) });
       return;
     }
     if (v.v !== "op" || !a || !b || !isArithmetic(v.op)) return;
     const about = { fn: fn.id, at: v.at, op: v.op };
     const guard = guardFor(path, v.op, a, b);
     const range = numberOf(path, v);
-    if (guard !== undefined) report(v, { kind: "needs-guard", ...about, guard, left: spelled(a), right: spelled(b) });
+    if (guard !== undefined) report(v, { kind: "needs-guard", ...about, guard, left: spelled(path, a), right: spelled(path, b) });
     else if (!isInside(range, SIGNED)) report(v, { kind: "may-exceed", ...about, range });
   };
 

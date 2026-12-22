@@ -58,6 +58,10 @@ export type Value =
   | { readonly v: "at"; readonly list: Value; readonly index: Value; readonly at: Where }
   /** The items of `list` from position `from` up to but not including `to`, or up to the end with no `to`. Both are `Nat`; a position past the end is the end. */
   | { readonly v: "slice"; readonly list: Value; readonly from: Value; readonly to?: Value; readonly at: Where }
+  /** The value `map` has at `key`, a string, as an optional value: absent where the map has no such key of its own. */
+  | { readonly v: "lookup"; readonly map: Value; readonly key: Value; readonly at: Where }
+  /** A value of the map type `k`: `base` (a map of the same values), or an empty map with no `base`, with each of `entries` set in order. A key set twice has its last value. */
+  | { readonly v: "entries"; readonly entries: readonly { readonly key: Value; readonly value: Value }[]; readonly base?: Value; readonly k: K; readonly at: Where }
   /** The absent value of the optional type `k` (`undefined` or `null` in the host). */
   | { readonly v: "none"; readonly k: K; readonly at: Where }
   /** `value`, present, as a value of the optional type `k`. A frontend writes it wherever a plain value goes where an optional one is expected. */
@@ -162,6 +166,8 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
     case "at": return [v.list, v.index];
     case "slice": return [v.list, v.from, ...(v.to ? [v.to] : [])];
+    case "lookup": return [v.map, v.key];
+    case "entries": return [...(v.base ? [v.base] : []), ...v.entries.flatMap(({ key, value }) => [key, value])];
     case "var":
     case "none":
     case "lit": return [];
@@ -196,6 +202,11 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "over": return mapOver(v, to);
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
     case "slice": return { ...v, list: to(v.list, 0), from: to(v.from, 1), ...(v.to && { to: to(v.to, 2) }) };
+    case "lookup": return { ...v, map: to(v.map, 0), key: to(v.key, 1) };
+    case "entries": {
+      const first = v.base ? 1 : 0;
+      return { ...v, ...(v.base && { base: to(v.base, 0) }), entries: v.entries.map(({ key, value }, i) => ({ key: to(key, first + 2 * i), value: to(value, first + 2 * i + 1) })) };
+    }
     case "var":
     case "none":
     case "lit": return v;
@@ -218,7 +229,7 @@ export const overKind = (v: Over): K => {
 /** The type a present value of type `k` has: the inner type of an optional one, else `k`. */
 export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 
-/** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, and where it finds none. */
+/** The type of an optional `inner` core makes itself: absent is `undefined`, as the host gives for a list position with no item, a key a map lacks, and where it finds none. */
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
 /** What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field. Each is undefined for a name it doesn't know. */
@@ -246,6 +257,11 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
       return list?.k === "array" ? optionalOf(list.item) : undefined;
     }
     case "slice": return kindOf(v.list, kinds);
+    case "lookup": {
+      const map = kindOf(v.map, kinds);
+      return map?.k === "map" ? optionalOf(map.value) : undefined;
+    }
+    case "entries":
     case "none":
     case "some":
     case "lit": return v.k;

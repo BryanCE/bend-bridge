@@ -16,9 +16,13 @@ const MAX_OPENINGS = 3;
 /** The lifted defs that match their first argument. */
 const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when");
 
+/** Base's defs on an optional that a translated value calls. Each takes a quantity and a type, then the optional it matches. */
+const MATCHES_OPTIONAL: ReadonlySet<string> = new Set(["Maybe.default", "Maybe.or"]);
+
 /** The arguments a call Bend can't compute may be waiting on. Nothing printed says which one any other translated def matches, so each of its may be. */
 function awaited({ fn, args }: Call): readonly Term[] {
   if (MATCHES_FIRST.test(fn) || BOOL_DEFS.has(fn)) return args.slice(0, 1);
+  if (MATCHES_OPTIONAL.has(fn)) return args.slice(2, 3);
   return fn.startsWith(`${TRANSLATION_ALIASES.module}.`) ? args : [];
 }
 

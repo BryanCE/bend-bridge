@@ -52,6 +52,9 @@ export const ITEM = ref("Item");
 export const COUPON = ref("Coupon");
 const PLAN = ref("Plan");
 export const ACCOUNT = ref("Account");
+export const MAYBE_ACCOUNT: K = { k: "maybe", inner: ACCOUNT, style: "undefined" };
+export const MAYBE_NAT: K = { k: "maybe", inner: NAT, style: "undefined" };
+export const INVITE = ref("Invite");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
 export const TREE = ref("Tree");
@@ -69,6 +72,7 @@ const types: TypeSet = {
     { kind: "union", name: "Coupon", bendName: "Coupon", tsExpr: "App.Coupon", tagKey: "kind", cases: [{ tag: "none", ctor: "NoCoupon", fields: [] }, { tag: "flat", ctor: "Flat", fields: cents }] },
     { kind: "enum", name: "Plan", bendName: "Plan", tsExpr: "App.Plan", values: [{ value: "free", ctor: "Free" }, { value: "team", ctor: "Team" }, { value: "business", ctor: "Business" }] },
     { kind: "record", name: "Account", bendName: "Account", tsExpr: "App.Account", ctor: "Account", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "plan", bend: "plan", type: PLAN }, { ts: "seats", bend: "seats", type: NAT }, { ts: "suspended", bend: "suspended", type: BOOL }] },
+    { kind: "record", name: "Invite", bendName: "Invite", tsExpr: "App.Invite", ctor: "Invite", fields: [{ ts: "from", bend: "from", type: MAYBE_ACCOUNT }, { ts: "email", bend: "email", type: STRING }] },
     { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
     { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
     { kind: "union", name: "Tree", bendName: "Tree", tsExpr: "App.Tree", tagKey: "kind", cases: [{ tag: "leaf", ctor: "Leaf", fields: [] }, { tag: "node", ctor: "Node", fields: [{ ts: "left", bend: "left", type: TREE }, { ts: "right", bend: "right", type: TREE }, { ts: "label", bend: "label", type: STRING }] }] },
@@ -84,6 +88,8 @@ export const v = (name: string): Value => ({ v: "var", name, at });
 export const field = (of: string, name: string): Value => ({ v: "field", of: v(of), field: name, at });
 export const make = (type: K, tag: string, fields: Record<string, Value> = {}): Value => ({ v: "make", type, tag, fields: new Map(Object.entries(fields)), at });
 export const lit = (k: K, value: number | boolean): Value => ({ v: "lit", k, value, at });
+/** `some` when `of` is present, where `name` is its inner value, else `none`. */
+export const when = (of: Value, name: string, some: Value, none: Value): Value => ({ v: "when", of, name, some, none, at });
 export const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
 export const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
 const ret = (value: Value): Stmt => ({ s: "return", value, at });
@@ -166,6 +172,13 @@ export const cappedFlipped = picks("cappedFlipped", seats, op("nat.lt", lit(NAT,
 export const lower = picks("lower", twoNats, op("nat.lt", v("a"), v("b")), v("a"), v("b"));
 export const oneInOrder = picks("oneInOrder", twoNats, op("nat.le", v("a"), v("b")), lit(NAT, 1), lit(NAT, 2));
 export const seatLimit = fnOf("seatLimit", { plan: PLAN }, NAT, on("plan", { free: [ret(lit(NAT, 3))], team: [ret(lit(NAT, 20))], business: [ret(lit(NAT, 100))] }));
+// `return account === undefined ? 0 : account.seats;`
+export const seatsOrNone = fnOf("seatsOrNone", { account: MAYBE_ACCOUNT }, NAT, ret(when(v("account"), "present", field("present", "seats"), lit(NAT, 0))));
+// `return account?.seats ?? 0;`
+export const seatsOf = fnOf("seatsOf", { account: MAYBE_ACCOUNT }, NAT, ret(when(
+  when(v("account"), "present", { v: "some", value: field("present", "seats"), k: MAYBE_NAT, at }, { v: "none", k: MAYBE_NAT, at }),
+  "seats", v("seats"), lit(NAT, 0),
+)));
 /** `{ ...account, <changed> }`. */
 const accountWith = (changed: Record<string, Value>): Value => ({ v: "make", type: ACCOUNT, tag: undefined, fields: new Map([...["id", "plan", "seats", "suspended"].map((name) => [name, field("account", name)] as const), ...Object.entries(changed)]), at });
 // `if (account.suspended) return account; switch (action.type) { ... }`
@@ -188,7 +201,7 @@ export const hasLabel = fnOf("hasLabel", { tree: TREE, label: STRING }, BOOL, on
   leaf: [ret(lit(BOOL, false))],
   node: [ret(op("bool.or", op("bool.or", op("string.eq", field("tree", "label"), v("label")), again("hasLabel", field("tree", "left"), v("label"))), again("hasLabel", field("tree", "right"), v("label"))))],
 }));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite, mirror, hasLabel];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

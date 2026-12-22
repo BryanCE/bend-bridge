@@ -108,7 +108,7 @@ export type SearchInput = {
  * isn't is dropped.
  *
  * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try
- * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union or a set of string literals, and each side has all its endings again,
+ * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union, a set of string literals or an optional, and each side has all its endings again,
  * up to three such splits deep. While one of these turns finds a law, the open laws have all their turns again.
  *
  * Last, when none of that finds a law, one still open with a goal stuck on a loop that carries two or more constants gets the helper law

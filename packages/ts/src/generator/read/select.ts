@@ -6,11 +6,14 @@
 import { SignatureKind, SymbolFlags } from "typescript/async";
 import type { Symbol as TsSymbol } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags, getJSDocTags } from "typescript/ast";
-import type { CallExpression, Expression, Identifier, Node, Statement } from "typescript/ast";
+import type { CallExpression, Expression, Identifier, Node, ParameterDeclaration, Statement } from "typescript/ast";
 import { isArrowFunction, isExportDeclaration, isFunctionDeclaration, isIdentifier, isNamedExports, isPropertyAccessExpression, isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
+import type { K } from "@bend-bridge/core";
 import { listed, type ProveEntry } from "../select.ts";
 import type { SourceFile } from "../ts-project.ts";
-import { type Context, final, type Found, type Signature, type Written } from "./context.ts";
+import { constantIn, fixedIn } from "./constants.ts";
+import { type Context, emptyScope, final, type Found, type Param, type Signature, type Written } from "./context.ts";
+import { absentIn, neverUndefined, noneOf } from "./optional.ts";
 import { isConst, isExported, moduleNamedAt } from "./syntax.ts";
 
 const hasTag = (n: Node, tag: string): boolean => getJSDocTags(n).some((t) => t.tagName.text === tag);
@@ -125,15 +128,31 @@ export const calleeOf = async (cx: Context, { expression }: CallExpression): Pro
   return name === undefined ? undefined : { is: "package", name };
 };
 
+/** Whether `e` is written out, or names a constant or an enum member: what a default can be. */
+const isFixed = async (cx: Context, e: Expression): Promise<boolean> => ((await fixedIn(cx, e)) ?? (await constantIn(cx, e))) !== undefined || (await absentIn(cx, e)) === "null";
+
+/** Parameter `p` of type `k`, with what a call that leaves it out passes; undefined when its default is refused. */
+const paramOf = async (cx: Context, { name, questionToken, initializer }: ParameterDeclaration, k: K): Promise<Param | undefined> => {
+  if (initializer) {
+    if (!(await isFixed(cx, initializer))) return cx.refuse(initializer, "a default that is computed isn't translated yet", "take the value as a plain parameter");
+    const plain = neverUndefined(k);
+    const value = await cx.read.value(cx, initializer, plain, emptyScope(undefined));
+    return value && { name, k: plain, leftOut: { by: "default", value } };
+  }
+  const none = questionToken && noneOf(cx, name, "undefined", k);
+  return { name, k, leftOut: none && { by: "question", value: none } };
+};
+
 const readSignature = async (cx: Context, { written: { fn, st }, target: { name, symbol } }: Found): Promise<Signature | undefined> => {
   if (fn.typeParameters?.length) return cx.refuse(st, `${name} is generic`, "translate a concrete version (generic functions aren't translated yet)");
   if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
   if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
-  const params: Signature["params"][number][] = [];
+  const params: Param[] = [];
   for (const p of fn.parameters) {
-    if (p.dotDotDotToken || p.questionToken || p.initializer) { cx.refuse(p, "only required parameters are translated (no rest, optional or default)", "take the value as a plain parameter"); continue; }
+    if (p.dotDotDotToken) { cx.refuse(p, "only required parameters are translated (no rest, optional or default)", "take the value as a plain parameter"); continue; }
     const k = await cx.kindAt(p.name, `parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() });
-    if (k) params.push({ name: p.name, k });
+    const param = k && (await paramOf(cx, p, k));
+    if (param) params.push(param);
   }
   const [signature] = await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call);
   const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));

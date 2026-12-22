@@ -35,7 +35,7 @@ export const absentIn = async (cx: Context, e: Expression): Promise<Absent | und
 };
 
 /** The value `absent`, written at `e` where a `want` or nothing goes. Its type keeps the spelling, so a place that takes either gets the one the app wrote. */
-export const noneOf = (cx: Context, e: Expression, absent: Absent, want: K | undefined): Value | undefined =>
+export const noneOf = (cx: Context, e: Node, absent: Absent, want: K | undefined): Value | undefined =>
   want
     ? { v: "none", k: { k: "maybe", inner: innerOf(want), style: absent }, at: cx.where(e) }
     : cx.refuse(e, `\`${absent}\` is written where nothing says what type it is absent from`, `give it a type, e.g. a typed local: \`const note: string | ${absent} = ${absent}\``);
@@ -70,6 +70,9 @@ export const isOpenable = (of: Operand): of is Openable => of.k.k === "maybe";
 
 /** `inner`, or `undefined` where there is none: what JavaScript gives for a position past an array's end, and for a chain that stops at a `?.`. */
 export const orUndefined = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
+
+/** `k` without `undefined`: a parameter with a default is never that, whatever its type says. */
+export const neverUndefined = (k: K): K => (k.k !== "maybe" || k.style === "null" ? k : k.style === "undefined" ? k.inner : { ...k, style: "null" });
 
 /** Whether `a` and `b` read the same variable, or the same field or item of one, by a path of any length. */
 const sameRead = (a: Value, b: Value): boolean => {

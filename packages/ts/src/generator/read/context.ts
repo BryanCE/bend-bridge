@@ -37,8 +37,14 @@ export type Written = { readonly name: Identifier; readonly fn: FunctionDeclarat
 /** A function bend-ts translates, as the app wrote it and as the build knows it. */
 export type Found = { readonly written: Written; readonly target: Target };
 
-/** A function's parameters, as it names or takes them apart, and its result's type. */
-export type Signature = { readonly params: readonly { readonly name: BindingName; readonly k: K }[]; readonly ret: K };
+/** What a call that leaves an argument out passes in its place: the `default` its parameter is given, or the absent value of an `x?`. */
+export type LeftOut = { readonly by: "default" | "question"; readonly value: Value };
+
+/** A parameter, as its function names it or takes it apart. `leftOut` is undefined where every call has to pass it. */
+export type Param = { readonly name: BindingName; readonly k: K; readonly leftOut: LeftOut | undefined };
+
+/** A function's parameters, and its result's type. */
+export type Signature = { readonly params: readonly Param[]; readonly ret: K };
 
 /** A top-level `const` of the app's: its declaration, and the literal it is set to; undefined when it is set to anything else. */
 export type Constant = { readonly declared: VariableDeclaration; readonly literal: Expression | undefined };

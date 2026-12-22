@@ -85,6 +85,8 @@ const ownChanges = (v: Value): readonly Change<Value>[] => {
     case "join":
     case "at":
     case "slice":
+    case "lookup":
+    case "entries":
     case "none":
     case "some":
     case "lit": return [];
@@ -132,6 +134,8 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "over": return GIVEN[value.how];
     case "at": return "an item read by position";
     case "slice": return "part of a list";
+    case "lookup": return "a value read by key";
+    case "entries": return "a map";
     case "make": {
       const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
       if (decl?.kind === "enum") return JSON.stringify(value.tag);
@@ -177,6 +181,8 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "over":
       case "at":
       case "slice":
+      case "lookup":
+      case "entries":
       case "when": return undefined;
     }
   };

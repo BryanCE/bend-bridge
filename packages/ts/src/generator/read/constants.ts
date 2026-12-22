@@ -40,7 +40,7 @@ export const memberValue = async (cx: Context, e: Expression, member: TsSymbol, 
 };
 
 /** The literal `e` writes out, or the enum member it names; undefined for any other expression. */
-const fixedIn = async (cx: Context, e: Expression): Promise<Expression | undefined> => literalIn(e) ?? ((await memberIn(cx, e)) && bare(e));
+export const fixedIn = async (cx: Context, e: Expression): Promise<Expression | undefined> => literalIn(e) ?? ((await memberIn(cx, e)) && bare(e));
 
 const constantOf = async (cx: Context, s: TsSymbol): Promise<Constant | undefined> => {
   const declared = await s.declarations[0]?.resolve();

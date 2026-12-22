@@ -6,6 +6,7 @@
 import type { BendLaw } from "../bend-term.ts";
 import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
+import { optionalOf } from "../host-ir.ts";
 import type { Decl, Field, K } from "../ir.ts";
 import { casesOf, ctorOf } from "../lower-host.ts";
 
@@ -30,8 +31,14 @@ export type Split = { readonly on: string; readonly patterns: readonly Pattern[]
 /** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
 export type PatternsOf = (type: string) => readonly Pattern[] | undefined;
 
-/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` splits only a type a def picks its result by: a Bool, a union or a set of string literals. */
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` splits only a type a def picks its result by: a Bool, a union, a set of string literals or an optional. */
 export type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
+
+/** What reads the type a Bend type of one argument is over, such as a list's item; undefined for any other type. `of` is that type over `inner`. */
+function insideOf(of: string, inner: string): (type: string) => string | undefined {
+  const [open = "", close = ""] = of.split(inner);
+  return (type) => (type.startsWith(open) && type.endsWith(close) ? type.slice(open.length, -close.length) : undefined);
+}
 
 /** The parameters a proof matches on, in order; none for a proof with no match. */
 export type Shape = readonly Split[];
@@ -63,12 +70,23 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
     if (decl.kind === "union" || decl.kind === "enum") choices.add(type);
   }
   const nat = bendTypeOf(NAT, decls);
-  const [open = "", close = ""] = bendTypeOf({ k: "array", item: NAT }, decls).split(nat);
-  const itemOf = (type: string): string | undefined => (type.startsWith(open) && type.endsWith(close) ? type.slice(open.length, -close.length) : undefined);
+  const itemOf = insideOf(bendTypeOf({ k: "array", item: NAT }, decls), nat);
+  const presentIn = insideOf(bendTypeOf(optionalOf(NAT), decls), nat);
+  /** The two cases of an optional over the type `inner`. A present value with one constructor is opened too: that adds no arm, and a def that reads its fields computes no further without them. */
+  const optional = (inner: string): readonly Pattern[] => {
+    const patterns = byType.get(inner);
+    // The developer writes a present value as the optional itself.
+    const value = { name: "value", read: "" };
+    return [{ ctor: "None", fields: [] }, { ctor: "Some", fields: [patterns?.length === 1 ? { ...value, use: "opened", patterns } : { ...value, use: "bound" }] }];
+  };
   const list = (head: Slot): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: "smaller" }] }];
   return {
     cases: (type) => byType.get(type),
-    choices: (type) => (choices.has(type) ? byType.get(type) : undefined),
+    choices: (type) => {
+      const inner = presentIn(type);
+      if (inner !== undefined) return optional(inner);
+      return choices.has(type) ? byType.get(type) : undefined;
+    },
     inductions: [
       (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", read: " - 1", use: "smaller" }] }] : undefined),
       (type) => (itemOf(type) === undefined ? undefined : list({ name: "head", read: "[0]", use: "bound" })),

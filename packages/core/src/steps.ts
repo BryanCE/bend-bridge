@@ -1,6 +1,6 @@
 /**
  * The language-neutral build steps every target runs: prove the laws, compile
- * a module, ship int.bend and nat.bend. Each takes the {@link Files} and {@link Bend} it uses
+ * a module, ship int.bend, nat.bend and map.bend. Each takes the {@link Files} and {@link Bend} it uses
  * and returns a result; none exits the process.
  *
  * @module
@@ -19,6 +19,9 @@ export const INT_BEND_PATH: string = fileURLToPath(new URL("../bend/int.bend", i
 /** Path of bend-bridge's lemmas about Nat (bend/nat.bend in this package). */
 export const NAT_BEND_PATH: string = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 
+/** Path of bend-bridge's Map library (bend/map.bend in this package). */
+export const MAP_BEND_PATH: string = fileURLToPath(new URL("../bend/map.bend", import.meta.url));
+
 /** Where a Bend library of bend-bridge's goes: its path and text, or its path and why it can't go there (a file of the developer's own is already there). */
 type LibraryFile = { readonly path: string; readonly text: string } | { readonly path: string; readonly taken: string };
 
@@ -36,6 +39,9 @@ export const intBendFile = (files: Files, typesBendFile: string): LibraryFile =>
 
 /** The nat.bend that goes beside the types file `typesBendFile`, for proofs to import. */
 export const natBendFile = (files: Files, typesBendFile: string): LibraryFile => libraryAt(files, join(dirname(typesBendFile), "nat.bend"), NAT_BEND_PATH, "# bend-bridge Nat:");
+
+/** The map.bend that goes beside the types file `typesBendFile`, for functions and laws that use a map value to import. */
+export const mapBendFile = (files: Files, typesBendFile: string): LibraryFile => libraryAt(files, join(dirname(typesBendFile), "map.bend"), MAP_BEND_PATH, "# bend-bridge Map:");
 
 export type ProveResult =
   | { readonly ok: true; readonly status: string; readonly output: string }

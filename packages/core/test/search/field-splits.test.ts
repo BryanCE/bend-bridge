@@ -1,7 +1,7 @@
-// Laws stuck on a field of a record: the field is split, below the split of the record.
+// Laws stuck on a variable or a field: it is split where the goal waits on it, a field below the split of its record.
 import { expect, test } from "bun:test";
 import type { Value } from "../../src/index.ts";
-import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, lawWithDefs, LIMIT, lit, make, NAT, of, op, PROVEN, reduce, search, seatLimit, T, v } from "./fixtures.ts";
+import { ACCOUNT, ACTION, at, BOOL, canInvite, field, FLAGS, gate, INVITE, lawWithDefs, LIMIT, lit, make, MAYBE_ACCOUNT, MAYBE_NAT, NAT, of, op, PROVEN, reduce, search, seatLimit, seatsOf, seatsOrNone, T, v, when } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const no = lit(BOOL, false);
@@ -40,6 +40,38 @@ test.each([
   { name: "suspending is final, with the field split before the later parameter", ...isFinal, on: ["account", "account.suspended", "action"] },
   { name: "an account that can invite isn't suspended: only the condition waits on the field", ...inviterIsntSuspended, on: ["account", "account.suspended"] },
   { name: "every plan has some seats: a translated function waits on a string-literal field", ...someSeats, on: ["account", "account.plan"] },
+])("$name", ({ l, module, on }) => {
+  const { found, open } = search([l], LIMIT, module);
+  expect(open).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on, uses: [] }]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+const sameSeats = lawWithDefs("same_seats", { account: MAYBE_ACCOUNT }, of(seatsOf, v("account")), of(seatsOrNone, v("account")), [], NAT);
+const inviterSeats = lawWithDefs("inviter_seats", { invite: INVITE }, of(seatsOf, field("invite", "from")), of(seatsOrNone, field("invite", "from")), [], NAT);
+const addsNothing = lawWithDefs("adds_nothing", { n: MAYBE_NAT }, when(v("n"), "x", v("x"), lit(NAT, 0)), when(v("n"), "x", op("nat.add", lit(NAT, 0), v("x")), lit(NAT, 0)), [], NAT);
+
+test("two ways to read an optional record agree: the optional is split, and its record opened", () => {
+  const { l, module } = sameSeats;
+  const { found, open } = search([l], LIMIT, module);
+  expect(open).toEqual([]);
+  expect(found).toEqual([{
+    law: l,
+    body: [
+      "  match account:",
+      "    case None{}: {==}",
+      "    case Some{account_value}:",
+      "      match account_value:",
+      "        case T.Account{account_value_id, account_value_plan, account_value_seats, account_value_suspended}: {==}",
+    ],
+    how: { method: "cases", on: ["account"], uses: [] },
+  }]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test.each([
+  { name: "an optional field is split below its record", ...inviterSeats, on: ["invite", "invite.from"] },
+  { name: "an optional that only falls back is split: Base's def waits on it", ...addsNothing, on: ["n"] },
 ])("$name", ({ l, module, on }) => {
   const { found, open } = search([l], LIMIT, module);
   expect(open).toEqual([]);

@@ -57,6 +57,12 @@ function build(decl: Decl, tag: string | undefined, fields: ReadonlyMap<string, 
 /** `list` as an array; `what` names it when it isn't one. */
 const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
 
+/** What `map`, an object or a `Map`, holds by key. An object has only its own keys: `toString` isn't in `{}`. */
+const entriesOf = (map: unknown, at: string): ReadonlyMap<unknown, unknown> => {
+  if (map instanceof Map) return map;
+  return typeof map === "object" && map !== null ? new Map(Object.entries(map)) : stuck(`the value read as a map isn't one (${at})`);
+};
+
 /** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
 const isAbsent = (value: unknown): boolean => value === undefined || value === null;
 
@@ -78,6 +84,13 @@ function* folded(value: Fold, vars: ReadonlyMap<string, unknown>, decls: Readonl
   const frame: Frame = { vars: new Map(vars).set(value.acc, yield* evaluate(value.init, vars, decls)), kinds: new Map([[value.acc, value.to]]) };
   yield* loop(foldLoop(value), frame, decls);
   return frame.vars.get(value.acc);
+}
+
+/** The map `value` builds, in the shape its type has in the app. */
+function* mapped(value: Extract<Value, { v: "entries" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  const entries = new Map(value.base && entriesOf(yield* evaluate(value.base, vars, decls), value.at));
+  for (const entry of value.entries) entries.set(yield* evaluate(entry.key, vars, decls), yield* evaluate(entry.value, vars, decls));
+  return value.k.k === "map" && value.k.style === "map" ? entries : Object.fromEntries(entries);
 }
 
 /** What `value` computes from its items, each bound to its name in turn. `some`, `every` and `find` stop at the first item that settles them. */
@@ -150,6 +163,12 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       const from = Number(yield* evaluate(value.from, vars, decls));
       return items.slice(from, value.to && Number(yield* evaluate(value.to, vars, decls)));
     }
+    case "lookup": {
+      const map = entriesOf(yield* evaluate(value.map, vars, decls), value.at);
+      return map.get(yield* evaluate(value.key, vars, decls));
+    }
+    case "entries":
+      return yield* mapped(value, vars, decls);
     case "none":
       return value.k.k === "maybe" && value.k.style === "null" ? null : undefined;
     case "some":
@@ -280,7 +299,7 @@ function drive(program: Program, first: Running<unknown>): HostRun {
 
 /**
  * Run host function `id` on host values, the same values the app's own function takes:
- * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string,
+ * a union value is an object with its tag key, a record is an object, a tuple an array, an enum its string, a map an object or a `Map`,
  * an absent optional `undefined` or `null`.
  */
 export function runHost(fns: ReadonlyMap<string, HostFn>, decls: ReadonlyMap<string, Decl>, id: string, args: readonly unknown[]): HostRun {

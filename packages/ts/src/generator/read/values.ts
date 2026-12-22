@@ -11,9 +11,9 @@ import { bendTypeOf, innerOf, OPS, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { indexed, isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
 import { constantIn, memberIn, memberValue, sidesOf, textOf } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
+import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, type Operand, type Param, refuseForm, type Refusal, type Scope, type Sides, type Signature, tagsOf } from "./context.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
-import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, orUndefined, plainOnly, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
+import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, orUndefined, plainOnly, refuseOptional, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { bare, chainIn, type Link, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
@@ -120,6 +120,28 @@ const mathIn = async (cx: Context, { expression }: CallExpression): Promise<stri
 /** Refuse the call `e`, of what is no function of the app's. */
 const refuseCall = (cx: Context, e: CallExpression): undefined => cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
 
+/** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
+const argumentIn = async (cx: Context, a: Expression, { name, k, leftOut }: Param, scope: Scope): Promise<Value | undefined> => {
+  if (leftOut?.by !== "default") return value(cx, a, k, scope);
+  if ((await absentIn(cx, a)) === "undefined") return cx.refuse(a, `\`undefined\` is passed for ${name.getText()}, and JavaScript takes its default there`, "leave the argument out, or pass a value");
+  const v = await value(cx, a, k, scope);
+  const read = v && (k.k === "maybe" ? await kindOf(cx, v, a, scope) : k);
+  return read?.k === "maybe" && read.style !== "null" ? refuseOptional(cx, a, read, scope) : v;
+};
+
+/** What `e` passes for each parameter of the function it calls: the argument it writes, or what stands for one it leaves out. */
+const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature, scope: Scope): Promise<readonly Value[] | undefined> => {
+  const args: Value[] = [];
+  for (const [i, param] of params.entries()) {
+    const a = e.arguments[i];
+    if (!a && !param.leftOut) return cx.refuse(e, `this call leaves out ${param.name.getText()}, which has no default`, "pass a value for it");
+    const v = a ? await argumentIn(cx, a, param, scope) : param.leftOut && { ...param.leftOut.value, at: cx.where(e) };
+    if (!v) return undefined;
+    args.push(v);
+  }
+  return args;
+};
+
 /** A call: of an array's method, of `Math`'s, or of a function of the app's. */
 const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
@@ -139,15 +161,9 @@ const called = async (cx: Context, e: CallExpression, want: K | undefined, scope
     return cx.refuse(e, `law ${scope.law} calls ${t.name}, which isn't selected for proving`, `add @${cx.tag} above ${t.name} in ${file}, or list ${file} under "prove" in bend-ts.json`);
   }
   if (callee.is === "unselected" && !cx.helpers.has(t.id)) cx.helpers.set(t.id, callee);
-  const params = (await signatureOf(cx, callee))?.params.map((p) => p.k);
-  if (!params) return undefined;
-  const args: Value[] = [];
-  for (const [i, a] of e.arguments.entries()) {
-    const v = await value(cx, a, params[i], scope);
-    if (!v) return undefined;
-    args.push(v);
-  }
-  return { v: "call", fn: t.id, args, at };
+  const signature = await signatureOf(cx, callee);
+  const args = signature && (await argumentsOf(cx, e, signature, scope));
+  return args && { v: "call", fn: t.id, args, at };
 };
 
 /** Whether only a tag test used as a value says that variable `name` is a case with `field`. */
