@@ -10,7 +10,7 @@ import type { Arm, Opening } from "./candidate.ts";
 import type { PatternsOf } from "./shapes.ts";
 import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
 
-/** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. */
+/** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. Opening a type with one constructor isn't counted. */
 const MAX_OPENINGS = 3;
 
 /** The lifted defs that match their first argument. */

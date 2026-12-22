@@ -47,7 +47,8 @@ export const COMPUTE = { t: "lit", text: "{==}" } satisfies Expr;
  * Where an arm is. `matched` has the constructor each matched variable is there, over the names the arm binds, in the order they are
  * matched. `smaller` is the parameter under induction and its smaller values, which the law may be called on: a list's tail, a `Nat`'s
  * predecessor, or each field of a declared type that is of that type, less those the arm splits further. `scope` has the variables
- * Bend still lets the arm match, in binder order, and `origins` every variable bound so far. `openings` counts the splits below the shape's.
+ * Bend still lets the arm match, in binder order, and `origins` every variable bound so far. `openings` counts the splits below the shape's, but for
+ * those of a type with one constructor, such as a record: they add no arm.
  */
 export type Arm = {
   readonly matched: ReadonlyMap<string, Term>;
@@ -125,7 +126,7 @@ function matchOn(law: BendLaw, { shape, openings }: Matches, reused: ReadonlySet
         smaller: smaller.length ? { param: on, values: smaller } : at.smaller && { ...at.smaller, values: at.smaller.values.filter((name) => name !== on) },
         scope: [...binds, ...at.scope.slice(at.scope.indexOf(on) + 1)],
         origins: new Map([...at.origins, ...slots.map(({ field, bind }) => [bind, { param, written: written + field.read }] as const)]),
-        openings: at.openings + (next.opening ? 1 : 0),
+        openings: at.openings + (next.opening && patterns.length > 1 ? 1 : 0),
       };
       return { ctor: p.ctor, binds: binds.map((name) => (reused.has(name) ? `+${name}` : name)), body: inside([...opened, ...left], arm) };
     });

@@ -31,7 +31,7 @@ export type Split = { readonly on: string; readonly patterns: readonly Pattern[]
 /** The constructors to split a type into, by the type's Bend text; undefined when it can't be split this way. */
 export type PatternsOf = (type: string) => readonly Pattern[] | undefined;
 
-/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` splits only a type a def picks its result by: a Bool, a union, a set of string literals or an optional. */
+/** The ways to split a parameter: into its cases, or for induction, most direct first. `choices` is for a variable a goal waits on: its cases too, and those of an optional. */
 export type Ways = { readonly cases: PatternsOf; readonly choices: PatternsOf; readonly inductions: readonly PatternsOf[] };
 
 /** What reads the type a Bend type of one argument is over, such as a list's item; undefined for any other type. `of` is that type over `inner`. */
@@ -57,7 +57,6 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const bool = bendTypeOf({ k: "bool" }, decls);
   const byType = new Map<string, readonly Pattern[]>([[bool, [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
   const recursive = new Map<string, readonly Pattern[]>();
-  const choices = new Set([bool]);
   for (const [name, decl] of decls) {
     const type = bendTypeOf({ k: "ref", name }, decls, types);
     const read = (field: string): string => (decl.kind === "tuple" ? `[${field}]` : `.${field}`);
@@ -67,7 +66,6 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
       casesOf(decl).map((c) => ({ ctor: ctorOf(types, c), fields: c.fields.map((f) => ({ name: f.bend, read: read(f.ts), use: use(f) })) }));
     byType.set(type, patterns(() => "bound"));
     if (casesOf(decl).some((c) => c.fields.some(isSmaller))) recursive.set(type, patterns((f) => (isSmaller(f) ? "smaller" : "bound")));
-    if (decl.kind === "union" || decl.kind === "enum") choices.add(type);
   }
   const nat = bendTypeOf(NAT, decls);
   const itemOf = insideOf(bendTypeOf({ k: "array", item: NAT }, decls), nat);
@@ -84,8 +82,7 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
     cases: (type) => byType.get(type),
     choices: (type) => {
       const inner = presentIn(type);
-      if (inner !== undefined) return optional(inner);
-      return choices.has(type) ? byType.get(type) : undefined;
+      return inner === undefined ? byType.get(type) : optional(inner);
     },
     inductions: [
       (type) => (type === nat ? [{ ctor: "Zero", fields: [] }, { ctor: "Succ", fields: [{ name: "pred", read: " - 1", use: "smaller" }] }] : undefined),
