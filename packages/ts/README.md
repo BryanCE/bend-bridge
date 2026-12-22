@@ -162,6 +162,7 @@ You trust these parts, and nothing proves them:
 | `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
 | `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
 | the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
+| a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |

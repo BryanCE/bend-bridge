@@ -163,7 +163,7 @@ test("a Set that leaves the function, holds what it can't compare, or is used in
   const later = (what: string) => `${what} isn't translated yet`;
   const NEW = "const seen = new Set<string>();";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
-    [`${NEW} return size_of(seen);`, LEAVES, ITEMS],
+    [`${NEW} const next = new Set(seen); return next.size;`, LEAVES, ITEMS],
     [`${NEW} const box: Box = { seen }; return 0;`, LEAVES, ITEMS],
     [`${NEW} const other = seen; return other.size;`, "`other` is a second name for the Set that `seen` holds", "use the first name, or start a new Set from its items: `new Set([...seen])`"],
     ["return new Set(names).size;", unheld("new Set(names)"), HOLD],
@@ -195,8 +195,8 @@ test("a Set that leaves the function, holds what it can't compare, or is used in
   const { problems, fns } = await read(
     {
       file: "sets",
-      imports: 'import type { F32, Nat, U32 } from "@bend-bridge/ts";\nimport type { Point } from "./types.ts";\ninterface Box { seen: Set<string> }\nconst ALLOWED = new Set(["a", "b"]);\n',
-      types: "\nexport interface Point { x: Nat }\n",
+      imports: 'import type { F32, Nat, U32 } from "@bend-bridge/ts";\nimport type { Box, Point } from "./types.ts";\nconst ALLOWED = new Set(["a", "b"]);\n',
+      types: "\nexport interface Point { x: Nat }\nexport interface Box { seen: Set<string> }\n",
     },
     "unsupported-sets",
     `export function size_of(seen: Set<string>): Nat { return seen.size; }
