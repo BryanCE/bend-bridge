@@ -1107,17 +1107,17 @@ def Nat.cheap.show(+n: Nat) -> String:
   Nat.cheap.show.go(n, Nat.cheap.divmod(n, 10n), SNil{})
 
 # Each op is its cheap form, for every number: a proof about a large literal rewrites with these before it computes.
-law Nat.lemma.sub_cheap:
+law Nat.fact.sub_cheap:
   for a: Nat
   for b: Nat
   {Nat.sub(a, b) == Nat.cheap.sub(a, b) : Nat}
 
-def Nat.lemma.sub_cheap(a, b):
+def Nat.fact.sub_cheap(a, b):
   match a b:
     case 0n 0n: {==}
     case 0n 1n+q: {==}
     case 1n+p 0n: {==}
-    case 1n+p 1n+q: Nat.lemma.sub_cheap(p, q)
+    case 1n+p 1n+q: Nat.fact.sub_cheap(p, q)
 
 law Nat.fact.divmod_go_cheap:
   for n: Nat
@@ -1142,21 +1142,21 @@ def Nat.fact.divmod_cheap(a, b):
     case 0n: {==}
     case 1n+q: Nat.fact.divmod_go_cheap(a, q, 0n, 0n)
 
-law Nat.lemma.div_cheap:
+law Nat.fact.div_cheap:
   for +a: Nat
   for +b: Nat
   {Nat.div(a, b) == Nat.cheap.div(a, b) : Nat}
 
-def Nat.lemma.div_cheap(a, b):
+def Nat.fact.div_cheap(a, b):
   %Nat.fact.divmod_cheap(a, b) : {Nat.div(a, b) == Nat.div.go(_) : Nat}
   {==}
 
-law Nat.lemma.mod_cheap:
+law Nat.fact.mod_cheap:
   for +a: Nat
   for +b: Nat
   {Nat.mod(a, b) == Nat.cheap.mod(a, b) : Nat}
 
-def Nat.lemma.mod_cheap(a, b):
+def Nat.fact.mod_cheap(a, b):
   %Nat.fact.divmod_cheap(a, b) : {Nat.mod(a, b) == Nat.mod.go(_) : Nat}
   {==}
 
@@ -1181,10 +1181,10 @@ def Nat.fact.show_go_cheap(f, qr, text):
           %Nat.fact.divmod_cheap(1n+p, 10n) : {Nat.show.fin(1n+g, text, Nat.show.put((1n+p, r))) == Nat.cheap.show.go(g, _, SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text}) : String}
           Nat.fact.show_go_cheap(g, Nat.divmod(1n+p, 10n), SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text})
 
-law Nat.lemma.show_cheap:
+law Nat.fact.show_cheap:
   for +n: Nat
   {Nat.show(n) == Nat.cheap.show(n) : String}
 
-def Nat.lemma.show_cheap(n):
+def Nat.fact.show_cheap(n):
   %Nat.fact.divmod_cheap(n, 10n) : {Nat.show(n) == Nat.cheap.show.go(n, _, SNil{}) : String}
   Nat.fact.show_go_cheap(n, Nat.divmod(n, 10n), SNil{})

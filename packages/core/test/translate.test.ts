@@ -2390,6 +2390,8 @@ describe("host IR -> Bend", () => {
       });
 
       describe("a function that calls itself with one less than a number", () => {
+        const N = { n: NAT };
+        const NATS: K = { k: "array", item: NAT };
         const less = op("nat.sub", v("n"), nat(1));
         const isZero = op("nat.eq", v("n"), nat(0));
         const isPositive = op("nat.gt", v("n"), nat(0));

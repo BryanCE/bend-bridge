@@ -98,6 +98,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "some": return shown(value.value, decls);
     case "when": return "a value that may be absent";
     case "cases": return "a choice by case";
+    case "bind": return shown(value.body, decls);
     case "field": return value.of.v === "var" || value.of.v === "field" ? `${shown(value.of, decls)}.${value.field}` : `${value.field} of ${shown(value.of, decls)}`;
     case "pick": return "a value picked by a condition";
     case "lit": return JSON.stringify(value.value);
@@ -172,6 +173,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "make":
       case "wrap":
       case "tuple":
+      case "bind":
       case "call":
       case "op":
       case "list":
@@ -239,6 +241,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "listing":
       case "entries":
       case "when":
+      case "bind":
       case "cases": return undefined;
     }
   };

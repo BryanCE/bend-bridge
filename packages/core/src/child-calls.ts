@@ -144,6 +144,7 @@ function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"]
       return { ...v, list: value(v.list, known), body: value(v.body, inside) };
     }
     if (hasBody(v)) return over(v, known);
+    if (v.v === "bind") return { ...v, value: value(v.value, known), body: value(v.body, { ...known, lets: new Map(known.lets).set(v.name, resolved(v.value, known)) }) };
     return mapParts(v, (part) => value(part, known));
   };
 
@@ -278,6 +279,12 @@ function atNumber(fn: HostFn, n: string, less: string, above: boolean, sets: Rea
       const inside = v.op === "bool.not" && a ? value(a, known) : undefined;
       const negated = inside && truthOf(inside);
       if (inside) return negated === undefined ? { ...v, args: [inside] } : bool(!negated, v);
+    }
+    if (v.v === "bind") {
+      const given = value(v.value, known);
+      const isKnown = truthOf(given) !== undefined || isVar(given, less);
+      if (isKnown) return value(v.body, new Map(known).set(v.name, given));
+      return { ...v, value: given, body: value(v.body, new Map([...known].filter(([name]) => name !== v.name))) };
     }
     const x = mapParts(v, (part) => value(part, known));
     if (x.v === "call" && x.fn === fn.id) calls.push(x);

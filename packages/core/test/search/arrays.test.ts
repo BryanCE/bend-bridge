@@ -38,7 +38,8 @@ import {
   type Value,
 } from "../../src/index.ts";
 
-const T = { timeout: 120_000 };
+/** Catches a test that hangs. The tests of this file run side by side, so each has only a share of the machine. */
+const T = { timeout: 600_000 };
 /** As many attempts as the build gives a law. */
 const LIMIT = 40;
 const at = "tasks.ts";

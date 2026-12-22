@@ -947,6 +947,49 @@ describe("an Int goes below zero", () => {
     expect(g(ret(op("nat.sub", size, "b")))).toEqual([guard("nat.sub", "Math.abs(a)", "b")]);
   });
 
+  const DIVISIONS = ["int.div_trunc", "int.div_floor", "int.rem"] as const;
+  const quotient = op("int.div_trunc", "a", "b");
+
+  test("each division and the remainder need a divisor that is not 0", () => {
+    for (const name of DIVISIONS) expect(g(ret(op(name, "a", "b")))).toEqual([guard(name, "a", "b")]);
+    for (const name of DIVISIONS) expect(g(ret(op(name, "a", -2)))).toEqual([]);
+  });
+
+  test("a divisor is not 0 above it, below it, and where a condition says so with numbers left on both sides", () => {
+    for (const cond of [op("int.gt", "b", 0), op("int.lt", "b", 0), op("int.ne", "b", 0), op("int.ne", 0, "b")]) expect(g(iff(cond, [ret(quotient)]), ret(0))).toEqual([]);
+    expect(g(iff(op("int.eq", "b", 0), [ret(0)]), ret(quotient))).toEqual([]);
+    // Another number, another condition, and a new value for the name say nothing of it.
+    for (const cond of [op("int.ne", "a", 0), op("int.ne", "b", 1), op("int.eq", "b", 0)]) expect(g(iff(cond, [ret(quotient)]), ret(0))).toEqual([guard("int.div_trunc", "a", "b")]);
+    expect(g(local("by", "b", INT), iff(op("int.ne", "by", 0), [set("by", op("int.sub", "by", 1)), ret(op("int.rem", "a", "by"))]), ret(0))).toEqual([guard("int.rem", "a", "by")]);
+  });
+
+  test("where paths come back together, a divisor is not 0 when none of them leaves it 0", () => {
+    const by = (instead: number) => g(local("by", "b", INT), iff(op("int.eq", "by", 0), [set("by", instead)]), ret(op("int.div_floor", "a", "by")));
+    expect(by(-1)).toEqual([]);
+    expect(by(0)).toEqual([guard("int.div_floor", "a", "by")]);
+    expect(g(iff(op("int.ne", "b", 0), [local("x", 1)]), ret(quotient))).toEqual([guard("int.div_trunc", "a", "b")]);
+    expect(g(iff(op("int.ne", "b", 0), [iff(op("int.gt", "a", 0), [local("x", 1)]), ret(quotient)]), ret(0))).toEqual([]);
+  });
+
+  test("what a division and a remainder can give", () => {
+    const between = (name: string, lo: number, hi: number) => op("bool.and", op("int.ge", name, lo), op("int.le", name, hi));
+    const near = (a: readonly [number, number], b: readonly [number, number], name: OpName) => g(iff(op("bool.and", between("a", ...a), between("b", ...b)), [ret(op("int.mul", op(name, "a", "b"), 2 ** 53))]), ret(0));
+    const reaches = (lo: bigint, hi: bigint) => [exceeds("f", "int.mul", hi * 2n ** 53n, lo * 2n ** 53n)];
+    expect(near([-7, 9], [2, 3], "int.div_trunc")).toEqual(reaches(-3n, 4n));
+    expect(near([-7, 9], [2, 3], "int.div_floor")).toEqual(reaches(-4n, 4n));
+    expect(near([-7, 9], [-3, -2], "int.div_floor")).toEqual(reaches(-5n, 3n));
+    expect(near([-7, 9], [2, 5], "int.rem")).toEqual(reaches(-4n, 4n));
+    expect(near([-7, 2], [-5, -3], "int.rem")).toEqual(reaches(-4n, 2n));
+    // On either side of a 0 the divisor isn't, 1 and -1 give the most.
+    const around = op("bool.and", op("bool.and", between("a", -7, 9), between("b", -2, 5)), op("int.ne", "b", 0));
+    expect(g(iff(around, [ret(op("int.mul", quotient, 2 ** 53))]), ret(0))).toEqual(reaches(-9n, 9n));
+  });
+
+  test("a division is spelled as the host writes it", () => {
+    const spelledBy = (name: OpName) => g(iff(op("int.gt", "b", 0), [ret(op("int.rem", "a", op(name, "a", "b")))]), ret(0));
+    expect(DIVISIONS.map(spelledBy)).toEqual(["Math.trunc(a / b)", "Math.floor(a / b)", "a % b"].map((right) => [guard("int.rem", "a", right)]));
+  });
+
   test("a negation is spelled as a prefix", () => {
     const size = fn("size", { a: INT }, [ret(0)]);
     const twice = call("size", op("int.neg", op("int.neg", "a")));

@@ -76,10 +76,6 @@ const LAWS: Readonly<Record<string, string>> = {
   mod_le: "Nat.is_le(Nat.mod(a, b), a) == True{} : Bool",
   div_le: "Nat.is_le(Nat.div(a, b), a) == True{} : Bool",
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
-  sub_cheap: "Nat.sub(a, b) == Nat.cheap.sub(a, b) : Nat",
-  div_cheap: "Nat.div(a, b) == Nat.cheap.div(a, b) : Nat",
-  mod_cheap: "Nat.mod(a, b) == Nat.cheap.mod(a, b) : Nat",
-  show_cheap: "Nat.show(n) == Nat.cheap.show(n) : String",
 };
 
 /** Each lemma that needs facts, by its name after `Nat.lemma.`: the `facts` it takes to be true, in order, and what it `states`. */
@@ -97,7 +93,7 @@ const FROM_FACTS: Readonly<Record<string, { readonly facts: readonly string[]; r
   div_mod: { facts: ["Nat.is_lt(0n, b)"], states: "Nat.add(Nat.mul(Nat.div(a, b), b), Nat.mod(a, b)) == a : Nat" },
 };
 
-/** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum, a product, a minimum or a maximum, and those that say a comparison another way. */
+/** Each fact the search names itself, by its name after `Nat.fact.`, with what it states: those that sort the terms of a sum, a product, a minimum or a maximum, those that say a comparison another way, and those that give an op on a large literal the form the kernel computes cheaply. */
 const FACTS: Readonly<Record<string, string>> = {
   gt_not_le: "Nat.is_gt(a, b) == Bool.not(Nat.is_le(a, b)) : Bool",
   lt_not_le: "Nat.is_lt(a, b) == Bool.not(Nat.is_le(b, a)) : Bool",
@@ -108,6 +104,10 @@ const FACTS: Readonly<Record<string, string>> = {
   mul_left_comm: "Nat.mul(a, Nat.mul(b, c)) == Nat.mul(b, Nat.mul(a, c)) : Nat",
   min_left_comm: "Nat.min(a, Nat.min(b, c)) == Nat.min(b, Nat.min(a, c)) : Nat",
   max_left_comm: "Nat.max(a, Nat.max(b, c)) == Nat.max(b, Nat.max(a, c)) : Nat",
+  sub_cheap: "Nat.sub(a, b) == Nat.cheap.sub(a, b) : Nat",
+  div_cheap: "Nat.div(a, b) == Nat.cheap.div(a, b) : Nat",
+  mod_cheap: "Nat.mod(a, b) == Nat.cheap.mod(a, b) : Nat",
+  show_cheap: "Nat.show(n) == Nat.cheap.show(n) : String",
 };
 
 describe("nat.bend", () => {
@@ -160,7 +160,7 @@ describe("nat.bend", () => {
       `  {Nat.${op}(${args}) == ${value} : ${type}}`,
       "",
       "def large():",
-      `  %Equal.sym(${type}, Nat.${op}(${args}), N.Nat.cheap.${op}(${args}), N.Nat.lemma.${op}_cheap(${args})) : {_ == ${value} : ${type}}`,
+      `  %Equal.sym(${type}, Nat.${op}(${args}), N.Nat.cheap.${op}(${args}), N.Nat.fact.${op}_cheap(${args})) : {_ == ${value} : ${type}}`,
       "  {==}",
       "",
     ].join("\n"));

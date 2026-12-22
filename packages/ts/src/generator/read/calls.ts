@@ -3,29 +3,22 @@
  *
  * @module
  */
-import { SyntaxKind } from "typescript/ast";
-import type { BinaryExpression, CallExpression, Expression, Identifier, ParameterDeclaration } from "typescript/ast";
-import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
+import type { CallExpression, Expression, Identifier, ParameterDeclaration } from "typescript/ast";
+import { isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
 import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld } from "./callbacks.ts";
-import { type Advice, type Arithmetic, type Context, type Found, type Held, heldKind, isGlobal, kindName, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Context, type Found, type Held, heldKind, isGlobal, kindName, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
 import { isOnMap, listed, listingNamed, mapCall } from "./maps.ts";
-import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
-import { textRead } from "./operators.ts";
-import { absentIn, forPlace, lifted, misplaced, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
+import { isInteger, isOnNumber, mathCall, numberCall, PARSERS } from "./numbers.ts";
+import { notTranslated, textRead } from "./operators.ts";
+import { absentIn, forPlace, lifted, misplaced, OPTIONAL_CALL, refuseOptional } from "./optional.ts";
 import { givenInPlace } from "./patterns.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { isOnSet, newSetIn, setCall, setNamed, setUnheld } from "./sets.ts";
 import { textMethodOf } from "./strings.ts";
-import { bare, methodIn } from "./syntax.ts";
-
-/** The `a / b` that is all a call is given; undefined for any other call. */
-const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {
-  const division = only && !rest.length ? bare(only) : undefined;
-  return division && isBinaryExpression(division) && division.operatorToken.kind === SyntaxKind.SlashToken ? division : undefined;
-};
+import { methodIn } from "./syntax.ts";
 
 /** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
 const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
@@ -43,38 +36,7 @@ const parserIn = async (cx: Context, e: CallExpression): Promise<Refusal | undef
 /** Refuse the call `e`, of what is no function of the app's. */
 export const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
   const known = await parserIn(cx, e);
-  return known ? refuseForm(cx, e, known) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
-};
-
-/** `Math.abs(x)`: an Int without its sign. A Nat has none, so it is `x` itself. */
-const absolute = async (cx: Context, e: CallExpression, scope: Scope): Promise<Value | undefined> => {
-  const [only, ...more] = e.arguments;
-  if (!only || more.length) return refuseCall(cx, e);
-  const read = plainOnly(cx, only, await cx.read.operand(cx, only, undefined, scope), scope);
-  if (!read) return undefined;
-  const { value, k } = read;
-  if (k.k === "num" && k.bend === "Nat") return value;
-  return k.k === "num" && k.bend === "Int" ? { v: "op", op: "int.abs", args: [value], at: cx.where(e) } : refuseCall(cx, e);
-};
-
-/** The division that each function of `Math`'s makes of the `a / b` it is given, by its name. A Nat has no sign, so `trunc` rounds it as `floor` does. */
-const ROUNDINGS: ReadonlyMap<string, Arithmetic> = new Map([
-  ["floor", "div"],
-  ["trunc", "div"],
-  ["ceil", "div_ceil"],
-]);
-
-/** Why `Math.round` of a division is refused. */
-const HALF_ROUNDED: Advice = ["Math.round(a / b) can differ from whole-number rounding for large numbers", "round with whole numbers: Math.floor((2 * a + b) / (2 * b))"];
-
-/** The call `e` of `Math`'s function `name`. */
-const mathCall = async (cx: Context, e: CallExpression, name: string, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  if (name === "min" || name === "max") return cx.read.extreme(cx, e, name, scope);
-  if (name === "abs") return absolute(cx, e, scope);
-  const division = divisionIn(e);
-  const rounding = ROUNDINGS.get(name);
-  if (division && rounding) return cx.read.calculated(cx, division, rounding, want, scope, true);
-  return division && name === "round" ? cx.refuse(e, ...HALF_ROUNDED) : refuseCall(cx, e);
+  return known ? refuseForm(cx, e, known) : cx.refuse(e, ...notTranslated(e));
 };
 
 /** `String(x)`: the text of a number, or a string as it is. */
@@ -210,6 +172,7 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   if (await callsGlobal(cx, e, "String")) return stringOf(cx, e, scope);
   const math = await functionOf(cx, "Math", e);
   if (math !== undefined) return mathCall(cx, e, math, want, scope);
+  if ((await functionOf(cx, "Number", e)) === "isInteger") return isInteger(cx, e, scope);
   if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, scope);
   const listing = listingNamed(await functionOf(cx, "Object", e));
   if (listing) return listed(cx, e, listing, scope);

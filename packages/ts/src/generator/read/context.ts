@@ -91,7 +91,7 @@ export type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 export type Sides = { readonly typed: Expression; readonly other: Expression; readonly swapped: boolean };
 
 /** The arithmetic an operator does. */
-export type Arithmetic = "add" | "sub" | "mul" | "div" | "div_ceil" | "mod";
+export type Arithmetic = "add" | "sub" | "mul" | "div" | "div_ceil" | "div_trunc" | "mod" | "pow";
 
 /** A problem and its fix. */
 export type Advice = readonly [problem: string, fix: string];

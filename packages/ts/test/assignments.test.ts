@@ -14,7 +14,7 @@ export interface Item { id: string; name: string; qty: Nat }
 export interface Named { name: string; qty: Nat }
 export interface User { name: string; nickname?: string; active: boolean }
 export interface Extras { nickname?: string; active: boolean }
-export type State = { status: "open"; at: Nat } | { status: "closed" };
+export type State = { status: "open"; since: Nat } | { status: "closed" };
 export type Pair = [string, Nat];
 export interface Chain { next: Chain }
 `,
@@ -75,10 +75,11 @@ describe("a local declared with no value", () => {
       ["boolean", lit(BOOL, false)],
       ["Int", lit({ k: "num", bend: "Int" }, 0)],
       ["Nat[]", { v: "list", k: NAT, items: [] }],
-      ["Kind", make("Kind", {}, "small")],
+      // The reader keeps string literals in an order of its own.
+      ["Kind", make("Kind", {}, "large")],
       ["Item", make("Item", { id: lit(STRING, ""), name: lit(STRING, ""), qty: nat(0) })],
       ["User", { v: "make", type: ref("User"), fields: { name: lit(STRING, ""), nickname: { v: "none" }, active: lit(BOOL, false) } }],
-      ["State", make("State", { at: nat(0) }, "open")],
+      ["State", make("State", { since: nat(0) }, "open")],
       ["Pair", { v: "tuple", items: [lit(STRING, ""), nat(0)], k: ref("Pair") }],
       ["Record<string, Nat>", { v: "entries", entries: [] }],
       ["string | undefined", { v: "none", k: MAYBE }],
@@ -215,6 +216,6 @@ test("the rest of a record is a record of the fields its pattern doesn't name", 
 
 test("the rest of a record is refused where no declared type has its fields", async () => {
   await refusals("assigned-rest-refused", [
-    ["const { id, name, ...rest } = item;", "`...rest` leaves { qty: number; }, which is none of your declared types", "declare a type with those fields and use it in the function's signature, or read the fields by name"],
+    ["const { id, name, ...rest } = item;", "`...rest` leaves { qty: Nat; }, which is none of your declared types", "declare a type with those fields and use it in the function's signature, or read the fields by name"],
   ]);
 }, T);

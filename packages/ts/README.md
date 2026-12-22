@@ -180,7 +180,10 @@ You trust these parts, and nothing proves them:
 | `===` and `!==` between a value that may be absent and one that never is: a string, a number, a boolean or a string literal | `roleOf(doc, id) === "editor"`, `user.nickname !== name`, `user.verified === true` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)`, `Math.ceil(a / b)` |
-| `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
+| `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)` |
+| a power of a `Nat` or an `Int`, with a literal exponent from 0 to 8 | `n ** 2`, `Math.pow(n, 3)` |
+| `Math.sign` on an `Int` or a `Nat` | `Math.sign(a - b)` |
+| `Math.floor`, `Math.ceil`, `Math.trunc`, `Math.round` and `Number.isInteger` on a `Nat`, `U32` or `Int` | `Math.round(n)`, `Number.isInteger(n)` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
@@ -190,6 +193,7 @@ You trust these parts, and nothing proves them:
 | `slice` or `substring` that cuts off a string literal the string variable was just tested to start or end with | `tag.startsWith("#") ? tag.slice(1) : tag`, `if (!file.endsWith(".ts")) return file; return file.slice(0, -3);` |
 | a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
+| a function that calls itself with `n - 1` for one of its `Nat` parameters, where a test before the call says `n` is not 0: an `if`, a `? :` or a `switch`. The other parameters may change. JavaScript itself runs out of stack some thousands of calls deep. | `if (n === 0) return on; return parity(n - 1, !on);`, `return n > 0 ? !isEven(n - 1) : true;`, `switch (n) { case 0: return 0; default: return 1 + count(n - 1); }` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | generic functions, one translation per concrete type a law or caller uses | `first<string>(names)` |
 | generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
@@ -209,7 +213,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `a - b` that can go below zero | JavaScript gives a negative number, and Bend stops at 0. | `if (a >= b) { ... }` |
 | `a / b` or `a % b` where `b` can be zero | JavaScript gives `NaN` or `Infinity`. | `if (b !== 0) { ... }` |
 | `a / 2` | It can give a fraction. | `Math.floor(a / 2)` |
-| a result that can pass 2^53 - 1, such as `a * b` or a running total in a loop | JavaScript stops being exact there. | Bound the operands first: `if (x <= 1000000) { ... }` |
+| a result that can pass 2^53 - 1, such as `a * b`, a running total in a loop or `n * fact(n - 1)` | JavaScript stops being exact there. | Bound the operands first: `if (x <= 1000000) { ... }` |
 | `if (n)`, `name \|\| "none"` | bend-ts takes only a boolean as a condition, not truthiness. | Write the comparison: `n !== 0` |
 | `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |

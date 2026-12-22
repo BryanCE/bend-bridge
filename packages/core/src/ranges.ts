@@ -48,11 +48,13 @@ export type RangeFinding =
 type OpValue = Extract<Value, { v: "op" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type When = Extract<Value, { v: "when" }>;
+type Bind = Extract<Value, { v: "bind" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
-type Division = "nat.div" | "nat.div_ceil";
-type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | Division | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs";
+type Division = "nat.div" | "nat.div_ceil" | "int.div_trunc" | "int.div_floor";
+type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | Division | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.rem" | "int.neg" | "int.abs";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
+const STILL: Range = { lo: 0n, hi: 0n };
 /** Any whole number from 0 both sides hold: what a number is when nothing narrower is known. One past it was reported where it was computed. */
 const EXACT: Range = { lo: 0n, hi: SAFE_MAX };
 /** {@link EXACT} for a number that can be negative. */
@@ -62,11 +64,23 @@ const least = (a: bigint, b: bigint): bigint => (a < b ? a : b);
 const most = (a: bigint, b: bigint): bigint => (a > b ? a : b);
 /** `a / b`, rounded up. */
 const dividedUp = (a: bigint, b: bigint): bigint => (a + b - 1n) / b;
+/** `a / b`, rounded down. */
+const dividedDown = (a: bigint, b: bigint): bigint => (a % b !== 0n && a < 0n !== b < 0n ? a / b - 1n : a / b);
 const hull = (a: Range, b: Range): Range => ({ lo: least(a.lo, b.lo), hi: most(a.hi, b.hi) });
 /** The numbers in both ranges; undefined when there are none. */
 const meet = (a: Range, b: Range): Range | undefined => {
   const both = { lo: most(a.lo, b.lo), hi: least(a.hi, b.hi) };
   return both.lo > both.hi ? undefined : both;
+};
+
+/** All the numbers from the least of `ends` to the greatest. */
+const spanning = ([first, ...ends]: readonly [bigint, ...bigint[]]): Range => ({ lo: ends.reduce(least, first), hi: ends.reduce(most, first) });
+
+/** The results of dividing a number in `a` by one in `b` that isn't 0, each rounded by `divide`: on either side of 0, the ends of both give the least and the greatest. */
+const quotients = (a: Range, b: Range, divide: (a: bigint, b: bigint) => bigint): Range => {
+  const divisors = [meet(b, { lo: b.lo, hi: -1n }), meet(b, { lo: 1n, hi: b.hi })].flatMap((side) => (side ? [side.lo, side.hi] : []));
+  const [first, ...rest] = divisors.flatMap((by) => [divide(a.lo, by), divide(a.hi, by)]);
+  return first === undefined ? STILL : spanning([first, ...rest]);
 };
 
 /** Whether `inner` stays inside `outer`. */
@@ -86,9 +100,12 @@ const ARITHMETIC: Readonly<Record<Arithmetic, (a: Range, b: Range) => Range>> = 
   "nat.max": (a, b) => ({ lo: most(a.lo, b.lo), hi: most(a.hi, b.hi) }),
   "int.add": (a, b) => ({ lo: a.lo + b.lo, hi: a.hi + b.hi }),
   "int.sub": (a, b) => ({ lo: a.lo - b.hi, hi: a.hi - b.lo }),
-  "int.mul": (a, b) => {
-    const [first, ...ends] = [a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi] as const;
-    return { lo: ends.reduce(least, first), hi: ends.reduce(most, first) };
+  "int.mul": (a, b) => spanning([a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi]),
+  "int.div_trunc": (a, b) => quotients(a, b, (x, by) => x / by),
+  "int.div_floor": (a, b) => quotients(a, b, dividedDown),
+  "int.rem": (a, b) => {
+    const left = most(most(-b.lo, b.hi), 1n) - 1n;
+    return { lo: most(least(a.lo, 0n), -left), hi: least(most(a.hi, 0n), left) };
   },
   "int.neg": (a) => ({ lo: -a.hi, hi: -a.lo }),
   "int.abs": (a) => ({ lo: 0n, hi: most(-a.lo, a.hi) }),
@@ -114,7 +131,7 @@ const CUTS: Readonly<Record<CutOp, (of: string, units: string) => string>> = { "
 const isCutOp = (op: OpName): op is CutOp => op in CUTS;
 
 /** The method a guard rounds each division with. */
-const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor", "nat.div_ceil": "Math.ceil" };
+const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor", "nat.div_ceil": "Math.ceil", "int.div_trunc": "Math.trunc", "int.div_floor": "Math.floor" };
 const isDivision = (op: OpName): op is Division => op in ROUNDINGS;
 
 /** How a guard spells each operation between its two operands. */
@@ -123,7 +140,7 @@ const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg"
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
   "u32.eq": "===", "u32.ne": "!==", "u32.lt": "<", "u32.le": "<=", "u32.gt": ">", "u32.ge": ">=",
-  "int.add": "+", "int.sub": "-", "int.mul": "*",
+  "int.add": "+", "int.sub": "-", "int.mul": "*", "int.rem": "%",
   "int.eq": "===", "int.ne": "!==", "int.lt": "<", "int.le": "<=", "int.gt": ">", "int.ge": ">=",
 };
 
@@ -221,6 +238,8 @@ type Path = {
   readonly ranges: ReadonlyMap<string, Range>;
   /** `a >= b`, for the keys of two values one of the path's conditions compared. */
   readonly atLeast: ReadonlySet<string>;
+  /** The keys of the values that one of the path's conditions says are not 0, where that leaves numbers on both sides of 0: a range has no gap to show it. */
+  readonly notZero: ReadonlySet<string>;
 };
 
 /** One walk of a loop's body: the paths that left the round, by how, and what it does to each local it sets. */
@@ -233,8 +252,6 @@ type Round = {
 
 /** How many times a loop's locals may grow by what the loop adds before they are raised to the {@link widest} they could be. */
 const LOOP_ROUNDS = 3;
-
-const STILL: Range = { lo: 0n, hi: 0n };
 
 /** `r` reached from 0 `times` times over, for a range around 0. */
 const repeated = (r: Range, times: bigint): Range => ({ lo: r.lo * times, hi: r.hi * times });
@@ -318,6 +335,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return a !== undefined && b !== undefined && a.lo >= b.hi;
   };
 
+  /** Whether the value of key `of` is shown to be other than 0 on `path`. */
+  const isNotZero = (path: Path, of: string): boolean => {
+    const range = path.ranges.get(of);
+    return path.notZero.has(of) || (range !== undefined && (range.lo > 0n || range.hi < 0n));
+  };
+
   /** The key of `v`, a minimum or a maximum, once what it says of its operands is known: a minimum is at most each, a maximum at least each. */
   const extremeKey = (path: Path, v: OpValue): string => {
     const operands = v.args.map((x) => keyOf(path, x));
@@ -352,12 +375,13 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       const tags = tag === undefined ? tagsByArm(v.arms, tagsOf(v.type, decls)).at(-1) : [tag];
       return kindsOn({ ...path, names: heldIn(naming(path, v.name, v.on, v.type, NOTHING_OVER), v.name, tags ?? []) });
     },
+    naming: (name, k) => kindsOn({ ...path, names: new Map(path.names).set(name, { key: keyFor(`var ${name}`), k, from: undefined, over: NOTHING_OVER }) }),
   });
 
   /** The type of `v` on `path`; undefined when it reads something `path` doesn't have. */
   const typeOf = (path: Path, v: Value): K | undefined => kindOf(v, kindsOn(path));
 
-  /** The value each `when` and `cases` met so far names, by that name: the app has no such name, so a guard spells the value. */
+  /** The value each `when`, `bind` and `cases` met so far names, by that name: the app has no such name, so a guard spells the value. */
   const named = new Map<string, Value>();
   /** The value variable `name` was named for; undefined for a variable the app has. */
   const namedFor = (name: string): Value | undefined => named.get(sourceName(name));
@@ -382,6 +406,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** The names `v`'s `some` side sees. */
   const namesInside = (path: Path, v: When, over: PastType): Names => naming(path, v.name, v.of, innerOf(typeOf(path, v.of) ?? fn.ret), over);
 
+  /** `path` inside the body of `v`, where its name is the value it holds, by the same key. */
+  const inBind = (path: Path, v: Bind): Path => {
+    const { range, over } = reachOf(path, v.value);
+    const names = new Map(naming(path, v.name, v.value, v.k, over));
+    const held = names.get(v.name);
+    if (held) names.set(v.name, { ...held, from: { value: v.value, names: path.names } });
+    return { ...path, names, ranges: range ? new Map(path.ranges).set(keyOf(path, v.value), range) : path.ranges };
+  };
+
   /** The key of the value `v` has: equal for two expressions that compute the same thing from the same values. */
   const keyOf = (path: Path, v: Value): string => {
     const inner = (): string => partsOf(v).map((x) => keyOf(path, x)).join(",");
@@ -402,6 +435,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "wrap":
       case "some": return keyOf(path, v.value);
       case "when": return keyFor(`when ${keyOf(path, v.of)},${keyOf({ ...path, names: namesInside(path, v, NOTHING_OVER) }, v.some)},${keyOf(path, v.none)}`);
+      case "bind": return keyOf({ ...path, names: naming(path, v.name, v.value, v.k, NOTHING_OVER) }, v.body);
       case "cases": {
         const inside: Path = { ...path, names: heldIn(naming(path, v.name, v.on, v.type, NOTHING_OVER), v.name, tagsOf(v.type, decls)) };
         return keyFor(`cases ${JSON.stringify([v.type, v.arms.map((arm) => arm.tags)])} ${keyOf(path, v.on)},${[...v.arms.map((arm) => arm.value), v.otherwise].map((x) => keyOf(inside, x)).join(",")}`);
@@ -450,6 +484,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "wrap":
       case "some": return reachOf(path, v.value);
       case "when": return either(reachOf(whenPresent(path, v), v.some), reachOf(path, v.none));
+      case "bind": return reachOf(inBind(path, v), v.body);
       case "var": return { range: undefined, over: path.names.get(v.name)?.over ?? NOTHING_OVER };
       case "lit": return typeof v.value === "number" && Number.isInteger(v.value) ? { range: { lo: BigInt(v.value), hi: BigInt(v.value) }, over: NOTHING_OVER } : UNKNOWN;
       case "op": {
@@ -558,6 +593,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const { lo, hi } = numberOf(path, v);
     const not = numberOf(path, other);
     if (not.lo !== not.hi) return path;
+    if (not.lo === 0n && lo < 0n && hi > 0n) return { ...path, notZero: new Set(path.notZero).add(keyOf(path, v)) };
     return narrowed(path, v, { lo: lo === not.lo ? lo + 1n : lo, hi: hi === not.lo ? hi - 1n : hi });
   };
 
@@ -585,6 +621,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       const from = path.names.get(cond.name)?.from;
       const known = from && assume({ ...path, names: from.names }, from.value, holds);
       return from ? known && { ...known, names: path.names } : path;
+    }
+    if (cond.v === "bind") {
+      const known = assume(inBind(path, cond), cond.body, holds);
+      return known && { ...known, names: path.names };
     }
     if (cond.v !== "op") return path;
     const [a, b] = cond.args;
@@ -663,6 +703,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "when": return fallsBack(v) ? `${operand(v.of)} ?? ${operand(v.none)}` : `${operand(v.of)} == null ? ${operand(v.none)} : ${operand(v.some)}`;
       case "field": return `${operand(v.of)}.${v.field}`;
       case "item": return `${operand(v.of)}[${v.index}]`;
+      case "bind": return spelled({ ...path, names: naming(path, v.name, v.value, v.k, NOTHING_OVER) }, v.body);
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
       case "cases": return v.arms.reduceRight((rest, arm) => `${spelledTest(v.type, arm.tags, operand(v.on))} ? ${operand(arm.value)} : ${rest}`, operand(v.otherwise));
       case "is": return spelledTest(v.type, v.tags, operand(v.of));
@@ -742,7 +783,13 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "nat.sub": return guardAtLeast(path, a, b);
       case "nat.div":
       case "nat.div_ceil":
-      case "nat.mod": return numberOf(path, b).lo >= 1n ? undefined : `${compared(path, b)} !== 0`;
+      case "nat.mod":
+      case "int.div_trunc":
+      case "int.div_floor":
+      case "int.rem": {
+        const { lo, hi } = numberOf(path, b);
+        return lo > 0n || hi < 0n || isNotZero(path, keyOf(path, b)) ? undefined : `${compared(path, b)} !== 0`;
+      }
     }
   };
 
@@ -757,6 +804,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       for (const x of beforeItems(v)) check(path, x);
       if (v.v === "over" && v.how === "fold") folded(path, v);
       else check(withItem(path, v), v.body);
+      return;
+    }
+    if (v.v === "bind") {
+      check(path, v.value);
+      check(inBind(path, v), v.body);
       return;
     }
     if (v.v === "when") {
@@ -834,7 +886,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
     const keyAt = (p: Path, name: string): string | undefined => p.names.get(name)?.key;
     const kept = new Map([...before.names].map(([name, was]) => [name, first.names.get(name) ?? was]));
-    let after: Path = { names: kept, ranges, atLeast: new Set([...first.atLeast].filter((x) => rest.every((p) => p.atLeast.has(x)))) };
+    let after: Path = { names: kept, ranges, atLeast: new Set([...first.atLeast].filter((x) => rest.every((p) => p.atLeast.has(x)))), notZero: new Set(live.flatMap((p) => [...p.notZero]).filter((x) => live.every((p) => isNotZero(p, x)))) };
     const parted = [...kept].filter(([name, { key }]) => rest.some((p) => keyAt(p, name) !== key));
     for (const [name, { k }] of parted) after = holding(after, name, k, live.map((p) => heldBy(p, name)).reduce(either));
     const facts = new Set(after.atLeast);
@@ -845,7 +897,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       compare(name, other);
       compare(other, name);
     }
-    return { ...after, atLeast: facts };
+    const apart = parted.filter(([name]) => live.every((p) => isNotZero(p, keyAt(p, name) ?? ""))).map(([name]) => keyAt(after, name) ?? "");
+    return { ...after, atLeast: facts, notZero: new Set([...after.notZero, ...apart]) };
   };
 
   /** The round being walked of the nearest loop; undefined outside a loop. */
@@ -992,6 +1045,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       const from = path.names.get(v.name)?.from;
       return from && addedToOwn({ ...path, names: from.names }, from.value);
     }
+    if (v.v === "bind") return addedToOwn(inBind(path, v), v.body);
     if (v.v !== "op" || (v.op !== "nat.add" && v.op !== "int.add")) return undefined;
     const [a, b] = v.args;
     if (!a || !b) return undefined;
@@ -1004,6 +1058,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   const noteStep = (path: Path, v: Value): void => {
     if (v.v === "pick" || v.v === "cases") {
       for (const side of sidesOf(path, v)) noteStep(side.path, side.value);
+      return;
+    }
+    if (v.v === "bind") {
+      noteStep(inBind(path, v), v.body);
       return;
     }
     const added = addedToOwn(path, v);
@@ -1069,7 +1127,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     names.set(p.name, { key, k: p.k, from: undefined, over });
     if (range) ranges.set(key, range);
   }
-  walk(fn.body, { names, ranges, atLeast: new Set() });
+  walk(fn.body, { names, ranges, atLeast: new Set(), notZero: new Set() });
   const reach = returned ?? UNKNOWN;
   if (!base || countsFrom === 0n) return { reach, counted: undefined };
   // A call `fn` makes is given one less, so it has one step fewer left.

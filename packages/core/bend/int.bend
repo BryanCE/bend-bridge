@@ -58,6 +58,31 @@ def Int.mul(x: Int, y: Int) -> Int:
     case IntPos{a} IntNeg{b}: Int.neg(IntPos{Nat.mul(1n+b, a)})
     case IntNeg{a} IntPos{b}: Int.neg(IntPos{Nat.mul(b, 1n+a)})
 
+# a / b without its fraction, as JavaScript's Math.trunc(a / b): toward 0. 0 for b = 0.
+def Int.div_trunc(x: Int, y: Int) -> Int:
+  match x y:
+    case IntPos{a} IntPos{b}: IntPos{Nat.div(a, b)}
+    case IntNeg{a} IntNeg{b}: IntPos{Nat.div(1n+a, 1n+b)}
+    case IntPos{a} IntNeg{b}: Int.neg(IntPos{Nat.div(a, 1n+b)})
+    case IntNeg{a} IntPos{b}: Int.neg(IntPos{Nat.div(1n+a, b)})
+
+# a / b rounded down, as JavaScript's Math.floor(a / b). -(a + 1) / b rounds down to -(a / b + 1), which is IntNeg{a / b}.
+def Int.div_floor(x: Int, y: Int) -> Int:
+  match x y:
+    case IntPos{a} IntPos{b}: IntPos{Nat.div(a, b)}
+    case IntNeg{a} IntNeg{b}: IntPos{Nat.div(1n+a, 1n+b)}
+    case IntPos{0n} IntNeg{b}: IntPos{0n}
+    case IntPos{1n+p} IntNeg{b}: IntNeg{Nat.div(p, 1n+b)}
+    case IntNeg{a} IntPos{b}: IntNeg{Nat.div(a, b)}
+
+# What Int.div_trunc leaves over, as JavaScript's a % b: it has the sign of a. a for b = 0.
+def Int.rem(x: Int, y: Int) -> Int:
+  match x y:
+    case IntPos{a} IntPos{b}: IntPos{Nat.mod(a, b)}
+    case IntNeg{a} IntNeg{b}: Int.neg(IntPos{Nat.mod(1n+a, 1n+b)})
+    case IntPos{a} IntNeg{b}: IntPos{Nat.mod(a, 1n+b)}
+    case IntNeg{a} IntPos{b}: Int.neg(IntPos{Nat.mod(1n+a, b)})
+
 def Int.is_lt(x: Int, y: Int) -> Bool:
   match x y:
     case IntPos{a} IntPos{b}: Nat.is_lt(a, b)

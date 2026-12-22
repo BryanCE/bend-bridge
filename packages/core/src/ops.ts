@@ -16,7 +16,7 @@ export type OpName =
   | "nat.min" | "nat.max"
   | "nat.eq" | "nat.ne" | "nat.lt" | "nat.le" | "nat.gt" | "nat.ge"
   | "u32.eq" | "u32.ne" | "u32.lt" | "u32.le" | "u32.gt" | "u32.ge"
-  | "int.add" | "int.sub" | "int.mul" | "int.neg" | "int.abs" | "int.from_nat"
+  | "int.add" | "int.sub" | "int.mul" | "int.div_trunc" | "int.div_floor" | "int.rem" | "int.neg" | "int.abs" | "int.from_nat"
   | "int.eq" | "int.ne" | "int.lt" | "int.le" | "int.gt" | "int.ge"
   | "nat.show" | "u32.show" | "int.show"
   | "string.eq" | "string.concat" | "string.join" | "string.repeat"
@@ -100,6 +100,10 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "int.add": arithmetic(INT, `${INT_ALIAS}.Int.add`, (a, b) => a + b),
   "int.sub": arithmetic(INT, `${INT_ALIAS}.Int.sub`, (a, b) => a - b),
   "int.mul": arithmetic(INT, `${INT_ALIAS}.Int.mul`, (a, b) => a * b),
+  // A 0 with a negative side is -0 in JavaScript, which `===`, `<` and `String` all tell as 0.
+  "int.div_trunc": arithmetic(INT, `${INT_ALIAS}.Int.div_trunc`, (a, b) => Math.trunc(a / b)),
+  "int.div_floor": arithmetic(INT, `${INT_ALIAS}.Int.div_floor`, (a, b) => Math.floor(a / b)),
+  "int.rem": arithmetic(INT, `${INT_ALIAS}.Int.rem`, (a, b) => a % b),
   "int.neg": { args: [INT], ret: INT, bend: `${INT_ALIAS}.Int.neg`, js: (a) => -Number(a) },
   "int.abs": { args: [INT], ret: INT, bend: `${INT_ALIAS}.Int.abs`, js: (a) => Math.abs(Number(a)) },
   "int.from_nat": { args: [NAT], ret: INT, bend: `${INT_ALIAS}.Int.from_nat`, js: (a) => Number(a) },

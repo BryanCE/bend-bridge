@@ -165,6 +165,17 @@ function* sorted(value: Sort, vars: ReadonlyMap<string, unknown>, decls: Readonl
   return ordered;
 }
 
+/** What `value`, an `and` or an `or`, is: its first part that is `settles`, which ends it there as in the host, so a call in a later part doesn't run. */
+function* connected(value: Extract<Value, { v: "op" }>, settles: boolean, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
+  const parts: unknown[] = [];
+  for (const arg of value.args) {
+    const part = yield* evaluate(arg, vars, decls);
+    if (part === settles) return part;
+    parts.push(part);
+  }
+  return operated(value.op, parts, value.at);
+}
+
 function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
   switch (value.v) {
     case "var":
@@ -226,6 +237,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       const of = yield* evaluate(value.of, vars, decls);
       return isAbsent(of) ? yield* evaluate(value.none, vars, decls) : yield* evaluate(value.some, new Map(vars).set(value.name, of), decls);
     }
+    case "bind":
+      return yield* evaluate(value.body, new Map(vars).set(value.name, yield* evaluate(value.value, vars, decls)), decls);
     case "cases": {
       const on = yield* evaluate(value.on, vars, decls);
       // A value held with nothing around it goes by two names, and is the same value in both.
@@ -234,6 +247,7 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
     case "lit":
       return value.value;
     case "op":
+      if (value.op === "bool.and" || value.op === "bool.or") return yield* connected(value, value.op === "bool.or", vars, decls);
       return operated(value.op, yield* evaluateAll(value.args, vars, decls), value.at);
   }
 }

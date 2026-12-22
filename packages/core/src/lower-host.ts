@@ -10,6 +10,8 @@
  * - A local's value is computed where it is bound and passed to a helper def `f.let_x`, which holds
  *   the statements after it: Bend matches only parameters and fields. A local bound to a plain
  *   variable is that variable.
+ * - A `bind` is a call of a helper def `f.let_x` too, which takes its value and returns its body, so the value is computed once. One of a plain
+ *   variable is that variable.
  * - An `if` passes its condition to a helper def `f.if_a_b`, named after the variables the condition
  *   reads, which matches it.
  * - A `pick` is a call of a helper def `f.pick_a_b`, named the same way, which takes the condition
@@ -171,6 +173,7 @@ type Is = Extract<Value, { v: "is" }>;
 /** An `over` whose def is a form of its own, which {@link FORMS} describes. A `fold` is a loop. */
 type OwnForm = Exclude<OverItems, Fold>;
 type When = Extract<Value, { v: "when" }>;
+type Bind = Extract<Value, { v: "bind" }>;
 /** A value read from a list by position. */
 type ByPosition = Extract<Value, { v: "at" | "slice" }>;
 type Reverse = Extract<Value, { v: "reverse" }>;
@@ -179,8 +182,8 @@ type Lookup = Extract<Value, { v: "lookup" }>;
 type Listing = Extract<Value, { v: "listing" }>;
 type Entries = Extract<Value, { v: "entries" }>;
 
-/** Lowers the values that need a helper def to a call of it: a `pick`, a `when` or a `cases` of type `want`, an `is`, an `over`, and a `sort`. */
-type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr; readonly sort: (v: Sort, scope: Scope) => Expr };
+/** Lowers the values that need a helper def to a call of it: a `pick`, a `when`, a `bind` or a `cases` of type `want`, an `is`, an `over`, and a `sort`. */
+type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly bind: (v: Bind, want: K, scope: Scope) => Expr; readonly cases: (v: Cases, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: OverItems, scope: Scope) => Expr; readonly sort: (v: Sort, scope: Scope) => Expr };
 
 /** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.cases_a_b`, `f.is_a_b`, `f.for_x`, `f.forIndex_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.find_x`, `f.findIndex_x`, `f.map_x`, `f.sort_x`, `f.insert_x`, `f.each_x`, `f.of_x`, `f.pass_x`, `f.down_x`, `f.step_x`, `f.zero_x`. */
 type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is" | "for" | "forIndex" | "times" | "body" | "end" | OwnForm["how"] | "sort" | "insert" | "each" | "of" | "pass" | "down" | "step" | "zero";
@@ -571,6 +574,8 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         const inner = innerOf(want);
         return baseCall(want.k === "maybe" ? "Maybe.or" : "Maybe.default", inner, value(v.of, optionalOf(inner), scope), value(v.none, want, scope));
       }
+      case "bind":
+        return lifted ? lifted.bind(v, want, scope) : undefinable(v.at);
       case "cases":
         return lifted ? lifted.cases(v, want, scope) : undefinable(v.at);
       case "lit":
@@ -593,6 +598,9 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
     return problem(v.at, `a ${k.k === "num" ? k.bend : k.k} literal isn't translated yet`, "pass the value in as a parameter");
   };
 
+  /** `scope` where variable `name` has type `k`, for {@link kindsAt}, which reads only types: the name needs no Bend variable. */
+  const typedAs = (scope: Scope, name: string, k: K): Scope => ({ ...scope, vars: new Map(scope.vars).set(name, { kind: "plain", bend: "", k }) });
+
   /** What `scope` says of the types in a value. */
   const kindsAt = (scope: Scope): Kinds => ({
     variable: (name) => scope.vars.get(name)?.k,
@@ -610,6 +618,7 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
       // Only types are read here, so the fields need no Bend variables.
       return kindsAt(c ? { ...scope, vars: new Map([...scope.vars, [v.name, { kind: "case", k: v.type, c, binds: [] }], ...heldBy(v.name, c)]) } : scope);
     },
+    naming: (name, k) => kindsAt(typedAs(scope, name, k)),
   });
 
   /** The type of `v` in `scope`; undefined when it reads something that isn't there. */
@@ -637,8 +646,8 @@ const isCheap = (v: Value): boolean => v.v === "var" || v.v === "lit" || v.v ===
 /** Whether Base has a def for `v`: it only falls back to a value that costs nothing. */
 const isInBase = (v: When): boolean => fallsBack(v) && isCheap(v.none);
 
-/** The values inside `v` that are computed where `v` is: the sides of a `pick`, a `when` and a `cases` and the body of an `over` or a `sort` are computed in its helper. */
-const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" || v.v === "sort" ? beforeItems(v) : v.v === "when" ? [v.of] : v.v === "cases" ? [v.on] : partsOf(v));
+/** The values inside `v` that are computed where `v` is: the sides of a `pick`, a `when` and a `cases` and the body of a `bind`, an `over` or a `sort` are computed in its helper. */
+const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" || v.v === "sort" ? beforeItems(v) : v.v === "when" ? [v.of] : v.v === "bind" ? [v.value] : v.v === "cases" ? [v.on] : partsOf(v));
 
 /** The first read of a field or element of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
 const unnamed = (v: Value): PartRead | undefined => {
@@ -649,8 +658,8 @@ const unnamed = (v: Value): PartRead | undefined => {
   return isPartRead(v) && v.of.v !== "var" ? v : undefined;
 };
 
-/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field or element, to open an optional and to go through a list, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "cases" || isPartRead(v) || hasBody(v) || (v.v === "when" && !isInBase(v)) || partsOf(v).some(needsDef);
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field or element, to open an optional and to go through a list, and only a def's body holds a `match`; and only a def's parameter holds a value it reads more than once. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "bind" || v.v === "is" || v.v === "cases" || isPartRead(v) || hasBody(v) || (v.v === "when" && !isInBase(v)) || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]).map(bendName))].join("_") || "literal";
@@ -728,12 +737,13 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick`, `when`, `cases`, `is`, `over` or `sort` as a call of its helper; `once`, one value in a def of its own, and the call of that; `walk`, a function read as {@link ChildCalls}; and `countDown`, one read as {@link CountedCalls}. */
+/** Lowers what a def returns: a statement list, or one `pick`, `when`, `bind`, `cases`, `is`, `over` or `sort` as a call of its helper; `once`, one value in a def of its own, and the call of that; `walk`, a function read as {@link ChildCalls}; and `countDown`, one read as {@link CountedCalls}. */
 type Paths = {
   readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
   readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
   readonly pick: (v: Pick, scope: Scope) => Expr;
   readonly when: (v: When, scope: Scope) => Expr;
+  readonly bind: (v: Bind, scope: Scope) => Expr;
   readonly cases: (v: Cases, scope: Scope) => Expr;
   readonly is: (v: Is, scope: Scope) => Expr;
   readonly over: (v: OverItems, scope: Scope) => Expr;
@@ -1040,6 +1050,13 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
       arms: [{ tags: ["some"], body: [{ s: "let", name: v.name, k: innerOf(k), value: { v: "var", name: presentOf(tested), at: v.at }, at: v.at }, side(v.some)] }],
       otherwise: [side(v.none)],
     }));
+  };
+
+  /** Return the body of `v` from a helper that takes the value it names first; and the call of it. */
+  const bind = (v: Bind, scope: Scope): Expr => {
+    const inner = rebind(scope, v.name, v.k);
+    const gives = lift("let", inner.bend, [{ s: "return", value: v.body, at: v.at }], inner.scope, { go: "nowhere", at: v.at }, inner.bend);
+    return call(gives, scope, { host: v.name, value: l.value(v.value, v.k, scope) });
   };
 
   /** Return `v` from a def of its own; and the call of it. */
@@ -1370,7 +1387,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return place === 0 && others.length ? stepped(name) : down(stepped);
   };
 
-  return { block, once, pick, when, cases, is, over, sort, walk, countDown };
+  return { block, once, pick, when, bind, cases, is, over, sort, walk, countDown };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
@@ -1381,6 +1398,7 @@ function lowerFunction(fn: HostFn, name: string, decls: ReadonlyMap<string, Decl
   const l: ValueLowerer = lowererWith({
     pick: (v, want, scope) => pathsOf(want).pick(v, scope),
     when: (v, want, scope) => pathsOf(want).when(v, scope),
+    bind: (v, want, scope) => pathsOf(want).bind(v, scope),
     cases: (v, want, scope) => pathsOf(want).cases(v, scope),
     is: (v, scope) => pathsOf({ k: "bool" }).is(v, scope),
     over: (v, scope) => pathsOf(overKind(v)).over(v, scope),

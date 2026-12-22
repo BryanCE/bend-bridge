@@ -68,6 +68,9 @@ const AGREES: ReadonlyMap<string, Agrees> = new Map<OpName, Agrees>([
   ["int.add", () => true],
   ["int.sub", () => true],
   ["int.mul", () => true],
+  ["int.div_trunc", (_, b) => b !== 0],
+  ["int.div_floor", (_, b) => b !== 0],
+  ["int.rem", (_, b) => b !== 0],
 ]);
 
 /** Arithmetic is tried on small numbers: the product of two large Nats is past what compiled Bend holds. */
@@ -101,11 +104,17 @@ test("the Int rows give JavaScript's answers, below zero and at zero too", () =>
   expect(answers("int.add", [2, 3], [2, -5], [-1, 1])).toEqual([5, -3, 0]);
   expect(answers("int.sub", [2, 5], [-2, -5], [-3, -3])).toEqual([-3, 3, 0]);
   expect(answers("int.mul", [-2, 3], [-2, -3], [0, 7])).toEqual([-6, 6, 0]);
+  // Each combination of signs, with something left over and with nothing.
+  const divided = [[7, 2], [-7, 2], [7, -2], [-7, -2], [6, 2], [-6, 2], [6, -2], [-6, -2]] as const;
+  expect(answers("int.div_trunc", ...divided)).toEqual([3, -3, -3, 3, 3, -3, -3, 3]);
+  expect(answers("int.div_floor", ...divided)).toEqual([3, -4, -4, 3, 3, -3, -3, 3]);
+  expect(answers("int.rem", ...divided)).toEqual([1, -1, 1, -1, 0, -0, 0, -0]);
   expect(answers("int.neg", [5], [-5])).toEqual([-5, 5]);
   expect(answers("int.abs", [5], [0], [-5])).toEqual([5, 0, 5]);
   expect(answers("int.from_nat", [0], [5])).toEqual([0, 5]);
   // JavaScript's other zero: the same number to every comparison, the same text, and Bend's one zero.
   expect(answers("int.neg", [0])).toEqual([-0]);
+  expect([...answers("int.div_trunc", [-1, 2], [0, -2]), ...answers("int.div_floor", [0, -2])]).toEqual([-0, -0, -0]);
   expect(answers("int.show", [5], [0], [-0], [-5])).toEqual(["5", "0", "0", "-5"]);
   const pairs = [[0, -0], [-1, 0], [0, -1], [-2, -1]] as const;
   expect(answers("int.eq", ...pairs)).toEqual([true, false, false, false]);
@@ -146,6 +155,17 @@ describe("the ops table agrees with Bend", () => {
     const pairs = [[0, 1], [1, 1], [7, 2], [8, 2], [9, 2], [MAX, 2], [MAX, MAX]] as const;
     expect(pairs.map(([a, b]) => js(a, b))).toEqual([0, 1, 4, 4, 5, 2 ** 47, 1]);
     expect(printed("Nat", pairs.map(([a, b]) => `${def}(${written(a)}, ${written(b)})`))).toBe(`[${pairs.map(([a, b]) => `${String(js(a, b))}n`).join(", ")}]`);
+  }, T);
+
+  test("an Int divided three ways: each combination of signs, exact and not, and at the largest", () => {
+    const pairs = [7, 6, 5, 1, 0].flatMap((a) => [1, 2, 3, 8].flatMap((b) => [[a, b], [-a, b], [a, -b], [-a, -b]] as const));
+    const ends = [[MAX, 2], [-MAX, 2], [MAX, -2], [-MAX, -2], [MAX, MAX], [-MAX, MAX], [MAX, -MAX], [1, -MAX], [-1, MAX]] as const;
+    const written = (n: number): string => (n === MAX ? `${INT_ALIAS}.IntPos{${MAX_IN_BEND}}` : n === -MAX ? `${INT_ALIAS}.IntNeg{${MIN_IN_BEND}}` : intInBend(n));
+    for (const name of ["int.div_trunc", "int.div_floor", "int.rem"] as const) {
+      const { bend: def, js } = OPS[name];
+      const rows = [...pairs, ...ends];
+      expect(printed(`${INT_ALIAS}.Int`, rows.map(([a, b]) => `${def}(${written(a)}, ${written(b)})`))).toBe(`[${rows.map(([a, b]) => intPrinted(js(a, b))).join(", ")}]`);
+    }
   }, T);
 
   test("a string trimmed, of each white space and of none", () => {
@@ -225,5 +245,8 @@ describe("the ops table agrees with Bend", () => {
     expect(OPS["nat.sub"].js(1, 2)).toBe(-1);
     expect(OPS["nat.div"].js(7, 0)).toBe(Infinity);
     expect(OPS["nat.mod"].js(7, 0)).toBeNaN();
+    const by0 = (["int.div_trunc", "int.div_floor", "int.rem"] as const).map((name) => ({ name, call: `${OPS[name].bend}(${intInBend(-7)}, ${intInBend(0)})` }));
+    expect(printed(`${INT_ALIAS}.Int`, by0.map(({ call }) => call))).toBe(`[${[0, -1, -7].map(intPrinted).join(", ")}]`);
+    expect(by0.map(({ name }) => OPS[name].js(-7, 0))).toEqual([-Infinity, -Infinity, NaN]);
   }, T);
 });

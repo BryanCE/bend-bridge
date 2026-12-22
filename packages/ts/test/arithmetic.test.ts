@@ -104,21 +104,20 @@ test("Int arithmetic is refused where it leaves what JavaScript holds exactly, o
 }, T);
 
 test("arithmetic with no translation is refused, naming the type it is on", async () => {
-  const ONLY = "isn't translated yet (only +, -, *, %, Math.floor(a / b) and Math.ceil(a / b) on Nat are, +, - and * on Int, and + on string)";
+  const ONLY = "isn't translated yet (only +, -, *, **, %, Math.floor(a / b) and Math.trunc(a / b) on Nat and Int are, Math.ceil(a / b) on Nat, and + on string)";
   const INSTEAD = "write it with those, or compute it outside the proven function and pass the result in";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return a / b;", "a / b gives a fraction in JavaScript", "write Math.floor(a / b) for whole-number division"],
     ["let x = a; x /= b + 1; return x;", "x / (b + 1) gives a fraction in JavaScript", "write Math.floor(x / (b + 1)) for whole-number division"],
-    ["return a ** b;", `** on Nat ${ONLY}`, INSTEAD],
+    ["const square = small ** 2; return a;", `** on U32 ${ONLY}`, INSTEAD],
     ["return -a;", `- on Nat ${ONLY}`, INSTEAD],
     ["return small + 1;", `+ on U32 ${ONLY}`, INSTEAD],
     ["return a + small;", `+ on U32 ${ONLY}`, INSTEAD],
     ["const shorter = name - 1; return a;", `- on string ${ONLY}`, INSTEAD],
-    ["const half = signed / 2; return a;", `/ on Int ${ONLY}`, INSTEAD],
-    ["const half = Math.floor(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
+    ["const half = signed / 2; return a;", "signed / 2 gives a fraction in JavaScript", "write Math.floor(signed / 2) for whole-number division"],
     ["const half = Math.ceil(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
     ["return Math.round(a / b);", "Math.round(a / b) can differ from whole-number rounding for large numbers", "round with whole numbers: Math.floor((2 * a + b) / (2 * b))"],
-    ["const rest = signed % 2; return a;", `% on Int ${ONLY}`, INSTEAD],
+    ["const rest = small % 2; return a;", `% on U32 ${ONLY}`, INSTEAD],
     ["let x = a; const y = x++ + 1; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
     ["let x = a; return b + --x;", "`--` isn't translated yet", "write `x -= 1` on a line of its own"],
     ["let x = small; x++; return a;", `++ on U32 ${ONLY}`, INSTEAD],
@@ -148,7 +147,7 @@ export function nat_as_int(a: Nat): Int { return Math.abs(a); }
 }, T);
 
 test("Math.abs on anything else is refused as any other function of Math's is", async () => {
-  const { problems } = await read(SUMS, "arithmetic-abs-refused", "export function small(a: U32): boolean { const size = Math.abs(a); return true; }\nexport function sign(a: Int): boolean { const which = Math.sign(a); return true; }\n");
+  const { problems } = await read(SUMS, "arithmetic-abs-refused", "export function small(a: U32): boolean { const size = Math.abs(a); return true; }\nexport function sign(a: U32): boolean { const which = Math.sign(a); return true; }\n");
   const OUTSIDE = "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in";
   expect(problems.map((p) => [p.problem, p.fix])).toEqual([
     ["`Math.abs` isn't a function bend-ts translates", OUTSIDE],

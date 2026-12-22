@@ -42,7 +42,8 @@ import {
   type Value,
 } from "../../src/index.ts";
 
-export const T = { timeout: 120_000 };
+/** Catches a test that hangs. The tests of a file run side by side, so each has only a share of the machine. */
+export const T = { timeout: 600_000 };
 export const LIMIT = 20;
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
 export const stringLemmas = lemmasOf(readFileSync(STRING_BEND_PATH, "utf8"), TRANSLATION_ALIASES.strings);

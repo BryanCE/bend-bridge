@@ -6,7 +6,7 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isPrefixUnaryExpression } from "typescript/ast/is";
+import { isBinaryExpression, isNumericLiteral, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
@@ -52,22 +52,25 @@ export const comparing = (k: K, by: Comparison): { readonly op: OpName; readonly
   return k.k === "num" && k.bend !== "F32" ? { op: `${FAMILIES[k.bend]}.${by}`, negated: false } : undefined;
 };
 
-/** The arithmetic each operator does, by its token; undefined when bend-ts has none. Its operands' type picks the operation ({@link calculating}). `/` has one only inside a function of `Math`'s that makes it whole. */
-export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic | undefined> = new Map<SyntaxKind, Arithmetic | undefined>([
+/** The arithmetic each operator does, by its token. Its operands' type picks the operation ({@link calculating}). `/` has one only inside a function of `Math`'s that makes it whole, and `**` is a product ({@link powered}). */
+export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic> = new Map<SyntaxKind, Arithmetic>([
   [SyntaxKind.PlusToken, "add"],
   [SyntaxKind.MinusToken, "sub"],
   [SyntaxKind.AsteriskToken, "mul"],
   [SyntaxKind.SlashToken, "div"],
   [SyntaxKind.PercentToken, "mod"],
-  [SyntaxKind.AsteriskAsteriskToken, undefined],
+  [SyntaxKind.AsteriskAsteriskToken, "pow"],
 ]);
 
-/** The operation that does `by` on two numbers of type `k`; undefined when bend-ts has none, and for any other type. */
-export const calculating = (k: K, by: Arithmetic | undefined): OpName | undefined => {
-  if (k.k !== "num" || by === undefined) return undefined;
-  if (k.bend === "Nat") return `nat.${by}`;
-  return k.bend === "Int" && by !== "div" && by !== "div_ceil" && by !== "mod" ? `int.${by}` : undefined;
+/** The operation that does each arithmetic on two numbers of a type. A Nat has no sign, so it is cut to a whole number as it is rounded down. */
+const CALCULATIONS: Readonly<Record<"Nat" | "Int", Readonly<Partial<Record<Arithmetic, OpName>>>>> = {
+  Nat: { add: "nat.add", sub: "nat.sub", mul: "nat.mul", div: "nat.div", div_ceil: "nat.div_ceil", div_trunc: "nat.div", mod: "nat.mod" },
+  Int: { add: "int.add", sub: "int.sub", mul: "int.mul", div: "int.div_floor", div_trunc: "int.div_trunc", mod: "int.rem" },
 };
+
+/** The operation that does `by` on two numbers of type `k`; undefined when bend-ts has none, and for any other type. */
+export const calculating = (k: K, by: Arithmetic | undefined): OpName | undefined =>
+  k.k === "num" && (k.bend === "Nat" || k.bend === "Int") && by !== undefined ? CALCULATIONS[k.bend][by] : undefined;
 
 /** The arithmetic operator in each compound assignment, by the assignment's token. */
 export const COMPOUND: ReadonlyMap<SyntaxKind, SyntaxKind> = new Map([
@@ -118,7 +121,7 @@ export const pickedBy = (cx: Context, e: Expression, cond: Value, [yes, no]: rea
 
 /** Why arithmetic operator `token` on a value of type `k` is refused. */
 export const noArithmetic = (token: string, k: K): Advice => [
-  `${token} on ${kindName(k)} isn't translated yet (only +, -, *, %, Math.floor(a / b) and Math.ceil(a / b) on Nat are, +, - and * on Int, and + on string)`,
+  `${token} on ${kindName(k)} isn't translated yet (only +, -, *, **, %, Math.floor(a / b) and Math.trunc(a / b) on Nat and Int are, Math.ceil(a / b) on Nat, and + on string)`,
   "write it with those, or compute it outside the proven function and pass the result in",
 ];
 
@@ -140,6 +143,12 @@ export const noComparison = (token: string, k: K): Advice => [`${token} on ${kin
 const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
 
 export const CONVERT_OUTSIDE = "convert it outside the proven function";
+
+/** Why the call `e` is refused, where what it calls is no function bend-ts translates. */
+export const notTranslated = ({ expression }: CallExpression): Advice => [
+  `\`${expression.getText()}\` isn't a function bend-ts translates`,
+  "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in",
+];
 
 /** The operation `token`, which does `by`, is on a `left` and a `right`; or why it is refused. */
 const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: K): OpName | Advice => {
@@ -387,15 +396,39 @@ const tested = async (cx: Context, e: BinaryExpression, by: Comparison | undefin
   return by ? compared(cx, e, by, scope) : refuseForm(cx, e, looseEquality(e.operatorToken.getText()));
 };
 
+/** The largest exponent whose power is written out as a product. */
+const MOST_FACTORS = 8;
+
+const ANY_POWER: Refusal = {
+  what: `a power whose exponent isn't a whole number from 0 to ${MOST_FACTORS} written out`,
+  fix: `write the exponent as a literal up to ${MOST_FACTORS}, as in \`n ** 2\`, or compute the power outside the proven function and pass it in`,
+};
+
+/** `base ** exponent`, which `e` writes, as the product it is: `base` that many times over, and 1 for none. */
+export const powered = async (cx: Context, e: Expression, base: Expression, exponent: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const written = bare(exponent);
+  const times = isNumericLiteral(written) ? Number(written.text) : undefined;
+  if (times === undefined || !Number.isInteger(times) || times > MOST_FACTORS) return refuseForm(cx, e, ANY_POWER);
+  const read = plainOnly(cx, base, await cx.read.operand(cx, base, want, scope), scope);
+  if (!read) return undefined;
+  const { value, k } = read;
+  const op = calculating(k, "mul");
+  if (!op) return cx.refuse(e, ...noArithmetic("**", k));
+  const at = cx.where(e);
+  const [first, ...rest] = Array.from({ length: times }, () => value);
+  return first ? rest.reduce((product, factor) => ({ v: "op", op, args: [product, factor], at }), first) : { v: "lit", k, value: 1, at };
+};
+
 /** Arithmetic on two numbers, or a `+` that joins text: the value of `a + b`, or the one `a += b` assigns. `rounded` is whether a function of `Math`'s is around it, which makes a division whole. */
 export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, rounded = false): Promise<Value | undefined> => {
   if (by === "add" && (await isText(cx, e))) return textsAdded(cx, e, scope);
+  if (by === "pow") return powered(cx, e, e.left, e.right, want, scope);
   const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
   const [left, right] = alike(cx, operands);
   const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
   if (typeof op !== "string") return cx.refuse(e, ...op);
-  if (op === "nat.div" && !rounded) {
+  if (by === "div" && !rounded) {
     const divisor = e.right.getText();
     const quotient = `${e.left.getText()} / ${isBinaryExpression(e.right) ? `(${divisor})` : divisor}`;
     return cx.refuse(e, `${quotient} gives a fraction in JavaScript`, `write Math.floor(${quotient}) for whole-number division`);
