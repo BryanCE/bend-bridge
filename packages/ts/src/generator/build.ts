@@ -33,6 +33,7 @@ import {
   intBendFile,
   lemmasOf,
   natBendFile,
+  printDef,
   printLaw,
   proofStub,
   proveLaws,
@@ -60,7 +61,7 @@ import { readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
 import { REPORT_FILE, reportJson, reportLines, type BuildReport, type LawReport } from "./report.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
-import { lawTargets, selectedFns, translate, translationPaths, type TranslationPaths } from "./translation.ts";
+import { lawTargets, selectedFns, translate, translationPaths, type Translation, type TranslationPaths } from "./translation.ts";
 import { relativeSpecifier, specifierProblem } from "./ts-text.ts";
 import { withProject } from "./ts-project.ts";
 import { weakLaws, type WeakLaws } from "./weak-laws.ts";
@@ -250,6 +251,13 @@ type LemmaSource = { readonly library: { readonly text: string } | undefined; re
 /** The lemmas the search may rewrite with: those of every library the build ships, in order. */
 const lemmaPool = (sources: readonly LemmaSource[]): readonly Lemma[] => sources.flatMap(({ library, alias }) => (library ? lemmasOf(library.text, alias) : []));
 
+/** Why a build needs int.bend: a type of the app's uses Int, or the translation computes with one: an untyped `const floor = -50` is one. Undefined when neither does. */
+const needsInt = (types: TypeSet, translation: Translation | undefined): string | undefined => {
+  if (usesInt(types)) return "your types use Int";
+  const lines = translation ? [...translation.defs.flatMap(printDef), ...translation.laws.flatMap(printLaw)] : [];
+  return lines.some((l) => l.includes(`${INT_ALIAS}.`)) ? "your functions or laws use Int" : undefined;
+};
+
 /** The most candidate proofs tried for one law. */
 const ATTEMPTS = 40;
 
@@ -402,7 +410,8 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const bendTypes = p(cfg.bendTypes);
   // Bend compiles a module's own defs only, so the Map builders in the types file get their own module.
   const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
-  const intBend = usesInt(types) ? libraryFile(intBendFile(files, bendTypes), "your types use Int", show) : undefined;
+  const intBecause = needsInt(types, translation);
+  const intBend = intBecause === undefined ? undefined : libraryFile(intBendFile(files, bendTypes), intBecause, show);
   const natBend = translation ? libraryFile(natBendFile(files, bendTypes), "proofs of your laws may use lemmas about Nat", show) : undefined;
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [

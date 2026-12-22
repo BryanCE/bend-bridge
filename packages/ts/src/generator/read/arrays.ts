@@ -76,20 +76,25 @@ const overEach = async (cx: Context, e: CallExpression, how: CallbackMethod, cal
 /** `xs.includes(sought)`: whether some item equals it. */
 const included = async (cx: Context, e: CallExpression, sought: Expression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
-  const someItem = (test: (item: Value) => Value): Value => {
+  const someItem = (test: (item: Value) => Value | undefined): Value | undefined => {
     const { name } = hold(scope, nameFor(k), { k, by: "const" });
-    return { v: "over", how: "some", list, item: name, k, body: test({ v: "var", name, at }), at };
+    const body = test({ v: "var", name, at });
+    return body && { v: "over", how: "some", list, item: name, k, body, at };
   };
   if (declOf(cx, k)?.kind === "enum") {
     const tag = await textOf(cx, sought);
     return tag === undefined ? cx.refuse(e, ...noLiteral("`includes`", k)) : someItem((of) => ({ v: "is", of, type: k, tags: [tag], at }));
   }
-  if (!comparing(k, "eq")) return cx.refuse(e, ...noComparison("`includes`", k));
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;
-  const other = widened(read, k);
-  const like = (item: Value): Operand => widened({ value: item, k }, other.k);
-  return someItem((item) => ({ v: "op", op: how.op, args: [item, read.value], at }));
+  const wanted = widened(read, k);
+  return someItem((value) => {
+    const item = widened({ value, k }, wanted.k);
+    const how = comparing(item.k, "eq");
+    if (!how) return cx.refuse(e, ...noComparison("`includes`", k));
+    const why = unlike("`includes`", item.k, wanted.k);
+    return why ? cx.refuse(e, ...why) : { v: "op", op: how.op, args: [item.value, wanted.value], at };
+  });
 };
 
 /** A call of an array's `method`. */

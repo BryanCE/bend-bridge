@@ -7,13 +7,13 @@ import { SymbolFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { ArrayLiteralExpression, BinaryExpression, CallExpression, ConditionalExpression, Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
 import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
-import { bendTypeOf, OPS, overKind } from "@bend-bridge/core";
+import { bendTypeOf, innerOf, OPS, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, PASS_RESULT } from "./arrays.ts";
 import { constantIn, sidesOf, textOf } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, type Operand, presentKind, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
+import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Sides, tagsOf } from "./context.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
-import { absentIn, alike, eitherKind, lifted, NON_NULL, noneOf, OPTIONAL_READ, plainOnly, refuseTruthiness } from "./optional.ts";
+import { absentIn, alike, belowNat, eitherKind, forPlace, lifted, NON_NULL, noneOf, OPTIONAL_READ, plainOnly, refuseTruthiness } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { bare, methodIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
@@ -63,11 +63,13 @@ const constantValue = async (cx: Context, id: Identifier, want: K | undefined, s
   return v && { ...v, at: cx.where(id) };
 };
 
-/** The value `e` writes, for the place it is in: where a `want` that is optional goes, a plain value is one that is present, and where any other goes, an optional value is refused. */
+/** The value `e` writes, for the place it is in: what a `want` takes for it ({@link lifted}). An optional value is refused where a plain one goes, and an Int where a Nat does. */
 export const value = async (cx: Context, e: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (!want) return asWritten(cx, e, want, scope);
-  const read = await operand(cx, e, want, scope);
-  return want.k === "maybe" ? read && lifted(read, want).value : plainOnly(cx, e, read, scope)?.value;
+  const read = forPlace(cx, e, await operand(cx, e, want, scope), want, scope);
+  if (!read) return undefined;
+  const why = belowNat(bare(e).getText(), read.k, want);
+  return why ? cx.refuse(e, ...why) : lifted(read, want).value;
 };
 
 /** The value `e` writes, as it is. A `hint` is the type of its place or of a value beside it, and gives a literal its type. */
@@ -75,7 +77,7 @@ const asWritten = async (cx: Context, e: Expression, hint: K | undefined, scope:
   if (isParenthesizedExpression(e)) return asWritten(cx, e.expression, hint, scope);
   if (isConditionalExpression(e)) return picked(cx, e, hint, scope);
   const absent = await absentIn(cx, e);
-  return absent ? noneOf(cx, e, absent, hint) : presentAsWritten(cx, e, hint && presentKind(hint), scope);
+  return absent ? noneOf(cx, e, absent, hint) : presentAsWritten(cx, e, hint && innerOf(hint), scope);
 };
 
 /** {@link asWritten}, for an expression that is no `undefined` or `null` and no `?:`. */
@@ -208,7 +210,7 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
   const kinds = [...cases].map((tag) => fieldsOfCase(cx, from.k, tag).get(name));
   if (!kinds.length || kinds.includes(undefined)) return cx.refuse(spread, `\`${text}\` has no field ${name}, and this object needs it`, WRITE_IT);
   // A field that is plain in every case is one that is present, where this object's is optional.
-  const needed = kinds.some((x) => x?.k === "maybe") ? k : presentKind(k);
+  const needed = kinds.some((x) => x?.k === "maybe") ? k : innerOf(k);
   const other = kinds.find((x) => x && !sameKind(cx, x, needed));
   if (other) return cx.refuse(spread, `\`${text}\` has a ${kindName(other)} as its ${name}, and this object needs a ${kindName(k)}`, WRITE_IT);
   const read = fieldRead(cx, spread, from.value, name, `${text}.${name}`, scope);
@@ -255,23 +257,44 @@ const picked = async (cx: Context, e: ConditionalExpression, want: K | undefined
   const first = await operand(cx, sides.typed, want, scope);
   const both = first && (await withOther(cx, sides, first, want ?? first.k, scope));
   if (!both) return undefined;
-  const why = unlikeSides("?:", both[0].k, both[1].k);
-  if (why) return cx.refuse(e, ...why);
   const [yes, no] = alike(both);
+  const why = unlikeSides("?:", yes.k, no.k);
+  if (why) return cx.refuse(e, ...why);
   return { v: "pick", cond, yes: yes.value, no: no.value, at: cx.where(e) };
 };
 
-/** An array literal, read as a list of the item type its place expects. */
+/** The array that `...e` puts the items of into an array literal of type `want`. */
+const spreadIn = async (cx: Context, e: Expression, want: Extract<K, { k: "array" }>, scope: Scope): Promise<Value | undefined> => {
+  const read = plainOnly(cx, e, await operand(cx, e, want, scope), scope);
+  if (!read) return undefined;
+  const text = e.getText();
+  if (read.k.k !== "array") return cx.refuse(e, `\`${text}\` is a ${kindName(read.k)}, and only an array can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
+  return sameKind(cx, read.k, want) ? read.value : cx.refuse(e, `\`${text}\` is a ${kindName(read.k)}, and it is spread into a ${kindName(want)}`, `make each item a ${kindName(want.item)} first, e.g. \`...${text}.map((x) => x)\``);
+};
+
+/** An array literal, read as a list of the item type its place expects. With a spread in it, it is the lists it is written from joined in order: each spread array, and each run of items between them. */
 const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (want?.k !== "array") return cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
-  const items: Value[] = [];
+  const k = want.item;
+  const parts: Value[] = [];
+  let run: Value[] = [];
+  const endRun = (): void => {
+    const [first] = run;
+    if (first) parts.push({ v: "list", k, items: run, at: first.at });
+    run = [];
+  };
   for (const element of e.elements) {
-    if (isSpreadElement(element)) return cx.refuse(element, "a spread (`...`) in an array literal isn't translated yet", "write each item, or build the array in TypeScript and pass it in");
-    const item = await value(cx, element, want.item, scope);
-    if (!item) return undefined;
-    items.push(item);
+    const read = isSpreadElement(element) ? await spreadIn(cx, element.expression, want, scope) : await value(cx, element, k, scope);
+    if (!read) return undefined;
+    if (isSpreadElement(element)) {
+      endRun();
+      parts.push(read);
+    } else run.push(read);
   }
-  return { v: "list", k: want.item, items, at: cx.where(e) };
+  const at = cx.where(e);
+  if (!parts.length) return { v: "list", k, items: run, at };
+  endRun();
+  return { v: "join", k, parts, at };
 };
 
 /** A field's declared type. The checker is asked only when a union's cases disagree on it, because it narrows a compared field to a literal. */
@@ -303,7 +326,8 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
     case "is": return BOOL;
     case "make": return v.type;
     case "over": return overKind(v);
-    case "list": return { k: "array", item: v.k };
+    case "list":
+    case "join": return { k: "array", item: v.k };
     case "call": return cx.signatures.get(v.fn)?.ret;
     case "op": return OPS[v.op].ret;
     case "or": {

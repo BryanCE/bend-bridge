@@ -5,18 +5,17 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, Identifier, IfStatement, Node, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
-import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
+import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, itemsOf, noMethod } from "./arrays.ts";
 import { textOf } from "./constants.ts";
-import { bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, type Operand, presentKind, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic, tagReadBy, tagTest } from "./operators.ts";
-import { lifted, presenceTest, refuseOptional } from "./optional.ts";
+import { belowNat, forPlace, leavesWhenAbsent, lifted, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
 import { signatureOf } from "./select.ts";
 import { bare, declaredBy, docOf, isConst, methodIn, stepIn } from "./syntax.ts";
 import { refusalOf, unknownName } from "./values.ts";
-
-const LEAVE_LOOP = "return from the function, or move the loop into its own function";
 
 /** The refusal of each statement that isn't translated. A new form adds a row. */
 const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
@@ -25,8 +24,8 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.ForInStatement, { what: "a `for...in` loop", fix: "iterate a Map or Record outside the proven function" }],
   [SyntaxKind.WhileStatement, { what: "a `while` loop", fix: "recurse on a value that shrinks each step" }],
   [SyntaxKind.DoStatement, { what: "a `do...while` loop", fix: "recurse on a value that shrinks each step" }],
-  [SyntaxKind.BreakStatement, { what: "`break`", fix: LEAVE_LOOP }],
-  [SyntaxKind.ContinueStatement, { what: "`continue`", fix: LEAVE_LOOP }],
+  // A labelled `break` or `continue` is always inside one of these.
+  [SyntaxKind.LabeledStatement, { what: "a labelled loop, `break` or `continue`", fix: "return from the function, or move the inner loop into its own function" }],
   [SyntaxKind.ThrowStatement, { what: "`throw`", fix: "return a union case for the error instead (e.g. `{ status: \"failed\" }`)" }],
   [SyntaxKind.TryStatement, { what: "`try`", fix: "keep error handling in TypeScript, outside the proven function" }],
 ]);
@@ -52,14 +51,11 @@ const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDe
 /** Why a statement of `st`'s kind is refused. */
 const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for...of, and switch on a tag" };
 
-/** Statements that bind names, and the scope after them. */
-type Bound = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
-
-/** Statements as they are read, the scope after them, and whether some path runs past their end. */
-type Run = Bound & { readonly goesOn: boolean };
+/** Statements as they are read, and the names in scope after them. Which of those are present there is for {@link stmts} to say. */
+type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 
 /** One `let` for each name an object pattern takes a field of record `of` by. */
-const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, by: Local["by"], scope: Scope): Promise<Bound | undefined> => {
+const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
   if (isArrayBindingPattern(pattern)) return cx.refuse(pattern, "an array pattern isn't translated yet", "bind one name at a time");
   if (declOf(cx, of.k)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(of.k)} here, and only a record can be`, NAME_THE_VALUE);
   const fields = fieldsOfCase(cx, of.k, undefined);
@@ -82,7 +78,7 @@ const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>
 };
 
 /** A value that arrives under one name, as a parameter or a loop's item: that name, and what a pattern written in its place binds. */
-const received = async (cx: Context, to: BindingName, k: K, by: Local["by"], scope: Scope): Promise<(Bound & { readonly name: string }) | undefined> => {
+const received = async (cx: Context, to: BindingName, k: K, by: Local["by"], scope: Scope): Promise<(Run & { readonly name: string }) | undefined> => {
   if (isIdentifier(to)) {
     const symbol = await cx.checker.getSymbolAtLocation(to);
     return symbol && { ...bind(scope, symbol, to.text, { k, by }), stmts: [] };
@@ -93,7 +89,7 @@ const received = async (cx: Context, to: BindingName, k: K, by: Local["by"], sco
 };
 
 /** What declaration `d` binds to `of`: its name, or each name of its pattern. */
-const boundTo = async (cx: Context, d: VariableDeclaration, of: Operand, by: Local["by"], scope: Scope): Promise<Bound | undefined> => {
+const boundTo = async (cx: Context, d: VariableDeclaration, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
   if (!isIdentifier(d.name)) return takenApart(cx, d.name, of, by, scope);
   const symbol = await cx.checker.getSymbolAtLocation(d.name);
   if (!symbol) return undefined;
@@ -102,7 +98,7 @@ const boundTo = async (cx: Context, d: VariableDeclaration, of: Operand, by: Loc
 };
 
 /** A `const` or `let` statement's bindings, and the scope after them. */
-const lets = async (cx: Context, st: VariableStatement, scope: Scope): Promise<Bound | undefined> => {
+const lets = async (cx: Context, st: VariableStatement, scope: Scope): Promise<Run | undefined> => {
   const by = declaredBy(st.declarationList);
   if (!by) return cx.refuse(st, "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again");
   const out: Stmt[] = [];
@@ -151,16 +147,13 @@ const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignment | un
   const step = stepIn(e);
   if (step) return { to: step.target, from: e, valueFor: (name, k) => Promise.resolve(stepped(cx, e, step, name, heldKind(scope, name) ?? k, scope)) };
   if (!isBinaryExpression(e)) return undefined;
-  if (e.operatorToken.kind === SyntaxKind.EqualsToken) return { to: e.left, from: e.right, valueFor: (_, k) => cx.read.value(cx, e.right, k, scope) };
+  if (e.operatorToken.kind === SyntaxKind.EqualsToken) return { to: e.left, from: e.right, valueFor: async (_, k) => forPlace(cx, e.right, await cx.read.operand(cx, e.right, k, scope), k, scope)?.value };
   const compound = COMPOUND.get(e.operatorToken.kind);
   return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (_, k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** `scope` where none of the variables in `sets` is known to be present. */
-const withoutPresent = (scope: Scope, sets: ReadonlySet<string>): Scope => ({ ...scope, present: new Set([...scope.present].filter((name) => !sets.has(name))) });
-
-/** `scope` where any path through `st` may have run: a variable that `st` gives a new value isn't known to be present. */
-const unset = async (cx: Context, st: Statement, scope: Scope): Promise<Scope> => {
+/** `scope` as each round of loop `st` finds it: a round starts with what the one before it set, which is known here only from the names `st` assigns to. */
+const inRound = async (cx: Context, st: ForOfStatement, scope: Scope): Promise<Scope> => {
   if (!scope.present.size) return scope;
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
@@ -170,12 +163,22 @@ const unset = async (cx: Context, st: Statement, scope: Scope): Promise<Scope> =
     n.forEachChild(visit);
   };
   visit(st);
-  const sets = new Set<string>();
+  const sets: Stmt[] = [];
   for (const target of targets) {
     const name = await nameIn(cx, target, scope);
-    if (name !== undefined) sets.add(name);
+    const at = cx.where(target);
+    if (name !== undefined) sets.push({ s: "set", name, value: { v: "var", name, at }, at });
   }
-  return withoutPresent(scope, sets);
+  return { ...scope, present: presentAfter(cx, sets, scope) };
+};
+
+/** Why `target`, a `let` local of type `held`, can't be given a value of type `k`; undefined when it can. TypeScript takes any number for a `let` whose type came from a literal: `let n = 0` is a Nat here. */
+const misfit = async (cx: Context, target: Identifier, held: K, k: K): Promise<Advice | undefined> => {
+  const [inner, given] = [innerOf(held), innerOf(k)];
+  if (given.k !== "num" || kindName(given) === kindName(inner)) return undefined;
+  const declared = await (await symbolRead(cx, target))?.declarations[0]?.resolve();
+  const below = declared && isVariableDeclaration(declared) && declared.type ? belowNat(target.text, k, held) : undefined;
+  return below ?? [`\`${target.text}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `declare it with its type, e.g. \`let ${target.text}: ${kindName(k)} = ...\``];
 };
 
 /** A statement that is an expression: only an assignment to a `let` local has a meaning in Bend. */
@@ -188,17 +191,18 @@ const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promis
     return why && (await isOnArray(cx, method)) ? cx.refuse(st, ...why) : refuseForm(cx, st, refusalOf(e) ?? refusalFor(st));
   }
   const target = bare(assignment.to);
-  const name = isIdentifier(target) ? await nameIn(cx, target, scope) : undefined;
+  if (!isIdentifier(target)) return unassignable(cx, target, scope);
+  const name = await nameIn(cx, target, scope);
   const local = name === undefined ? undefined : scope.locals.get(name);
   if (name === undefined || local?.by !== "let") return unassignable(cx, target, scope);
   const v = await assignment.valueFor(name, local.k);
   const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
   if (!k) return undefined;
-  // TypeScript takes any number for a `let` whose type came from a literal: `let n = 0` is a Nat here.
-  if (k.k === "num" && kindName(k) !== kindName(presentKind(local.k))) return cx.refuse(e, `\`${target.getText()}\` is a ${kindName(local.k)}, and it is assigned a ${kindName(k)}`, `declare it with its type, e.g. \`let ${target.getText()}: ${kindName(k)} = ...\``);
+  const { value, k: given } = lifted({ value: v, k }, local.k);
+  const why = await misfit(cx, target, local.k, given);
+  if (why) return cx.refuse(e, ...why);
   scope.tested.delete(name);
-  const { value } = lifted({ value: v, k }, local.k);
-  return { stmts: [{ s: "set", name, value, at: cx.where(st) }], scope: withoutPresent(scope, new Set([name])), goesOn: true };
+  return { stmts: [{ s: "set", name, value, at: cx.where(st) }], scope };
 };
 
 /** `for (const x of xs) body`, over an array. */
@@ -210,48 +214,32 @@ const eachOf = async (cx: Context, st: ForOfStatement, ret: K, scope: Scope): Pr
   const items = await itemsOf(cx, st.expression, scope);
   if (!items) return undefined;
   const { list, item: k } = items;
-  // A round starts with what the one before it set.
-  const after = await unset(cx, st, scope);
-  const item = await received(cx, d.name, k, "const", after);
+  const item = await received(cx, d.name, k, "const", await inRound(cx, st, scope));
   const body = item && (await stmts(cx, [st.statement], ret, item.scope));
-  return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(st) }], scope: after, goesOn: true };
+  return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(st) }], scope };
 };
 
 /** Both sides of `st`, each read in its own scope. */
 const sidesOfIf = async (cx: Context, st: IfStatement, ret: K, inYes: Scope, inNo: Scope): Promise<{ readonly yes: Run; readonly no: Run } | undefined> => {
   const yes = await stmts(cx, [st.thenStatement], ret, inYes);
-  const no = st.elseStatement ? await stmts(cx, [st.elseStatement], ret, inNo) : { stmts: [], scope: inNo, goesOn: true };
+  const no = st.elseStatement ? await stmts(cx, [st.elseStatement], ret, inNo) : { stmts: [], scope: inNo };
   return yes && no && { yes, no };
-};
-
-/** The tags a value of type `k` can have. */
-const tagsOfKind = (cx: Context, k: K | undefined): readonly string[] => {
-  const d = declOf(cx, k);
-  return d?.kind === "union" ? d.cases.map((c) => c.tag) : d?.kind === "enum" ? d.values.map((x) => x.value) : [];
 };
 
 /** What runs for some of a variable's tags. */
 type Arm = { readonly tags: readonly string[]; readonly run: Run };
 
-/** The branch `st` is on the tag of variable `on`. It goes on where the side some tag takes does. */
-const branchOn = async (cx: Context, st: Statement, on: string, arms: readonly Arm[], otherwise: Run, scope: Scope): Promise<Run> => {
-  const taken = tagsOfKind(cx, heldKind(scope, on)).map((tag) => arms.find((a) => a.tags.includes(tag))?.run ?? otherwise);
-  const branch: Stmt = { s: "branch", on, arms: arms.map(({ tags, run }) => ({ tags, body: run.stmts })), otherwise: otherwise.stmts, at: cx.where(st) };
-  return { stmts: [branch], scope: await unset(cx, st, scope), goesOn: taken.some((run) => run.goesOn) };
-};
+/** The branch `st` is on the tag of variable `on`. */
+const branchOn = (cx: Context, st: Statement, on: string, arms: readonly Arm[], otherwise: Run, scope: Scope): Run => ({
+  stmts: [{ s: "branch", on, arms: arms.map(({ tags, run }) => ({ tags, body: run.stmts })), otherwise: otherwise.stmts, at: cx.where(st) }],
+  scope,
+});
 
-/**
- * `if (x === undefined)` and its like, on an optional variable `on`; `tag` is what the test is true of. The variable is its inner
- * value in the present side, and stays so after the `if` when only that side goes on.
- */
+/** `if (x === undefined)` and its like, on an optional variable `on`; `tag` is what the test is true of. The variable is its inner value in the present side. */
 const presenceIf = async (cx: Context, st: IfStatement, on: string, tag: "none" | "some", ret: K, scope: Scope): Promise<Run | undefined> => {
-  const present: Scope = { ...scope, present: new Set(scope.present).add(on) };
+  const present: Scope = { ...scope, present: presentAfter(cx, [leavesWhenAbsent(on)], scope) };
   const sides = await (tag === "some" ? sidesOfIf(cx, st, ret, present, scope) : sidesOfIf(cx, st, ret, scope, present));
-  if (!sides) return undefined;
-  const { yes, no } = sides;
-  const [some, none] = tag === "some" ? [yes, no] : [no, yes];
-  const branch: Stmt = { s: "branch", on, arms: [{ tags: [tag], body: yes.stmts }], otherwise: no.stmts, at: cx.where(st) };
-  return { stmts: [branch], scope: some.goesOn && !none.goesOn ? some.scope : await unset(cx, st, scope), goesOn: some.goesOn || none.goesOn };
+  return sides && branchOn(cx, st, on, [{ tags: [tag], run: sides.yes }], sides.no, scope);
 };
 
 const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
@@ -265,7 +253,7 @@ const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise
   if (!sides) return undefined;
   const { yes, no } = sides;
   if (test) return branchOn(cx, st, test.on, [{ tags: test.tags, run: test.when ? yes : no }], test.when ? no : yes, scope);
-  return cond && { stmts: [{ s: "if", cond, yes: yes.stmts, no: no.stmts, at: cx.where(st) }], scope: await unset(cx, st, scope), goesOn: yes.goesOn || no.goesOn };
+  return cond && { stmts: [{ s: "if", cond, yes: yes.stmts, no: no.stmts, at: cx.where(st) }], scope };
 };
 
 /** A switch on a tag. A clause falls through into the next until one ends with `break` (dropped) or returns, as in JavaScript. */
@@ -285,7 +273,7 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
     return body;
   };
   const arms: Arm[] = [];
-  let otherwise: Run = { stmts: [], scope, goesOn: true };
+  let otherwise: Run = { stmts: [], scope };
   for (const [i, c] of clauses.entries()) {
     if (c.statements.some((s, j) => isBreakStatement(s) && j < c.statements.length - 1)) return cx.refuse(c, ...EARLY_BREAK);
     const run = await stmts(cx, bodyFrom(i), ret, scope);
@@ -301,45 +289,41 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
 /** A `return` of `e`, written at `at`: a statement of its own, or an arrow's whole body. */
 const returned = async (cx: Context, e: Expression, at: Node, ret: K, scope: Scope): Promise<Run | undefined> => {
   const v = await cx.read.value(cx, e, ret, scope);
-  return v && { stmts: [{ s: "return", value: v, at: cx.where(at) }], scope, goesOn: false };
+  return v && { stmts: [{ s: "return", value: v, at: cx.where(at) }], scope };
 };
 
 const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return st.expression ? returned(cx, st.expression, st, ret, scope) : cx.refuse(st, "a `return` without a value", "return a value of the function's type");
-  if (isVariableStatement(st)) {
-    const bound = await lets(cx, st, scope);
-    return bound && { ...bound, goesOn: true };
-  }
+  if (isVariableStatement(st)) return lets(cx, st, scope);
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, ret, scope);
   if (isExpressionStatement(st)) return setOf(cx, st, scope);
   if (isBreakStatement(st) && leavesSwitch(st)) return cx.refuse(st, ...EARLY_BREAK);
+  if (isBreakStatement(st) || isContinueStatement(st)) return { stmts: [{ s: isBreakStatement(st) ? "break" : "continue", at: cx.where(st) }], scope };
   return refuseForm(cx, st, refusalFor(st));
 };
 
-/** Statements in order, each in the scope the one before it leaves. Of the scope inside, only which variables are present is known after them. */
+/** Statements in order, each in the scope the one before it leaves. */
 const stmts = async (cx: Context, list: readonly Statement[], ret: K, scope: Scope): Promise<Run | undefined> => {
   const out: Stmt[] = [];
   // A tag tested in this list isn't known after it.
   const tested = new Map(scope.tested);
   let here: Scope = { ...scope, tested };
-  let goesOn = true;
   for (const st of list) {
     const run = await stmtOf(cx, st, ret, here);
     if (!run) return undefined;
     out.push(...run.stmts);
-    here = run.scope;
-    goesOn &&= run.goesOn;
+    here = { ...run.scope, present: presentAfter(cx, run.stmts, here, run.scope) };
   }
   // A variable this list branches on, or sets, may have fewer cases after it than where its tag was tested.
   for (const [name, cases] of scope.tested) if (tested.get(name) !== cases) scope.tested.delete(name);
-  return { stmts: out, scope: { ...scope, present: here.present }, goesOn };
+  return { stmts: out, scope };
 };
 
 /** A function's parameters, by their names in the IR, and what the patterns among them bind before its body runs. */
-type Opening = Bound & { readonly params: HostFn["params"] };
+type Opening = Run & { readonly params: HostFn["params"] };
 
 const openingOf = async (cx: Context, { params }: Signature): Promise<Opening | undefined> => {
   const names = new Map<BindingName, string>();

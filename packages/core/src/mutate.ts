@@ -326,7 +326,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
   /** A counted loop can leave out its last round. */
   const shortened = (s: LoopStmt): readonly Change<Stmt>[] =>
-    s.s === "count" ? [{ to: { ...s, to: { v: "op", op: "nat.sub", args: [s.to, { v: "lit", k: { k: "num", bend: "Nat" }, value: 1, at: s.at }], at: s.at } }, at: s.at, change: "stops one round early" }] : [];
+    s.s === "count" ? [{ to: { ...s, to: { v: "op", op: "nat.sub", args: [s.to, { v: "lit", k: roundVariable(s).k, value: 1, at: s.at }], at: s.at } }, at: s.at, change: "stops one round early" }] : [];
 
   /** One pass of loop `s` from `path`, and the paths that left it early. */
   const passed = (s: LoopStmt, path: Path): { readonly pass: Walked<readonly Stmt[]>; readonly early: Left } => {

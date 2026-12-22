@@ -15,7 +15,7 @@
  *
  * @module
  */
-import { innerOf, kindOf, opened, overKind, partsOf, presentOf, setIn, sourceName, type HostFn, type HostLaw, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, K, NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
@@ -208,7 +208,8 @@ const opsOf = (stmts: readonly Stmt[]): readonly OpValue[] =>
       case "set": return opsIn(s.value);
       case "continue":
       case "break": return [];
-      case "each": return [...opsIn(s.list), ...opsOf(s.body)];
+      case "each":
+      case "count": return [...ownValues(s).flatMap(opsIn), ...opsOf(s.body)];
       case "if": return [...opsIn(s.cond), ...opsOf(s.yes), ...opsOf(s.no)];
       case "branch": return [...s.arms.flatMap((a) => opsOf(a.body)), ...opsOf(s.otherwise)];
     }
@@ -590,26 +591,48 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** The paths that have left a round of the loop being walked; undefined outside a loop. */
   let left: Left | undefined;
 
-  /** Walk one round of loop `s` from `start`: what is known where it goes on with the next item, and at each `break`. */
-  const round = (s: Extract<Stmt, { s: "each" }>, start: Path, item: Reach): { readonly next: Path | undefined; readonly breaks: readonly Path[] } => {
+  /**
+   * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variable holds an item of the
+   * list, or a number from `from` up to `to`, as those were before the loop. Undefined for a loop that has no round.
+   */
+  const entering = (path: Path, s: LoopStmt): ((start: Path) => Path) | undefined => {
+    const { name, k } = roundVariable(s);
+    if (s.s === "each") {
+      const item = itemReach(reachOf(path, s.list), k);
+      return (start) => holding(start, name, k, item);
+    }
+    const { lo } = numberOf(path, s.from);
+    const { hi } = numberOf(path, s.to);
+    if (hi <= lo) return undefined;
+    const [from, to] = [keyOf(path, s.from), keyOf(path, s.to)];
+    return (start) => {
+      const inRound = holding(start, name, k, { range: { lo, hi: hi - 1n }, over: NOTHING_OVER });
+      const index = keyOf(inRound, { v: "var", name, at: s.at });
+      return { ...inRound, atLeast: new Set([...inRound.atLeast, fact(index, from), fact(to, index)]) };
+    };
+  };
+
+  /** Walk one round of loop `s` from `start`, which `enter` begins: what is known where it goes on with the next round, and at each `break`. */
+  const round = (s: LoopStmt, start: Path, enter: (start: Path) => Path): { readonly next: Path | undefined; readonly breaks: readonly Path[] } => {
     const outer = left;
     const early: Left = { continue: [], break: [] };
     left = early;
-    const end = walk(s.body, holding(start, s.item, s.k, item));
+    const end = walk(s.body, enter(start));
     left = outer;
     return { next: joined(start, [end, ...early.continue]), breaks: early.break };
   };
 
-  /** What is known after a loop, however many items it ran for: what each round starts from, once no round adds to it, or what a `break` left. */
-  const looped = (path: Path, s: Extract<Stmt, { s: "each" }>): Path | undefined => {
-    const item = itemReach(reachOf(path, s.list), s.k);
+  /** What is known after a loop, however many rounds it ran for: what each round starts from, once no round adds to it, or what a `break` left. */
+  const looped = (path: Path, s: LoopStmt): Path | undefined => {
+    const enter = entering(path, s);
+    if (!enter) return path;
     let locals = [...new Set(setIn(s.body))].flatMap((name) => {
       const named = path.names.get(name);
       return named ? [{ name, k: named.k, reach: heldBy(path, name) }] : [];
     });
     for (let rounds = 0; ; rounds++) {
       const start = locals.reduce((p, { name, k, reach }) => holding(p, name, k, reach), path);
-      const { next, breaks } = round(s, start, item);
+      const { next, breaks } = round(s, start, enter);
       const grown = locals.map((x) => {
         const now = next ? heldBy(next, x.name) : x.reach;
         const wider = raised(x.reach, now);
@@ -660,7 +683,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         check(path, s.value);
         return bound(path, s.name, path.names.get(s.name)?.k ?? fn.ret, s.value);
       case "each":
-        check(path, s.list);
+      case "count":
+        for (const v of ownValues(s)) check(path, v);
         return looped(path, s);
       case "continue":
       case "break":

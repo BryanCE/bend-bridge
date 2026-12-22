@@ -868,7 +868,7 @@ export function findProofs(input: SearchInput): Search {
     }
     return false;
   };
-  let open = laws.filter((law) => !reused.has(law)).map((law): Unproven =>({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 }));
+  let open = laws.filter((law) => !reused.has(law)).map((law): Unproven => ({ law, shapes: shapesOf(law, ways), answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 }));
   /** Give every open law a turn; whether one was found. */
   const turns = (deeper: boolean): boolean => {
     const before = found.length;
