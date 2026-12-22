@@ -245,8 +245,27 @@ describe("mutants of loops", () => {
     expect(changes(events2(picked, v("other")))[0]).toBe("picks the other side of the condition");
   });
 
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const oneMore: Value = { v: "op", op: "nat.add", args: [v("c"), nat(1)], at };
+  const counting = (to: Value, value: Value = oneMore): HostFn =>
+    fn("counting", { n: NAT }, NAT, { s: "let", name: "c", k: NAT, value: nat(0), at }, { s: "count", index: "i", from: nat(0), to, body: [set("c", value)], at }, ret(v("c")));
+
+  test("a counted loop gets one that runs one round fewer, and its body is mutated too", () => {
+    const [first] = mutantsOf(counting(v("n")), decls);
+    expect(first).toEqual({ fn: counting({ v: "op", op: "nat.sub", args: [v("n"), nat(1)], at }), at, change: "stops one round early" });
+    expect([0, 1, 5].map((n) => runHost(new Map([[first!.fn.id, first!.fn]]), decls, first!.fn.id, [n]))).toEqual([0, 0, 4].map((value) => ({ kind: "value", value })));
+    expect(changes(counting(v("n"), { v: "call", fn: "more", args: [v("c")], at }))).toContain("leaves c unchanged where it was set");
+  });
+
+  test("each end of a counted loop is mutated in its own place", () => {
+    const picked = (yes: number, no: number): Value => ({ v: "pick", cond: { v: "op", op: "nat.gt", args: [v("n"), nat(3)], at }, yes: nat(yes), no: nat(no), at });
+    const ends = (from: Value, to: Value): HostFn => fn("ends", { n: NAT }, NAT, { s: "count", index: "i", from, to, body: [ret(v("i"))], at }, ret(nat(0)));
+    const swaps = mutantsOf(ends(picked(1, 2), picked(3, 4)), decls).filter((m) => m.change === "picks the other side of the condition").map((m) => m.fn);
+    expect(swaps).toEqual([ends(picked(2, 1), picked(3, 4)), ends(picked(1, 2), picked(4, 3))]);
+  });
+
   test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([replay, anyRefund, kept, stays, moved, untilRefund(stop), leaves(stop), leaves(next)].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
+    expect(refused([replay, anyRefund, kept, stays, moved, untilRefund(stop), leaves(stop), leaves(next), counting(v("n"))].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
   }, T);
 });
 

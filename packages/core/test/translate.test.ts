@@ -16,6 +16,7 @@ import {
   INT_BEND_PATH,
   lowerFunctions,
   lowerLaws,
+  NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   printLaw,
@@ -1215,6 +1216,121 @@ describe("host IR -> Bend", () => {
           const fix = "write it inside the loop it is for";
           expect(problems(stop)).toEqual([{ where: at, problem: "a `break` is outside a loop", fix }]);
           expect(problems(each("x", NAT, v("xs"), stop), next)).toContainEqual({ where: at, problem: "a `continue` is outside a loop", fix });
+        });
+      });
+
+      describe("counted loops", () => {
+        const NATS: K = { k: "array", item: NAT };
+        const N = { n: NAT };
+        const count = (index: string, from: Value, to: Value, ...body: Stmt[]): Stmt => ({ s: "count", index, from, to, body, at });
+        const plus = (a: Value, b: Value) => op("nat.add", a, b);
+        const oneMore = (name: string) => set(name, plus(nat(1), v(name)));
+        const stop: Stmt = { s: "break", at };
+        const countTo = fn("countTo", N, NAT, local("c", NAT, nat(0)), count("i", nat(0), v("n"), oneMore("c")), ret(v("c")));
+
+        test("one is a def that recurses on the rounds left, with the index and the locals beside it", async () => {
+          const { module, run } = await agreed(countTo, fn("between", { a: NAT, b: NAT }, NAT, local("last", NAT, nat(0)), count("i", v("a"), v("b"), set("last", v("i"))), ret(v("last"))));
+          expect(module).toContain([
+            "# countTo, its loop that counts i.",
+            "def countTo.count_i(left: Nat, i: Nat, c: Nat) -> Nat:",
+            "  match left:",
+            "    case Zero{}: c",
+            "    case Succ{rest}: countTo.count_i(rest, Succ{i}, Nat.add(1n, c))",
+            "",
+            "def countTo(n: Nat) -> Nat:",
+            "  countTo.count_i(n, 0n, 0n)",
+          ].join("\n"));
+          expect(module).toContain("  between.count_i(Nat.sub(b, a), a, 0n)");
+          expect([0, 1, 7, 100_000].map((n) => run("countTo", n))).toEqual([0, 1, 7, 100_000]);
+          expect([[2, 5], [5, 5], [5, 2], [0, 100_000]].map(([a, b]) => run("between", a, b))).toEqual([4, 0, 0, 99_999]);
+        }, T);
+
+        test("one counts what a condition on the index holds for, into a local that stops at a limit", async () => {
+          const third = op("nat.eq", op("nat.mod", v("i"), nat(3)), nat(0));
+          const { module, run } = await agreed(fn("thirds", N, NAT, local("hits", NAT, nat(0)), count("i", nat(0), v("n"), iff(op("bool.and", third, op("nat.lt", v("hits"), nat(1000))), [oneMore("hits")])), ret(v("hits"))));
+          expect(helpers(module, "thirds")).toEqual(["thirds.if_i_hits", "thirds.body_i", "thirds.count_i"]);
+          expect([0, 1, 3, 10, 100_000].map((n) => run("thirds", n))).toEqual([0, 1, 1, 4, 1000]);
+        }, T);
+
+        test("a `return` ends the function, and a `break` goes on after the loop", async () => {
+          const isRoot = op("nat.ge", op("nat.mul", v("i"), v("i")), v("n"));
+          const { run } = await agreed(
+            fn("root", N, NAT, count("i", nat(0), v("n"), iff(isRoot, [ret(v("i"))])), ret(v("n"))),
+            fn("rootAfter", N, NAT, local("r", NAT, nat(0)), count("i", nat(1), v("n"), iff(isRoot, [stop]), set("r", v("i"))), iff(op("nat.eq", v("r"), nat(0)), [ret(nat(50))]), ret(v("r"))),
+            fn("never", N, NAT, count("i", nat(0), v("n"), iff(op("nat.gt", v("i"), v("n")), [ret(nat(1))])), ret(nat(2))),
+            fn("odd", N, NAT, local("c", NAT, nat(0)), count("i", nat(0), v("n"), iff(op("nat.eq", op("nat.mod", v("i"), nat(2)), nat(0)), [{ s: "continue", at }]), oneMore("c")), ret(v("c"))),
+          );
+          expect([0, 1, 10, 100_000].map((n) => run("root", n))).toEqual([0, 1, 4, 317]);
+          expect([0, 1, 10, 100_000].map((n) => run("rootAfter", n))).toEqual([50, 50, 3, 316]);
+          expect([0, 100_000].map((n) => run("never", n))).toEqual([2, 2]);
+          expect([0, 1, 5, 100_000].map((n) => run("odd", n))).toEqual([0, 0, 2, 50_000]);
+        }, T);
+
+        test("one inside a loop over a list, and inside another that counts", async () => {
+          const { run } = await agreed(
+            fn("sum", { xs: NATS }, NAT, local("c", NAT, nat(0)), each("x", NAT, v("xs"), count("i", nat(0), v("x"), oneMore("c"))), ret(v("c"))),
+            fn("has", { xs: NATS, n: NAT }, BOOL, each("x", NAT, v("xs"), count("i", nat(0), v("x"), iff(op("nat.eq", v("i"), v("n")), [ret(bool(true))]))), ret(bool(false))),
+            fn("pairs", N, NAT, local("c", NAT, nat(0)), count("i", nat(0), v("n"), count("j", plus(v("i"), nat(1)), v("n"), set("c", plus(v("c"), v("j"))))), ret(v("c"))),
+          );
+          expect([[], [0], [2, 0, 3], [100_000], Array.from({ length: 100_000 }, () => 1)].map((xs) => run("sum", xs))).toEqual([0, 0, 5, 100_000, 100_000]);
+          expect([run("has", [], 0), run("has", [1, 4], 3), run("has", [1, 3], 3)]).toEqual([false, true, false]);
+          expect([0, 1, 4].map((n) => run("pairs", n))).toEqual([0, 0, 14]);
+        }, T);
+
+        test("its ends are computed once, before the loop, from a record's fields too", async () => {
+          const field = (name: string): Value => ({ v: "field", of: v("item"), field: name, at });
+          const { run } = await agreed(
+            fn("grows", N, NAT, count("i", nat(0), v("n"), set("n", plus(v("n"), nat(2)))), ret(v("n"))),
+            fn("span", { item: { k: "ref", name: "Item" } }, NAT, local("c", NAT, nat(0)), count("i", field("qty"), field("priceCents"), oneMore("c")), ret(v("c"))),
+          );
+          expect([0, 3].map((n) => run("grows", n))).toEqual([0, 9]);
+          expect([run("span", { sku: "a", qty: 2, priceCents: 9 }), run("span", { sku: "a", qty: 9, priceCents: 2 })]).toEqual([7, 0]);
+        }, T);
+
+        test("a law at 0 computes, and one for every `n` is proven by induction on the rounds left", () => {
+          const law = (name: string, params: HostLaw["params"], n: Value): HostLaw => ({ name, doc: [], at, k: NAT, given: [], params, lhs: callOf("countTo", n), rhs: n });
+          const { laws, problems } = lowerLaws([law("none", [], nat(0)), law("all", [{ name: "n", k: NAT }], v("n"))], new Map([["countTo", { params: [NAT], ret: NAT }]]), hostDecls, (id) => id);
+          expect(problems).toEqual([]);
+          const lawDir = mkdtempSync(join(tmpdir(), "bend-bridge-count-"));
+          const o = { types: "./types.bend", int: undefined, lemmas: undefined };
+          writeFileSync(join(lawDir, "types.bend"), emitBend(ways, "types.ts"));
+          copyFileSync(NAT_BEND_PATH, join(lawDir, "nat.bend"));
+          writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule(lower(countTo).defs, "x.ts", o));
+          writeFileSync(join(lawDir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
+          writeFileSync(join(lawDir, "proofs.bend"), [
+            "import Base",
+            "import ./nat.bend as N",
+            "import ./m.bend as P",
+            "import ./laws.bend as L",
+            "",
+            "law adds:",
+            "  for left: Nat",
+            "  for +i: Nat",
+            "  for +c: Nat",
+            "  {P.countTo.count_i(left, i, c) == Nat.add(left, c) : Nat}",
+            "",
+            "def adds(left, i, c):",
+            "  match left:",
+            "    case 0n: {==}",
+            "    case 1n+p:",
+            "      %N.Nat.lemma.add_succ(p, c) : {P.countTo.count_i(p, 1n+i, 1n+c) == _ : Nat}",
+            "      adds(p, 1n+i, 1n+c)",
+            "",
+            ...proofStub(laws[0]!, TRANSLATION_ALIASES.laws),
+            "",
+            proofStub(laws[1]!, TRANSLATION_ALIASES.laws)[0]!,
+            "  %N.Nat.lemma.add_zero(n) : {P.countTo(n) == _ : Nat}",
+            "  adds(n, 0n, 0n)",
+            "",
+          ].join("\n"));
+          const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+          expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+        }, T);
+
+        test("a body that sets the index, and an index that reuses a name, are refused", () => {
+          const problems = (...body: Stmt[]) => lower(fn("f", N, NAT, ...body, ret(nat(1)))).problems.map((p) => p.problem);
+          expect(problems(count("i", nat(0), v("n"), set("i", nat(9))))).toEqual(["`i` is given a new value in the loop that counts it"]);
+          expect(problems(count("n", nat(0), v("n")))).toEqual(["`n` is bound again where it already has a value"]);
         });
       });
 

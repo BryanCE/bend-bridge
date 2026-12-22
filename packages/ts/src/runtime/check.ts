@@ -251,6 +251,38 @@ export function same(a: unknown, b: unknown): boolean {
   return [...keys].every((key) => same(fa[key], fb[key]));
 }
 
+/**
+ * `value`, of type `k`, as the generated bindings give it back. Where `k` allows both `null` and `undefined`, Bend has one absent
+ * value for the two, and the bindings read it as `null`. Everything else stays as it is.
+ */
+const asBound = (value: unknown, k: K, decls: ReadonlyMap<string, Decl>): unknown => {
+  const inFields = (fields: Extract<Decl, { kind: "record" }>["fields"]): unknown =>
+    typeof value === "object" && value !== null ? { ...value, ...Object.fromEntries(fields.map((f) => [f.ts, asBound(Reflect.get(value, f.ts), f.type, decls)])) } : value;
+  switch (k.k) {
+    case "maybe":
+      if (value === null || value === undefined) return k.style === "nullish" ? null : value;
+      return asBound(value, k.inner, decls);
+    case "array": return Array.isArray(value) ? value.map((x: unknown) => asBound(x, k.item, decls)) : value;
+    case "map":
+      if (value instanceof Map) return new Map([...value].map(([key, x]): [unknown, unknown] => [key, asBound(x, k.value, decls)]));
+      return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value).map(([key, x]) => [key, asBound(x, k.value, decls)])) : value;
+    case "ref": {
+      const d = decls.get(k.name);
+      switch (d?.kind) {
+        case "record": return inFields(d.fields);
+        case "union": return inFields(d.cases.find((c) => c.tag === tagOf(value, d.tagKey))?.fields ?? []);
+        case "tuple": return Array.isArray(value) ? d.items.map((item, i) => asBound(value[i], item, decls)) : value;
+        case "enum":
+        case undefined: return value;
+      }
+    }
+    case "bool":
+    case "string":
+    case "num":
+    case "date": return value;
+  }
+};
+
 /** A value as the report shows it: JSON, with Dates, Maps and undefined spelled out. */
 export const show = (v: unknown): string =>
   v === undefined ? "undefined"
@@ -360,8 +392,12 @@ const lawFailure = (law: unknown, args: unknown[]): string | undefined => {
   return verdict.kind === "failed" ? verdict.why : undefined;
 };
 
-/** Runs bend-ts's reading of the function with this id. */
-type Reading = (fn: string, args: readonly unknown[]) => HostRun;
+/** bend-ts's reading of the functions, each by its id. */
+type Reading = {
+  readonly run: (fn: string, args: readonly unknown[]) => HostRun;
+  /** What function `fn` returned, as its bindings give it back ({@link asBound}). */
+  readonly bound: (fn: string, returned: unknown) => unknown;
+};
 
 /** The step that got a function wrong: bend-ts reading its TypeScript, or translating that reading to Bend. */
 type Culprit = "reader" | "translator";
@@ -385,13 +421,13 @@ const mistranslated = (c: CompareCase, value: unknown, translation: string): Com
 
 const compareOn = (c: CompareCase, reading: Reading, args: unknown[]): Comparison => {
   const original = attempt(() => c.original(...args));
-  const read = reading(c.fn, args);
+  const read = reading.run(c.fn, args);
   if (original.kind !== "value") return read.kind === "stuck" ? { kind: "outside" } : misread(c, `threw (${original.message})`, `returned ${show(read.value)}`);
   if (read.kind === "stuck") return misread(c, `returned ${show(original.value)}`, `stopped (${read.why})`);
   if (!same(original.value, read.value)) return misread(c, `returned ${show(original.value)}`, `returned ${show(read.value)}`);
   const translation = attempt(() => c.candidate(...args));
   switch (translation.kind) {
-    case "value": return same(read.value, translation.value) ? { kind: "agreed" } : mistranslated(c, read.value, `returned ${show(translation.value)}`);
+    case "value": return same(reading.bound(c.fn, read.value), translation.value) ? { kind: "agreed" } : mistranslated(c, read.value, `returned ${show(translation.value)}`);
     case "beyond-bend": return { kind: "beyond-bend" };
     case "stop": return mistranslated(c, read.value, `stopped (${translation.message})`);
     case "threw": return mistranslated(c, read.value, `threw (${translation.message})`);
@@ -408,7 +444,13 @@ const mistakeOf = (culprit: Culprit, c: CompareCase, reading: Reading, args: unk
 export function runChecks(input: { readonly decls: readonly Decl[]; readonly reading: string; readonly seed: number; readonly runs: number; readonly laws: readonly LawCase[]; readonly compare: readonly CompareCase[] }): CheckReport {
   const decls = new Map(input.decls.map((d) => [d.name, d]));
   const fns = new Map(hostFromJson(input.reading).map((f) => [f.id, f]));
-  const reading: Reading = (fn, args) => runHost(fns, decls, fn, args);
+  const reading: Reading = {
+    run: (fn, args) => runHost(fns, decls, fn, args),
+    bound: (fn, returned) => {
+      const ret = fns.get(fn)?.ret;
+      return ret ? asBound(returned, ret, decls) : returned;
+    },
+  };
   const gen = generator(decls);
   /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover. */
   const cases = (params: readonly K[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {

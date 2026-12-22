@@ -39,6 +39,7 @@ const stmts: readonly Stmt[] = [
   { s: "let", name: "sum", k: NAT, value: n, at },
   { s: "set", name: "sum", value: n, at },
   { s: "each", item: "line", k: NAT, list: { v: "list", k: NAT, items: [n], at }, body: [ret, { s: "continue", at }, { s: "break", at }], at },
+  { s: "count", index: "i", from: lit(NAT, 0), to: n, body: [ret, { s: "continue", at }, { s: "break", at }], at },
   { s: "if", cond: lit(BOOL, true), yes: [ret], no: [], at },
   { s: "branch", on: "state", arms: [{ tags: ["open", "paid"], body: [ret] }], otherwise: [ret], at },
 ];

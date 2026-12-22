@@ -189,6 +189,29 @@ describe("host IR, run in TypeScript", () => {
     });
   });
 
+  describe("counted loops", () => {
+    const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+    const count = (index: string, from: Value, to: Value, ...body: Stmt[]): Stmt => ({ s: "count", index, from, to, body, at });
+    const add = (by: Value): Stmt => set("total", op("nat.add", v("total"), by));
+    const run = (a: number, b: number, ...body: Stmt[]) => runHost(fns(fn("f", { a: NAT, b: NAT }, NAT, { s: "let", name: "total", k: NAT, value: lit(NAT, 0), at }, ...body, ret(v("total")))), decls, "f", [a, b]);
+
+    test("the index goes from `from` up to but not including `to`", () => {
+      const sum = (a: number, b: number) => run(a, b, count("i", v("a"), v("b"), add(v("i"))));
+      expect([sum(2, 5), sum(5, 5), sum(5, 2), sum(0, 100_000)]).toEqual([9, 0, 0, 4_999_950_000].map((value) => ({ kind: "value", value })));
+    });
+
+    test("`to` is computed once, before the loop, and the index ends with it", () => {
+      expect(run(0, 3, count("i", v("a"), v("b"), set("b", lit(NAT, 9)), add(v("b"))))).toEqual({ kind: "value", value: 27 });
+      expect(run(0, 3, count("i", v("a"), v("b")), add(v("i")))).toEqual({ kind: "stuck", why: "`i` isn't bound (payments.ts)" });
+    });
+
+    test("a `return`, `break` and `continue` do what they do in a loop over a list", () => {
+      const is = (n: number) => op("nat.eq", v("i"), lit(NAT, n));
+      const until = (jump: Stmt) => run(0, 5, count("i", v("a"), v("b"), iff(is(2), [jump]), add(v("i"))));
+      expect([until(ret(lit(NAT, 50))), until({ s: "break", at }), until({ s: "continue", at })]).toEqual([50, 1, 8].map((value) => ({ kind: "value", value })));
+    });
+  });
+
   test("lists joined together are one array, and a part that isn't one is stuck", () => {
     const joined = (...parts: Value[]) => evalHost(fns(), decls, { v: "join", k: NAT, parts, at }, new Map<string, unknown>([["xs", [1, 2]], ["x", 3]]));
     expect(joined(list(NAT, v("x")), v("xs"), list(NAT), v("xs"))).toEqual({ kind: "value", value: [3, 1, 2, 1, 2] });

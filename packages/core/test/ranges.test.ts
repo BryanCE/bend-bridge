@@ -350,6 +350,38 @@ describe("loops", () => {
     });
   });
 
+  describe("that count", () => {
+    const count = (from: Operand, to: Operand, ...body: Stmt[]): Stmt => ({ s: "count", index: "i", from: v(from), to: v(to), body, at });
+    const oneMore = set("total", op("nat.add", "total", 1));
+
+    test("the index is from the low of `from` to one below the high of `to`, and a loop with no round is never walked", () => {
+      const wide = 2 ** 52;
+      expect(g(count(5, 10, ret(op("nat.mul", "i", wide))), ret(0))).toEqual([exceeds("f", "nat.mul", 9n * BigInt(wide), 5n * BigInt(wide))]);
+      expect(g(count(0, "a", ret(op("nat.mul", "i", 64))), ret(0))).toEqual([exceeds("f", "nat.mul", 64n * (NAT_TOP - 1n))]);
+      expect(g(count(0, 2, ret(op("nat.mul", "i", wide))), ret(0))).toEqual([]);
+      expect(g(count(10, 10, ret(times)), ret(0))).toEqual([]);
+    });
+
+    test("the index is at least `from` and at most `to`, as they were before the loop", () => {
+      expect(g(count("b", "a", ret(op("nat.sub", "i", "b"))), ret(0))).toEqual([]);
+      expect(g(count("b", "a", ret(op("nat.sub", "a", "i"))), ret(0))).toEqual([]);
+      expect(g(count(0, "a", ret(op("nat.sub", "i", 1))), ret(0))).toEqual([guard("nat.sub", "i", "1")]);
+      expect(g(local("n", "a"), count(0, "n", set("n", op("nat.sub", "n", "i"))), ret("n"))).toEqual([guard("nat.sub", "n", "i")]);
+    });
+
+    test("a local it adds to may exceed; one that stops at a limit doesn't, nor one a `break` leaves", () => {
+      const large = op("nat.gt", "total", 1000);
+      const twice = ret(op("nat.mul", "total", 2));
+      expect(g(total, count(0, "a", oneMore), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)]);
+      expect(g(total, count(0, "a", iff(op("nat.le", "total", 1000), [oneMore])), twice)).toEqual([]);
+      expect(g(total, count(0, "a", iff(large, [{ s: "break", at }]), oneMore), twice)).toEqual([]);
+    });
+
+    test("its ends are checked, once each", () => {
+      expect(g(count(minus, times, ret("i")), ret(0))).toEqual([guard("nat.sub", "a", "b"), exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    });
+  });
+
   test("an item past its type keeps its range through lists joined together", () => {
     const wide: Value = { v: "list", k: NAT, items: [op("nat.mul", "a", 32)], at };
     const joined = (...parts: Value[]): Value => ({ v: "join", k: NAT, parts, at });

@@ -138,7 +138,6 @@ describe("laws", () => {
 
 test("every form Bend can't keep is refused, with its fix", async () => {
   const COPY = "copy it into a let local first";
-  const LEAVE = "return from the function, or move the loop into its own function";
   const END_CASE = "end the case with its `break` or `return`";
   const CONST_HEAD = ["a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
@@ -159,10 +158,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["let e = other; for (e of events) {}", ...CONST_HEAD],
     ["for (const { type } of events) {}", "a pattern takes apart a PaymentEvent here, and only a record can be", "name the value and read its fields"],
     ["for (const c of order.id) {}", "`order.id` is a string, and only an array can be looped over", "loop over an array, or build one in TypeScript and pass it in"],
-    ["for (const e of events) { if (e.type === \"refund\") break; }", "`break` isn't translated yet", LEAVE],
-    ["for (const e of events) { if (e.type === \"refund\") continue; }", "`continue` isn't translated yet", LEAVE],
     ["for (const e of events) { switch (e.type) { case \"pay\": { break; } } }", "a `break` before the end of a case isn't translated", END_CASE],
-    ["const all: PaymentEvent[] = [...events, other];", "a spread (`...`) in an array literal isn't translated yet", "write each item, or build the array in TypeScript and pass it in"],
     ["const xs = [a];", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
   ];
   const params = "a: Nat, small: U32, order: Order, events: PaymentEvent[], other: PaymentEvent, state: PaymentState";
