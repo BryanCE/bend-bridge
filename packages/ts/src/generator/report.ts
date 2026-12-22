@@ -55,15 +55,15 @@ const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" :
 const pairsText = ({ covered, of }: Pairs): string => `${covered} of ${count(of, "case pair")}`;
 
 /** Names as a sentence lists them: `a`, `a and b`, `a, b and c`. */
-const listed = (names: readonly string[]): string => [names.slice(0, -1).join(", "), ...names.slice(-1)].filter((part) => part !== "").join(" and ");
+export const inWords = (names: readonly string[]): string => [names.slice(0, -1).join(", "), ...names.slice(-1)].filter((part) => part !== "").join(" and ");
 
 /** A law's or lemma's own name, without the alias a proof imports its file under. */
 const ownName = (used: string): string => {
-  const alias = [TRANSLATION_ALIASES.lemmas, TRANSLATION_ALIASES.strings, TRANSLATION_ALIASES.maps, INT_ALIAS, TRANSLATION_ALIASES.laws].find((a) => used.startsWith(`${a}.`));
+  const alias = [...Object.values(TRANSLATION_ALIASES), INT_ALIAS].find((a) => used.startsWith(`${a}.`));
   return alias === undefined ? used : used.slice(alias.length + 1);
 };
 
-const howText = ({ method, on, uses }: How): string => `by ${method}${on.length ? ` on ${listed(on)}` : ""}${uses.length ? `, using ${listed(uses.map(ownName))}` : ""}`;
+const howText = ({ method, on, uses }: How): string => `by ${method}${on.length ? ` on ${inWords(on)}` : ""}${uses.length ? `, using ${inWords(uses.map(ownName))}` : ""}`;
 
 const helpersText = (helpers: number): string => (helpers === 0 ? "" : `, with ${helpers === 1 ? "a helper law" : count(helpers, "helper law")} it stated itself`);
 
@@ -95,7 +95,7 @@ const beyondText = (beyondBend: number): string => {
 
 const smallText = (small: readonly string[]): string => {
   const [were, bound] = small.length === 1 ? ["was", "it bounds"] : ["were", "they bound"];
-  return `${listed(small)} ${were} drawn from 0 to ${LOOP_BOUND_MAX}, since ${bound} a loop`;
+  return `${inWords(small)} ${were} drawn from 0 to ${LOOP_BOUND_MAX}, since ${bound} a loop`;
 };
 
 const translationText = ({ cases, agreed, beyondBend, pairs, small }: FunctionReport["compared"]): string =>

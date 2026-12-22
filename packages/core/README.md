@@ -28,7 +28,7 @@ target for another language, or tooling on top of bend-bridge.
 | `compileModule(files, bend, bendFile)` | Bend's own compiler, output unmodified, returned as text: write it once every step has succeeded. |
 | `intBendFile(files, typesFile)`, `INT_BEND_PATH` | bend-bridge's signed `Int` for Bend (`bend/int.bend`, also exported as `@bend-bridge/core/int.bend`), with proven laws: where it goes beside the types and its text, or why a file of your own is already there. |
 | `natBendFile(files, typesFile)`, `NAT_BEND_PATH` | bend-bridge's proven lemmas about Bend's `Nat` (`bend/nat.bend`), which found proofs import: where it goes beside the types and its text, or why a file of your own is already there. |
-| `stringBendFile(files, typesFile)`, `mapBendFile(files, typesFile)` | bend-bridge's proven lemmas about strings (`bend/string.bend`) and its map lookup with lemmas (`bend/map.bend`), placed the same way. |
+| `stringBendFile(files, typesFile)`, `listBendFile(files, typesFile)`, `mapBendFile(files, typesFile)` | bend-bridge's proven lemmas about strings (`bend/string.bend`) and lists (`bend/list.bend`), and its map lookup with lemmas (`bend/map.bend`), placed the same way. |
 | `bendVersion(bend, cwd)`, `bendBaseNames(bend, cwd)` | What bend-bridge asks bend. |
 
 ## The IR

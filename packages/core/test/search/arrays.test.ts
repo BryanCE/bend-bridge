@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import {
   declsByName,
@@ -14,18 +14,21 @@ import {
   emitProofsEntry,
   emitTranslatedModule,
   findProofs,
+  LIST_BEND_PATH,
   lowerFunctions,
   lowerLaws,
   NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   proveLaws,
+  STRING_BEND_PATH,
   TRANSLATION_ALIASES,
   type BendLaw,
   type FoundProof,
   type HostFn,
   type K,
   type OpName,
+  type TranslationImports,
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
@@ -74,7 +77,9 @@ const anyDone: HostFn = {
   id: "anyDone", name: "anyDone", doc: [], at, params: [{ name: "tasks", k: TASKS }, { name: "start", k: BOOL }], ret: BOOL,
   body: [{ s: "return", value: { v: "over", how: "fold", list: v("tasks"), item: "task", k: TASK, acc: "any", init: v("start"), to: BOOL, body: op("bool.or", v("any"), field("done")), at }, at }],
 };
-const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone];
+// `return [...tasks].reverse();`
+const newestFirst = fn("newestFirst", "tasks", TASKS, TASKS, { v: "reverse", list: v("tasks"), at });
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, newestFirst];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 
 /** The law `lhs`, a call of `f`, is `rhs` for every value of `params`. */
@@ -91,8 +96,10 @@ const noTasks: Value = { v: "list", k: TASK, items: [], at };
 describe("laws about array methods", () => {
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const files = nodeFiles(process.platform);
-  const imports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend" };
-  const lemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), TRANSLATION_ALIASES.lemmas);
+  const imports: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
+  /** The files of lemmas every build ships, in the build's order. */
+  const libraries = [[NAT_BEND_PATH, TRANSLATION_ALIASES.lemmas], [STRING_BEND_PATH, TRANSLATION_ALIASES.strings], [LIST_BEND_PATH, TRANSLATION_ALIASES.lists]] as const;
+  const lemmas = libraries.flatMap(([path, alias]) => lemmasOf(readFileSync(path, "utf8"), alias));
   const lowered = lowerFunctions(fns, decls, names);
 
   /** A temp folder with the types, the lemmas and the translated functions, and a writer into it. */
@@ -105,7 +112,7 @@ describe("laws about array methods", () => {
     };
     write("types.bend", emitBend(types, "types.ts"));
     write("tasks-ts.bend", emitTranslatedModule(lowered.defs, at, imports));
-    copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+    for (const [path] of libraries) copyFileSync(path, join(dir, basename(path)));
     return write;
   };
 
@@ -142,6 +149,15 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.method)).toEqual(["induction"]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
+  test("reversing a list twice gives the list back: found with a lemma of list.bend", () => {
+    const law = lawOf("reversed_twice", newestFirst, [{ name: "tasks", k: TASKS }], call(newestFirst, call(newestFirst, v("tasks"))), v("tasks"));
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => f.how.uses)).toEqual([["E.List.lemma.reverse_reverse"]]);
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 

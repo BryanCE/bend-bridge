@@ -32,6 +32,7 @@ import {
   INT_ALIAS,
   intBendFile,
   lemmasOf,
+  listBendFile,
   loopBounds,
   mapBendFile,
   natBendFile,
@@ -63,7 +64,7 @@ import { emitBindings, emitCodecs, typesLabel, type EmitOptions } from "./emit.t
 import { LOCK_FILE, lockChanges, lockOf, lockText, parseLock } from "./lock.ts";
 import { readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
-import { REPORT_FILE, reportJson, reportLines, type BuildReport, type LawReport } from "./report.ts";
+import { inWords, REPORT_FILE, reportJson, reportLines, type BuildReport, type LawReport } from "./report.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
 import { lawTargets, selectedFns, translate, translationPaths, type Translation, type TranslationPaths } from "./translation.ts";
 import { relativeSpecifier, specifierProblem } from "./ts-text.ts";
@@ -249,6 +250,13 @@ function libraryFile(file: ReturnType<typeof intBendFile>, because: string, show
   return file;
 }
 
+/** The libraries of lemmas every build with a translation ships, in the order the search rewrites with them: what each is about, and `as`, the name its import and alias go by. A new one is a row here. */
+const LEMMA_LIBRARIES = [
+  { as: "lemmas", about: "Nat", fileOf: natBendFile },
+  { as: "strings", about: "String", fileOf: stringBendFile },
+  { as: "lists", about: "List", fileOf: listBendFile },
+] as const satisfies readonly { readonly as: keyof TranslationImports; readonly about: string; readonly fileOf: typeof natBendFile }[];
+
 /** A library this build ships, and the alias the attempt and proofs files import it by; `library` is undefined in a build that doesn't need it. */
 type LemmaSource = { readonly library: { readonly text: string } | undefined; readonly alias: string };
 
@@ -425,11 +433,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const intBecause = needsInt(types, translation);
   const intBend = intBecause === undefined ? undefined : libraryFile(intBendFile(files, bendTypes), intBecause, show);
   const mapBend = translation && usesLibrary(translation, TRANSLATION_ALIASES.maps) ? libraryFile(mapBendFile(files, bendTypes), "your functions or laws read a map by key", show) : undefined;
-  /** The library of lemmas about `about`, which every build with a translation ships. */
-  const lemmasAbout = (about: string, fileOf: typeof natBendFile) => (translation ? { about, ...libraryFile(fileOf(files, bendTypes), `proofs of your laws may use lemmas about ${about}`, show) } : undefined);
-  const natBend = lemmasAbout("Nat", natBendFile);
-  const stringBend = lemmasAbout("String", stringBendFile);
-  const lemmaBends = [natBend, stringBend].filter((library) => library !== undefined);
+  const lemmaBends = translation ? LEMMA_LIBRARIES.map(({ as, about, fileOf }) => ({ as, about, ...libraryFile(fileOf(files, bendTypes), `proofs of your laws may use lemmas about ${about}`, show) })) : [];
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [
     [bendTypes, "the Bend types (bendTypes)"],
@@ -471,8 +475,12 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     log(`    maps by key -> ${show(mapBend.path)}`);
   }
   for (const { path, text } of lemmaBends) write(path, text);
-  if (lemmaBends.length) log(`    lemmas about ${lemmaBends.map(({ about }) => about).join(" and ")} -> ${lemmaBends.map(({ path }) => show(path)).join(", ")}`);
-  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), maps: mapBend && relativeSpecifier(f, mapBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path), strings: stringBend && relativeSpecifier(f, stringBend.path) });
+  if (lemmaBends.length) log(`    lemmas about ${inWords(lemmaBends.map(({ about }) => about))} -> ${lemmaBends.map(({ path }) => show(path)).join(", ")}`);
+  const importsFrom = (f: string): TranslationImports =>
+    lemmaBends.reduce<TranslationImports>(
+      (imports, { as, path }) => ({ ...imports, [as]: relativeSpecifier(f, path) }),
+      { types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), maps: mapBend && relativeSpecifier(f, mapBend.path), lemmas: undefined },
+    );
   const imports = importsFrom(paths.module);
   /** The statements file with `laws` in it. */
   const statementsOf = (laws: readonly BendLaw[]): string => {
@@ -492,7 +500,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const missing = [...(cfg.laws ? [p(cfg.laws)] : []), ...cfg.modules.map((m) => p(m.bend))].filter((f) => files.read(f) === undefined);
   if (missing.length)
     throw new BuildError(
-      `your Bend types are ready in ${show(bendTypes)}; now write ${missing.map(show).join(" and ")}`,
+      `your Bend types are ready in ${show(bendTypes)}; now write ${inWords(missing.map(show))}`,
       [
         "  Bend files still to write, each importing the generated types:",
         ...missing.map((f) => {
@@ -524,8 +532,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   let found: Search["found"] = [];
   if (translation) {
     const lemmas = lemmaPool([
-      { library: natBend, alias: TRANSLATION_ALIASES.lemmas },
-      { library: stringBend, alias: TRANSLATION_ALIASES.strings },
+      ...lemmaBends.map((library) => ({ library, alias: TRANSLATION_ALIASES[library.as] })),
       { library: intBend, alias: INT_ALIAS },
       { library: mapBend, alias: TRANSLATION_ALIASES.maps },
     ]);

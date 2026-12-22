@@ -123,7 +123,7 @@ describe("a config that leaves fields out", () => {
     expect(first.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(first.code).toBe(0);
     const files = Object.keys(generated(dir));
-    for (const f of ["types.bend", "int.bend", "nat.bend", "string.bend", "types.gen.ts", "proven-ts.bend", "laws-ts.bend", "proofs-ts.bend", "check-ts.bend", "proven.mjs", "proven.gen.ts"]) expect(files).toContain(`bend-ts/${f}`);
+    for (const f of ["types.bend", "int.bend", "nat.bend", "string.bend", "list.bend", "types.gen.ts", "proven-ts.bend", "laws-ts.bend", "proofs-ts.bend", "check-ts.bend", "proven.mjs", "proven.gen.ts"]) expect(files).toContain(`bend-ts/${f}`);
     expect(files.filter((f) => !f.startsWith("bend-ts/")).sort()).toEqual(["bend-ts.lock.json", "bend-ts.report.json"]);
     expect(readFileSync(join(dir, "bend-ts/.gitignore"), "utf8")).toBe("*\n");
     expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });

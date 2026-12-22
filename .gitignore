@@ -22,6 +22,7 @@ examples/*/bend/proofs-ts.bend
 examples/*/bend/check-ts.bend
 examples/*/bend/nat.bend
 examples/*/bend/string.bend
+examples/*/bend/list.bend
 examples/*/bend/map.bend
 examples/*/src/bend/
 examples/*/bend-ts.lock.json
