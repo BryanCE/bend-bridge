@@ -106,8 +106,8 @@ describe("a value where an optional one is expected", () => {
   });
 
   test("`??` falls back to a plain value, or to another optional one", () => {
-    expect(body("discounted")).toEqual([ret({ v: "or", of: v("discount"), otherwise: nat(0) })]);
-    expect(body("either")).toEqual([ret({ v: "or", of: v("first"), otherwise: v("second") })]);
+    expect(body("discounted")).toEqual([ret({ v: "when", of: v("discount"), name: "nat", some: v("nat"), none: nat(0) })]);
+    expect(body("either")).toEqual([ret({ v: "when", of: v("first"), name: "nat", some: some(v("nat"), NAT), none: v("second") })]);
   });
 });
 

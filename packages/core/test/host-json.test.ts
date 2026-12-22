@@ -18,6 +18,7 @@ const values: readonly Value[] = [
   { v: "field", of: { v: "var", name: "state", at }, field: "cents", at },
   { v: "pick", cond: lit(BOOL, true), yes: n, no: lit(NAT, 0), at },
   { v: "is", of: { v: "var", name: "state", at }, type: STATE, tags: ["open", "$map"], at },
+  { v: "when", of: { v: "field", of: { v: "var", name: "state", at }, field: "tip", at }, name: "nat", some: { v: "var", name: "nat", at }, none: lit(NAT, 0), at },
   { v: "make", type: STATE, tag: "paid", fields: new Map([["cents", n], ["__proto__", lit(NAT, 1)], ["$map", lit(NAT, 2)]]), at },
   { v: "make", type: STATE, tag: "open", fields: new Map(), at },
   { v: "make", type: { k: "ref", name: "Line" }, tag: undefined, fields: new Map([["inner", { v: "make", type: STATE, tag: undefined, fields: new Map([["cents", n]]), at }]]), at },

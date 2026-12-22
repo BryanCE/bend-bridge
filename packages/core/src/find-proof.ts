@@ -12,7 +12,7 @@ import type { Decl } from "./ir.ts";
 import { contextOf } from "./search/context.ts";
 import { reuseEarlier } from "./search/earlier.ts";
 import { shapesOf } from "./search/shapes.ts";
-import { help, lastAnswer, prove, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
+import { help, helpersFor, lastAnswer, lastHelpersFor, prove, unproven, withoutUnused, type Unproven } from "./search/turns.ts";
 
 /**
  * How a proof goes. `method` is induction when an arm calls the law on a smaller value, cases when it splits and no arm does, else
@@ -106,6 +106,9 @@ export type SearchInput = {
  * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try
  * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union or a set of string literals, and each side has all its endings again,
  * up to three such splits deep. While one of these turns finds a law, the open laws have all their turns again.
+ *
+ * Last, when none of that finds a law, one still open with a goal stuck on a loop that carries two or more constants gets the helper law
+ * "the loop from `c` gives `c`" with all of them kept, as one of its three. One that is found gives the open laws all their turns again.
  */
 export function findProofs(input: SearchInput): Search {
   const context = contextOf(input);
@@ -125,6 +128,6 @@ export function findProofs(input: SearchInput): Search {
     open = open.filter((o) => isOpen(o, deeper));
     return found.length > before;
   };
-  while (turns(false) || open.some((o) => help(context, o)) || turns(true));
+  while (turns(false) || open.some((o) => help(context, o, helpersFor(context, o))) || turns(true) || open.some((o) => help(context, o, lastHelpersFor(context, o))));
   return { found: withoutUnused(found), reused: reused.size, refuted, open: open.map((o) => ({ law: o.law, output: lastAnswer(o)?.output ?? "" })) };
 }

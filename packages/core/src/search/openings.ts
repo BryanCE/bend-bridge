@@ -14,7 +14,7 @@ import { helperDef, termsIn, type Call } from "./terms.ts";
 const MAX_OPENINGS = 3;
 
 /** The lifted defs that match their first argument. */
-const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "or");
+const MATCHES_FIRST = helperDef("if", "pick", "is", "on", "when");
 
 /** Base's defs on a Bool that match their first argument. */
 const BOOL_DEFS: ReadonlySet<string> = new Set(["Bool.and", "Bool.or", "Bool.not"]);

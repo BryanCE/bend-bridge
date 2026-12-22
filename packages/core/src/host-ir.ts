@@ -56,10 +56,11 @@ export type Value =
   /** `value`, present, as a value of the optional type `k`. A frontend writes it wherever a plain value goes where an optional one is expected. */
   | { readonly v: "some"; readonly value: Value; readonly k: K; readonly at: Where }
   /**
-   * `of` when it is present, else `otherwise` (`of ?? otherwise`). `otherwise` is computed only when needed. The whole has the
-   * type of `otherwise`: the inner type, or an optional one when `otherwise` may be absent too.
+   * `some` when the optional value `of` is present, else `none`. `name` is the inner value inside `some`, and never shadows a name
+   * `some` can see. Only the chosen side is computed, and both have the type of the whole. `a ?? b` has the inner value itself as its
+   * `some` ({@link fallsBack}).
    */
-  | { readonly v: "or"; readonly of: Value; readonly otherwise: Value; readonly at: Where }
+  | { readonly v: "when"; readonly of: Value; readonly name: string; readonly some: Value; readonly none: Value; readonly at: Where }
   /** A literal of type `k`. */
   | { readonly v: "lit"; readonly k: K; readonly value: string | number | boolean; readonly at: Where };
 
@@ -125,7 +126,7 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "field":
     case "is": return [v.of];
     case "some": return [v.value];
-    case "or": return [v.of, v.otherwise];
+    case "when": return [v.of, v.some, v.none];
     case "pick": return [v.cond, v.yes, v.no];
     case "make": return [...v.fields.values()];
     case "call":
@@ -145,7 +146,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "field":
     case "is": return { ...v, of: to(v.of, 0) };
     case "some": return { ...v, value: to(v.value, 0) };
-    case "or": return { ...v, of: to(v.of, 0), otherwise: to(v.otherwise, 1) };
+    case "when": return { ...v, of: to(v.of, 0), some: to(v.some, 1), none: to(v.none, 2) };
     case "pick": return { ...v, cond: to(v.cond, 0), yes: to(v.yes, 1), no: to(v.no, 2) };
     case "make": return { ...v, fields: new Map([...v.fields].map(([name, x], i) => [name, to(x, i)])) };
     case "call":
@@ -196,12 +197,15 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "none":
     case "some":
     case "lit": return v.k;
-    case "or": {
-      const otherwise = kindOf(v.otherwise, kinds);
-      const of = kindOf(v.of, kinds);
-      return of && otherwise?.k !== "maybe" ? innerOf(of) : otherwise;
-    }
+    // `kinds` doesn't know the inner value, which only `some` reads.
+    case "when": return kindOf(v.none, kinds) ?? kindOf(v.some, kinds);
   }
+};
+
+/** Whether `v` is `of ?? none`: where `of` is present, `v` is its inner value. */
+export const fallsBack = ({ name, some }: Extract<Value, { v: "when" }>): boolean => {
+  const present = some.v === "some" ? some.value : some;
+  return present.v === "var" && present.name === name;
 };
 
 /** `v` and every value inside it. */
@@ -265,11 +269,12 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
-/** What `v` reads of its variables, in order: all of one, or only its `field`. An `over`'s item is its own, so it is left out. */
+/** What `v` reads of its variables, in order: all of one, or only its `field`. An `over`'s item and a `when`'s inner value are their own, so they are left out. */
 const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
   if (v.v === "field" && v.of.v === "var") return [{ name: v.of.name, field: v.field }];
   if (v.v === "over" && v.how !== "count") return [...readsIn(v.list), ...readsIn(v.body).filter((r) => r.name !== v.item)];
+  if (v.v === "when") return [...readsIn(v.of), ...readsIn(v.some).filter((r) => r.name !== v.name), ...readsIn(v.none)];
   return partsOf(v).flatMap(readsIn);
 };
 
@@ -309,13 +314,15 @@ export const looksInside = (name: string, stmts: readonly Stmt[]): boolean => {
 /** A name bound where it is already visible, and where. */
 type Rebound = { readonly name: string; readonly at: Where };
 
-/** Every `over` in `v` whose item has a name already visible there: one of `visible`, or the item of an `over` around it. */
+/** Every `over` and `when` in `v` that names its item or inner value as something already visible there: one of `visible`, or what a value around it names. */
 const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Rebound[] => {
-  if (v.v !== "over" || v.how === "count") return partsOf(v).flatMap((part) => reboundInValue(visible, part));
-  return [...reboundInValue(visible, v.list), ...(visible.has(v.item) ? [{ name: v.item, at: v.at }] : []), ...reboundInValue(new Set([...visible, v.item]), v.body)];
+  const naming = (name: string, inside: Value): readonly Rebound[] => [...(visible.has(name) ? [{ name, at: v.at }] : []), ...reboundInValue(new Set([...visible, name]), inside)];
+  if (v.v === "over" && v.how !== "count") return [...reboundInValue(visible, v.list), ...naming(v.item, v.body)];
+  if (v.v === "when") return [...reboundInValue(visible, v.of), ...naming(v.name, v.some), ...reboundInValue(visible, v.none)];
+  return partsOf(v).flatMap((part) => reboundInValue(visible, part));
 };
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, or as the variable of a loop or the item of an `over`. */
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, the item of an `over` or the inner value of a `when`. */
 export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {

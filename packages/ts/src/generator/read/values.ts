@@ -330,9 +330,9 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
     case "join": return { k: "array", item: v.k };
     case "call": return cx.signatures.get(v.fn)?.ret;
     case "op": return OPS[v.op].ret;
-    case "or": {
+    case "when": {
       const read = bare(e);
-      return kindOf(cx, v.otherwise, isBinaryExpression(read) ? read.right : read, scope);
+      return kindOf(cx, v.none, isBinaryExpression(read) ? read.right : read, scope);
     }
     case "none":
     case "some":

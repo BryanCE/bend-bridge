@@ -138,7 +138,7 @@ describe("where an Int is expected", () => {
     expect(body("added")).toEqual([{ s: "let", name: "at", k: INT, value: v("a") }, { s: "set", name: "at", value: op("int.add", v("at"), asInt(v("n"))) }, ret(v("at"))]);
     expect(body("compared")).toEqual([ret(op("int.gt", asInt(v("n")), v("a")))]);
     expect(body("chosen")).toEqual([ret({ v: "pick", cond: v("on"), yes: asInt(v("n")), no: v("a") })]);
-    expect(body("fallen_back")).toEqual([ret({ v: "or", of: v("a"), otherwise: asInt(v("n")) })]);
+    expect(body("fallen_back")).toEqual([ret({ v: "when", of: v("a"), name: "int", some: v("int"), none: asInt(v("n")) })]);
     expect(body("holds")).toEqual([ret({ v: "over", how: "some", list: v("ns"), item: "nat", k: NAT, body: op("int.eq", asInt(v("nat")), v("a")) })]);
   });
 });

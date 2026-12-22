@@ -103,28 +103,60 @@ function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType):
 }
 
 /**
+ * "The loop from `c` gives `c`", where the loop's parameters in `kept` have the values they have there, for every value of its other
+ * parameters and of the variables in the kept values.
+ */
+function givesBack(refused: Refusal, { fn, signature }: StuckLoop, c: Term, kept: ReadonlyMap<string, Term>): Helper | undefined {
+  const names = new Set([...kept.values()].flatMap((x) => [...variablesOf(x)]));
+  const free = typedIn(refused, names);
+  if (!free) return undefined;
+  const others: Param[] = [];
+  const args = signature.params.map((p): Expr => {
+    const known = kept.get(p.name);
+    if (known) return { t: "lit", text: showTerm(known) };
+    const name = freshName(p.name, names);
+    names.add(name);
+    others.push({ name, type: p.type });
+    return { t: "var", name };
+  });
+  const [left] = others;
+  return left && { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: { t: "lit", text: showTerm(c) }, type: signature.ret }, splits: left.name };
+}
+
+/**
  * The helper laws about loops for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the
  * type the loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
  */
 export function* loopHelpers(refused: Refusal, printedType: PrintedType): Generator<Helper> {
-  for (const { fn, signature, carries, values } of stuckLoops(refused, printedType)) {
-    for (const carried of carries) {
-      const c = values.get(carried.name);
-      if (!c || c.t === "var" || c.t === "call" || carried.type !== signature.ret) continue;
-      const names = variablesOf(c);
-      const free = typedIn(refused, names);
-      if (!free) continue;
-      const from: Expr = { t: "lit", text: showTerm(c) };
-      const others: Param[] = [];
-      const args = signature.params.map((p): Expr => {
-        if (p === carried) return from;
-        const name = freshName(p.name, names);
-        names.add(name);
-        others.push({ name, type: p.type });
-        return { t: "var", name };
-      });
-      const [left] = others;
-      if (left) yield { law: { doc: [], params: [...others, ...free], given: [], lhs: { t: "call", fn, args }, rhs: from, type: signature.ret }, splits: left.name };
+  for (const loop of stuckLoops(refused, printedType)) {
+    for (const { name, type } of loop.carries) {
+      const c = loop.values.get(name);
+      if (!c || c.t === "var" || c.t === "call" || type !== loop.signature.ret) continue;
+      const helper = givesBack(refused, loop, c, new Map([[name, c]]));
+      if (helper) yield helper;
+    }
+  }
+}
+
+/** Whether `x` is one value: a literal, or a constructor value with no variable or call in it. */
+const isConstant = (x: Term): boolean => [...termsIn(x)].every((at) => at.t !== "var" && at.t !== "call");
+
+/**
+ * The helper laws about loops that keep every constant: for each loop a refused goal is stuck on that carries two or more, "the loop
+ * from `c` gives `c`" for each constant `c` of the type the loop returns, with every other constant kept too. {@link loopHelpers} keeps
+ * `c` alone, which is false of a loop that reads another: adding `x` to `out` leaves `out` at 0 only where `x` is 0.
+ */
+export function* constantHelpers(refused: Refusal, printedType: PrintedType): Generator<Helper> {
+  for (const loop of stuckLoops(refused, printedType)) {
+    const constants = new Map(loop.carries.flatMap(({ name }): (readonly [string, Term])[] => {
+      const x = loop.values.get(name);
+      return x && isConstant(x) ? [[name, x]] : [];
+    }));
+    if (constants.size < 2) continue;
+    for (const { name, type } of loop.carries) {
+      const c = constants.get(name);
+      const helper = c && type === loop.signature.ret ? givesBack(refused, loop, c, constants) : undefined;
+      if (helper) yield helper;
     }
   }
 }

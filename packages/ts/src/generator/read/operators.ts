@@ -9,8 +9,8 @@ import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUn
 import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { absenceTest, absenceValue, alike, bothPlain, plainOnly, refuseOptional, widened } from "./optional.ts";
+import { type Advice, type Arithmetic, type Context, declOf, heldKind, hold, kindName, membersAt, nameFor, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { absenceTest, absenceValue, alike, bothPlain, lifted, plainOnly, refuseOptional, widened } from "./optional.ts";
 import { bare, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
@@ -153,9 +153,13 @@ const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promi
   if (of.k.k !== "maybe") return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
   const read = await cx.read.operand(cx, e.right, of.k.inner, scope);
   if (!read) return undefined;
-  const otherwise = widened(read, of.k.inner);
-  const why = unlikeSides("??", of.k.inner, otherwise.k);
-  return why ? cx.refuse(e, ...why) : { v: "or", of: of.value, otherwise: otherwise.value, at: cx.where(e) };
+  const { inner } = of.k;
+  const none = widened(read, inner);
+  const why = unlikeSides("??", inner, none.k);
+  if (why) return cx.refuse(e, ...why);
+  const at = cx.where(e);
+  const { name } = hold(scope, nameFor(inner), { k: inner, by: "const" });
+  return { v: "when", of: of.value, name, some: lifted({ value: { v: "var", name, at }, k: inner }, none.k).value, none: none.value, at };
 };
 
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */

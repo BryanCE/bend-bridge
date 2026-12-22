@@ -19,9 +19,9 @@
  *   which matches that value and returns a Bool. Tests that would write the same def share one.
  * - An optional value is Base's `Maybe`. A branch on an optional variable matches `None{}` and `Some{x}`, where `x` has the
  *   variable's own Bend name and is its inner value.
- * - An `or` is Base's `Maybe.default` (`Maybe.or` when its fallback may be absent too) when the fallback is a variable or a
- *   literal. Any other fallback is computed only where it is needed: in the `None{}` arm of a helper def `f.or_a_b`, named after
- *   the variables the optional value reads.
+ * - A `when` is a call of a helper def `f.when_a_b`, named after the variables the optional value reads, which takes that value
+ *   first, matches it and returns the side for it. One that only falls back to a variable or a literal (`a ?? 0`) is Base's
+ *   `Maybe.default`, or `Maybe.or` when that fallback may be absent too.
  * - An `over` is a call of a helper def named after its item, which takes the list first, then the
  *   variables its body reads, and recurses on the rest of the list: `f.some_x`, `f.every_x`,
  *   `f.filter_x`, `f.map_x`. A count has no body, so it is Base's `List.length`, with no helper def.
@@ -52,7 +52,7 @@
  * - Bend reads a file top down, so a function is written after those it calls.
  * - Inside an arm the variable is known: its fields are the arm's binders, and the variable
  *   itself is rebuilt from them (Bend's `match` consumes what it opens).
- * - A side or condition of a law that holds a `pick`, an `is`, a field or an `or` with a helper is a call of a def of its own,
+ * - A side or condition of a law that holds a `pick`, an `is`, a field or a `when` with a helper is a call of a def of its own,
  *   `law.<law>.left`, `law.<law>.right` or `law.<law>.given1`: the function of the law's parameters
  *   that returns it, lowered as any other. Every other side is written in the law itself.
  * - A field read of a record variable opens it with a `match` first, where the read is returned.
@@ -65,7 +65,7 @@
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, callsOf, direct, innerOf, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, overKind, ownValues, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsOf, direct, fallsBack, innerOf, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, overKind, ownValues, partsOf, presentOf, readsOf, reboundIn, roundVariable, setIn, sourceName, uses, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { OPS } from "./ops.ts";
 
@@ -134,14 +134,14 @@ type Pick = Extract<Value, { v: "pick" }>;
 type Is = Extract<Value, { v: "is" }>;
 /** An `over` with a body. A count has none, and needs no def. */
 type Over = Exclude<Extract<Value, { v: "over" }>, { how: "count" }>;
-type Or = Extract<Value, { v: "or" }>;
+type When = Extract<Value, { v: "when" }>;
 type FieldRead = Extract<Value, { v: "field" }>;
 
-/** Lowers the values that need a helper def to a call of it: a `pick` or an `or` of type `want`, an `is`, and an `over`. */
-type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly or: (v: Or, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
+/** Lowers the values that need a helper def to a call of it: a `pick` or a `when` of type `want`, an `is`, and an `over`. */
+type LiftedValues = { readonly pick: (v: Pick, want: K, scope: Scope) => Expr; readonly when: (v: When, want: K, scope: Scope) => Expr; readonly is: (v: Is, scope: Scope) => Expr; readonly over: (v: Over, scope: Scope) => Expr };
 
-/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.or_a_b`, `f.is_a_b`, `f.for_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.each_x`. */
-type Role = "on" | "after" | "let" | "if" | "pick" | "or" | "is" | "for" | "times" | "body" | "end" | Over["how"] | "each";
+/** Why a def is lifted out of a function; it names the def: `f.on_x`, `f.after_x`, `f.let_x`, `f.if_a_b`, `f.pick_a_b`, `f.when_a_b`, `f.is_a_b`, `f.for_x`, `f.times_x`, `f.body_x`, `f.end_x`, `f.some_x`, `f.every_x`, `f.filter_x`, `f.map_x`, `f.each_x`. */
+type Role = "on" | "after" | "let" | "if" | "pick" | "when" | "is" | "for" | "times" | "body" | "end" | Over["how"] | "each";
 
 /** For each role, what a lifted def holds, for its doc line, and the statement that needs it, for messages. */
 const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; readonly needs: string }>> = {
@@ -150,7 +150,7 @@ const ROLES: Readonly<Record<Role, { readonly doc: (on: string) => string; reado
   let: { doc: (on) => `after its local ${on}`, needs: "local" },
   if: { doc: (on) => `from its if on ${on}`, needs: "condition" },
   pick: { doc: (on) => `the value it picks by ${on}`, needs: "condition" },
-  or: { doc: (on) => `its fallback for ${on}`, needs: "fallback" },
+  when: { doc: (on) => `the value it gives by whether ${on} is present`, needs: "optional value" },
   is: { doc: (on) => `its tag test on ${on}`, needs: "tag test" },
   for: { doc: (on) => `its loop over each ${on}`, needs: "loop" },
   times: { doc: (on) => `its loop that counts ${on}`, needs: "loop" },
@@ -393,10 +393,10 @@ function valueLowerer(decls: ReadonlyMap<string, Decl>, names: Names, sigs: Read
         return { t: "ctor", ctor: MAYBE.none, args: [] };
       case "some":
         return { t: "ctor", ctor: MAYBE.some, args: [value(v.value, innerOf(v.k), scope)] };
-      case "or": {
-        if (!isCheap(v.otherwise)) return lifted ? lifted.or(v, want, scope) : undefinable(v.at);
+      case "when": {
+        if (!isInBase(v)) return lifted ? lifted.when(v, want, scope) : undefinable(v.at);
         const inner = innerOf(want);
-        return calling(want.k === "maybe" ? "Maybe.or" : "Maybe.default", text("&2"), text(bendTypeOf(inner, decls, names.types)), value(v.of, optionalOf(inner), scope), value(v.otherwise, want, scope));
+        return calling(want.k === "maybe" ? "Maybe.or" : "Maybe.default", text("&2"), text(bendTypeOf(inner, decls, names.types)), value(v.of, optionalOf(inner), scope), value(v.none, want, scope));
       }
       case "lit":
         return literal(v, want);
@@ -453,8 +453,11 @@ const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 /** Whether computing `v` costs nothing, so it can be computed where it might not be needed: a variable or a literal (an enum's is a `make`). */
 const isCheap = (v: Value): boolean => v.v === "var" || v.v === "lit" || v.v === "none" || (v.v === "make" && v.fields.size === 0);
 
-/** The values inside `v` that are computed where `v` is: a `pick`'s sides, an `or`'s fallback and an `over`'s body are computed in its helper. */
-const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? [v.list] : v.v === "or" ? [v.of] : partsOf(v));
+/** Whether Base has a def for `v`: it only falls back to a value that costs nothing. */
+const isInBase = (v: When): boolean => fallsBack(v) && isCheap(v.none);
+
+/** The values inside `v` that are computed where `v` is: a `pick`'s sides, a `when`'s sides and an `over`'s body are computed in its helper. */
+const computedWith = (v: Value): readonly Value[] => (v.v === "pick" ? [v.cond] : v.v === "over" ? [v.list] : v.v === "when" ? [v.of] : partsOf(v));
 
 /** The first read of a field of something other than a variable, that `v` needs before it can be lowered; the value it reads from needs none. */
 const unnamed = (v: Value): FieldRead | undefined => {
@@ -465,8 +468,8 @@ const unnamed = (v: Value): FieldRead | undefined => {
   return v.v === "field" && v.of.v !== "var" ? v : undefined;
 };
 
-/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field, to compute a fallback and to go through a list, and only a def's body holds a `match`. */
-const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || (v.v === "over" && v.how !== "count") || (v.v === "or" && !isCheap(v.otherwise)) || partsOf(v).some(needsDef);
+/** Whether `v` holds a value that only a def can compute: Bend matches to pick, to test a tag, to read a field, to open an optional and to go through a list, and only a def's body holds a `match`. */
+const needsDef = (v: Value): boolean => v.v === "pick" || v.v === "is" || v.v === "field" || (v.v === "over" && v.how !== "count") || (v.v === "when" && !isInBase(v)) || partsOf(v).some(needsDef);
 
 /** The developer's variables `v` reads, as one name for a def. */
 const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf(v).flatMap((name) => scope.made.get(name) ?? [name]).map(bendName))].join("_") || "literal";
@@ -522,12 +525,12 @@ const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(p
 
 type ValueLowerer = ReturnType<typeof valueLowerer>;
 
-/** Lowers what a def returns: a statement list, or one `pick`, `or`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
+/** Lowers what a def returns: a statement list, or one `pick`, `when`, `is` or `over` as a call of its helper; and `once`, one value in a def of its own, and the call of that. */
 type Paths = {
   readonly block: (stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
   readonly once: (role: Role, on: string, v: Value, scope: Scope) => Expr;
   readonly pick: (v: Pick, scope: Scope) => Expr;
-  readonly or: (v: Or, scope: Scope) => Expr;
+  readonly when: (v: When, scope: Scope) => Expr;
   readonly is: (v: Is, scope: Scope) => Expr;
   readonly over: (v: Over, scope: Scope) => Expr;
 };
@@ -754,18 +757,19 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     return call(chooses, scope, { host: cond, value: l.value(v.cond, { k: "bool" }, scope) });
   };
 
-  /** Return what `v` gives, from a helper that takes the optional value first and computes the fallback where it is absent; and the call of it. */
-  const or = (v: Or, scope: Scope): Expr => {
+  /** Return the side of `v` for whether its optional value is present, from a helper that takes that value first; and the call of it. */
+  const when = (v: When, scope: Scope): Expr => {
+    const k = l.typed(v.of, scope);
+    // A value with no type has a problem, which lowering it reports.
+    if (!k) return l.value(v.of, optionalOf(returns), scope);
     const reads = readNames(v.of, scope);
-    const bend = l.fresh(`or_${reads}`, scope);
+    const bend = l.fresh(`when_${reads}`, scope);
     // No host variable has a space in its name, so the optional's can't clash with one.
-    const tested = `or ${bend}`;
-    const k = optionalOf(innerOf(returns));
-    const inner: Value = { v: "var", name: presentOf(tested), at: v.at };
-    const side = (value: Value): readonly Stmt[] => [{ s: "return", value, at: v.at }];
-    const present: Value = returns.k === "maybe" ? { v: "some", value: inner, k: returns, at: v.at } : inner;
-    const on: Branch = { s: "branch", on: tested, arms: [{ tags: ["some"], body: side(present) }], otherwise: side(v.otherwise), at: v.at };
-    const chooses = lift("or", reads, [on], withLocal(scope, tested, bend, k), { go: "nowhere", at: v.at }, bend);
+    const tested = `when ${bend}`;
+    const side = (value: Value): Stmt => ({ s: "return", value, at: v.at });
+    const inner: Stmt = { s: "let", name: v.name, k: innerOf(k), value: { v: "var", name: presentOf(tested), at: v.at }, at: v.at };
+    const on: Branch = { s: "branch", on: tested, arms: [{ tags: ["some"], body: [inner, side(v.some)] }], otherwise: [side(v.none)], at: v.at };
+    const chooses = lift("when", reads, [on], withLocal(scope, tested, bend, k), { go: "nowhere", at: v.at }, bend);
     return call(chooses, scope, { host: tested, value: l.value(v.of, k, scope) });
   };
 
@@ -913,7 +917,7 @@ function pathsTo(returns: K, fn: HostFn, name: string, l: ValueLowerer, typeOf: 
     }
   };
 
-  return { block, once, pick, or, is, over };
+  return { block, once, pick, when, is, over };
 }
 
 /** Lower one function to its def, after the helper defs it needs. `lowererWith` makes the value lowerer its paths share. */
@@ -922,7 +926,7 @@ function lowerFunction(fn: HostFn, name: string, decls: ReadonlyMap<string, Decl
   const pathsOf = (returns: K): Paths => pathsTo(returns, fn, name, l, typeOf, helpers);
   const l: ValueLowerer = lowererWith({
     pick: (v, want, scope) => pathsOf(want).pick(v, scope),
-    or: (v, want, scope) => pathsOf(want).or(v, scope),
+    when: (v, want, scope) => pathsOf(want).when(v, scope),
     is: (v, scope) => pathsOf({ k: "bool" }).is(v, scope),
     over: (v, scope) => pathsOf(overKind(v)).over(v, scope),
   });

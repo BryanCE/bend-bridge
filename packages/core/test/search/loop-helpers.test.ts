@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import { findProofs, type BendLaw } from "../../src/index.ts";
-import { amountIsKept, at, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lowered, NO_EARLIER, none, of, onlyPays, PROVEN, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
+import { addEach, amountIsKept, at, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, firstPayWins, gate, law, lit, lowered, NAT, natLemmas, NO_EARLIER, none, of, onlyPays, PROVEN, refundedIsFinal, search, some, stepsWith, T, v } from "./fixtures.ts";
 
 test("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", () => {
   const refusal = (expected: string, observed: string, note = ""): string =>
@@ -35,7 +35,7 @@ test("a goal stuck in a loop's body gives helper laws about the loop, from the v
 describe("about real loops", () => {
   test("the lowered loops have the shapes these laws are about", () => {
     const loops = lowered.defs.map((d) => d.name).filter((name) => /\.(?:for|body)_/.test(name));
-    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e"]);
+    expect(loops).toEqual(["replay.for_e", "countFrom.body_e", "countFrom.for_e", "onlyPays.body_e", "onlyPays.for_e", "addEach.for_e"]);
   });
 
   test("a loop that only steps: found by induction on its list, with no helper law", () => {
@@ -54,6 +54,18 @@ describe("about real loops", () => {
     expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n", type: "Nat" }]);
     expect(printExpr(found[0]!.law.lhs)).toBe("P.replay.for_e(events, T.Refunded{n})");
     expect(gate([amountIsKept], found)).toBe(PROVEN);
+  }, T);
+
+  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", () => {
+    const zero = lit(NAT, 0);
+    const addsNothing = law("adds_nothing", { events: EVENTS }, of(addEach, v("events"), zero), zero, [], NAT);
+    const { found, open } = search([addsNothing], undefined, undefined, natLemmas);
+    expect(open).toEqual([]);
+    expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing.helper1", "adds_nothing"], ["adds_nothing", undefined]]);
+    expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }]);
+    expect(printExpr(found[0]!.law.lhs)).toBe("P.addEach.for_e(events, 0n, 0n)");
+    expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
+    expect(gate([addsNothing], found)).toBe(PROVEN);
   }, T);
 
   describe("with a computed `if` in its body", () => {

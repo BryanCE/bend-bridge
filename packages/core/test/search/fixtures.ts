@@ -133,6 +133,8 @@ export const countFrom = fnOf("countFrom", { events: EVENTS, start: COUNT }, COU
 export const count = fnOf("count", { events: EVENTS }, COUNT, ret(of(countFrom, v("events"), none)));
 /** Whether there are events and each is a payment. */
 export const onlyPays = fnOf("onlyPays", { events: EVENTS }, BOOL, local("only", BOOL, lit(BOOL, false)), eachEvent(ifPay([set("only", lit(BOOL, true))], [ret(lit(BOOL, false))])), ret(v("only")));
+// `for (const e of events) out = out + x;`
+export const addEach = fnOf("addEach", { events: EVENTS, x: NAT }, NAT, local("out", NAT, lit(NAT, 0)), eachEvent(set("out", op("nat.add", v("out"), v("x")))), ret(v("out")));
 /** `let <carried> = start; for (let i = 0; i < n; i++) { <carried> = next; } return <carried>;` */
 const counts = (name: string, params: Record<string, K>, k: K, carried: string, start: Value, next: Value): HostFn =>
   fnOf(name, { n: NAT, ...params }, k, local(carried, k, start), { s: "count", index: "i", from: lit(NAT, 0), to: v("n"), body: [set(carried, next)], at }, ret(v(carried)));
@@ -172,7 +174,7 @@ export const reduce = fnOf("reduce", { account: ACCOUNT, action: ACTION }, ACCOU
 }));
 // `return !account.suspended && account.seats < seatLimit(account.plan);`
 export const canInvite = fnOf("canInvite", { account: ACCOUNT }, BOOL, ret(op("bool.and", op("bool.not", field("account", "suspended")), op("nat.lt", field("account", "seats"), of(seatLimit, field("account", "plan"))))));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite];
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, reduce, canInvite];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

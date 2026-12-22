@@ -128,9 +128,9 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return value.k.k === "maybe" && value.k.style === "null" ? null : undefined;
     case "some":
       return yield* evaluate(value.value, vars, decls);
-    case "or": {
+    case "when": {
       const of = yield* evaluate(value.of, vars, decls);
-      return isAbsent(of) ? yield* evaluate(value.otherwise, vars, decls) : of;
+      return isAbsent(of) ? yield* evaluate(value.none, vars, decls) : yield* evaluate(value.some, new Map(vars).set(value.name, of), decls);
     }
     case "lit":
       return value.value;

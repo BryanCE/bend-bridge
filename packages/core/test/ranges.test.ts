@@ -204,7 +204,13 @@ describe("minimum and maximum", () => {
 
 describe("optional numbers", () => {
   const maybe = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
-  const or = (of: Operand, otherwise: Operand): Value => ({ v: "or", of: v(of), otherwise: v(otherwise), at });
+  const opens = (of: Operand, name: string, some: Operand, none: Operand): Value => ({ v: "when", of: v(of), name, some: v(some), none: v(none), at });
+  // A frontend names each inner value anew.
+  let named = 0;
+  const or = (of: Operand, none: Operand): Value => {
+    const name = `there${named++}`;
+    return opens(of, name, name, none);
+  };
   const g = (...body: Stmt[]) => check(fn("f", { total: NAT, discount: maybe(NAT), small: maybe(U32) }, body));
   const present = (on: string, ...body: Stmt[]): Stmt => ({ s: "branch", on, at, arms: [{ tags: ["none"], body: [ret(0)] }, { tags: ["some"], body }], otherwise: [] });
 
@@ -225,6 +231,22 @@ describe("optional numbers", () => {
   test("a value with a fallback holds what either side does", () => {
     expect(g(ret(op("nat.mul", or("small", 7), 2 ** 21)))).toEqual([]);
     expect(g(ret(op("nat.mul", or("small", 2 ** 40), 2 ** 21)))).toEqual([exceeds("f", "nat.mul", 2n ** 61n)]);
+  });
+
+  test("where a value opens an optional, a comparison on its inner value guards a subtraction, and a guard names the optional", () => {
+    const less = op("nat.sub", "total", "d");
+    expect(g(ret(opens("discount", "d", pick(op("nat.ge", "total", "d"), less, 0), 0)))).toEqual([]);
+    expect(g(ret(opens("discount", "d", pick(op("nat.ge", "d", 1), less, 0), 0)))).toEqual([guard("nat.sub", "total", "discount")]);
+    expect(g(iff(op("nat.ge", "total", opens("discount", "e", op("nat.add", "e", 1), 1)), [ret(op("nat.sub", "total", opens("discount", "d", op("nat.add", "d", 1), 1)))]), ret(0))).toEqual([]);
+    expect(g(ret(op("nat.sub", "total", opens("discount", "d", op("nat.add", "d", 1), 0))))).toEqual([
+      { ...guard("nat.sub", "total", "discount == null ? 0 : (discount + 1)"), guard: "total >= (discount == null ? 0 : (discount + 1))" },
+    ]);
+  });
+
+  test("an inner value has the range of the optional's type, and each side is checked", () => {
+    expect(g(ret(opens("small", "s", op("nat.mul", "s", 2 ** 21), 0)))).toEqual([]);
+    expect(g(ret(opens("discount", "d", op("nat.mul", "d", "d"), 0)))).toEqual([exceeds("f", "nat.mul", NAT_TOP ** 2n)]);
+    expect(g(ret(opens("discount", "d", "d", op("nat.sub", "total", 1))))).toEqual([guard("nat.sub", "total", "1")]);
   });
 
   test("a test for absence is spelled as the host does", () => {

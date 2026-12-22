@@ -700,7 +700,9 @@ describe("host IR -> Bend", () => {
       const MAYBE_NAT = orUndefined(NAT);
       const none = (k: K): Value => ({ v: "none", k, at });
       const some = (k: K, value: Value): Value => ({ v: "some", value, k, at });
-      const or = (of: Value, otherwise: Value): Value => ({ v: "or", of, otherwise, at });
+      const opens = (of: Value, name: string, present: Value, absent: Value): Value => ({ v: "when", of, name, some: present, none: absent, at });
+      /** `of ?? absent`, of the optional type `k` when `absent` may be absent too. */
+      const or = (of: Value, absent: Value, k?: K): Value => opens(of, "there", k ? some(k, v("there")) : v("there"), absent);
       const is = (of: Value, type: K, ...tags: string[]): Value => ({ v: "is", of, type, tags, at });
       const bool = (value: boolean): Value => ({ v: "lit", k: BOOL, value, at });
       const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
@@ -727,24 +729,54 @@ describe("host IR -> Bend", () => {
         const { module, run } = await agreed(
           fn("less", { total: NAT, discount: MAYBE_NAT }, NAT, ret(op("nat.sub", v("total"), or(v("discount"), nat(0))))),
           fn("fee", { discount: MAYBE_NAT, total: NAT }, NAT, ret(or(v("discount"), op("nat.add", v("total"), nat(1))))),
-          fn("either", { a: MAYBE_NAT, b: MAYBE_NAT }, MAYBE_NAT, ret(or(v("a"), v("b")))),
-          fn("first", { a: MAYBE_NAT, b: MAYBE_NAT, c: NAT }, MAYBE_NAT, ret(or(v("a"), or(v("b"), some(MAYBE_NAT, v("c")))))),
+          fn("either", { a: MAYBE_NAT, b: MAYBE_NAT }, MAYBE_NAT, ret(or(v("a"), v("b"), MAYBE_NAT))),
+          fn("first", { a: MAYBE_NAT, b: MAYBE_NAT, c: NAT }, MAYBE_NAT, ret(or(v("a"), or(v("b"), some(MAYBE_NAT, v("c")), MAYBE_NAT), MAYBE_NAT))),
         );
         expect(module).toContain("  Nat.sub(total, Maybe.default(&2, Nat, discount, 0n))");
         expect(module).toContain([
-          "# fee, its fallback for discount.",
-          "def fee.or_discount(or_discount: Maybe<&2, Nat>, total: Nat) -> Nat:",
-          "  match or_discount:",
+          "# fee, the value it gives by whether discount is present.",
+          "def fee.when_discount(when_discount: Maybe<&2, Nat>, total: Nat) -> Nat:",
+          "  match when_discount:",
           "    case None{}: Nat.add(total, 1n)",
-          "    case Some{or_discount}: or_discount",
+          "    case Some{when_discount}: when_discount",
           "",
           "def fee(discount: Maybe<&2, Nat>, total: Nat) -> Nat:",
-          "  fee.or_discount(discount, total)",
+          "  fee.when_discount(discount, total)",
         ].join("\n"));
         expect([run("less", 9, undefined), run("less", 9, 4), run("fee", undefined, 9), run("fee", 4, 9)]).toEqual([9, 5, 10, 4]);
         expect([run("either", undefined, undefined), run("either", 1, 2), run("either", undefined, 2)]).toEqual([undefined, 1, 2]);
         expect([run("first", undefined, undefined, 3), run("first", undefined, 2, 3), run("first", 1, 2, 3)]).toEqual([3, 2, 1]);
       }, T);
+
+      test("a value that opens an optional variable, and reads its inner value where it is present", async () => {
+        const off = (absent: Value): Value => opens(v("coupon"), "c", { v: "field", of: v("c"), field: "percent", at }, absent);
+        const { module, run } = await agreed(
+          fn("off", { coupon: orUndefined(COUPON) }, NAT, ret(off(nat(0)))),
+          fn("maybeOff", { coupon: orUndefined(COUPON) }, MAYBE_NAT, ret(opens(v("coupon"), "c", some(MAYBE_NAT, { v: "field", of: v("c"), field: "percent", at }), none(MAYBE_NAT)))),
+          fn("left", { total: NAT, coupon: orUndefined(COUPON) }, NAT, local("rest", NAT, op("nat.sub", v("total"), off(v("total")))), ret(op("nat.add", v("rest"), nat(1)))),
+          fn("both", { a: MAYBE_NAT, b: MAYBE_NAT }, NAT, ret(opens(v("a"), "x", opens(v("b"), "y", op("nat.add", v("x"), v("y")), v("x")), nat(0)))),
+        );
+        expect(module).toContain(["def off.when_coupon(when_coupon: Maybe<&2, T.Coupon>) -> Nat:", "  match when_coupon:", "    case None{}: 0n", "    case Some{when_coupon}:", "      match when_coupon:"].join("\n"));
+        expect([run("off", undefined), run("off", { percent: 20 }), run("maybeOff", undefined), run("maybeOff", { percent: 20 })]).toEqual([0, 20, undefined, 20]);
+        expect([run("left", 50, undefined), run("left", 50, { percent: 20 })]).toEqual([1, 31]);
+        expect([run("both", undefined, 2), run("both", 1, undefined), run("both", 1, 2)]).toEqual([0, 1, 3]);
+      }, T);
+
+      test("a value that opens an optional field or the result of a call", async () => {
+        const coupon: Value = { v: "field", of: v("basket"), field: "coupon", at };
+        const cut = (of: Value): Value => opens(of, "c", op("nat.add", { v: "field", of: v("c"), field: "percent", at }, v("extra")), v("extra"));
+        const { run } = await agreed(
+          fn("couponFor", { total: NAT }, orUndefined(COUPON), iff(op("nat.gt", v("total"), nat(100)), [ret(some(orUndefined(COUPON), make(COUPON, undefined, { percent: nat(10) })))]), ret(none(orUndefined(COUPON)))),
+          fn("ofField", { basket: BASKET, extra: NAT }, NAT, ret(cut(coupon))),
+          fn("ofCall", { total: NAT, extra: NAT }, NAT, ret(cut({ v: "call", fn: "couponFor", args: [v("total")], at }))),
+        );
+        expect([run("ofField", { total: 5 }, 3), run("ofField", { total: 5, coupon: { percent: 20 } }, 3)]).toEqual([3, 23]);
+        expect([run("ofCall", 100, 3), run("ofCall", 101, 3)]).toEqual([3, 13]);
+      }, T);
+
+      test("an inner value named as something the function already has is refused", () => {
+        expect(lower(fn("f", { a: MAYBE_NAT, b: NAT }, NAT, ret(opens(v("a"), "b", v("b"), nat(0))))).problems).toEqual([{ where: at, problem: "`b` is bound again where it already has a value", fix: "give each local a name of its own" }]);
+      });
 
       test("a test for absence as the condition of an `if`", async () => {
         const { module, run } = await agreed(fn("missing", { note: orNull(STRING), up: BOOL }, BOOL, iff(op("bool.and", is(v("note"), orNull(STRING), "none"), v("up")), [ret(bool(true))]), ret(bool(false))));

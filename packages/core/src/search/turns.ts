@@ -4,12 +4,13 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
+import type { Refusal } from "../bend-failure.ts";
 import type { Disproof, FoundProof } from "../find-proof.ts";
 import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { provenName } from "./candidate.ts";
 import type { Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, loopHelpers, type Helper } from "./helper-laws.ts";
+import { choiceHelpers, claimOf, constantHelpers, loopHelpers, type Helper } from "./helper-laws.ts";
 import { shapesOf, type Shape } from "./shapes.ts";
 
 /** The most helper laws tried for one law. */
@@ -64,20 +65,28 @@ function helperName(law: BendLaw, found: readonly FoundProof[]): string {
   return `${law.name}.helper${n}`;
 }
 
+/** The goals of `open` Bend refused, those of the simplest shape first. A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone. */
+const refusedGoals = ({ answers }: Unproven): readonly Refusal[] =>
+  [...answers.values()].toSorted((a, b) => a.shape - b.shape).flatMap(({ outcome }) => (outcome.kind === "mismatch" ? [outcome] : []));
+
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
-function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
-  const { law, answers } = open;
+export function* helpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
+  const { law } = open;
   const last = lastAnswer(open)?.outcome;
   if (last?.kind === "mismatch") yield* loopHelpers(last, (fn) => typeOf(fn, law));
-  // A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone.
-  for (const { outcome } of [...answers.values()].toSorted((a, b) => a.shape - b.shape)) if (outcome.kind === "mismatch") yield* choiceHelpers(outcome, law.type);
+  for (const goal of refusedGoals(open)) yield* choiceHelpers(goal, law.type);
 }
 
-/** Try the helper laws for `open`; whether one was found. */
-export function help(context: Context, open: Unproven): boolean {
+/** The helper laws to try for `open` when nothing else finds it: those that keep every constant a loop carries. */
+export function* lastHelpersFor({ typeOf }: Context, open: Unproven): Generator<Helper> {
+  for (const goal of refusedGoals(open)) yield* constantHelpers(goal, (fn) => typeOf(fn, open.law));
+}
+
+/** Try `helpers` for `open`, as many as it has left; whether one was found. */
+export function help(context: Context, open: Unproven, helpers: Iterable<Helper>): boolean {
   const { found, stated, ways } = context;
   const { law } = open;
-  for (const helper of helpersFor(context, open)) {
+  for (const helper of helpers) {
     if (open.helpers === MAX_HELPERS) return false;
     const claim = claimOf(helper.law);
     if (stated.has(claim)) continue;

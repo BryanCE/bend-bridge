@@ -9,7 +9,7 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { mapOwnValues, mapParts, opened, ownValues, partsOf, presentOf, roundVariable, sourceName, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, mapOwnValues, mapParts, opened, ownValues, partsOf, presentOf, roundVariable, sourceName, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, Field, K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -63,13 +63,17 @@ const opposed = (v: Extract<Value, { v: "over" }>): readonly Change<Value>[] => 
   }
 };
 
+/** `v` always computed as where its optional value is absent, when that differs from what it is where it is present. */
+const alwaysAbsent = (v: Extract<Value, { v: "when" }>): readonly Change<Value>[] =>
+  codeOf(v.some) === codeOf(v.none) ? [] : [{ to: v.none, at: v.at, change: fallsBack(v) ? "always uses the fallback" : "always takes the value as absent" }];
+
 /** The changes to `v` itself, leaving its parts as they are. */
 const ownChanges = (v: Value): readonly Change<Value>[] => {
   switch (v.v) {
     case "pick": return swapped(v);
     case "is": return [negated(v)];
     case "over": return opposed(v);
-    case "or": return [{ to: v.otherwise, at: v.at, change: "always uses the fallback" }];
+    case "when": return alwaysAbsent(v);
     case "var":
     case "field":
     case "make":
@@ -90,7 +94,7 @@ const changesInside = (v: Value): readonly Change<Value>[] =>
     return around(sameAsOpposed ? changesInside(part) : changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)));
   });
 
-/** Each `pick` in `v` swapped, each `is` negated, each `over` opposed and each `or` only its fallback, at any depth, as the whole of `v` with that change. */
+/** Each `pick` in `v` swapped, each `is` negated, each `over` opposed and each `when` only its `none` side, at any depth, as the whole of `v` with that change. */
 const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...changesInside(v)];
 
 const nameOf = (path: Path, name: string): string => path.aliases.get(name) ?? name;
@@ -101,7 +105,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "var": return sourceName(value.name);
     case "none": return value.k.k === "maybe" && value.k.style === "null" ? "null" : "undefined";
     case "some": return shown(value.value, decls);
-    case "or": return "a value with a fallback";
+    case "when": return "a value that may be absent";
     case "field": return value.of.v === "var" || value.of.v === "field" ? `${shown(value.of, decls)}.${value.field}` : `${value.field} of ${shown(value.of, decls)}`;
     case "pick": return "a value picked by a condition";
     case "lit": return JSON.stringify(value.value);
@@ -154,7 +158,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "list":
       case "join":
       case "over":
-      case "or": return undefined;
+      case "when": return undefined;
     }
   };
 
@@ -419,7 +423,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 /**
  * Every single change to `source` that keeps its types, in source order: each `return` given another
  * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, each `some`
- * and `every` in place of the other, each `filter` keeping the other items, each `or` only its fallback,
+ * and `every` in place of the other, each `filter` keeping the other items, each `when` only its `none` side,
  * each `set` of a computed value left out, each `break` going on with its loop and each counted loop one round
  * shorter. None gives what `source` already gave.
  */

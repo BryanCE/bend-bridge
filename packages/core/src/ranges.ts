@@ -15,7 +15,7 @@
  *
  * @module
  */
-import { innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, innerOf, kindOf, opened, overKind, ownValues, partsOf, presentOf, roundVariable, setIn, sourceName, type HostFn, type HostLaw, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Decl, K, NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import type { OpName } from "./ops.ts";
@@ -40,6 +40,7 @@ export type RangeFinding =
 type OpValue = Extract<Value, { v: "op" }>;
 type Pick = Extract<Value, { v: "pick" }>;
 type Over = Extract<Value, { v: "over" }>;
+type When = Extract<Value, { v: "when" }>;
 type Branch = Extract<Stmt, { s: "branch" }>;
 type Arithmetic = "nat.add" | "nat.sub" | "nat.mul" | "nat.div" | "nat.mod" | "nat.min" | "nat.max" | "int.add" | "int.sub" | "int.mul" | "int.neg";
 type Relation = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
@@ -280,6 +281,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       },
     });
 
+  /** The optional value each `when` met so far opens, by the name of its inner value: the app has no such name, so a guard spells the optional. */
+  const optionals = new Map<string, Value>();
+
+  /** The names `v`'s `some` side sees. An optional and its inner value are one number, so they have one key. */
+  const namesInside = (path: Path, v: When, over: PastType): Names => {
+    optionals.set(v.name, v.of);
+    return new Map(path.names).set(v.name, { key: keyOf(path, v.of), k: innerOf(typeOf(path, v.of) ?? fn.ret), from: undefined, over });
+  };
+
   /** The key of the value `v` has: equal for two expressions that compute the same thing from the same values. */
   const keyOf = (path: Path, v: Value): string => {
     const inner = (): string => partsOf(v).map((x) => keyOf(path, x)).join(",");
@@ -297,7 +307,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "none": return keyFor("none");
       // A present value and the optional that holds it are one number.
       case "some": return keyOf(path, v.value);
-      case "or": return keyFor(`or ${inner()}`);
+      case "when": return keyFor(`when ${keyOf(path, v.of)},${keyOf({ ...path, names: namesInside(path, v, NOTHING_OVER) }, v.some)},${keyOf(path, v.none)}`);
       case "call": return keyFor(`call ${v.fn} ${inner()}`);
       case "list":
       case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
@@ -317,7 +327,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "is":
       case "none": return UNKNOWN;
       case "some": return reachOf(path, v.value);
-      case "or": return either(reachOf(path, v.of), reachOf(path, v.otherwise));
+      case "when": return either(reachOf(whenPresent(path, v), v.some), reachOf(path, v.none));
       case "var": return { range: undefined, over: path.names.get(v.name)?.over ?? NOTHING_OVER };
       case "lit": return typeof v.value === "number" && Number.isInteger(v.value) ? { range: { lo: BigInt(v.value), hi: BigInt(v.value) }, over: NOTHING_OVER } : UNKNOWN;
       case "op": {
@@ -362,6 +372,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `path` inside the body of `v`, where its item is any the list can hold. */
   const withItem = (path: Path, v: Exclude<Over, { how: "count" }>): Path => holding(path, v.item, v.k, itemReach(reachOf(path, v.list), v.k));
+
+  /** `path` inside the `some` side of `v`, where its inner value is any the optional can hold. */
+  const whenPresent = (path: Path, v: When): Path => {
+    const { range, over } = reachOf(path, v.of);
+    return { ...path, names: namesInside(path, v, over), ranges: range ? new Map(path.ranges).set(keyOf(path, v.of), range) : path.ranges };
+  };
 
   const reachOf = (path: Path, v: Value): Reach => {
     const { range, over } = computed(path, v);
@@ -461,13 +477,19 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     const operand = (x: Value): string => {
       const same = sameNumber(x);
       if (same) return operand(same);
-      return x.v === "pick" || x.v === "or" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x);
+      const of = x.v === "var" ? optionals.get(x.name) : undefined;
+      if (of) return operand(of);
+      return x.v === "pick" || x.v === "when" || x.v === "is" || (x.v === "op" && x.op !== "nat.div" && x.op !== "bool.not" && x.op !== "int.neg") ? `(${spelled(x)})` : spelled(x);
     };
     switch (v.v) {
-      case "var": return sourceName(v.name);
+      case "var": {
+        const of = optionals.get(v.name);
+        return of ? spelled(of) : sourceName(v.name);
+      }
       case "none": return v.k.k === "maybe" && v.k.style === "null" ? "null" : "undefined";
       case "some": return spelled(v.value);
-      case "or": return `${operand(v.of)} ?? ${operand(v.otherwise)}`;
+      // `== null` is true of both spellings of absent.
+      case "when": return fallsBack(v) ? `${operand(v.of)} ?? ${operand(v.none)}` : `${operand(v.of)} == null ? ${operand(v.none)} : ${operand(v.some)}`;
       case "field": return `${operand(v.of)}.${v.field}`;
       case "pick": return `${operand(v.cond)} ? ${operand(v.yes)} : ${operand(v.no)}`;
       case "is": return spelledTest(v, operand(v.of));
@@ -491,7 +513,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   const compared = (v: Value): string => {
     const same = sameNumber(v);
     if (same) return compared(same);
-    return v.v === "pick" || v.v === "or" ? `(${spelled(v)})` : spelled(v);
+    const of = v.v === "var" ? optionals.get(v.name) : undefined;
+    if (of) return compared(of);
+    return v.v === "pick" || v.v === "when" ? `(${spelled(v)})` : spelled(v);
   };
 
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
@@ -524,6 +548,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (v.v === "over" && v.how !== "count") {
       check(path, v.list);
       check(withItem(path, v), v.body);
+      return;
+    }
+    if (v.v === "when") {
+      check(path, v.of);
+      check(whenPresent(path, v), v.some);
+      check(path, v.none);
       return;
     }
     const [a, b = a] = partsOf(v);

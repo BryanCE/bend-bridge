@@ -41,4 +41,17 @@ describe("about counted loops", () => {
     expect(own!.how.uses).toEqual(["L.stays_up.helper1"]);
     expect(gate([staysUp], found)).toBe(PROVEN);
   }, T);
+
+  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", () => {
+    const addsNothing = law("adds_nothing", { n: NAT }, of(repeat, v("n"), zero), zero, [], NAT);
+    const { found, open } = search([addsNothing], undefined, undefined, natLemmas);
+    expect(open).toEqual([]);
+    expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing.helper1", "adds_nothing"], ["adds_nothing", undefined]]);
+    const [helper, own] = found;
+    expect(helper!.law.params).toEqual([{ name: "left", type: "Nat" }, { name: "i", type: "Nat" }]);
+    expect(printExpr(helper!.law.lhs)).toBe("P.repeat.times_i(left, i, 0n, 0n)");
+    expect(helper!.how).toEqual({ method: "induction", on: ["left"], uses: [] });
+    expect(own!.how.uses).toEqual(["L.adds_nothing.helper1"]);
+    expect(gate([addsNothing], found)).toBe(PROVEN);
+  }, T);
 });

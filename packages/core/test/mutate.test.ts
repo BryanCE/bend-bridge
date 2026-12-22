@@ -309,17 +309,25 @@ describe("mutants of optional values", () => {
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
   const some = (value: Value): Value => ({ v: "some", value, k: MAYBE_NAT, at });
   const none: Value = { v: "none", k: MAYBE_NAT, at };
-  const or: Value = { v: "or", of: v("discount"), otherwise: nat(0), at };
+  const or: Value = { v: "when", of: v("discount"), name: "there", some: v("there"), none: nat(0), at };
   const params = { discount: MAYBE_NAT, limit: NAT };
   const less = fn("less", params, SIZE, { s: "if", cond: { v: "op", op: "nat.gt", args: [or, v("limit")], at }, yes: [ret(make(SIZE, "large"))], no: [], at }, ret(make(SIZE, "small")));
   const capped = fn("capped", params, MAYBE_NAT, on("discount", { none: [ret(none)] }), ret(some(v("discount"))));
   const inner = fn("inner", params, NAT, on("discount", { none: [ret(nat(0))], some: [ret(nat(1))] }));
   const kept = fn("kept", params, MAYBE_NAT, { s: "let", name: "d", k: MAYBE_NAT, value: v("discount"), at }, on("d", { some: [{ s: "set", name: "d", value: some(v("limit")), at }] }), ret(v("d")));
 
-  test("an `or` gets one that always gives its fallback", () => {
+  test("a value that falls back gets one that always gives its fallback", () => {
     expect(changes(less).filter((c) => c === "always uses the fallback")).toHaveLength(1);
     const fee = (value: Value): HostFn => fn("fee", { discount: MAYBE_NAT }, NAT, ret(value));
     expect(mutantsOf(fee(or), decls)).toEqual([{ fn: fee(nat(0)), at, change: "always uses the fallback" }]);
+  });
+
+  test("a value that opens an optional gets one that takes it as absent, unless both sides are the same", () => {
+    const opens = (present: Value): Value => ({ v: "when", of: v("discount"), name: "there", some: present, none: nat(0), at });
+    const fee = (value: Value): HostFn => fn("fee", { discount: MAYBE_NAT }, NAT, ret(value));
+    expect(mutantsOf(fee(opens({ v: "op", op: "nat.add", args: [v("there"), nat(1)], at })), decls)).toEqual([{ fn: fee(nat(0)), at, change: "always takes the value as absent" }]);
+    expect(mutantsOf(fee(opens(nat(0))), decls)).toEqual([]);
+    expect(changes(fn("off", { limit: NAT, discount: MAYBE_NAT }, NAT, ret(opens(v("there")))))).toContain("returns limit where it returned a value that may be absent");
   });
 
   test("each arm of a branch returns another value of its type, and what the arm already gives is no change", () => {

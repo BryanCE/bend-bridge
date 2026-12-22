@@ -334,7 +334,7 @@ describe("host IR, run in TypeScript", () => {
 
   describe("optional values", () => {
     const optional = (style: "null" | "undefined" | "nullish"): K => ({ k: "maybe", inner: NAT, style });
-    const or = (of: Value, otherwise: Value): Value => ({ v: "or", of, otherwise, at });
+    const or = (of: Value, none: Value): Value => ({ v: "when", of, name: "there", some: v("there"), none, at });
     const run = (f: HostFn, ...args: unknown[]): unknown => {
       const got = runHost(fns(f), decls, f.id, args);
       return got.kind === "value" ? got.value : got;
@@ -356,6 +356,15 @@ describe("host IR, run in TypeScript", () => {
       const f = fn("f", { a: optional("null") }, NAT, ret(or(v("a"), call("gone"))));
       expect([run(f, 0), run(f, null)]).toEqual([0, { kind: "stuck", why: "no function `gone`" }]);
       expect(run(fn("g", { a: optional("undefined") }, NAT, ret(or(v("a"), lit(NAT, 3)))), undefined)).toBe(3);
+    });
+
+    test("only the side for the value runs, and the inner value has its name only where it is present", () => {
+      const next: Value = { v: "op", op: "nat.add", args: [v("there"), lit(NAT, 1)], at };
+      const opens = (some: Value, none: Value): HostFn => fn("f", { a: optional("nullish") }, NAT, ret({ v: "when", of: v("a"), name: "there", some, none, at }));
+      const f = opens(next, lit(NAT, 9));
+      expect([run(f, 0), run(f, 4), run(f, null), run(f, undefined)]).toEqual([1, 5, 9, 9]);
+      expect(run(opens(call("gone"), lit(NAT, 9)), null)).toBe(9);
+      expect(run(opens(next, v("there")), null)).toEqual({ kind: "stuck", why: "`there` isn't bound (payments.ts)" });
     });
   });
 
