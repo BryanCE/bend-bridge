@@ -22,6 +22,13 @@ export const partsIn = (cx: Context, e: ObjectLiteralExpression): LiteralParts |
 /** What an object literal is written from: the value it spreads, and each field it writes. */
 export type Entries = { readonly spread: Expression | undefined; readonly written: ReadonlyMap<string, Expression> };
 
+/** The one value that `e` spreads, before the fields it sets, and the names of those; undefined for a literal written any other way. */
+export const spreadFirst = (e: ObjectLiteralExpression): { readonly spread: Expression; readonly names: readonly string[] } | undefined => {
+  const [first, ...rest] = e.properties;
+  const names = rest.map((p) => propertyIn(p)?.name);
+  return first && isSpreadAssignment(first) && names.every((name) => name !== undefined) ? { spread: first.expression, names } : undefined;
+};
+
 export const entriesOf = (cx: Context, e: ObjectLiteralExpression): Entries | undefined => {
   const parts = partsIn(cx, e);
   if (!parts) return undefined;

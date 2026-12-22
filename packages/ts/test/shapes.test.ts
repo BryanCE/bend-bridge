@@ -205,7 +205,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ['const x: Shipment = { ...state, status: "shipped" }; return on;', "`state` has no field days, and this object needs it", WRITE_IT],
     ['if (on && state.status === "placed") { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
     ['const next = { ...bill, note: "a" }; return on;', ...UNTYPED],
-    ["const next = { ...point }; return on;", ...UNTYPED],
+    ["const next = { ...point, z: now + 1 }; return on;", ...UNTYPED],
     ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { bill: { id, ...others } } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { tags: [first] } = parcel; return on;", "an array pattern inside an object pattern isn't translated yet", NAME_IT],
@@ -227,6 +227,17 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const found = [...cases.map(([, problem, fix]) => [problem, fix]), ["a rest pattern (`...others`) isn't translated yet", NAME_IT]];
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(found);
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
+}, T);
+
+test("an object whose structure equals two declared types is of the one it spreads", async () => {
+  const types = `${SHAPES.types}export interface Point { x: Nat; y: Nat }\nexport interface Offset { x: Nat; y: Nat }\n`;
+  const { fns, problems } = await read({ ...SHAPES, imports: SHAPES.imports.replace("Parcel,", "Offset, Parcel, Point,"), types }, "shapes-spread-type", "export function f(point: Point, offset: Offset): Nat { const next = { ...point }; const moved = { ...offset, x: next.x + 1 }; return moved.x; }\n");
+  expect(problems).toEqual([]);
+  expect(plain(fns.find((f) => f.name === "f")?.body)).toEqual([
+    { s: "let", name: "next", k: ref("Point"), value: make("Point", { x: field("point", "x"), y: field("point", "y") }) },
+    { s: "let", name: "moved", k: ref("Offset"), value: make("Offset", { x: op("nat.add", field("next", "x"), lit(NAT, 1)), y: field("offset", "y") }) },
+    ret(field("moved", "x")),
+  ]);
 }, T);
 
 describe("a union tagged by a boolean", () => {

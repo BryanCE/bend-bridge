@@ -9,8 +9,8 @@ import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Value, Where } from "@bend-bridge/core";
 import { type ArrayKind, type Items, sameItems } from "./arrays.ts";
 import { caseNamed } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
-import { type Entries, entriesOf, partsIn } from "./entries.ts";
+import { type Advice, type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
+import { type Entries, entriesOf, partsIn, spreadFirst } from "./entries.ts";
 import { fieldRead } from "./fields.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
@@ -87,8 +87,11 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
   return read && lifted(cx, { value: read, k: needed }, k).value;
 };
 
-/** An object of `type` that `e` makes from `entries`: each field the type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. `valueOf` reads what is written for a field of type `k`. */
-const assembled = async (cx: Context, e: Expression, type: Extract<K, { k: "ref" }>, entries: Entries, valueOf: (written: Expression, k: K | undefined) => Promise<Value | undefined>, scope: Scope): Promise<Value | undefined> => {
+/** A type the app declares, by its name. */
+type Declared = Extract<K, { k: "ref" }>;
+
+/** An object of `type` that `e` makes from `entries`: each field the type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. `valueOf` reads what is written for a field of type `k`. `read` is the value it spreads, where that is read already. */
+const assembled = async (cx: Context, e: Expression, type: Declared, entries: Entries, valueOf: (written: Expression, k: K | undefined) => Promise<Value | undefined>, scope: Scope, read?: Operand): Promise<Value | undefined> => {
   const d = cx.decls.get(type.name);
   const tagKey = d?.kind === "union" ? d.tagKey : undefined;
   const which = d?.kind === "union" ? await caseMade(cx, e, entries, d) : { tag: undefined };
@@ -97,7 +100,7 @@ const assembled = async (cx: Context, e: Expression, type: Extract<K, { k: "ref"
   const declared = fieldsOfCase(cx, type, which.tag);
   const fields = new Map<string, Value>();
   if (spread) {
-    const from = plainOnly(cx, spread, await cx.read.operand(cx, spread, undefined, scope), scope);
+    const from = plainOnly(cx, spread, read ?? (await cx.read.operand(cx, spread, undefined, scope)), scope);
     if (!from) return undefined;
     for (const [name, k] of declared) {
       if (written.has(name)) continue;
@@ -117,13 +120,38 @@ const assembled = async (cx: Context, e: Expression, type: Extract<K, { k: "ref"
   return { v: "make", type, tag: which.tag, fields, at };
 };
 
-/** An object literal. Where its place expects no type, it is of the declared type its structure equals. */
+const UNTYPED: Advice = ["this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)"];
+
+/** The object of `type` that `e` writes. `read` is the value it spreads, where that is read already. */
+const madeAs = async (cx: Context, e: ObjectLiteralExpression, type: Declared, scope: Scope, read?: Operand): Promise<Value | undefined> => {
+  const entries = entriesOf(cx, e);
+  return entries && assembled(cx, e, type, entries, (written, k) => cx.read.value(cx, written, k, scope), scope, read);
+};
+
+/** Whether a `k`, which `spread` writes, has each field of `names`: as a record, or as the one case that a union's value can be there. */
+const hasFields = async (cx: Context, spread: Expression, k: K, names: readonly string[]): Promise<boolean> => {
+  const d = declOf(cx, k);
+  if (d?.kind !== "record" && d?.kind !== "union") return false;
+  const cases = d.kind === "union" ? [...(await tagsOf(cx, spread, d.tagKey))] : [undefined];
+  const fields = fieldsOfCase(cx, k, cases[0]);
+  return cases.length === 1 && names.every((name) => fields.has(name));
+};
+
+/** The object `e` writes where neither its place nor its structure says which type it is: one of the type of the value it spreads, where it sets only fields that has. */
+const madeFromSpread = async (cx: Context, e: ObjectLiteralExpression, scope: Scope): Promise<Value | undefined> => {
+  const parts = spreadFirst(e);
+  if (!parts) return cx.refuse(e, ...UNTYPED);
+  const read = await cx.read.operand(cx, parts.spread, undefined, scope);
+  if (!read) return undefined;
+  return read.k.k === "ref" && (await hasFields(cx, parts.spread, read.k, parts.names)) ? madeAs(cx, e, read.k, scope, read) : cx.refuse(e, ...UNTYPED);
+};
+
+/** An object literal. Where its place expects no type, it is of the declared type its structure equals, or else of the type of the value it spreads. */
 export const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const type = want ?? (await cx.kindLike(e));
   if (type?.k === "map") return mapOf(cx, e, type, scope);
-  if (type?.k !== "ref") return cx.refuse(e, "this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)");
-  const entries = entriesOf(cx, e);
-  return entries && assembled(cx, e, type, entries, (written, k) => cx.read.value(cx, written, k, scope), scope);
+  if (type?.k === "ref") return madeAs(cx, e, type, scope);
+  return type ? cx.refuse(e, ...UNTYPED) : madeFromSpread(cx, e, scope);
 };
 
 /** What `{ ...object, field: from }` makes for a place of type `want`, where `access` is `object.field`. `valueOf` gives the field's value, for the type `k` it is declared as. */

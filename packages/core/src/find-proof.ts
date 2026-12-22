@@ -110,7 +110,7 @@ export type SearchInput = {
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
  * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
- * on a condition it can't compute, wherever in the goal the condition sits, innermost first: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A condition that holds another `if`, and an arm that is already
+ * on a condition it can't compute, wherever in the goal the condition sits, innermost first: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
  * closed, get no helper law. A law gets at most three helper
  * laws, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.

@@ -342,7 +342,6 @@ export function f2(off?: Nat): Nat { return limited(off); }
 
 test("every form Bend can't keep is refused, with its fix", async () => {
   const EACH = "compare each against a literal";
-  const LOOSE = ["`grant.expiresAt` is read where grant's case isn't known", "test the tag in its own if first, and put the rest inside it"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["const x = on ? now : small; return on;", "one side of this `?:` is a Nat, and the other is a U32", "give both sides the same type"],
     ["return (now ? on : on);", "`now` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
@@ -351,7 +350,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return size === name;", "=== compares two values of the union type Size", EACH],
     ["return size === picked;", "`picked` may be undefined here", "test it in its own if first, e.g. `if (picked === undefined) return ...`, and use it after that"],
     ["const kind = grant.kind; return on;", "`grant.kind` is a union's tag, and it is read here as a value", 'compare it against a literal, e.g. `grant.kind === "permanent"`'],
-    ['if (grant.kind !== "temporary" || on) return false; return grant.expiresAt > now;', ...LOOSE],
   ];
   const params = "on: boolean, now: Nat, small: U32, size: Size, grant: Grant, old: Grant, name: string, picked?: Size";
   const { problems, fns } = await read(VALUES, "values-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));

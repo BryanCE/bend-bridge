@@ -204,6 +204,53 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
 
+describe("an object with no declared type that spreads one value first", () => {
+  const PARAMS = "user: User, maybe: User | undefined, state: PaymentState, order: Order, age: Nat, limit: Nat, on: boolean";
+  const readAll = (name: string, codes: readonly string[]) => read(LOCALS, name, `${codes.map((code, i) => `export function f${i}(${PARAMS}): Nat { ${code} }\n`).join("")}export function kept(user: User): User { return user; }\n`);
+
+  test("is read as the same object with the type of that value", async () => {
+    // Each is the literal, with the type its local is given in the form it stands for, and what comes before and after it.
+    const cases: readonly (readonly [literal: string, type: string, before: string, after: string])[] = [
+      ["{ ...user, age: user.age < limit ? user.age + 1 : user.age }", "User", "", "return next.age;"],
+      ["{ ...user, age: user.age + 1, nick: undefined }", "User", "", "return next.age;"],
+      ['{ ...user, nick: "a", age: 1 }', "User", "", "return next.age;"],
+      ["{ ...kept(user), age: age * 2 }", "User", "", "return next.age;"],
+      ["{ ...(maybe ?? user), age: age + 1 }", "User", "", "return next.age;"],
+      ["{ ...maybe, age: age + 1 }", "User", "if (maybe === undefined) return 0;", "return next.age;"],
+      ["{ ...state, amountCents: state.amountCents + 1 }", "PaymentState", 'if (state.status !== "paid") return 0;', "return next.amountCents;"],
+    ];
+    const codes = cases.flatMap(([literal, type, before, after]) => [`${before} const next = ${literal}; ${after}`, `${before} const next: ${type} = ${literal}; ${after}`]);
+    const { fns, problems } = await readAll("locals-spread", codes);
+    expect(problems).toEqual([]);
+    const bodyOf = (i: number): unknown => plain(fns.find((f) => f.name === `f${i}`)?.body);
+    for (const [i, [literal]] of cases.entries()) expect([literal, bodyOf(2 * i)]).toEqual([literal, bodyOf(2 * i + 1)]);
+    expect(bodyOf(0)).toMatchObject([{ s: "let", name: "next", k: { k: "ref", name: "User" }, value: { v: "make", fields: { name: field("user", "name"), age: { v: "pick" } } } }, { s: "return", value: field("next", "age") }]);
+  }, T);
+
+  test("gives its local that type, so the next spread of it has one too", async () => {
+    const { fns, problems } = await readAll("locals-spread-again", ["const next = { ...user, age: age + 1 }; const last = { ...next, age: next.age + 1 }; return last.age;"]);
+    expect(problems).toEqual([]);
+    const next = { s: "let", k: { k: "ref", name: "User" } };
+    expect(plain(fns.find((f) => f.name === "f0")?.body)).toMatchObject([{ ...next, name: "next" }, { ...next, name: "last" }, { s: "return" }]);
+  }, T);
+
+  test("is refused where the spread doesn't say its type", async () => {
+    const codes = [
+      "const next = { ...user, ...user, age: age + 1 }; return age;",
+      "const next = { ...user, age: age + 1, height: age }; return age;",
+      "const next = { ...maybe, age: age + 1 }; return age;",
+      "const next = { ...state, amountCents: age + 1 }; return age;",
+      'if (state.status !== "paid") return 0; const next = { ...state, amountCents: age + 1, refunded: on }; return age;',
+      "const next = { age: age + 1 }; return age;",
+    ];
+    // This one has the structure of a User, whatever its first field is.
+    const late = "const next = { age: age + 1, ...user }; return age;";
+    const { problems } = await readAll("locals-spread-refused", [...codes, late]);
+    const refusal = ["this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)"];
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual([...codes.map(() => refusal), ["a spread after a field isn't translated yet", "put the one spread first"]]);
+  }, T);
+});
+
 describe("a field set on a local's own object", () => {
   const PARAMS = "user: User, other: User, users: User[], name: string, age: Nat, below: Int, small: U32, on: boolean, stock: Record<string, Nat>";
   const functions = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(${PARAMS}): User { ${code} }\n`).join("");
