@@ -293,9 +293,12 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    enums, default and optional parameters, nested patterns, `xs[i]`, array patterns, `slice`, `find`,
    `reduce`, string methods, record lookups, constant tables, tuples, `concat`, `join`, `push` and field
    sets on a fresh local copy, `forEach`, `Math.abs`, `reverse`, `findIndex`, and narrowing inside
-   `? :`, `&&` and `||`. Inputs that bound a counted loop are drawn small. Ten untuned trial modules
+   `? :`, `&&` and `||`, numbers in text, `flat`, `flatMap`, the index in loops and callbacks, a `while`
+   that counts, and generic functions (one translation per concrete use). Inputs that bound a counted
+   loop are drawn small. Ten untuned trial modules
    build end to end with every law found by bend-ts.
-10. Next: more trial modules to find the forms still refused; a `while` that doesn't count; generic functions.
+10. In progress: generic type aliases used at a concrete type; recursion through a list of children.
+    Next: more trial modules to find the forms still refused.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every counter and running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.
