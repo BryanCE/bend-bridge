@@ -310,11 +310,13 @@ units or locale, so they are refused; the fix is to normalize outside the proven
     early return on `a || b`, a spread literal held in a local, a pattern as a callback parameter, an
     optional compared with a value, two booleans compared; in the search, a split on a condition, a
     list or a call's result that a goal is stuck on, list lemmas for lengths, order lemmas that need a
-    fact, a helper law stated by generalising a stuck call, and lemmas that simplify applied before a
-    sum is sorted. Eighteen untuned trial modules build from scratch with every law found, 156 laws in
-    all.
-    In progress, from a bookings trial that finds 8 of 16: order facts inside a larger goal, a filter
-    whose condition has two parts, and loops over a sorted, filtered list.
+    fact, used on a comparison anywhere in a goal, a helper law stated by generalising a stuck call,
+    lemmas that simplify applied before a sum is sorted, a two-part filter condition split whole, and
+    the hypothesis used at the values a loop carries on. Nineteen untuned trial modules build from
+    scratch with every law found, 172 laws in all.
+    In progress, from a notes trial that finds 7 of 16: string lemmas, a hypothesis brought to normal
+    form, induction on a list that is a field, loops that carry two counters, and a known prefix cut
+    from a string.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.

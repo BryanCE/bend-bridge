@@ -551,6 +551,97 @@ describe("trim and split", () => {
   }, T);
 });
 
+/** The fix for a `slice` or `substring` of a string that nothing says cuts whole characters. */
+const TEST_FIRST = 'test s.startsWith("...") first and slice by that length, or compute it outside';
+
+describe("a known start or end cut off a string", () => {
+  const HASH = text("#");
+  const unhashed = op("string.drop_start", v("s"), HASH);
+  const uncut = op("string.drop_end", v("s"), text(".ts"));
+  const starts = (of = "s") => op("string.starts_with", v(of), HASH);
+  const ends = op("string.ends_with", v("s"), text(".ts"));
+  const not = (of: unknown) => op("bool.not", of);
+  const pick = (cond: unknown, yes: unknown, no: unknown) => ({ v: "pick", cond, yes, no });
+  const gives = (value: unknown) => ({ s: "return", value });
+  const only = (cond: unknown, yes: readonly unknown[], no: readonly unknown[] = []) => ({ s: "if", cond, yes, no });
+  const CONSTANTS = 'const HASH = "#";\nconst ONE = 1;\n';
+  const functions = (codes: readonly string[]) => CONSTANTS + codes.map((code, i) => `export function f${i}(s: string, other: string, on: boolean, names: string[], nick: string | undefined): string { ${code} }\n`).join("");
+
+  test("slice and substring by the length of what the string was tested for", async () => {
+    const early = [only(not(starts()), [gives(v("s"))]), gives(unhashed)];
+    const cases: readonly (readonly [code: string, body: readonly unknown[]])[] = [
+      ['return s.startsWith("#") ? s.slice(1) : s;', [gives(pick(starts(), unhashed, v("s")))]],
+      ['return !s.startsWith("#") ? s : s.substring(1);', [gives(pick(not(starts()), v("s"), unhashed))]],
+      ['return s.startsWith("#") ? (s).slice("#".length) : s;', [gives(pick(starts(), unhashed, v("s")))]],
+      ["return s.startsWith(HASH) ? s.slice(HASH.length) : s;", [gives(pick(starts(), unhashed, v("s")))]],
+      ["return s.startsWith(HASH) ? s.slice(ONE) : s;", [gives(pick(starts(), unhashed, v("s")))]],
+      ['if (s.startsWith("#")) return s.slice(1); return s;', [only(starts(), [gives(unhashed)]), gives(v("s"))]],
+      ['if (s.startsWith("#") && on) return s.slice(1); return s;', [only(op("bool.and", starts(), v("on")), [gives(unhashed)]), gives(v("s"))]],
+      ['if (!s.startsWith("#")) return s; else return s.slice(1);', [only(not(starts()), [gives(v("s"))], [gives(unhashed)])]],
+      ['if (!s.startsWith("#")) return s; return s.slice(1);', early],
+      ['if (!s.startsWith("#")) { return s; } return s.substring(1);', early],
+      ['if (on || !s.startsWith("#")) return s; return s.slice(1);', [only(op("bool.or", v("on"), not(starts())), [gives(v("s"))]), gives(unhashed)]],
+      ['return s.startsWith("#") && s.slice(1) === other ? other : s;', [gives(pick(op("bool.and", starts(), op("string.eq", unhashed, v("other"))), v("other"), v("s")))]],
+      ['return !s.startsWith("#") || s.slice(1) === other ? other : s;', [gives(pick(op("bool.or", not(starts()), op("string.eq", unhashed, v("other"))), v("other"), v("s")))]],
+      // One character past U+FFFF is two units.
+      ['return s.startsWith("😀") ? s.slice(2) : s;', [gives(pick(op("string.starts_with", v("s"), text("😀")), op("string.drop_start", v("s"), text("😀")), v("s")))]],
+      ...["s.slice(0, -3)", "s.slice(0, s.length - 3)", "s.substring(0, s.length - 3)", 's.slice(0, -".ts".length)', 's.slice(0, s.length - ".ts".length)'].map((cut) => [`return s.endsWith(".ts") ? ${cut} : s;`, [gives(pick(ends, uncut, v("s")))]] as const),
+      ['if (!s.endsWith(".ts")) return s; return s.slice(0, -3);', [only(not(ends), [gives(v("s"))]), gives(uncut)]],
+      // The local of the function the section is about.
+      ['const trimmed = s.trim(); return trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;', [
+        { s: "let", name: "trimmed", k: STRING, value: op("string.trim", v("s")) },
+        gives(pick(starts("trimmed"), op("string.drop_start", v("trimmed"), HASH), v("trimmed"))),
+      ]],
+      // The new value is read before it is set.
+      ['let t = s; if (t.startsWith("#")) t = t.slice(1); return t;', [
+        { s: "let", name: "t", k: STRING, value: v("s") },
+        only(starts("t"), [{ s: "set", name: "t", value: op("string.drop_start", v("t"), HASH) }]),
+        gives(v("t")),
+      ]],
+      // Another local set in between, and a loop, leave what is known of a parameter.
+      ['let t = s; if (!s.startsWith("#")) return s; for (const name of names) { t = name; } return s.slice(1);', [
+        { s: "let", name: "t", k: STRING, value: v("s") },
+        only(not(starts()), [gives(v("s"))]),
+        { s: "each", item: "name", k: STRING, list: v("names"), body: [{ s: "set", name: "t", value: v("name") }] },
+        gives(unhashed),
+      ]],
+    ];
+    const { fns, problems } = await read(METHODS, "methods-affixes", functions(cases.map(([code]) => code)));
+    expect(problems).toEqual([]);
+    for (const [i, [code, body]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [...body]]);
+  }, T);
+
+  test("a slice of any other length, or where nothing says what the string starts or ends with, is refused", async () => {
+    const cases: readonly (readonly [code: string, form: string])[] = [
+      ["return s.slice(1);", "s.slice(1)"],
+      ['return s.startsWith("#") ? s.slice(2) : s;', "s.slice(2)"],
+      ['return s.startsWith("😀") ? s.slice(1) : s;', "s.slice(1)"],
+      ['return s.startsWith("#") ? s : s.slice(1);', "s.slice(1)"],
+      ['return s.startsWith("#") ? other.slice(1) : s;', "other.slice(1)"],
+      ["return s.startsWith(other) ? s.slice(1) : s;", "s.slice(1)"],
+      ['return s.startsWith("#") || on ? s.slice(1) : s;', "s.slice(1)"],
+      ['return s.startsWith("#") ? s.slice(0, -1) : s;', "s.slice(0, -1)"],
+      ['return s.startsWith("#") ? s.slice(1, 2) : s;', "s.slice(1, 2)"],
+      ['return s.endsWith("#") ? s.slice(1) : s;', "s.slice(1)"],
+      ['return s.endsWith("#") ? s.slice(0, other.length - 1) : s;', "s.slice(0, other.length - 1)"],
+      // `substring` takes -1 as 0, and `slice(0, -0)` is empty.
+      ['return s.endsWith("#") ? s.substring(0, -1) : s;', "s.substring(0, -1)"],
+      ['return s.endsWith("") ? s.slice(0, -0) : s;', "s.slice(0, -0)"],
+      // Half of a character is all that is known to be there.
+      ['return s.startsWith("\\ud83d") ? s.slice(1) : s;', "s.slice(1)"],
+      ['if (s.startsWith("#")) { const held = on; } return s.slice(1);', "s.slice(1)"],
+      ['let t = s; if (!t.startsWith("#")) return t; t = other; return t.slice(1);', "t.slice(1)"],
+      ['let t = s; if (t.startsWith("#")) { t = other; return t.slice(1); } return t;', "t.slice(1)"],
+      ['let t = s; if (!t.startsWith("#")) return t; if (on) t = other; return t.slice(1);', "t.slice(1)"],
+      // A round starts with what the one before it set, and the loop can have set it after.
+      ['let t = s; let out = s; if (!t.startsWith("#")) return t; for (const name of names) { out = t.slice(1); t = name; } return out;', "t.slice(1)"],
+      ['let t = s; if (!t.startsWith("#")) return t; for (const name of names) { t = name; } return t.slice(1);', "t.slice(1)"],
+    ];
+    const refused = await read(METHODS, "methods-affixes-refused", functions(cases.map(([code]) => code)));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, form]) => [`\`${form}\` reads a string by UTF-16 position, and Bend has characters`, TEST_FIRST]));
+  }, T);
+});
+
 describe("find and reduce", () => {
   const fold = (list: unknown, k: unknown, init: unknown, to: unknown, body: unknown, [acc, item]: readonly [string, string]) => ({ v: "over", how: "fold", list, item, k, acc, init, to, body });
 
@@ -778,7 +869,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const TAKES_ARRAY = ["a callback that takes the array itself isn't translated yet", "read the array by its own name"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
   const asText = (value: string, k: string) => `\`${value}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`;
-  const byUnits = (form: string) => [`\`${form}\` reads a string by UTF-16 position, and Bend has characters`, OUTSIDE] as const;
+  const byUnits = (form: string, fix = OUTSIDE) => [`\`${form}\` reads a string by UTF-16 position, and Bend has characters`, fix] as const;
   const lengthOfTag = ["`role` is a Role, and `length` takes only strings", "take a string in its place"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return ns.some((n, i, all) => n > i);", ...TAKES_ARRAY],
@@ -825,7 +916,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
     ["const some = ns.slice(a, small); return on;", "`small` is a U32, and a position in an array is a Nat", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],
-    ...["name[0]", "name[a]", "role[0]", "name.at(0)", "name.charAt(a)", "name.charCodeAt(0)", "name.codePointAt(0)", "name.substring(1)", "name.substr(1, 2)", "name.slice(1)", "name.slice()"].map((form) => [`const part = ${form}; return on;`, ...byUnits(form)] as const),
+    ...["name[0]", "name[a]", "role[0]", "name.at(0)", "name.charAt(a)", "name.charCodeAt(0)", "name.codePointAt(0)", "name.substr(1, 2)"].map((form) => [`const part = ${form}; return on;`, ...byUnits(form)] as const),
+    ...["name.substring(1)", "name.slice(1)", "name.slice()"].map((form) => [`const part = ${form}; return on;`, ...byUnits(form, TEST_FIRST)] as const),
     ['const one = team["roles"]; return on;', 'indexing a Team (`team["roles"]`) isn\'t translated yet', INDEX_ARRAY],
     ["const [, second] = ns; return on;", "a hole in an array pattern (`[, b]`) isn't translated yet", "read the item by its position, e.g. `const b = xs[1]`"],
     ["const [[first]] = rows; return on;", "`[first]` takes apart a Nat[] | undefined, which may be absent", "name the value, test whether it is absent, and then read its parts"],

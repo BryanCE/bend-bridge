@@ -160,6 +160,20 @@ describe("the ops table agrees with Bend", () => {
     }
   }, T);
 
+  test("a string without another at one end, where that is there, and the string itself where it isn't", () => {
+    // Each string, what is dropped from it, and what is left: a match, no match, nothing to drop, the whole string, one longer than it, one there twice, and one past U+FFFF.
+    const dropped = {
+      "string.drop_start": [["#tag", "#", "tag"], ["tag#", "#", "tag#"], ["tag", "", "tag"], ["", "", ""], ["#", "#", ""], ["#", "##", "#"], ["##a", "#", "#a"], ["a😀b", "a😀", "b"], ["😀a", "😁", "😀a"]],
+      "string.drop_end": [["a.ts", ".ts", "a"], [".tsa", ".ts", ".tsa"], ["a", "", "a"], ["", "", ""], [".ts", ".ts", ""], ["s", ".ts", "s"], ["a!!", "!", "a!"], ["a😀b", "😀b", "a"], ["a😀", "😁", "a😀"]],
+    } as const;
+    for (const name of ["string.drop_start", "string.drop_end"] as const) {
+      const { bend: def, js } = OPS[name];
+      const rows = dropped[name];
+      expect(rows.map(([s, affix]) => js(s, affix))).toEqual(rows.map(([, , left]) => left));
+      expect(printed("String", rows.map(([s, affix]) => `${def}(${JSON.stringify(s)}, ${JSON.stringify(affix)})`))).toBe(`[${rows.map(([, , left]) => JSON.stringify(left)).join(", ")}]`);
+    }
+  }, T);
+
   test("a string split at every separator, left to right, with no two overlapping", () => {
     const { bend: def, js } = OPS["string.split"];
     const parts = [["a,b", ",", ["a", "b"]], ["", ",", [""]], ["a,", ",", ["a", ""]], ["aXXXb", "XX", ["a", "Xb"]], [",,", ",", ["", "", ""]], ["XXXX", "XX", ["", "", ""]], ["ab", "abc", ["ab"]], ["a😀b", "😀", ["a", "b"]]] as const;

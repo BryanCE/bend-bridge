@@ -176,6 +176,7 @@ You trust these parts, and nothing proves them:
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
 | strings: `===`, `!==`, `+`, templates, `length`, `startsWith`, `endsWith`, `includes`, `trim`, `trimStart`, `trimEnd`, and `split` by a literal | `` `${first} ${last}` ``, `name.length <= 20`, `sku.startsWith("gift-")`, `line.trim().split(",")` |
+| `slice` or `substring` that cuts off a string literal the string variable was just tested to start or end with | `tag.startsWith("#") ? tag.slice(1) : tag`, `if (!file.endsWith(".ts")) return file; return file.slice(0, -3);` |
 | a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
@@ -200,35 +201,34 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
-| `<` on a string, or a part of one by position: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)` | JavaScript goes by UTF-16 units, and Bend has characters. | Compute it outside, and pass the result in. |
+| `<` on a string, or a part of one by position: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)` | JavaScript goes by UTF-16 units, and Bend has characters. | For `slice` and `substring`, test `s.startsWith("...")` first and cut by that length. Compute any other outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
 | `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 
-The search doesn't find every induction yet. This law is about a `replay` function, which runs `step` on
-each event of a list. Its proof uses the law on the rest of the first list, from the state after the
-first event, and the search only tries it from the state it started with. So the build stops:
+The search doesn't find every proof yet. This law is about a `replay` function, which runs `step` on
+each event of a list. It is true because of a wider law, about two lists that may differ, and the search
+does not state that law by itself. So the build stops:
 
 ```ts
-/** Replaying two lists of events at once is replaying one, then the other. */
-export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>
-  eq(replay([...first, ...second], start), replay(second, replay(first, start))),
+/** Replaying a list of events twice over is replaying it, then replaying it again. */
+export const replay_twice = law((events: PaymentEvent[], start: PaymentState) =>
+  eq(replay([...events, ...events], start), replay(events, replay(events, start))),
 );
 ```
 
 It prints the law in Bend, Bend's last output, which is cut here, and a stub:
 
 ```
-    # law replay_in_two_parts:
-    #   for +first: List<&2, T.PaymentEvent>
-    #   for +second: List<&2, T.PaymentEvent>
+    # law replay_twice:
+    #   for +events: List<&2, T.PaymentEvent>
     #   for +start: T.PaymentState
-    #   {P.replay(List.append(&2, T.PaymentEvent, first, second), start) == P.replay(second, P.replay(first, start)) : T.PaymentState}
+    #   {P.replay(List.append(&2, T.PaymentEvent, events, events), start) == P.replay(events, P.replay(events, start)) : T.PaymentState}
   Bend's output for the last attempt:
     ...
   prove it by hand: add it to bend/proofs.bend
-    def L.replay_in_two_parts(first, second, start):
+    def L.replay_twice(events, start):
       {==}
 
   bend/proofs.bend doesn't exist yet; start it with:
@@ -241,22 +241,43 @@ It prints the law in Bend, Bend's last output, which is cut here, and a stub:
     import ../bend-ts/list.bend as E
     import ../bend-ts/laws-ts.bend as L
 
-bend-ts: bend-ts couldn't find a proof for: replay_in_two_parts
+bend-ts: bend-ts couldn't find a proof for: replay_twice
 ```
 
 1. Check that the law is true. The search also stops here when a law is false on an input that the 200
    samples missed.
-2. Try a smaller law that says part of it. bend-ts uses laws it has proved to prove others.
+2. Write the wider law it follows from, above it in the laws file. bend-ts uses laws it has proved to
+   prove the ones after them. Here that is the law for two lists:
+
+   ```ts
+   /** Replaying two lists of events at once is replaying one, then the other. */
+   export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>
+     eq(replay([...first, ...second], start), replay(second, replay(first, start))),
+   );
+   ```
+
+   The build finds both, and reports `replay_twice` as
+   `proven by bend-ts, by computation, using replay_in_two_parts`.
 3. Otherwise write the proof. Put the import lines and the stub in `bend/proofs.bend`, and replace
-   `{==}` with the steps. Here the proof matches on the first list. With no events, both sides compute to
-   the same state. With an event `e`, the law on the rest of the list, from the state after `e`, is the
-   proof:
+   `{==}` with the steps. The file can state laws of its own. Here it states the law for two lists and
+   proves it by matching on the first list. With no events, both sides compute to the same state. With
+   an event `e`, the law on the rest of the list, from the state after `e`, is the proof. The stub then
+   calls that law with the same list twice:
 
 ```
-def L.replay_in_two_parts(first, second, start):
+law replay_in_two_parts:
+  for +first: List<&2, T.PaymentEvent>
+  for +second: List<&2, T.PaymentEvent>
+  for +start: T.PaymentState
+  {P.replay(List.append(&2, T.PaymentEvent, first, second), start) == P.replay(second, P.replay(first, start)) : T.PaymentState}
+
+def replay_in_two_parts(first, second, start):
   match first:
     case Nil{}: {==}
-    case Con{e, rest}: L.replay_in_two_parts(rest, second, P.step(start, e))
+    case Con{e, rest}: replay_in_two_parts(rest, second, P.step(start, e))
+
+def L.replay_twice(events, start):
+  replay_in_two_parts(events, events, start)
 ```
 
 The next build reports `proven by your proof in bend/proofs.bend`. bend-ts never writes that file.

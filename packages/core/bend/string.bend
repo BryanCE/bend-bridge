@@ -1,4 +1,4 @@
-# bend-bridge String: JavaScript's trim, split and length, and lemmas about Base's String, each proven.
+# bend-bridge String: JavaScript's trim, split and length, a string without another at one end, and lemmas about Base's String, each proven.
 #
 # Bend only evaluates: it doesn't know that a string it can't see equals itself.
 # Each String.lemma.* law is one such fact, stated left to right as a rewrite.
@@ -46,6 +46,26 @@ def String.strip_end(s: String) -> String:
 
 def String.strip(s: String) -> String:
   String.strip_end(String.strip_start(s))
+
+# --- a string without another at one end ---------------------------------------
+
+# `s` without `p` at its start; `here` is whether it starts with that.
+def String.drop_start.if(s: String, p: String, here: Bool) -> String:
+  match here:
+    case False{}: s
+    case True{}: String.drop(s, String.length(p))
+
+def String.drop_start(+s: String, +p: String) -> String:
+  String.drop_start.if(s, p, String.starts_with(s, p))
+
+# `s` without `p` at its end; `here` is whether it ends with that.
+def String.drop_end.if(+s: String, p: String, here: Bool) -> String:
+  match here:
+    case False{}: s
+    case True{}: String.take(s, Nat.sub(String.length(s), String.length(p)))
+
+def String.drop_end(+s: String, +p: String) -> String:
+  String.drop_end.if(s, p, String.ends_with(s, p))
 
 # --- the parts between a separator ---------------------------------------------
 
@@ -135,3 +155,35 @@ def String.lemma.eq_self(s):
     case SCon{+c, +t}:
       %Equal.sym(Bool, Char.is_eq(c, c), True{}, String.fact.char_self(c)) : {String.eq.go(t, t, _) == True{} : Bool}
       String.lemma.eq_self(t)
+
+# --- joining -------------------------------------------------------------------
+
+law String.lemma.append_empty:
+  for s: String
+  {String.append(s, "") == s : String}
+
+def String.lemma.append_empty(s):
+  match s:
+    case SNil{}: {==}
+    case SCon{+c, +t}:
+      %String.lemma.append_empty(t) : {SCon{c, String.append(t, "")} == SCon{c, _} : String}
+      {==}
+
+law String.lemma.empty_append:
+  for s: String
+  {String.append("", s) == s : String}
+
+def String.lemma.empty_append(s): {==}
+
+law String.lemma.append_assoc:
+  for a: String
+  for +b: String
+  for +c: String
+  {String.append(String.append(a, b), c) == String.append(a, String.append(b, c)) : String}
+
+def String.lemma.append_assoc(a, b, c):
+  match a:
+    case SNil{}: {==}
+    case SCon{+h, +t}:
+      %String.lemma.append_assoc(t, b, c) : {SCon{h, String.append(String.append(t, b), c)} == SCon{h, _} : String}
+      {==}

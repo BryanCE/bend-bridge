@@ -9,6 +9,9 @@ import { STRING_BEND_PATH, stringBendFile } from "../src/steps.ts";
 /** Each lemma's name after `String.lemma.`, with what it states. */
 const LEMMAS: Readonly<Record<string, string>> = {
   eq_self: "String.eq(s, s) == True{} : Bool",
+  append_empty: 'String.append(s, "") == s : String',
+  empty_append: 'String.append("", s) == s : String',
+  append_assoc: "String.append(String.append(a, b), c) == String.append(a, String.append(b, c)) : String",
 };
 
 describe("string.bend", () => {

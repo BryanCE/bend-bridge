@@ -107,6 +107,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
       if (value.op === "int.abs") return "an absolute value";
       if (isShow(value.op)) return "a number as text";
       if (value.op === "string.length") return "a string's length";
+      if (value.op === "string.drop_start" || value.op === "string.drop_end") return "part of a string";
       return OPS[value.op].ret.k === "bool" ? "a condition" : "a computed value";
     case "list": return value.items.length ? "[ ... ]" : "[]";
     case "join": return "[ ... ]";

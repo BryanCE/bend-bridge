@@ -157,25 +157,34 @@ const IMPORTS = importsFrom(".");
 /** The generated files under src/. */
 const srcSide = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([k]) => k.startsWith("src/")));
 
-/** Add replay and a law about it that is true and that the proof search leaves open: it takes the law on the rest of the first list, from the state after its first event. */
+/** Add replay and a law about it that is true and that the proof search leaves open: it follows from the law for two different lists, which the search does not state. */
 const addOpenLaw = (dir: string): void => {
   appendFileSync(join(dir, "src/payments.ts"), ["", ...REPLAY].join("\n"));
   const laws = join(dir, "src/payments.laws.ts");
   edit(laws, 'import { step } from "./payments.ts";\n', 'import { replay, step } from "./payments.ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";\n');
   appendFileSync(laws, [
     "",
-    "export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>",
-    "  eq(replay([...first, ...second], start), replay(second, replay(first, start))),",
+    "export const replay_twice = law((events: PaymentEvent[], start: PaymentState) =>",
+    "  eq(replay([...events, ...events], start), replay(events, replay(events, start))),",
     ");",
     "",
   ].join("\n"));
 };
-/** The hand proof of that law, by induction on the first list. */
+/** The hand proof of that law: its own helper law for two lists, by induction on the first, used with the same list twice. */
 const HAND_PROOF = [
-  "def L.replay_in_two_parts(first, second, start):",
+  "law replay_in_two_parts:",
+  "  for +first: List<&2, T.PaymentEvent>",
+  "  for +second: List<&2, T.PaymentEvent>",
+  "  for +start: T.PaymentState",
+  "  {P.replay(List.append(&2, T.PaymentEvent, first, second), start) == P.replay(second, P.replay(first, start)) : T.PaymentState}",
+  "",
+  "def replay_in_two_parts(first, second, start):",
   "  match first:",
   "    case Nil{}: {==}",
-  "    case Con{e, rest}: L.replay_in_two_parts(rest, second, P.step(start, e))",
+  "    case Con{e, rest}: replay_in_two_parts(rest, second, P.step(start, e))",
+  "",
+  "def L.replay_twice(events, start):",
+  "  replay_in_two_parts(events, events, start)",
 ];
 
 describe("the default folders", () => {
@@ -260,9 +269,9 @@ describe("the bridge stops", () => {
     const open = build(dir);
     expect(open.out).toContain("[4] proving 3 law(s) with Bend");
     expect(open.out).toContain(": 2 found by bend-ts (2 from the last build), 0 from bend/proofs.bend");
-    expect(open.out).toContain("bend-ts couldn't find a proof for: replay_in_two_parts");
-    expect(open.out).toContain("    # law replay_in_two_parts:\n    #   for +first: List<&2, T.PaymentEvent>\n");
-    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.replay_in_two_parts(first, second, start):\n      {==}");
+    expect(open.out).toContain("bend-ts couldn't find a proof for: replay_twice");
+    expect(open.out).toContain("    # law replay_twice:\n    #   for +events: List<&2, T.PaymentEvent>\n");
+    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.replay_twice(events, start):\n      {==}");
     expect(open.out).toContain(`  bend/proofs.bend doesn't exist yet; start it with:\n${IMPORTS.map((l) => `    ${l}`).join("\n")}`);
     expect(open.code).toBe(1);
     expect(srcSide(generated(dir))).toEqual(srcSide(before));
@@ -270,9 +279,24 @@ describe("the bridge stops", () => {
     writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", ...HAND_PROOF, ""].join("\n"));
     const proven = build(dir);
     expect(proven.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
-    expect(proven.out).toMatch(/ {4}replay_in_two_parts \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
+    expect(proven.out).toMatch(/ {4}replay_twice \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
     expect(proven.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(proven.code).toBe(0);
+  }, T);
+
+  test("a law the search leaves open is found once the wider law it follows from is written above it", () => {
+    const { dir } = built("wider-law");
+    addOpenLaw(dir);
+    edit(join(dir, "src/payments.laws.ts"), "export const replay_twice = law(", [
+      "export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>",
+      "  eq(replay([...first, ...second], start), replay(second, replay(first, start))),",
+      ");",
+      "export const replay_twice = law(",
+    ].join("\n"));
+    const r = build(dir);
+    expect(r.out).toContain("[4] proving 4 law(s) with Bend");
+    expect(r.out).toMatch(/ {4}replay_twice \(src\/payments\.laws\.ts:\d+\): proven by bend-ts, by computation, using replay_in_two_parts; held on 200 sampled inputs/);
+    expect(r.code).toBe(0);
   }, T);
 
   test("a law that is false only in a case the generated inputs miss is reported as false, with the case", () => {
@@ -338,7 +362,7 @@ describe("the bridge stops", () => {
   test("a wrong hand proof stops the build at the gate, before any TS is written", () => {
     const { dir, before } = built("bad-proof");
     addOpenLaw(dir);
-    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.replay_in_two_parts(first, second, start):", "  L.first_pay_wins(0n, 0n)", ""].join("\n"));
+    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.replay_twice(events, start):", "  L.first_pay_wins(0n, 0n)", ""].join("\n"));
     const r = build(dir);
     expect(r.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
     expect(r.out).toContain("some laws in bend/check-ts.bend are not proven; the build stops here");

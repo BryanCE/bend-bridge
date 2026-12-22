@@ -21,7 +21,7 @@ export type OpName =
   | "nat.show" | "u32.show" | "int.show"
   | "string.eq" | "string.concat" | "string.join"
   | "string.starts_with" | "string.ends_with" | "string.includes"
-  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split" | "string.length";
+  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.drop_start" | "string.drop_end" | "string.split" | "string.length";
 
 /** An op that writes a number as text. */
 export type ShowOp = Extract<OpName, `${string}.show`>;
@@ -69,6 +69,9 @@ const stringTest = (bend: string, js: (s: string, sought: string) => boolean): O
 
 /** A string without the white space at one end or both. string.bend's defs drop all that JavaScript calls white space, and Base's only the ASCII part of it. */
 const trimming = (def: string, js: (s: string) => string): Op => ({ args: [STRING], ret: STRING, bend: `${TRANSLATION_ALIASES.strings}.${def}`, js: (s) => js(String(s)) });
+
+/** A string without `affix` at one end, and the string itself where that isn't there. JavaScript cuts UTF-16 units and Bend characters, and what is cut is the whole of `affix`, so both leave the same. */
+const dropping = (def: string, js: (s: string, affix: string) => string): Op => ({ args: [STRING, STRING], ret: STRING, bend: `${TRANSLATION_ALIASES.strings}.${def}`, js: (s, affix) => js(String(s), String(affix)) });
 
 export const OPS: Readonly<Record<OpName, Op>> = {
   "bool.not": { args: [BOOL], ret: BOOL, bend: "Bool.not", js: (a) => a !== true },
@@ -118,6 +121,8 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "string.trim": trimming("String.strip", (s) => s.trim()),
   "string.trim_start": trimming("String.strip_start", (s) => s.trimStart()),
   "string.trim_end": trimming("String.strip_end", (s) => s.trimEnd()),
+  "string.drop_start": dropping("String.drop_start", (s, p) => (s.startsWith(p) ? s.slice(p.length) : s)),
+  "string.drop_end": dropping("String.drop_end", (s, p) => (s.endsWith(p) ? s.slice(0, s.length - p.length) : s)),
   // An empty separator is the frontend's to refuse: JavaScript splits at every UTF-16 unit, and the def nowhere.
   "string.split": { args: [STRING, STRING], ret: { k: "array", item: STRING }, bend: `${TRANSLATION_ALIASES.strings}.String.split_by`, js: (s, by) => String(s).split(String(by)) },
   // Both count UTF-16 units, where Base's String.length counts characters.

@@ -43,9 +43,10 @@ const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Pro
 
 /** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
 const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
-  if (!scope.left.size) return scope;
+  const kept: Scope = { ...scope, affixes: scope.affixes.filter(({ of }) => !assigned.has(of)) };
+  if (!scope.left.size) return kept;
   const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
-  return { ...scope, left: leftAfter(cx, sets, scope) };
+  return { ...kept, left: leftAfter(cx, sets, scope) };
 };
 
 /** Reads a loop's body in the scope each round of it has. */

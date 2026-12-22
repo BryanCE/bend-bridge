@@ -8,6 +8,7 @@ import type { ArrowFunction, BindingName, CallExpression, Expression, IfStatemen
 import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
 import { tagsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
+import { affixesAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { addToSet, assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets } from "./bindings.ts";
@@ -176,7 +177,7 @@ const openedIf = async (cx: Context, st: IfStatement, test: TagTest, rest: Tests
 const ifOn = async (cx: Context, st: IfStatement, cond: Value, ret: K, inside: Scope, scope: Scope): Promise<Run | undefined> => {
   const answered = settled(cond);
   if (answered !== undefined) return answered ? stmts(cx, [st.thenStatement], ret, inside) : elseOf(cx, st, ret, inside);
-  const sides = await sidesOfIf(cx, st, ret, inside, inside);
+  const sides = await sidesOfIf(cx, st, ret, whereTold(inside, cond, true), whereTold(inside, cond, false));
   return sides && { stmts: [{ s: "if", cond, yes: sides.yes.stmts, no: sides.no.stmts, at: cx.where(st) }], scope };
 };
 
@@ -330,7 +331,7 @@ const inOrder = async <T>(cx: Context, list: readonly T[], readOne: (part: T, he
     const run = await readOne(part, here);
     if (!run) return undefined;
     out.push(...run.stmts);
-    here = { ...run.scope, left: leftAfter(cx, run.stmts, here, run.scope) };
+    here = { ...run.scope, left: leftAfter(cx, run.stmts, here, run.scope), affixes: affixesAfter(run.stmts, here) };
   }
   // A variable this list branches on, or sets, may have fewer cases after it than where its tag was tested.
   for (const [name, cases] of scope.tested) if (tested.get(name) !== cases) scope.tested.delete(name);

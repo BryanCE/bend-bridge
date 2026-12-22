@@ -6,6 +6,7 @@
 import type { Node } from "typescript/ast";
 import { tagsOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
+import { whereTold } from "./affixes.ts";
 import { type Context, declOf, eitherIn, heldAs, hold, nameFor, type Operand, type Scope, type Trial } from "./context.ts";
 import type { Openable } from "./optional.ts";
 
@@ -122,8 +123,9 @@ const testIn = (cond: Value): { readonly test: Extract<Value, { v: "is" }>; read
   return inner && { ...inner, holds: !inner.holds };
 };
 
-/** The sides of `cond`, which `e` writes, each read where what `cond` tests is known. An optional value is opened in the side where it is present, a union's only when a side reads a field that some of its cases lack, and one of several plain values only when a side uses it. */
-export const toldBy = async <Read>(cx: Context, e: Node, cond: Value, scope: Scope, { read, values, only }: Reading<Read>): Promise<Told<Read> | undefined> => {
+/** The sides of `cond`, which `e` writes, each read where what `cond` tests is known. A string is known to start or end with what it was tested for. An optional value is opened in the side where it is present, a union's only when a side reads a field that some of its cases lack, and one of several plain values only when a side uses it. */
+export const toldBy = async <Read>(cx: Context, e: Node, cond: Value, scope: Scope, { read: readSides, values, only }: Reading<Read>): Promise<Told<Read> | undefined> => {
+  const read = ({ yes, no }: BySide<Scope>): Promise<Read | undefined> => readSides({ yes: whereTold(yes, cond, true), no: whereTold(no, cond, false) });
   const apart = async (inside: Scope): Promise<Told<Read> | undefined> => {
     const made = await read({ yes: inside, no: inside });
     return made && { apart: made };

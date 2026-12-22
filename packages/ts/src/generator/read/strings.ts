@@ -1,12 +1,16 @@
 /**
- * A string's length and methods: whether it starts with, ends with or holds another, the string without the white space around it, and the parts it splits into. And the string an array of them joins to.
+ * A string's length and methods: whether it starts with, ends with or holds another, the string without the white space around it or without what it is known to start or end with, and the parts it splits into. And the string an array of them joins to.
  *
  * @module
  */
 import { TypeFlags } from "typescript/async";
+import { SyntaxKind } from "typescript/ast";
 import type { CallExpression, Expression, PropertyAccessExpression } from "typescript/ast";
+import { isBinaryExpression, isIdentifier, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, OpName, Value } from "@bend-bridge/core";
-import { type Context, isAll, kindName, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
+import { constantIn, textOf } from "./constants.ts";
+import { type Affix, type Context, isAll, kindName, nameIn, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
+import { openedIn, sameRead } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare, textIn } from "./syntax.ts";
@@ -60,10 +64,66 @@ const splitting: TextReader = (cx, { e, method, of, scope }) => {
 };
 
 /** Refuse `e`, which reads part of a string by position. JavaScript counts those in UTF-16 units, and one can be half a character. */
-export const refuseByUnits = (cx: Context, e: Expression): undefined => cx.refuse(e, `\`${bare(e).getText()}\` reads a string by UTF-16 position, and Bend has characters`, PASS_RESULT);
+export const refuseByUnits = (cx: Context, e: Expression, fix = PASS_RESULT): undefined => cx.refuse(e, `\`${bare(e).getText()}\` reads a string by UTF-16 position, and Bend has characters`, fix);
 
 /** A method that takes positions. */
 const byUnits: TextReader = (cx, { e, of }) => Promise.resolve(of && refuseByUnits(cx, e));
+
+/** How many UTF-16 units `e` writes: a number, or the `length` of a text, each written out or named by a constant. Undefined for any other expression. */
+const unitsIn = async (cx: Context, e: Expression): Promise<number | undefined> => {
+  const read = bare(e);
+  if (isPropertyAccessExpression(read) && read.name.text === "length" && !isOptionalChain(read)) return (await textOf(cx, read.expression))?.length;
+  const written = bare((await constantIn(cx, read))?.literal ?? read);
+  return isNumericLiteral(written) ? Number(written.text) : undefined;
+};
+
+/** What a `slice` cuts off a string: so many UTF-16 `units` at one `end`. */
+type Cut = Pick<Affix, "end"> & { readonly units: number };
+
+/** Whether `e` reads the length of the string `of`. */
+const isLengthOf = async (cx: Context, e: Expression, of: Value, scope: Scope): Promise<boolean> => {
+  const read = bare(e);
+  const on = isPropertyAccessExpression(read) && read.name.text === "length" ? bare(read.expression) : undefined;
+  const name = on && isIdentifier(on) ? await nameIn(cx, on, scope) : undefined;
+  return name !== undefined && sameRead(openedIn(scope, { v: "var", name, at: of.at }), of);
+};
+
+/** What a call of `method` that keeps `of` from its start to the position `to` cuts off its end: `s.length - n`, or for `slice` also `-n`. */
+const cutBefore = async (cx: Context, to: Expression, method: string, of: Value, scope: Scope): Promise<Cut | undefined> => {
+  const stop = bare(to);
+  if (isBinaryExpression(stop) && stop.operatorToken.kind === SyntaxKind.MinusToken && (await isLengthOf(cx, stop.left, of, scope))) {
+    const units = await unitsIn(cx, stop.right);
+    return units === undefined ? undefined : { end: "end", units };
+  }
+  // `substring` takes a negative position as 0, and -0 is the start of the string and not its end.
+  if (method !== "slice" || !isPrefixUnaryExpression(stop) || stop.operator !== SyntaxKind.MinusToken) return undefined;
+  const units = await unitsIn(cx, stop.operand);
+  return units ? { end: "end", units } : undefined;
+};
+
+/** What the call `e` of `method` cuts off one end of the string `of`; undefined when it does anything else. */
+const cutIn = async (cx: Context, { arguments: positions }: CallExpression, method: string, of: Value, scope: Scope): Promise<Cut | undefined> => {
+  const [from, to, ...others] = positions;
+  const units = from && !others.length ? await unitsIn(cx, from) : undefined;
+  if (units === undefined) return undefined;
+  if (!to) return { end: "start", units };
+  return units === 0 ? cutBefore(cx, to, method, of, scope) : undefined;
+};
+
+/** The operation that drops what a string is known to have at each end. */
+const DROPS: Readonly<Record<Affix["end"], OpName>> = { start: "string.drop_start", end: "string.drop_end" };
+
+/** `s.slice(1)` and its like, where `s` is a variable known to start or end with a text of the length it cuts: the string without that. What is cut is whole characters there, and any other cut can go through one. */
+const slicing: TextReader = async (cx, { e, method: { expression, name: { text: method } }, of, scope }) => {
+  if (!of) return undefined;
+  const { value } = of;
+  const cut = value.v === "var" ? await cutIn(cx, e, method, value, scope) : undefined;
+  const known = cut && scope.affixes.find((affix) => value.v === "var" && affix.of === value.name && affix.end === cut.end && affix.text.length === cut.units);
+  if (!known) return refuseByUnits(cx, e, 'test s.startsWith("...") first and slice by that length, or compute it outside');
+  const text = textOnly(cx, expression, method, of, TAKE_TEXT, scope);
+  const at = cx.where(e);
+  return text && { v: "op", op: DROPS[known.end], args: [text, { v: "lit", k: STRING, value: known.text, at }], at };
+};
 
 /** A method whose answer depends on Unicode's tables or on the locale. */
 const byLocale: TextReader = (cx, { e, method, of }) => Promise.resolve(of && cx.refuse(e, `${method.name.text} follows Unicode and locale rules Bend has no copy of`, PASS_RESULT));
@@ -77,7 +137,9 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map<string, TextReader>([
   ["trimStart", trimming("string.trim_start")],
   ["trimEnd", trimming("string.trim_end")],
   ["split", splitting],
-  ...["at", "charAt", "charCodeAt", "codePointAt", "slice", "substring", "substr"].map((name) => [name, byUnits] as const),
+  ...["at", "charAt", "charCodeAt", "codePointAt", "substr"].map((name) => [name, byUnits] as const),
+  ["slice", slicing],
+  ["substring", slicing],
   ["toUpperCase", byLocale],
   ["toLowerCase", byLocale],
   ["localeCompare", byLocale],

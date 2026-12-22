@@ -100,12 +100,18 @@ type MethodOp = "string.starts_with" | "string.ends_with" | "string.includes" | 
 const METHODS: Readonly<Record<MethodOp, string>> = { "string.starts_with": "startsWith", "string.ends_with": "endsWith", "string.includes": "includes", "string.join": "join", "string.trim": "trim", "string.trim_start": "trimStart", "string.trim_end": "trimEnd", "string.split": "split" };
 const isMethodOp = (op: OpName): op is MethodOp => op in METHODS;
 
+/** The operations that cut one string off an end of another. */
+type CutOp = "string.drop_start" | "string.drop_end";
+/** The arguments of the `slice` that a guard spells each of these by, where the string `of` has `units` to cut at that end. */
+const CUTS: Readonly<Record<CutOp, (of: string, units: string) => string>> = { "string.drop_start": (_, units) => units, "string.drop_end": (of, units) => `0, ${of}.length - ${units}` };
+const isCutOp = (op: OpName): op is CutOp => op in CUTS;
+
 /** The method a guard rounds each division with. */
 const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor", "nat.div_ceil": "Math.ceil" };
 const isDivision = (op: OpName): op is Division => op in ROUNDINGS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | "string.length" | ShowOp | MethodOp>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | "string.length" | ShowOp | MethodOp | CutOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -675,6 +681,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (isDivision(v.op)) return `${ROUNDINGS[v.op]}(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
         if (isMethodOp(v.op)) return `${v.args.slice(0, 1).map(operand).join("")}.${METHODS[v.op]}(${v.args.slice(1).map(each).join(", ")})`;
+        if (isCutOp(v.op)) {
+          const [of = "", affix = ""] = v.args.map(operand);
+          const cut = v.args[1];
+          const units = cut?.v === "lit" && typeof cut.value === "string" ? `${cut.value.length}` : `${affix}.length`;
+          return `${of}.slice(${CUTS[v.op](of, units)})`;
+        }
         return v.args.map(operand).join(` ${SYMBOLS[v.op]} `);
     }
   };
