@@ -89,6 +89,18 @@ export function firstShippedTotal(orders: OrderState[]): Nat {
   return total;
 }
 
+/** Whether try number `attempt` (counted from zero) happens within `maxTries`. */
+export function withinTries(maxTries: Nat, attempt: Nat): boolean {
+  let reached = false;
+  for (let i = 0; i < maxTries; i++) {
+    if (i === attempt) {
+      reached = true;
+      break;
+    }
+  }
+  return reached;
+}
+
 /** The name the shop shows for a customer. */
 export function displayName(customer: Customer): string {
   return customer.nickname ?? customer.name;

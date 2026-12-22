@@ -1,6 +1,6 @@
 // What the product owner promises about orders, in TypeScript against the real functions.
 import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { adjustment, displayName, firstShippedTotal, hasCancel, isFinal, needsReview, next, openOrders, refundDue, replay, shipNow, tier, withFee } from "./orders.ts";
+import { adjustment, displayName, firstShippedTotal, hasCancel, isFinal, needsReview, next, openOrders, refundDue, replay, shipNow, tier, withFee, withinTries } from "./orders.ts";
 import type { OrderEvent, OrderState } from "./types.ts";
 
 /** A cancelled order stays cancelled, whatever happens next. */
@@ -69,6 +69,12 @@ export const no_orders_no_shipped_total = law(() => eq(firstShippedTotal([]), 0)
 
 /** A shipped order at the front gives its total, whatever follows. */
 export const the_first_shipped_order_wins = law((totalCents: Nat, orders: OrderState[]) => eq(firstShippedTotal([{ status: "shipped", totalCents }, ...orders]), totalCents));
+
+/** No try happens when no tries are allowed. */
+export const no_tries_reach_nothing = law((attempt: Nat) => eq(withinTries(0, attempt), false));
+
+/** The first try happens whenever one try is allowed. */
+export const one_try_reaches_the_first = law(() => eq(withinTries(1, 0), true));
 
 /** Without a nickname, the shop shows the name. */
 export const no_nickname_shows_the_name = law((name: string) => eq(displayName({ name }), name));

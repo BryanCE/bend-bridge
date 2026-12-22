@@ -32,7 +32,8 @@ const goalOf = ({ expected, observed }: Refusal): string => `${expected} == ${ob
  * What a law about a loop is called with to prove an arm's goal, where the goal is that loop on a smaller value: that value, and the next round's
  * value of each parameter the loop takes, such as `1n+i` for a counted loop's index. Undefined for any other law or goal.
  */
-function nextRound(law: BendLaw, { smaller }: Arm, { expected }: Refusal): { readonly value: string; readonly given: ReadonlyMap<string, Term> } | undefined {
+function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly value: string; readonly given: ReadonlyMap<string, Term> } | undefined {
+  const { smaller } = arm;
   const loop = readTerm(printExpr(law.lhs));
   const goal = printedLemma(law.name, expected)?.lhs;
   if (loop?.t !== "call" || goal?.t !== "call" || goal.fn !== loop.fn) return undefined;
@@ -42,7 +43,10 @@ function nextRound(law: BendLaw, { smaller }: Arm, { expected }: Refusal): { rea
     return x.t === "var" && params.has(x.name) && next ? [[x.name, next]] : [];
   }));
   const left = given.get(smaller?.param ?? "");
-  return left?.t === "var" && smaller?.values.includes(left.name) ? { value: left.name, given } : undefined;
+  const [first] = smaller?.values ?? [];
+  if (first === undefined || left?.t !== "var" || !smaller?.values.includes(left.name)) return undefined;
+  const calledWith = (value: string, others: ReadonlyMap<string, Term>): string => printExpr(onSmaller(law, arm, value, others));
+  return calledWith(left.name, given) === calledWith(first, new Map()) ? undefined : { value: left.name, given };
 }
 
 /**

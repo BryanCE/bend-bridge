@@ -40,6 +40,7 @@ function breaks a law.
 | `hasCancel` | orders.ts | `some` with a tag test |
 | `openOrders` | orders.ts | `filter`, `!`, a call in the callback |
 | `firstShippedTotal` | orders.ts | `for...of` with `break`, a field read after a tag test |
+| `withinTries` | orders.ts | a counted loop with `break` |
 | `displayName` | orders.ts | an optional field, `??` |
 
 `final_order_ignores_events` in `src/orders.laws.ts` is a law with a condition, written with `implies`.

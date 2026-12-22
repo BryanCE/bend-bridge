@@ -1,12 +1,13 @@
 // The type reader on its own: what it records about each TS shape.
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { usesInt, type Problem, type TypeSet } from "@bend-bridge/core";
+import { usesInt, type Decl, type HostFn, type K, type Problem, type TypeSet } from "@bend-bridge/core";
+import { emitCodecs } from "../src/generator/emit.ts";
 import { readFunctions } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { withProject } from "../src/generator/ts-project.ts";
-import { WORK } from "./helpers.ts";
+import { tsc, WORK } from "./helpers.ts";
 import { typesOf } from "./read.ts";
 
 const r = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "types.ts"), new Set());
@@ -79,7 +80,7 @@ test("each export is read by its declaration (R4 #12-#18, #25)", async () => {
 }, 30_000);
 
 /** A project of these files and no types file, read as a build reads it: the types its tagged functions reach, and the problems in the functions. */
-const reached = (name: string, files: Readonly<Record<string, string>>): Promise<{ readonly types: TypeSet; readonly problems: readonly Problem[]; readonly dir: string }> => {
+const reached = (name: string, files: Readonly<Record<string, string>>): Promise<{ readonly types: TypeSet; readonly fns: readonly HostFn[]; readonly problems: readonly Problem[]; readonly dir: string }> => {
   const dir = join(WORK, name);
   rmSync(dir, { recursive: true, force: true });
   const sources = { "tsconfig.json": '{ "compilerOptions": { "strict": true, "module": "nodenext", "noEmit": true, "allowImportingTsExtensions": true, "types": [] }, "include": ["src"] }', ...files };
@@ -89,8 +90,8 @@ const reached = (name: string, files: Readonly<Record<string, string>>): Promise
   }
   return withProject(join(dir, "tsconfig.json"), undefined, async (project) => {
     const reading = await readTypes(project, undefined, new Set());
-    const { problems } = await readFunctions(project, reading.kOf, reading.decls, "@bend-bridge/ts", (f) => f.slice(dir.length + 1), []);
-    return { types: reading.finish(), problems, dir };
+    const { fns, problems } = await readFunctions(project, reading.kOf, reading.decls, "@bend-bridge/ts", (f) => f.slice(dir.length + 1), []);
+    return { types: reading.finish(), fns, problems, dir };
   });
 };
 
@@ -124,12 +125,107 @@ test("two files that declare one type name are both read, and the second is rena
   expect(types.renames).toEqual(["type Tier is named TierData in Bend (Tier is taken)"]);
 }, 30_000);
 
-test("a type a signature uses must be exported, and one with no name must get one", async () => {
+test("a type a signature uses must be exported, and one with no reading must get a name", async () => {
   const { problems } = await reached("reached-unexported", {
-    "src/app.ts": 'type Tier = "small" | "large";\n/** @bend-ts */\nexport function tier(t: Tier): boolean { return true; }\n/** @bend-ts */\nexport function city(at: { city: string }): boolean { return true; }\n',
+    "src/app.ts": 'type Tier = "small" | "large";\n/** @bend-ts */\nexport function tier(t: Tier): boolean { return true; }\n/** @bend-ts */\nexport function boxed(at: Box<string>): boolean { return true; }\n/** @bend-ts */\nexport function mixed(at: { city: string } | { zip: string }): boolean { return true; }\ntype Box<T> = { held: T };\n',
   });
   expect(problems).toEqual([
     { where: "src/app.ts:3 parameter t", problem: "type Tier is used by tier's signature and isn't exported", fix: "export it, so the generated code can name it" },
-    { where: "src/app.ts:5 parameter at", problem: "type { city: string; } has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
+    { where: "src/app.ts:5 parameter at", problem: "type Box<string> has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
+    { where: "src/app.ts:7 parameter at", problem: "type { city: string; } | { zip: string; } has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
   ]);
 }, 30_000);
+
+describe("a type written in place", () => {
+  /** The parameters' types of the function `name`. */
+  const paramsOf = (fns: readonly HostFn[], name: string): readonly K[] | undefined => fns.find((f) => f.name === name)?.params.map((p) => p.k);
+  const names = (types: TypeSet): string[] => types.decls.map((d) => d.name).sort();
+  const ref = (name: string): K => ({ k: "ref", name });
+  /** A declaration as Bend sees it, under one name for every type. */
+  const unnamed = (d: Decl | undefined): string => JSON.stringify({ ...d, tsExpr: "", declaredIn: "" }).replaceAll(d?.name ?? "", "X");
+
+  test("a union of string literals reads as its named twin does, but for the name", async () => {
+    const inline = await reached("inline-union", { "src/app.ts": '/** @bend-ts */\nexport function badge(status: "open" | "closed"): boolean { return status === "open"; }\n' });
+    const named = await reached("inline-union-named", { "src/app.ts": 'export type Status = "open" | "closed";\n/** @bend-ts */\nexport function badge(status: Status): boolean { return status === "open"; }\n' });
+    expect([inline.problems, named.problems]).toEqual([[], []]);
+    expect([names(inline.types), names(named.types)]).toEqual([["BadgeStatus"], ["Status"]]);
+    expect(unnamed(inline.types.decls[0])).toBe(unnamed(named.types.decls[0]));
+  }, 30_000);
+
+  test("one structure has one declaration, named after its first site", async () => {
+    const { types, fns, problems } = await reached("inline-shared", {
+      "src/app.ts": '/** @bend-ts */\nexport function badge(status: "open" | "closed", at: { x: string; y: boolean }): boolean { return at.y; }\n/** @bend-ts */\nexport function label(s: "closed" | "open", to: { y: boolean; x: string }): boolean { return to.y; }\n',
+    });
+    expect(problems).toEqual([]);
+    expect(names(types)).toEqual(["BadgeAt", "BadgeStatus"]);
+    expect(paramsOf(fns, "label")).toEqual([ref("BadgeStatus"), ref("BadgeAt")]);
+  }, 30_000);
+
+  test("the structure of one named type uses that type, wherever the named one is read", async () => {
+    const badge = '/** @bend-ts */\nexport function badge(status: "open" | "closed"): boolean { return IS; }\n';
+    const status = 'export type Status = "open" | "closed";\n';
+    const label = "export function label(s: Status): boolean { return true; }\n";
+    const LAW = 'import { eq, law } from "@bend-bridge/ts";\nimport { badge, type Status } from "./app.ts";\nexport const steady = law((s: Status) => eq(badge(s), badge(s)));\n';
+    const later: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+      signature: { "src/app.ts": `${badge.replace("IS", "true")}/** @bend-ts */\n${label}${status}` },
+      helper: { "src/app.ts": badge.replace("IS", "label(status)") + label + status },
+      constant: { "src/app.ts": `${badge.replace("IS", "status === FIRST")}const FIRST: Status = "open";\n${status}` },
+      law: { "src/app.ts": badge.replace("IS", "true") + status, "src/app.laws.ts": LAW },
+      field: { "src/app.ts": `${badge.replace("IS", "true")}/** @bend-ts */\nexport function shut(door: Door): boolean { return true; }\nexport interface Door { status: Status; was: "closed" | "open" | null }\n${status}` },
+    };
+    for (const [place, files] of Object.entries(later)) {
+      const { types, fns, problems } = await reached(`inline-named-${place}`, files);
+      expect([place, problems]).toEqual([place, []]);
+      expect([place, names(types)]).toEqual([place, place === "field" ? ["Door", "Status"] : ["Status"]]);
+      expect(paramsOf(fns, "badge")).toEqual([ref("Status")]);
+    }
+  }, 60_000);
+
+  test("two named types of its structure leave it a declaration of its own", async () => {
+    const { types, problems } = await reached("inline-ambiguous", {
+      "src/app.ts": 'export type A = "x" | "y";\nexport type B = "x" | "y";\n/** @bend-ts */\nexport function three(a: A, b: B, c: "x" | "y"): boolean { return true; }\n',
+    });
+    expect(problems).toEqual([]);
+    expect(names(types)).toEqual(["A", "B", "ThreeC"]);
+  }, 30_000);
+
+  test("a name the app declares is left to it", async () => {
+    const { types, problems } = await reached("inline-collision", {
+      "src/app.ts": '/** @bend-ts */\nexport function badge(status: "open" | "closed"): boolean { return true; }\n/** @bend-ts */\nexport function other(s: BadgeStatus): boolean { return true; }\nexport type BadgeStatus = "new" | "old";\n',
+    });
+    expect(problems).toEqual([]);
+    expect(types.decls.map((d) => [d.name, d.bendName])).toEqual([["BadgeStatus2", "BadgeStatus2"], ["BadgeStatus", "BadgeStatus"]]);
+  }, 30_000);
+
+  test("objects, results, tagged unions, tuples and a law's parameter are read, and the codecs type-check against the app", async () => {
+    const { types, problems, dir } = await reached("inline-objects", {
+      "src/role.ts": 'export type Role = "owner" | "viewer";\n',
+      "src/app.ts": [
+        'import type { Nat } from "@bend-bridge/ts";',
+        'import type { Role } from "./role.ts";',
+        "export interface Leaf { kind: \"leaf\"; n: Nat }",
+        "export interface Fork { kind: \"fork\"; kids: (Leaf | Fork)[] }",
+        "/** @bend-ts */",
+        "export function place(at: { role: Role; readonly count: Nat; note?: string; home: { city: string | null }; span: [Nat, boolean] }): { ok: boolean } { return { ok: true }; }",
+        "/** @bend-ts */",
+        'export function step(by: { type: "add"; n: Nat } | { type: "reset" }, tree: Leaf | Fork): boolean { return true; }',
+        "",
+      ].join("\n"),
+      "src/app.laws.ts": 'import { eq, law } from "@bend-bridge/ts";\nimport { place } from "./app.ts";\nexport const steady = law((s: { a: string }) => eq(s, s));\n',
+    });
+    expect(problems).toEqual([]);
+    expect(types.decls.map((d) => [d.name, d.kind]).sort((a, b) => a[0]!.localeCompare(b[0]!))).toEqual([
+      ["PlaceAt", "record"], ["PlaceAtHome", "record"], ["PlaceAtSpan", "tuple"], ["PlaceResult", "record"], ["Role", "enum"], ["SteadyS", "record"], ["StepBy", "union"], ["StepTree", "union"],
+    ]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    // A codec is invariant in the app's type, so each line holds only when the written type is the parameter's own.
+    const holds = (codec: string, type: string): string => `export const as${codec}: Codec<${type}, B_${codec}> = ${codec};\n`;
+    writeFileSync(
+      join(dir, "src", "use.ts"),
+      'import type { Codec } from "@bend-bridge/ts";\nimport type { place, step } from "./app.ts";\nimport { PlaceAt, PlaceResult, StepBy, StepTree, type B_PlaceAt, type B_PlaceResult, type B_StepBy, type B_StepTree } from "./types.gen.ts";\n' +
+        holds("PlaceAt", "Parameters<typeof place>[0]") + holds("PlaceResult", "ReturnType<typeof place>") + holds("StepBy", "Parameters<typeof step>[0]") + holds("StepTree", "Parameters<typeof step>[1]"),
+    );
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+});

@@ -112,6 +112,18 @@ describe("which functions are selected", () => {
   }, T);
 });
 
+describe("a type written in place", () => {
+  test("is read in a selected function and a helper, and uses the types file's type of its structure", async () => {
+    const { dir, payments } = withSettle("select-inline");
+    appendFileSync(join(dir, "src", "types.ts"), '\nexport type Way = "in" | "out";\n');
+    appendFileSync(payments, '\n/** @bend-ts */\nexport const turn = (way: "in" | "out", speed: "slow" | "fast"): "in" | "out" => faster(speed, way);\nconst faster = (s: "fast" | "slow", w: "out" | "in"): "in" | "out" => w;\n');
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    const [way, speed] = [{ k: "ref", name: "Way" }, { k: "ref", name: "TurnSpeed" }] as const;
+    expect(f.fns.slice(1).map((x) => [x.name, x.params.map((p) => p.k), x.ret])).toEqual([["turn", [way, speed], way], ["faster", [speed, way], way]]);
+  }, T);
+});
+
 describe("what a selected function calls", () => {
   const idsOf = (f: Frontend): string[] => f.helpers.map((h) => h.id);
 
