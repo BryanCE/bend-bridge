@@ -356,6 +356,37 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
 
+test("two booleans are compared by what both are, and one beside a literal is itself or its opposite", async () => {
+  const not = (x: unknown) => op("bool.not", x);
+  const same = (a: unknown, b: unknown) => op("bool.or", op("bool.and", a, b), op("bool.and", not(a), not(b)));
+  const [on, off, above] = [v("on"), v("off"), op("nat.gt", v("n"), nat(1))];
+  const cases: readonly (readonly [code: string, value: unknown])[] = [
+    ["on === off", same(on, off)],
+    ["on !== off", not(same(on, off))],
+    ["on === (n > 1)", same(on, above)],
+    ["(n > 1) !== on", not(same(above, on))],
+    ["on === true", on],
+    ["on === false", not(on)],
+    ["on !== true", not(on)],
+    ["on !== false", on],
+    ["true === on", on],
+    ["false !== on", on],
+    ["on === OFF", not(on)],
+    ["ons.some((x) => x === off)", { v: "over", how: "some", list: v("ons"), item: "x", k: BOOL, body: same(v("x"), off) }],
+  ];
+  const { problems, fns } = await read(VALUES, "values-booleans", `const OFF = false;\n${cases.map(([code], i) => `export function f${i}(on: boolean, off: boolean, n: Nat, ons: boolean[]): boolean { return ${code}; }\n`).join("")}`);
+  expect(problems).toEqual([]);
+  for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);
+}, T);
+
+test("a `Set` tells two booleans apart as `===` does", async () => {
+  const { problems, fns } = await read(VALUES, "values-boolean-set", "export function in_set(ons: boolean[], on: boolean): boolean { const seen = new Set(ons); return seen.has(on); }\nexport function in_list(seen: boolean[], on: boolean): boolean { return seen.some((x) => x === on); }\n");
+  expect(problems).toEqual([]);
+  const bodyOf = (name: string): unknown => plain(fns.find((f) => f.name === name)?.body.at(-1));
+  expect(bodyOf("in_set")).toMatchObject({ value: { how: "some", body: op("bool.or", {}, {}) } });
+  expect(bodyOf("in_list")).toMatchObject({ value: { how: "some", body: op("bool.or", {}, {}) } });
+}, T);
+
 test("two tags of one set are compared as text", async () => {
   const TAGS: Fixture = {
     file: "values",

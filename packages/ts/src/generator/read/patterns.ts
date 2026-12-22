@@ -7,7 +7,7 @@ import type { ArrayBindingPattern, BindingElement, BindingName, Identifier, Obje
 import { isArrayBindingPattern, isIdentifier, isStringLiteral } from "typescript/ast/is";
 import type { K, Stmt, Value } from "@bend-bridge/core";
 import { bind, type Context, declOf, fieldsOfCase, hold, kindName, type Local, nameFor, NAT, type Operand, type Refusal, refuseForm, type Run, type Scope } from "./context.ts";
-import { itemAt, itemNamed } from "./items.ts";
+import { itemAt, itemTakenTo } from "./items.ts";
 import { orElse } from "./operators.ts";
 import { isOpenable } from "./optional.ts";
 import { tupleIn, tupleItem } from "./tuples.ts";
@@ -15,8 +15,8 @@ import { tupleIn, tupleItem } from "./tuples.ts";
 /** How to write a pattern bend-ts refuses. */
 const NAME_THE_VALUE = "name the value and read its fields";
 
-/** What one element of a pattern takes, before any default it has, and the name or the object pattern it takes it `to`. */
-type Part = Operand & { readonly to: Identifier | ObjectBindingPattern };
+/** What one element of a pattern takes, before any default it has, and the name or the pattern it takes it `to`. */
+type Part = Operand & { readonly to: BindingName };
 
 /** What `element`, at position `i` of a pattern, takes; undefined when it was refused. */
 type Take = (element: BindingElement, i: number) => Part | undefined | Promise<Part | undefined>;
@@ -24,9 +24,8 @@ type Take = (element: BindingElement, i: number) => Part | undefined | Promise<P
 /** The field one element of an object pattern takes, and what it takes it `to`; or what the element is called, when it does more than that. */
 const fieldNamed = ({ name, propertyName, dotDotDotToken }: BindingElement): (Pick<Part, "to"> & { readonly field: string }) | string => {
   if (dotDotDotToken) return "a rest pattern (`...others`)";
-  if (!name || isArrayBindingPattern(name)) return "an array pattern inside an object pattern";
   const key = propertyName ?? name;
-  return (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
+  return name && key && (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
 };
 
 /** How an object pattern takes `of` apart: a field of a record for each element. */
@@ -42,31 +41,28 @@ const takeFields = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: 
   };
 };
 
-/** The name one element of an array pattern binds; or why the element is refused, when it does more than take an item or the rest of them. */
-const itemNameIn = ({ name }: BindingElement): Identifier | Refusal => {
-  if (!name) return { what: "a hole in an array pattern (`[, b]`)", fix: "read the item by its position, e.g. `const b = xs[1]`" };
-  return isIdentifier(name) ? name : { what: "a nested pattern", fix: "name the item, test it for undefined if it can be that, and then read it" };
-};
+/** An element of an array pattern that takes nothing. */
+const HOLE: Refusal = { what: "a hole in an array pattern (`[, b]`)", fix: "read the item by its position, e.g. `const b = xs[1]`" };
 
-/** What the element of an array pattern that binds `name` at position `i` takes of `of`: a tuple's item there, or an array's, or every item of an array from there on (`...rest`). */
-const itemTaken = (cx: Context, element: BindingElement, name: Identifier, { value: of, k }: Operand, i: number): Operand | undefined | Promise<Operand | undefined> => {
+/** What the element of an array pattern that takes an item `to` a name or a pattern at position `i` takes of `of`: a tuple's item there, or an array's, or every item of an array from there on (`...rest`). */
+const itemTaken = (cx: Context, element: BindingElement, to: BindingName, { value: of, k }: Operand, i: number): Operand | undefined | Promise<Operand | undefined> => {
   const tuple = tupleIn(cx, k);
-  if (tuple) return element.dotDotDotToken ? refuseForm(cx, element, { what: "a rest in a tuple pattern (`[a, ...rest]`)", fix: "name each item of the tuple" }) : tupleItem(cx, name, of, tuple, i);
+  if (tuple) return element.dotDotDotToken ? refuseForm(cx, element, { what: "a rest in a tuple pattern (`[a, ...rest]`)", fix: "name each item of the tuple" }) : tupleItem(cx, to, of, tuple, i);
   if (k.k !== "array") return undefined;
   const at = cx.where(element);
   const from: Value = { v: "lit", k: NAT, value: i, at };
   if (element.dotDotDotToken) return { value: { v: "slice", list: of, from, at }, k };
   const items = { list: of, item: k.item };
   // JavaScript puts the default there whether or not TypeScript says the item can be undefined.
-  return element.initializer ? itemAt(cx, name, items, from) : itemNamed(cx, name, items, from);
+  return element.initializer ? itemAt(cx, to, items, from) : itemTakenTo(cx, to, items, from);
 };
 
 /** How an array pattern takes `of` apart. */
 const takeItems = (cx: Context, pattern: ArrayBindingPattern, of: Operand): Take | undefined => {
   if (of.k.k !== "array" && !tupleIn(cx, of.k)) return cx.refuse(pattern, `an array pattern takes apart a ${kindName(of.k)} here, and only an array or a tuple can be`, NAME_THE_VALUE);
   return async (element, i) => {
-    const to = itemNameIn(element);
-    if ("what" in to) return refuseForm(cx, element, to);
+    const { name: to } = element;
+    if (!to) return refuseForm(cx, element, HOLE);
     const taken = await itemTaken(cx, element, to, of, i);
     return taken && { to, ...taken };
   };
@@ -101,6 +97,8 @@ const asParts: Binder = async (cx, name, { value, k }, scope) => {
 
 /** What a pattern binds to the parts of `of`, a name at a time, in order: a default can read the names before it. */
 export const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, binds: Binder, scope: Scope): Promise<Run | undefined> => {
+  // JavaScript throws where it takes an absent value apart.
+  if (isOpenable(of)) return cx.refuse(pattern, `\`${pattern.getText()}\` takes apart a ${kindName(of.k)}, which may be absent`, "name the value, test whether it is absent, and then read its parts");
   const take = isArrayBindingPattern(pattern) ? takeItems(cx, pattern, of) : takeFields(cx, pattern, of);
   if (!take) return undefined;
   const out: Stmt[] = [];

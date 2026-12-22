@@ -143,10 +143,11 @@ You trust these parts, and nothing proves them:
 | `if` on a tag or a boolean | `if (state.status !== "open") return 0;` |
 | `typeof` on a union of `string`, `boolean` and one number type, in an `if`, a `switch`, `? :`, `&&` or `\|\|` | `if (typeof value === "string") return value;`, where `value` is a `string \| Nat` |
 | a tag test as a value | `return size !== "small";` |
-| `&&`, `\|\|`, `!` on booleans | `!a && (a \|\| b)` |
+| `&&`, `\|\|`, `!`, `===` and `!==` on booleans | `!a && (a \|\| b)`, `a !== b`, `on === false` |
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
 | `const`, `let` and assignment | `let k = n; if (k < 10) k += 1;` |
 | object destructuring, with defaults for what may be `undefined` | `const { id } = order;`, `const { name, nickname = "friend" } = user;` |
+| a pattern inside an object or array pattern, where what it takes apart is always there or has a default | `const { ends: [first, last] } = range;`, `const [[a, b], c] = pairs;`, `const [{ id } = none] = items;` |
 | a top-level constant: a literal, a list, or a lookup table | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]` |
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
@@ -167,7 +168,7 @@ You trust these parts, and nothing proves them:
 | a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | an item taken apart by a pattern in a callback of `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap`, `reduce`, `forEach`, `sort` and `toSorted`, with defaults | `log.filter(({ allowed }) => !allowed)`, `users.toSorted(({ age: a }, { age: b }) => a - b)` |
-| `===` and `!==` between a value that may be absent and one that never is: a string, a number or a string literal | `roleOf(doc, id) === "editor"`, `user.nickname !== name` |
+| `===` and `!==` between a value that may be absent and one that never is: a string, a number, a boolean or a string literal | `roleOf(doc, id) === "editor"`, `user.nickname !== name`, `user.verified === true` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)`, `Math.ceil(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |

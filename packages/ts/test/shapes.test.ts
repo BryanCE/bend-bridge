@@ -23,6 +23,7 @@ export type Shipment = { status: "placed"; days: Nat } | { status: "shipped"; da
 
 const NAT = { k: "num", bend: "Nat" };
 const U32 = { k: "num", bend: "U32" };
+const INT = { k: "num", bend: "Int" };
 const STRING = { k: "string" };
 const ref = (name: string) => ({ k: "ref", name });
 const v = (name: string) => ({ v: "var", name });
@@ -147,6 +148,15 @@ describe("what is read", () => {
     }
   });
 
+  test("an array pattern in an object pattern reads the item by its position, absent past the array's end", async () => {
+    const parcel = field("parcel", "tags");
+    const first = { s: "let", name: "first", k: { k: "maybe", inner: STRING, style: "undefined" }, value: { v: "at", list: parcel, index: lit(NAT, 0) } };
+    const others = { s: "let", name: "others", k: { k: "array", item: STRING }, value: { v: "slice", list: parcel, from: lit(NAT, 1) } };
+    const { fns, problems } = await read(SHAPES, "shapes-array-in-object", "export function local(parcel: Parcel): boolean { const { tags: [first, ...others] } = parcel; return first === undefined; }\nexport function parameter({ tags: [first, ...others] }: Parcel): boolean { return first === undefined; }\n");
+    expect(problems).toEqual([]);
+    for (const name of ["local", "parameter"]) expect(plain(fns.find((f) => f.name === name)?.body)).toMatchObject([first, others, { s: "return", value: { v: "is", of: v("first"), tags: ["none"] } }]);
+  }, T);
+
   test("a default of a field that is never undefined is left out", () => {
     expect(body("deep_default")).toEqual(body("deep_written"));
   });
@@ -208,7 +218,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const next = { ...point, z: now + 1 }; return on;", ...UNTYPED],
     ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { bill: { id, ...others } } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
-    ["const { tags: [first] } = parcel; return on;", "an array pattern inside an object pattern isn't translated yet", NAME_IT],
+    ["const { tags: [, second] } = parcel; return on;", "a hole in an array pattern (`[, b]`) isn't translated yet", "read the item by its position, e.g. `const b = xs[1]`"],
+    ["const { bill: [first] } = line; return on;", "an array pattern takes apart a Bill here, and only an array or a tuple can be", NAME_IT],
     ["const { tags: { length } } = parcel; return on;", "a pattern takes apart a string[] here, and only a record can be", NAME_IT],
     ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array or a tuple can be", NAME_IT],
     ["const { status } = state; return on;", "a pattern takes apart a Shipment here, and only a record can be", NAME_IT],
@@ -500,10 +511,10 @@ export type Kind = "free" | "held" | "sold";
 describe("a tuple", () => {
   const TUPLES: Fixture = {
     file: "tuples",
-    imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Held, Loose, Pair, Span } from "./types.ts";\n',
-    types: "export type Pair = [Nat, string];\nexport type Span = readonly [Pair, Int];\nexport type Loose = [Nat | undefined, Nat];\nexport interface Held { pair: Pair }\n",
+    imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Boxed, Held, Loose, Pair, Span } from "./types.ts";\n',
+    types: "export type Pair = [Nat, string];\nexport type Span = readonly [Pair, Int];\nexport type Loose = [Nat | undefined, Nat];\nexport interface Held { pair: Pair }\nexport type Boxed = [Held, Nat];\n",
   };
-  const PARAMS = "pair: Pair, span: Span, loose: Loose, held: Held, pairs: Pair[], ns: Nat[], n: Nat, s: string, on: boolean";
+  const PARAMS = "pair: Pair, span: Span, spans: Span[], boxed: Boxed, loose: Loose, held: Held, pairs: Pair[], ns: Nat[], n: Nat, s: string, on: boolean";
   const tuple = (type: string, ...items: unknown[]) => ({ v: "tuple", items, k: ref(type) });
   const item = (of: unknown, index: number) => ({ v: "item", of, index });
   const bound = (name: string, k: unknown, value: unknown) => ({ s: "let", name, k, value });
@@ -535,6 +546,12 @@ describe("a tuple", () => {
       ["Nat", "return loose[0] === undefined ? loose[1] : loose[0];", [ret({ v: "when", of: item(v("loose"), 0), name: "nat", some: v("nat"), none: item(v("loose"), 1) })]],
       ["string", "const [a, b] = pair; return b;", [bound("a", NAT, item(v("pair"), 0)), bound("b", STRING, item(v("pair"), 1)), ret(v("b"))]],
       ["Nat", "for (const [a, b] of pairs) return a; return n;", [{ s: "each", item: "pair2", k: ref("Pair"), list: v("pairs"), body: [bound("a", NAT, item(v("pair2"), 0)), bound("b", STRING, item(v("pair2"), 1)), ret(v("a"))] }, ret(v("n"))]],
+      ["Int", "const [[a, b], c] = span; return c;", [bound("a", NAT, item(item(v("span"), 0), 0)), bound("b", STRING, item(item(v("span"), 0), 1)), bound("c", INT, item(v("span"), 1)), ret(v("c"))]],
+      ["Nat", "const { pair: [a] } = held; return a;", [bound("a", NAT, item(field("held", "pair"), 0)), ret(v("a"))]],
+      ["Nat", "const [{ pair: [a] }] = boxed; return a;", [bound("a", NAT, item({ v: "field", of: item(v("boxed"), 0), field: "pair" }, 0)), ret(v("a"))]],
+      ["Nat", "const [[a] = pair] = pairs; return a;", [bound("a", NAT, item({ v: "when", of: { v: "at", list: v("pairs"), index: lit(NAT, 0) }, name: "pair2", some: v("pair2"), none: v("pair") }, 0)), ret(v("a"))]],
+      ["Nat", "for (const [[a], c] of spans) return a; return n;", [{ s: "each", item: "span2", k: ref("Span"), list: v("spans"), body: [bound("a", NAT, item(item(v("span2"), 0), 0)), bound("c", INT, item(v("span2"), 1)), ret(v("a"))] }, ret(v("n"))]],
+      ["boolean", "return spans.some(([[a]]) => a > n);", [ret({ v: "over", how: "some", list: v("spans"), item: "span2", k: ref("Span"), body: op("nat.gt", item(item(v("span2"), 0), 0), v("n")) })]],
     ];
     const { fns, problems } = await readAll("shapes-tuples", cases);
     expect(problems).toEqual([]);
@@ -545,13 +562,15 @@ describe("a tuple", () => {
     const { fns, laws, problems } = await read(
       TUPLES,
       "shapes-tuples-law",
-      "export function turned([n, s]: Pair): Pair { return [n, s]; }\n",
+      "export function turned([n, s]: Pair): Pair { return [n, s]; }\nexport function inner([[n]]: Span): Nat { return n; }\n",
       'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport type { Pair } from "./types.ts";\nimport { turned } from "./tuples.ts";\nexport const same = law((p: Pair) => eq(turned(p), [p[0], p[1]]));\nexport const first = law((n: Nat, s: string) => eq(turned([n, s])[0], n));\n',
     );
     expect(problems).toEqual([]);
     const turned = fns.find((f) => f.name === "turned");
     expect(plain(turned?.params)).toEqual([{ name: "pair", k: ref("Pair") }]);
     expect(plain(turned?.body)).toEqual([bound("n", NAT, item(v("pair"), 0)), bound("s", STRING, item(v("pair"), 1)), ret(tuple("Pair", v("n"), v("s")))]);
+    const inner = fns.find((f) => f.name === "inner");
+    expect(plain([inner?.params, inner?.body])).toEqual([[{ name: "span", k: ref("Span") }], [bound("n", NAT, item(item(v("span"), 0), 0)), ret(v("n"))]]);
     const call = (arg: unknown) => ({ v: "call", fn: "src/tuples.ts#turned", args: [arg] });
     expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ lhs: call(v("p")), rhs: tuple("Pair", item(v("p"), 0), item(v("p"), 1)), k: ref("Pair") });
     expect(plain(laws.find((l) => l.name === "first"))).toMatchObject({ lhs: item(call(tuple("Pair", v("n"), v("s"))), 0), rhs: v("n"), k: NAT });
@@ -570,7 +589,9 @@ describe("a tuple", () => {
       ["Nat", "const [a, ...rest] = pair; return n;", "a rest in a tuple pattern (`[a, ...rest]`) isn't translated yet", "name each item of the tuple"],
       ["Pair", "return [n];", ...length(1)],
       ["Pair", "return [n, s, n];", ...length(3)],
-      ["Nat", "const [[a]] = span; return n;", "a nested pattern isn't translated yet", "name the item, test it for undefined if it can be that, and then read it"],
+      ["Nat", "const [[a, b, c]] = span; return n;", ...past("c")],
+      ["Nat", "const [[a, ...rest]] = span; return n;", "a rest in a tuple pattern (`[a, ...rest]`) isn't translated yet", "name each item of the tuple"],
+      ["Nat", "const [[a]] = pairs; return n;", "`[a]` takes apart a Pair | undefined, which may be absent", "name the value, test whether it is absent, and then read its parts"],
       ["Nat", "const all = pairs.concat(pair); return n;", "concat with a single item isn't translated yet", "wrap it: a.concat([x])"],
       ["Nat", "const x = [n, s]; return n;", "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`"],
     ];

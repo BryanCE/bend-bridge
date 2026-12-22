@@ -185,14 +185,13 @@ export const no_eq = law((a: Nat) => implies(a > 0, () => plain_law.holds(a)));
 
 test("every form Bend can't keep is refused, with its fix", async () => {
   const NOT_COMPARED = "compare Nat, U32 or Int values, or branch on a tag";
-  const only = "isn't translated yet (only Nat, U32 and Int are, and string with === and !==)";
+  const only = "isn't translated yet (only Nat, U32 and Int are, and string and boolean with === and !==)";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
     ["let x: Nat; x = 1; return a > x;", "`x` has no value", "give the local its value where it is declared"],
     ["return a == b;", "this operator (`==`) isn't translated yet", "use === or !=="],
     ["return a != b;", "this operator (`!=`) isn't translated yet", "use === or !=="],
     ["return name < other;", `< on string ${only}`, NOT_COMPARED],
-    ["return flags.on === true;", `=== on boolean ${only}`, NOT_COMPARED],
     ["return small > a;", "> compares a U32 with a Nat", "compare two values of the same type"],
     ["if (a) return true; return false;", "`a` is used as a condition, and it is a Nat, not a boolean", "write the comparison, e.g. `amount !== 0`"],
     ["return !name;", "`name` is used as a condition, and it is a string, not a boolean", "write the comparison, e.g. `amount !== 0`"],

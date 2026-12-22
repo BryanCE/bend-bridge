@@ -112,13 +112,16 @@ export type SearchInput = {
  *
  * When no turn finds a law any more, one still open whose last goal is stuck on a loop gets helper laws, "the loop from `c` gives
  * `c`", each proven by induction on the rounds left: the loop's list, or a counted loop's `Nat`. After those come helper laws for each goal Bend refused, simplest shape first, that is stuck
- * on a condition an `if` or a `pick` asks for and Bend can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
+ * on a condition an `if` or a `pick` asks for and Bend can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. It is told the law's
+ * conditions too, then what the law says of smaller values where that takes none of them, each with the value in place of the condition: one that waited on it computes, and refutes the side where it is false. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
  * closed, get no helper law. A law gets at most three helper
- * laws, those of its helper laws among them, and each has a turn of its own. One that is found is a law like the others, and the open laws have their turns again; one that
+ * laws, those of its helper laws among them, and each has a turn of its own. One about a condition, or about what another call gives, gets helper laws in turn, of the same kind first, then, for its goals simplest shape first,
+ * the goal for each value of a call it is stuck on (3 below), and that goal alone, told nothing, for every value of its variables, by induction on a list a def goes over: what the helper law is told is about the whole list, so it
+ * can't do that induction itself. One still not found has a turn that splits further, as below, with the attempts it has left. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
  *
  * When no helper law is found either, each open law has a turn that splits further, with the attempts its last turn left: step 6 again, where an arm with nothing left to try
- * is split on the first variable its goal waits on, else one of its conditions, a Bool, a union, a set of string literals, an optional, a record or a list, and each side has all its endings again,
+ * is split on the first variable its goal waits on, else one of its conditions, else the goal each of its rewrites left, a Bool, a union, a set of string literals, an optional, a record or a list, and each side has all its endings again,
  * up to three such splits deep, the opening of a record not counted. A list is split into empty and one with a first item, where it is read by position or its length is compared with a
  * number written out; never where a loop goes over it, which leaves the loop waiting on the rest. While one of these turns finds a law, the open laws have all their turns again.
  *
@@ -130,6 +133,7 @@ export type SearchInput = {
  * 3. for a goal stuck on a call Bend can't compute, innermost first, the goal for each value of that call, given that the call has that value: a comparison or another
  *    condition, a union or an optional that a translated def gives and another def waits on, or a list it gives that is read by position
  * 4. those of 2 where the goal has the call on both sides as it is, or where the fact is put in place of a constant such as `True{}`
+ * What a call gives is read from its def's type, computed by Bend where that type is itself a call, as the type of a def that walks a declared type is.
  * None of 2 to 4 is stated while the goal has a truth table, below, not tried yet. One that is found gives the open laws all their turns again.
  *
  * After even those, one still open with a goal whose sides are the same but for how they put at most four terms together with `&&`, `||`

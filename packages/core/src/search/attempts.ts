@@ -29,8 +29,8 @@ export type Answer = { readonly output: string; readonly outcome: BendOutcome; r
 /** An arm that is only `{==}`. */
 const BARE: Computed = { by: "computation", steps: [], smaller: [] };
 
-/** An arm being settled: how it ends now, the endings left to try, and Bend's refusal of its goal before any rewrite, once there is one. */
-type Unsettled = { readonly arm: Arm; readonly left: ReturnType<typeof endingsOf>; ending: Ending; goal: Refusal | undefined };
+/** An arm being settled: how it ends now, the endings left to try, and Bend's refusals of its goal so far: before any rewrite first, then after those it tried. */
+type Unsettled = { readonly arm: Arm; readonly left: ReturnType<typeof endingsOf>; readonly goals: Refusal[]; ending: Ending };
 
 /** One shape to try in one pass, and where it is among the law's. */
 type Go = { readonly shape: Shape; readonly nth: number; readonly pass: Pass };
@@ -51,7 +51,7 @@ const keyOf = ({ matched }: Arm): string => [...matched].map(([name, x]) => `${n
 /** `arm` of a proof of `law`, with its first ending. */
 function unsettled(law: BendLaw, arm: Arm, rewrites: Rewrites): Unsettled {
   const left = endingsOf(law, arm, rewrites);
-  return { arm, left, ending: left.next().value ?? BARE, goal: undefined };
+  return { arm, left, goals: [], ending: left.next().value ?? BARE };
 }
 
 /**
@@ -88,13 +88,13 @@ export function* attempts(law: BendLaw, shapes: readonly Shape[], passes: readon
       // The law on a smaller value isn't proven yet, so a goal rewritten with it says nothing of the values where that is false.
       const disproof = usesSmaller(refused.ending) ? undefined : disproofOf(law, refused.arm, outcome);
       if (disproof) return disproof;
-      if (outcome.kind === "mismatch") refused.goal ??= outcome;
+      if (outcome.kind === "mismatch") refused.goals.push(outcome);
       const next = refused.left.next(outcome);
       if (!next.done) {
         refused.ending = next.value;
         continue;
       }
-      const opening = choices && openingFor(refused.arm, refused.goal, choices);
+      const opening = choices && openingFor(refused.arm, refused.goals, choices);
       if (!opening) return undefined;
       matches = { shape, openings: [...matches.openings, opening] };
       const kept = new Map(arms.map((a) => [keyOf(a.arm), a]));

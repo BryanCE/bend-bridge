@@ -49,28 +49,48 @@ const present = (x: Term): Term => (x.t === "ctor" && x.ctor === "Some" ? x.args
 /** A variable a refused goal may be waiting on, and the call that waits. */
 type Waited = { readonly name: string; readonly by: Call };
 
-/**
- * The variables a refused goal may be waiting on, in the order they appear in the expected side, then the observed, then in each of the
- * law's conditions: `{account_suspended == False{}}` computes no further, but a condition may, and be false or say what the goal needs.
- */
-function* waitsOn({ expected, observed, context }: Refusal): Generator<Waited> {
-  const conditions = context.map(({ name, type }) => printedLemma(name, type)?.lhs);
-  for (const side of [readTerm(expected), readTerm(observed), ...conditions]) {
-    for (const at of side ? termsIn(side) : []) {
+/** The variables that `terms` may be waiting on, in the order they appear. */
+function* waitsOn(terms: readonly (Term | undefined)[]): Generator<Waited> {
+  for (const term of terms) {
+    for (const at of term ? termsIn(term) : []) {
       if (at.t !== "call") continue;
       for (const arg of awaited(at).map(present)) if (arg.t === "var") yield { name: arg.name, by: at };
     }
   }
 }
 
-/** The split of the first variable `goal`, refused in `arm`, waits on, where `choices` splits its type; undefined when there is none, or the arm has no more. */
-export function openingFor(arm: Arm, goal: Refusal | undefined, choices: PatternsOf): Opening | undefined {
-  if (!goal || arm.openings === MAX_OPENINGS) return undefined;
-  const types = new Map(goal.context.map((c) => [c.name, c.type]));
-  for (const { name, by } of waitsOn(goal)) {
-    const patterns = choices(types.get(name) ?? "");
-    const origin = arm.origins.get(name);
-    if (patterns && getsFurther(by, patterns) && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
+/** The two sides of a refused goal. */
+const sidesIn = ({ expected, observed }: Refusal): readonly (Term | undefined)[] => [readTerm(expected), readTerm(observed)];
+
+/** What the type of each variable is split into where a goal was refused, by the variable's name. */
+function patternsIn({ context }: Refusal, choices: PatternsOf): (name: string) => readonly Pattern[] | undefined {
+  const types = new Map(context.map((c) => [c.name, c.type]));
+  return (name) => choices(types.get(name) ?? "");
+}
+
+/**
+ * The split of the first variable that one of `goals`, those refused in `arm` in the order they were, waits on, where `choices` splits its type; undefined when there is none, or the arm has no more.
+ * A goal waits on what its expected side does, then its observed, then each of the law's conditions: `{account_suspended == False{}}` computes no further, but a condition may, and be false or say what the goal needs.
+ */
+export function openingFor(arm: Arm, goals: readonly Refusal[], choices: PatternsOf): Opening | undefined {
+  if (arm.openings === MAX_OPENINGS) return undefined;
+  for (const goal of goals) {
+    const patternsOf = patternsIn(goal, choices);
+    const conditions = goal.context.map(({ name, type }) => printedLemma(name, type)?.lhs);
+    for (const { name, by } of waitsOn([...sidesIn(goal), ...conditions])) {
+      const patterns = patternsOf(name);
+      const origin = arm.origins.get(name);
+      if (patterns && getsFurther(by, patterns) && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
+    }
   }
   return undefined;
+}
+
+/** The lists `goal` waits on that a def goes over, by name: only induction gets it further there. */
+export function listsGoneOver(goal: Refusal, choices: PatternsOf): ReadonlySet<string> {
+  const patternsOf = patternsIn(goal, choices);
+  return new Set([...waitsOn(sidesIn(goal))].flatMap(({ name, by }) => {
+    const patterns = patternsOf(name);
+    return patterns && !getsFurther(by, patterns) ? [name] : [];
+  }));
 }

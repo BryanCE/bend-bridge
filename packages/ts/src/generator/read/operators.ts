@@ -150,7 +150,7 @@ export const unlike = (token: string, left: K, right: K): Advice | undefined =>
 const familiesBy = (word: "and" | "or"): string => Object.keys(FAMILIES).join(", ").replace(/, (?=\w+$)/, ` ${word} `);
 
 /** Why comparing two values of type `k` by `token` is refused, when no operation does it. */
-export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
+export const noComparison = (token: string, k: K): Advice => [`${token} on ${kindName(k)} isn't translated yet (only ${familiesBy("and")} are, and string and boolean with === and !==)`, `compare ${familiesBy("or")} values, or branch on a tag`];
 
 /** Why comparing two values of union type `k` by `token` is refused, when neither is a literal and the two aren't tags of one set. */
 const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
@@ -182,7 +182,7 @@ const sameText = (cx: Context, e: Node, [left, right]: readonly [Operand, Operan
 
 /** How two plain values of type `k` are told equal as `===` tells it, whatever writes them; undefined when bend-ts can't. */
 export const equality = (cx: Context, k: K): Equality | undefined => {
-  if (k.k === "bool") return (left, right, e) => ({ v: "pick", cond: left, yes: right, no: { v: "op", op: "bool.not", args: [right], at: cx.where(e) }, at: cx.where(e) });
+  if (k.k === "bool") return (left, right, e) => booleansCompared(left, right, "eq", cx.where(e));
   const how = comparing(k, "eq");
   if (how) return (left, right, e) => ({ v: "op", op: how.op, args: [left, right], at: cx.where(e) });
   if (!isEnum(cx, k)) return undefined;
@@ -261,25 +261,25 @@ export const comparedBy = async (cx: Context, v: Value, e: Expression, scope: Sc
   return k && { of: v, k, tag: isEnum(cx, k) };
 };
 
-/** Whether two booleans are equal, or are not by `ne`, where one of them is a tag test: that test or its opposite, by what the other is. Undefined for any other two values. */
-const testCompared = (left: Operand, right: Operand, by: "eq" | "ne", at: Where): Value | undefined => {
-  const [{ value: test }, { value: other, k }] = left.value.v === "is" ? [left, right] : [right, left];
-  if (test.v !== "is" || k.k !== "bool") return undefined;
-  const opposite: Value = { v: "op", op: "bool.not", args: [test], at };
-  const [yes, no] = by === "eq" ? [test, opposite] : [opposite, test];
-  if (other.v === "lit") return other.value === true ? yes : no;
-  return { v: "pick", cond: other, yes, no, at };
-};
-
 /** `answer`, or its opposite when it is `negated`. */
 export const negatedIf = (negated: boolean, answer: Value, at: Where): Value => (negated ? { v: "op", op: "bool.not", args: [answer], at } : answer);
+
+/** Whether two booleans are equal, or are not by `ne`. Beside one that is written out, the other is the answer or its opposite, and a tag test is that by what the other is. */
+const booleansCompared = (left: Value, right: Value, by: "eq" | "ne", at: Where): Value => {
+  const opposite = (of: Value): Value => negatedIf(true, of, at);
+  const [known, beside] = settled(left) === undefined ? [settled(right), left] : [settled(left), right];
+  if (known !== undefined) return negatedIf(known !== (by === "eq"), beside, at);
+  const [test, cond] = left.v === "is" ? [left, right] : [right, left];
+  if (test.v === "is") return { v: "pick", cond, ...(by === "eq" ? { yes: test, no: opposite(test) } : { yes: opposite(test), no: test }), at };
+  const both = (a: Value, b: Value): Value => ({ v: "op", op: "bool.and", args: [a, b], at });
+  return negatedIf(by === "ne", { v: "op", op: "bool.or", args: [both(left, right), both(opposite(left), opposite(right))], at }, at);
+};
 
 /** Two plain values that `e` compares by `by`, which it writes as `token`. */
 export const related = (cx: Context, e: Expression, token: string, by: Comparison, operands: readonly [Operand, Operand]): Value | undefined => {
   const at = cx.where(e);
   const [left, right] = alike(cx, operands);
-  const answer = by === "eq" || by === "ne" ? testCompared(left, right, by, at) : undefined;
-  if (answer) return answer;
+  if ((by === "eq" || by === "ne") && left.k.k === "bool" && right.k.k === "bool") return booleansCompared(left.value, right.value, by, at);
   const how = comparing(left.k, by);
   if (!how) return cx.refuse(e, ...noComparison(token, operands[0].k));
   const why = unlike(token, left.k, right.k);
@@ -339,7 +339,7 @@ const wherePresent = async (cx: Context, e: Expression, written: Expression, sid
   const of: Operand = { value: side.of, k: side.k };
   if (!isOpenable(of)) return answer(side, by);
   const { inner } = of.k;
-  if (!isEnum(cx, inner) && !comparing(inner, "eq")) return refuseOptional(cx, written, of.k, scope);
+  if (!equality(cx, inner)) return refuseOptional(cx, written, of.k, scope);
   const at = cx.where(e);
   const same = await whenPresent(cx, e, of, scope, async ({ value, k }) => {
     const some = await answer({ of: value, k, tag: isEnum(cx, k) }, "eq");

@@ -291,7 +291,7 @@ describe("an early return on `a || b`, or on `!(a && b)`", () => {
 
 describe("an optional value compared with one that is never absent", () => {
   const COMPARED: Fixture = { ...OPTIONAL, imports: OPTIONAL.imports.replace("Receipt }", "Receipt, Role }"), types: `${OPTIONAL.types}export type Role = "owner" | "editor";\n` };
-  const PARAMS = "role: Role | undefined, own: Role, have: Nat | undefined, want: Nat, gap: Int, memo: string | null, both: string | null | undefined, name: string, ns: Nat[], receipt: Receipt";
+  const PARAMS = "role: Role | undefined, own: Role, have: Nat | undefined, want: Nat, flag: boolean | undefined, on: boolean, gap: Int, memo: string | null, both: string | null | undefined, name: string, ns: Nat[], receipt: Receipt";
   const HELPER = "export function roleOf(name: string): Role | undefined { return undefined; }\n";
   const ROLE = { k: "ref", name: "Role" };
   const bool = (value: boolean) => ({ v: "lit", k: { k: "bool" }, value });
@@ -314,6 +314,11 @@ describe("an optional value compared with one that is never absent", () => {
     ["name === both", present(v("both"), "string", op("string.eq", v("name"), v("string")))],
     ["receipt.note !== name", op("bool.not", present(field("receipt", "note"), "string", op("string.eq", v("string"), v("name"))))],
     ["ns[0] === want", present({ v: "at", list: v("ns"), index: nat(0) }, "nat", op("nat.eq", v("nat"), v("want")))],
+    ["flag === true", present(v("flag"), "boolean", v("boolean"))],
+    ["true === flag", present(v("flag"), "boolean", v("boolean"))],
+    ["flag === false", present(v("flag"), "boolean", op("bool.not", v("boolean")))],
+    ["flag !== true", op("bool.not", present(v("flag"), "boolean", v("boolean")))],
+    ["on === flag", present(v("flag"), "boolean", op("bool.or", op("bool.and", v("on"), v("boolean")), op("bool.and", op("bool.not", v("on")), op("bool.not", v("boolean")))))],
     ["have === (have ?? 0)", present(v("have"), "nat", op("nat.eq", v("nat"), when(v("have"), "nat2", v("nat2"), nat(0))))],
   ];
 
@@ -343,13 +348,14 @@ describe("an optional value compared with one that is never absent", () => {
     const refusals: readonly (readonly [code: string, problem: string, fix: string])[] = [
       ["have === other", "`have === other` compares two values that may both be absent", EACH],
       ["role !== second", "`role !== second` compares two values that may both be absent", EACH],
+      ["flag === other_flag", "`flag === other_flag` compares two values that may both be absent", EACH],
       ["have < 1", ...absent("have")],
       ["1 < have", ...absent("have")],
       ["coupon === plainCoupon", ...absent("coupon")],
       ["plainCoupon === coupon", ...absent("coupon")],
       ["list === ns", ...absent("list")],
     ];
-    const params = "role: Role | undefined, second: Role | undefined, have: Nat | undefined, other: Nat | undefined, coupon: Coupon | undefined, plainCoupon: Coupon, list: Nat[] | undefined, ns: Nat[]";
+    const params = "flag: boolean | undefined, other_flag: boolean | undefined, role: Role | undefined, second: Role | undefined, have: Nat | undefined, other: Nat | undefined, coupon: Coupon | undefined, plainCoupon: Coupon, list: Nat[] | undefined, ns: Nat[]";
     const refused = await read(COMPARED, "optional-compared-refused", refusals.map(([code], i) => `export function f${i}(${params}): boolean { return ${code}; }\n`).join(""));
     expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(refusals.map(([, problem, fix]) => [problem, fix]));
   }, T);
@@ -422,6 +428,32 @@ describe("a default in a pattern", () => {
     const [patterns, written] = await Promise.all([bodiesOf("optional-defaults", 0), bodiesOf("optional-defaults-written", 1)]);
     expect(patterns).toEqual(written);
     expect(patterns[0]).toEqual([{ s: "let", name: "note", k: STRING, value: when(field("r", "note"), "string", v("string"), text("none")) }, ret(op("string.eq", v("note"), text("a")))]);
+  }, T);
+
+  test("gives a pattern inside it what to take apart, where the item or the field may be absent", async () => {
+    const pairs: readonly (readonly [pattern: string, written: string])[] = [
+      ["const [{ totalCents } = r] = rs; return totalCents > 1;", "const totalCents = (rs[0] ?? r).totalCents; return totalCents > 1;"],
+      ["const [{ note = 'x' } = r, second] = rs; return note === 'a' && second !== undefined;", "const note = (rs[0] ?? r).note ?? 'x'; const second = rs[1]; return note === 'a' && second !== undefined;"],
+      ["const { codes: [first] = ns } = basket; return first === 1;", "const first = (basket.codes ?? ns)[0]; return first === 1;"],
+      ["const { codes: [first = 0] = [] } = basket; return first > 1;", "const first = (basket.codes ?? [])[0] ?? 0; return first > 1;"],
+    ];
+    const bodiesOf = async (name: string, side: 0 | 1) => {
+      const { fns, problems } = await read(OPTIONAL, name, functions(pairs.map((pair) => pair[side])));
+      expect(problems).toEqual([]);
+      return pairs.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+    };
+    expect(await bodiesOf("optional-nested-defaults", 0)).toEqual(await bodiesOf("optional-nested-defaults-written", 1));
+  }, T);
+
+  test("is needed by a pattern that takes apart what may be absent", async () => {
+    const mayBeAbsent = (pattern: string, k: string) => [`\`${pattern}\` takes apart a ${k}, which may be absent`, "name the value, test whether it is absent, and then read its parts"] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["const [{ totalCents }] = rs; return on;", ...mayBeAbsent("{ totalCents }", "Receipt | undefined")],
+      ["const { codes: [first] } = basket; return on;", ...mayBeAbsent("[first]", "Nat[] | undefined")],
+      ["const { coupon: { percent } } = basket; return on;", ...mayBeAbsent("{ percent }", "Coupon | undefined")],
+    ];
+    const { problems } = await read(OPTIONAL, "optional-nested-refused", functions(cases.map(([code]) => code)));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   }, T);
 
   test("is read the same in a parameter", async () => {

@@ -9,13 +9,13 @@ import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts"
 import { freshName } from "../lower-host.ts";
 import { COMPUTE, isEquation } from "./candidate.ts";
 import { flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
-import { awaited, getsFurther, isTranslated } from "./openings.ts";
-import type { Pattern } from "./shapes.ts";
+import { awaited, getsFurther, isTranslated, listsGoneOver } from "./openings.ts";
+import type { Pattern, PatternsOf } from "./shapes.ts";
 import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /**
  * A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them.
- * `general` is there for one that says a goal for every value of a call in it: its induction may get stuck on a condition of its own.
+ * `general` is there for one that says a goal for every value of a call in it, or of its variables, told nothing: its induction may get stuck on a condition of its own.
  */
 export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every"; readonly general?: true };
 
@@ -160,9 +160,9 @@ type Asked = { readonly call: Call; readonly gives: string };
 /**
  * The helper law about the call `c`, a condition or another, of a refused goal of Bend type `type`: the goal with a variable `b` in place of `c`, for
  * every value of that and of the goal's other variables, given that `c` equals `b`, and each fact in
- * `told`. The goal is the helper law at `c`, which equals itself.
+ * `told`, with `b` in place of `c` there too. The goal is the helper law at `c`, which equals itself.
  *
- * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there.
+ * So each side of a split on `b` knows what `c` computes to: `a > b ? 0 : a` is at most `b` only because `a > b` is false there. A fact that waited on `c` computes there as the goal does, and may be false.
  */
 function helperOn({ call: c, gives }: Asked, [expected, observed]: readonly [Term, Term], refused: Refusal, told: readonly Known[], type: string): GoalHelper {
   const names = new Set([expected, observed, ...told.flatMap(({ lhs, rhs }) => [lhs, rhs])].flatMap((x) => [...namesIn(x)]));
@@ -174,10 +174,10 @@ function helperOn({ call: c, gives }: Asked, [expected, observed]: readonly [Ter
     return name;
   };
   const splits = fresh("b");
-  const facts = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : ${gives}}` }, ...told.map((known): Param => ({ name: fresh("s"), type: `{${showTerm(known.lhs)} == ${showTerm(known.rhs)} : ${known.type}}` }))];
-  const over = (side: Term): Expr => ({ t: "lit", text: showTerm(replaceTerm(side, c, { t: "var", name: splits })) });
+  const over = (side: Term): string => showTerm(replaceTerm(side, c, { t: "var", name: splits }));
+  const facts = [{ name: fresh("e"), type: `{${showTerm(c)} == ${splits} : ${gives}}` }, ...told.map((known): Param => ({ name: fresh("s"), type: `{${over(known.lhs)} == ${over(known.rhs)} : ${known.type}}` }))];
   return {
-    law: { doc: [], params: [{ name: splits, type: gives }, ...free, ...facts], given: [], lhs: over(expected), rhs: over(observed), type }, splits: { on: splits },
+    law: { doc: [], params: [{ name: splits, type: gives }, ...free, ...facts], given: [], lhs: { t: "lit", text: over(expected) }, rhs: { t: "lit", text: over(observed) }, type }, splits: { on: splits },
     args: [showTerm(c), ...free.map((p) => p.name), COMPUTE.text, ...told.map((known) => known.name)], from: expected, to: observed, around: HOLE, uses: usesOf(told),
   };
 }
@@ -195,14 +195,14 @@ const askedBy = (x: Term): Term | undefined => (x.t === "call" && CHOICE.test(x.
 const conditionsIn = (x: Term): readonly string[] => [...termsIn(x)].flatMap((at) => askedBy(at) ?? []).map(showTerm);
 
 /**
- * The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, and nothing of smaller values.
+ * The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, then what it says of smaller values where that takes none of them.
  * None for a condition that asks for another inside it which the goal asks for outside it too, as `clamp(clamp(a)) == clamp(a)` does: that one is split first, and settles both places.
  * One asked for only inside `c` needs no split where each side of `c` holds whatever `c` is made of: `count <= (a >= b ? a - b : 0)`.
  */
 export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  const told = together(stuck.inHand.filter((known) => known.smaller.length === 0));
+  const told = together(stuck.inHand.toSorted((a, b) => a.smaller.length - b.smaller.length));
   for (const at of sides.flatMap((side) => [...termsIn(side)])) {
     const c = askedBy(at);
     // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
@@ -274,6 +274,17 @@ export function* generalHelpers(stuck: Stuck, type: string, printedType: Printed
       break;
     }
   }
+}
+
+/**
+ * The helper laws that say a refused goal of Bend type `type` alone, told no fact, for every value of its variables: one for each list in it that a def goes over, proven by induction on that.
+ * A helper law about a condition can't do that induction itself: what it is told is about the whole list, so it says nothing of the rest of it.
+ */
+export function* aloneHelpers(stuck: Stuck, type: string, choices: PatternsOf): Generator<Helper> {
+  const [lhs, rhs] = sidesOf(stuck) ?? [];
+  if (!lhs || !rhs) return;
+  const params = typedIn(stuck, new Set([lhs, rhs].flatMap((x) => [...namesIn(x)])));
+  for (const on of listsGoneOver(stuck, choices)) yield { law: { doc: [], params, given: [], lhs: { t: "lit", text: showTerm(lhs) }, rhs: { t: "lit", text: showTerm(rhs) }, type }, splits: { on }, general: true };
 }
 
 // --- about `&&`, `||` and `!` --------------------------------------------------

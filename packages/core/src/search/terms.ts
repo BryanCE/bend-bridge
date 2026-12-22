@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { childrenOf, showTerm, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, readTerm, showTerm, type Term } from "../bend-read.ts";
 import type { Param } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 
@@ -79,8 +79,14 @@ export function readSignature(type: string): Signature | undefined {
   return params.length === parts.length ? { params, ret } : undefined;
 }
 
-/** The type of a def as Bend prints it; undefined when Bend prints none. */
+/** The type of a def, or of a proof, as Bend prints it; undefined when Bend prints none. */
 export type PrintedType = (fn: string) => string | undefined;
+
+/** What the type `type` computes to: Bend prints the two sides of an equality computed. `type` itself where Bend prints none, as when it has a variable of one arm. */
+function computedType(type: string, printedType: PrintedType): string {
+  const equal = printedLemma(type, printedType(`Equal.sym(Type, ${type}, ${type}, {==})`) ?? "");
+  return equal ? showTerm(equal.lhs) : type;
+}
 
 /** The Bend type of what a call gives, by its def's type; undefined for one short of arguments, which is a function. */
 export function resultOf({ fn, args }: Call, printedType: PrintedType): string | undefined {
@@ -88,8 +94,10 @@ export function resultOf({ fn, args }: Call, printedType: PrintedType): string |
   if (signature?.params.length !== args.length) return undefined;
   const given = new Map(signature.params.map((p, i) => [p.name, args[i]]));
   // Base's defs name the types they are over as parameters: `List.get(&2, T.Job, xs, i)` gives a `Maybe<a, A>`.
-  return signature.ret.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
+  const gives = signature.ret.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
     const arg = given.get(name);
     return arg ? showTerm(arg) : name;
   });
+  // The def that walks a declared type gives another type at each step: `P.matches.out_condition(0n)` is `Bool`.
+  return readTerm(gives)?.t === "call" ? computedType(gives, printedType) : gives;
 }

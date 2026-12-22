@@ -9,7 +9,7 @@ import { attempts, type Answer, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { choiceHelpers, claimOf, constantHelpers, generalHelpers, isConstant, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
+import { aloneHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, isConstant, loopHelpers, resultHelpers, tableHelpers, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
@@ -119,20 +119,24 @@ function helperShapes(named: BendLaw, splits: Helper["splits"], ways: Ways): rea
 }
 
 /**
- * The helper laws for the goals of `open`, itself the helper law `helper`: for one about a condition, those stuck on an `if` or a `pick`, as one side of its split may ask for another condition,
- * and for one about any value of a call, those stuck on any condition. None for any other helper law: they would use up the number its law's own have.
+ * The helper laws for the goals of `open`, itself the helper law `helper`: for one about a condition, or one told no fact, those stuck on an `if` or a `pick`, as one side of its split may ask for another condition,
+ * then, goal by goal, those stuck on any condition, or on what another call gives, and, for one about a condition, the goal alone where a def goes over a list in it, for an induction on that.
+ * None for any other helper law: they would use up the number its law's own have.
  */
 function* helpersIn(context: Context, open: Unproven, { general }: Helper): Generator<Helper> {
   const { law } = open;
   if (!general && !isAboutCondition(law)) return;
   const goals = refusedGoals(open);
   for (const goal of goals) yield* choiceHelpers(goal, law.type);
-  if (general) for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
+  for (const goal of goals) {
+    yield* resultHelpers(goal, law.type, splitResultFor(context, law));
+    if (isAboutCondition(law)) yield* aloneHelpers(goal, law.type, context.ways.choices);
+  }
 }
 
 /**
  * Try `helpers` for `open`, as many as it has left; whether one was found. They are stated for the goals of `stuck`: `open`, or a helper law of
- * its own. One about a condition, or about any value of a call, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is.
+ * its own. One about a condition, or told no fact, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is. One still not found has a turn that splits further.
  */
 export function help(context: Context, open: Unproven, helpers: Iterable<Helper>, stuck: Unproven = open): boolean {
   const { found, stated, ways } = context;
@@ -147,6 +151,7 @@ export function help(context: Context, open: Unproven, helpers: Iterable<Helper>
     const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
     if (prove(context, tried) === true) return true;
     while (help(context, open, helpersIn(context, tried, helper), tried)) if (prove(context, tried) === true) return true;
+    if (prove(context, tried, true) === true) return true;
   }
   return false;
 }
