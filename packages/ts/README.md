@@ -174,6 +174,7 @@ You trust these parts, and nothing proves them:
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | generic functions, one translation per concrete type a law or caller uses | `first<string>(names)` |
+| generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
 | string enums | `user.level === Level.Pro` |
 | an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `xs.slice(1)` |
 
@@ -195,7 +196,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. `s.length === 0` and `s.length > 0` are fine: they only ask whether the string is empty. | Compute it outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
-| `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, generic type aliases, rest parameters | Not translated yet. | The message gives a fix for each. |
+| `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 
