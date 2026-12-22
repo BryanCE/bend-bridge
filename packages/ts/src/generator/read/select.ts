@@ -114,10 +114,10 @@ const packageOf = async (cx: Context, name: Identifier): Promise<string | undefi
   return module === undefined ? undefined : packageNamed(module);
 };
 
-/** What a call's callee resolves to, through imports: a selected function, another function of the app, a package's function, or none of them (undefined). */
+/** What the callee of a call, or a function passed by its name, resolves to, through imports: a selected function, another function of the app, a package's function, or none of them (undefined). */
 type Callee = ({ readonly is: "selected" | "unselected" } & Found) | { readonly is: "package"; readonly name: string };
 
-export const calleeOf = async (cx: Context, { expression }: CallExpression): Promise<Callee | undefined> => {
+export const calleeOf = async (cx: Context, { expression }: Pick<CallExpression, "expression">): Promise<Callee | undefined> => {
   const root = rootOf(expression);
   if (!root) return undefined;
   const s = await final(cx, await cx.checker.getSymbolAtLocation(isPropertyAccessExpression(expression) ? expression.name : expression));

@@ -22,17 +22,30 @@ type Part = Operand & { readonly to: BindingName };
 type Take = (element: BindingElement, i: number) => Part | undefined | Promise<Part | undefined>;
 
 /** The field one element of an object pattern takes, and what it takes it `to`; or what the element is called, when it does more than that. */
-const fieldNamed = ({ name, propertyName, dotDotDotToken }: BindingElement): (Pick<Part, "to"> & { readonly field: string }) | string => {
-  if (dotDotDotToken) return "a rest pattern (`...others`)";
+const fieldNamed = ({ name, propertyName }: BindingElement): (Pick<Part, "to"> & { readonly field: string }) | string => {
   const key = propertyName ?? name;
   return name && key && (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
 };
 
-/** How an object pattern takes `of` apart: a field of a record for each element. */
+/** What `...rest` takes of `of`, a record of type `whole`: a record of the type the checker gives `rest`, whose fields are those the pattern names no other way. */
+const restTaken = async (cx: Context, element: BindingElement, { value: of, k: whole }: Operand): Promise<Part | undefined> => {
+  const { name: to } = element;
+  if (!to) return undefined;
+  const text = to.getText();
+  const k = await cx.kindAt(to, `rest ${text}`, `\`...${text}\``, { owner: kindName(whole), part: text });
+  if (!k) return undefined;
+  const at = cx.where(element);
+  return declOf(cx, k)?.kind === "record"
+    ? { to, k, value: { v: "make", type: k, tag: undefined, fields: new Map([...fieldsOfCase(cx, k, undefined).keys()].map((field) => [field, { v: "field", of, field, at }])), at } }
+    : cx.refuse(element, `\`...${text}\` is a ${kindName(k)}, and only a record can be what a pattern leaves`, NAME_THE_VALUE);
+};
+
+/** How an object pattern takes `of` apart: a field of a record for each element, and the rest of them for `...rest`. */
 const takeFields = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: whole }: Operand): Take | undefined => {
   if (declOf(cx, whole)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(whole)} here, and only a record can be`, NAME_THE_VALUE);
   const fields = fieldsOfCase(cx, whole, undefined);
   return (element) => {
+    if (element.dotDotDotToken) return restTaken(cx, element, { value: of, k: whole });
     const taken = fieldNamed(element);
     if (typeof taken === "string") return cx.refuse(element, `${taken} isn't translated yet`, NAME_THE_VALUE);
     const { to, field } = taken;
@@ -94,6 +107,9 @@ const asParts: Binder = async (cx, name, { value, k }, scope) => {
   const symbol = await cx.checker.getSymbolAtLocation(name);
   return symbol && { stmts: [], scope: bind(scope, symbol, name.text, { k, by: "parameter", part: value }).scope };
 };
+
+/** `scope` where the parameter `to` of a function whose body is read in place is another way to write `of`, or each name of a pattern written there its part of it. */
+export const givenInPlace = async (cx: Context, to: BindingName, of: Operand, scope: Scope): Promise<Scope | undefined> => (await (isIdentifier(to) ? asParts(cx, to, of, scope) : takenApart(cx, to, of, asParts, scope)))?.scope;
 
 /** What a pattern binds to the parts of `of`, a name at a time, in order: a default can read the names before it. */
 export const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, binds: Binder, scope: Scope): Promise<Run | undefined> => {

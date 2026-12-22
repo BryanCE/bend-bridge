@@ -119,7 +119,7 @@ test("arithmetic with no translation is refused, naming the type it is on", asyn
     ["const half = Math.ceil(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
     ["return Math.round(a / b);", "Math.round(a / b) can differ from whole-number rounding for large numbers", "round with whole numbers: Math.floor((2 * a + b) / (2 * b))"],
     ["const rest = signed % 2; return a;", `% on Int ${ONLY}`, INSTEAD],
-    ["let x = a; const y = x++; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
+    ["let x = a; const y = x++ + 1; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
     ["let x = a; return b + --x;", "`--` isn't translated yet", "write `x -= 1` on a line of its own"],
     ["let x = small; x++; return a;", `++ on U32 ${ONLY}`, INSTEAD],
     ["a++; return a;", "`a` is a parameter, and it is assigned here", "copy it into a let local first"],

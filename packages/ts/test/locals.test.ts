@@ -188,7 +188,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const only = "isn't translated yet (only Nat, U32 and Int are, and string and boolean with === and !==)";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["var x = 1; return a > x;", "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again"],
-    ["let x: Nat; x = 1; return a > x;", "`x` has no value", "give the local its value where it is declared"],
+    ["let x; x = 1; return a > x;", "`x` has no value and no type", "write its type, e.g. `let x: Nat;`, or give it its value where it is declared"],
     ["return a == b;", "this operator (`==`) isn't translated yet", "use === or !=="],
     ["return a != b;", "this operator (`!=`) isn't translated yet", "use === or !=="],
     ["return name < other;", `< on string ${only}`, NOT_COMPARED],

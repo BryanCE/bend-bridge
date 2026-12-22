@@ -1043,3 +1043,148 @@ def Nat.fact.true_of_not(b, h):
   match b:
     case True{}: {==}
     case False{}: Equal.sym(Bool, True{}, False{}, h)
+
+# --- forms the kernel computes cheaply -----------------------------------------
+#
+# Bend's Lean-proven kernel, --verdict, has a fixed number of steps. A number that a def binds before a match and uses in
+# more than one arm costs it a walk of the whole number, so Base's Nat.sub, Nat.div, Nat.mod and Nat.show, which do that at
+# every step, cost it the square of the number. These do it once per digit at most, so they cost it in line with the number.
+# They are for proofs only: code calls Base's, which compile to the machine's own subtraction and division.
+
+def Nat.cheap.sub.go(b: Nat, a: Nat) -> Nat:
+  match b a:
+    case 0n _: a
+    case 1n+q 0n: 0n
+    case 1n+q 1n+p: Nat.cheap.sub.go(q, p)
+
+def Nat.cheap.sub(a: Nat, b: Nat) -> Nat:
+  Nat.cheap.sub.go(b, a)
+
+# One count of Nat.divmod.go: what is left of this divisor, the quotient and the remainder so far.
+def Nat.cheap.divmod.count(m: Nat, d: Nat, r: Nat) -> Nat & (Nat & Nat):
+  match m:
+    case 0n: (r, (1n+d, 0n))
+    case 1n+q: (q, (d, 1n+r))
+
+def Nat.cheap.divmod.step(s: Nat & (Nat & Nat)) -> Nat & (Nat & Nat):
+  (m, dr) = s
+  (d, r) = dr
+  Nat.cheap.divmod.count(m, d, r)
+
+def Nat.cheap.divmod.end(s: Nat & (Nat & Nat)) -> Nat & Nat:
+  (m, dr) = s
+  dr
+
+def Nat.cheap.divmod.go(n: Nat, s: Nat & (Nat & Nat)) -> Nat & Nat:
+  match n:
+    case 0n: Nat.cheap.divmod.end(s)
+    case 1n+p: Nat.cheap.divmod.go(p, Nat.cheap.divmod.step(s))
+
+def Nat.cheap.divmod(a: Nat, b: Nat) -> Nat & Nat:
+  match b:
+    case 0n: (0n, a)
+    case 1n+q: Nat.cheap.divmod.go(a, (q, (0n, 0n)))
+
+def Nat.cheap.div(a: Nat, b: Nat) -> Nat:
+  Nat.div.go(Nat.cheap.divmod(a, b))
+
+def Nat.cheap.mod(a: Nat, b: Nat) -> Nat:
+  Nat.mod.go(Nat.cheap.divmod(a, b))
+
+# Base's Nat.show.fin and Nat.show.go as one def: the digits of 10q + r in front of `text`, at most 1 + f of them.
+def Nat.cheap.show.go(f: Nat, qr: Nat & Nat, text: String) -> String:
+  match f:
+    case 0n:
+      (q, r) = qr
+      SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text}
+    case 1n+g:
+      (q, r) = qr
+      match q:
+        case 0n: SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text}
+        case 1n+p: Nat.cheap.show.go(g, Nat.cheap.divmod(1n+p, 10n), SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text})
+
+def Nat.cheap.show(+n: Nat) -> String:
+  Nat.cheap.show.go(n, Nat.cheap.divmod(n, 10n), SNil{})
+
+# Each op is its cheap form, for every number: a proof about a large literal rewrites with these before it computes.
+law Nat.lemma.sub_cheap:
+  for a: Nat
+  for b: Nat
+  {Nat.sub(a, b) == Nat.cheap.sub(a, b) : Nat}
+
+def Nat.lemma.sub_cheap(a, b):
+  match a b:
+    case 0n 0n: {==}
+    case 0n 1n+q: {==}
+    case 1n+p 0n: {==}
+    case 1n+p 1n+q: Nat.lemma.sub_cheap(p, q)
+
+law Nat.fact.divmod_go_cheap:
+  for n: Nat
+  for m: Nat
+  for d: Nat
+  for r: Nat
+  {Nat.divmod.go(n, m, d, r) == Nat.cheap.divmod.go(n, (m, (d, r))) : Nat & Nat}
+
+def Nat.fact.divmod_go_cheap(n, m, d, r):
+  match n m:
+    case 0n _: {==}
+    case 1n+p 0n: Nat.fact.divmod_go_cheap(p, r, 1n+d, 0n)
+    case 1n+p 1n+q: Nat.fact.divmod_go_cheap(p, q, d, 1n+r)
+
+law Nat.fact.divmod_cheap:
+  for a: Nat
+  for b: Nat
+  {Nat.divmod(a, b) == Nat.cheap.divmod(a, b) : Nat & Nat}
+
+def Nat.fact.divmod_cheap(a, b):
+  match b:
+    case 0n: {==}
+    case 1n+q: Nat.fact.divmod_go_cheap(a, q, 0n, 0n)
+
+law Nat.lemma.div_cheap:
+  for +a: Nat
+  for +b: Nat
+  {Nat.div(a, b) == Nat.cheap.div(a, b) : Nat}
+
+def Nat.lemma.div_cheap(a, b):
+  %Nat.fact.divmod_cheap(a, b) : {Nat.div(a, b) == Nat.div.go(_) : Nat}
+  {==}
+
+law Nat.lemma.mod_cheap:
+  for +a: Nat
+  for +b: Nat
+  {Nat.mod(a, b) == Nat.cheap.mod(a, b) : Nat}
+
+def Nat.lemma.mod_cheap(a, b):
+  %Nat.fact.divmod_cheap(a, b) : {Nat.mod(a, b) == Nat.mod.go(_) : Nat}
+  {==}
+
+law Nat.fact.show_go_cheap:
+  for f: Nat
+  for qr: Nat & Nat
+  for +text: String
+  {Nat.show.fin(f, text, Nat.show.put(qr)) == Nat.cheap.show.go(f, qr, text) : String}
+
+def Nat.fact.show_go_cheap(f, qr, text):
+  match f:
+    case 0n:
+      (q, r) = qr
+      match q:
+        case 0n: {==}
+        case 1n+p: {==}
+    case 1n+g:
+      (q, +r) = qr
+      match q:
+        case 0n: {==}
+        case 1n++p:
+          %Nat.fact.divmod_cheap(1n+p, 10n) : {Nat.show.fin(1n+g, text, Nat.show.put((1n+p, r))) == Nat.cheap.show.go(g, _, SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text}) : String}
+          Nat.fact.show_go_cheap(g, Nat.divmod(1n+p, 10n), SCon{Chr{U32.from_nat(Nat.add(48n, r))}, text})
+
+law Nat.lemma.show_cheap:
+  for +n: Nat
+  {Nat.show(n) == Nat.cheap.show(n) : String}
+
+def Nat.lemma.show_cheap(n):
+  %Nat.fact.divmod_cheap(n, 10n) : {Nat.show(n) == Nat.cheap.show.go(n, _, SNil{}) : String}
+  Nat.fact.show_go_cheap(n, Nat.divmod(n, 10n), SNil{})

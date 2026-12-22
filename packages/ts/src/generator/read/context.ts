@@ -5,7 +5,7 @@
  */
 import { SymbolFlags, type TypeFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
-import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
+import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, ParameterDeclaration, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
 import { bendTypeOf, casesOfType, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
@@ -27,6 +27,13 @@ export type Affix = { readonly of: string; readonly end: "start" | "end"; readon
 export type First = { readonly of: string; readonly read: Value; readonly name: string };
 
 /**
+ * An arrow function that a `const` local holds. The local is a name for the arrow: each use of it reads as the arrow written there, in the scope of the use. A call
+ * reads as the body, where each parameter is another way to write its argument's value, as `asParts` in patterns.ts reads the names of a pattern: an expression has no
+ * place for a `let`. `given` holds the names that were given out where it is declared, so each use names the arrow's own variables anew. `isRunning` is true inside its body.
+ */
+export type Held = { readonly arrow: ArrowFunction; readonly declared: VariableDeclaration; readonly given: ReadonlyMap<number, string>; readonly isRunning: boolean };
+
+/**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).
  * `given` holds the name of every variable of the whole function by symbol id, and `used` every name taken, with its type, those the app didn't write included:
  * the IR binds a name once, so a shadowing `x` is named `x2`.
@@ -39,8 +46,10 @@ export type First = { readonly of: string; readonly read: Value; readonly name: 
  * `opened` holds each value, a variable or a field path, that a `?:`, `?.`, `&&` or `||` around this opens, with its name here: an optional one that is present, or a
  * union's, with the `cases` it can be.
  * `trials` holds each test of a union's tag around this that is read as if it said nothing, the outermost first (`readUntold` in narrowing.ts).
+ * `functions` holds each local that is a name for an arrow function, by symbol id. `passed` is the function of the app's whose name `e` passes to an array's method:
+ * that name reads as a call of it on the variables `args`.
  */
-export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly left: ReadonlyMap<string, Left>; readonly affixes: readonly Affix[]; readonly firsts: readonly First[]; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly law: string | undefined };
+export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Map<string, K>; readonly tested: Map<string, ReadonlySet<string>>; readonly left: ReadonlyMap<string, Left>; readonly affixes: readonly Affix[]; readonly firsts: readonly First[]; readonly opened: readonly { readonly of: Value; readonly name: string; readonly cases: ReadonlySet<string> | undefined }[]; readonly trials: readonly Trial[]; readonly functions: ReadonlyMap<number, Held>; readonly passed?: { readonly e: Expression; readonly args: readonly string[] }; readonly law: string | undefined };
 
 /**
  * A test of the tag of `of`, a value of the union type `k`, while what follows it is read to see whether it has to say which case `of` is: `needed` turns true
@@ -107,6 +116,8 @@ type Readers = {
   readonly calculated: (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, rounded?: boolean) => Promise<Value | undefined>;
   readonly extreme: (cx: Context, e: CallExpression, name: "min" | "max", scope: Scope) => Promise<Value | undefined>;
   readonly joinedText: (cx: Context, e: TemplateExpression, scope: Scope) => Promise<Value | undefined>;
+  /** calls.ts: the parameters that the function of the app's which `e` names declares; undefined when it names none. */
+  readonly declaredBy: (cx: Context, e: Expression) => Promise<readonly ParameterDeclaration[] | undefined>;
   /** arrays.ts: a call of an array's method. */
   readonly overArray: (cx: Context, e: CallExpression, method: PropertyAccessExpression, want: K | undefined, scope: Scope) => Promise<Value | undefined>;
 };
@@ -243,7 +254,7 @@ export const bind = (scope: Scope, symbol: TsSymbol, written: string, local: Loc
   return { name, scope: { ...after, names: new Map(scope.names).set(symbol.id, name) } };
 };
 
-export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), left: new Map(), affixes: [], firsts: [], opened: [], trials: [], law });
+export const emptyScope = (law: string | undefined): Scope => ({ names: new Map(), locals: new Map(), given: new Map(), used: new Map(), tested: new Map(), left: new Map(), affixes: [], firsts: [], opened: [], trials: [], functions: new Map(), law });
 
 /** The type variable `name` has here: an optional one that is known to be present has its inner type, and one of several plain values known to be one of them has that one's. */
 export const heldKind = (scope: Scope, name: string): K | undefined => scope.left.get(name)?.k ?? scope.locals.get(name)?.k;

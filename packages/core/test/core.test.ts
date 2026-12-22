@@ -457,6 +457,14 @@ describe("the build steps, on the Files and Bend they are given", () => {
     expect(proveLaws(nodeFiles(process.platform), bend, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
   }, 120_000);
 
+  test("a proof the kernel runs out of steps on is told apart from one it refuses", () => {
+    const files = memFiles({ "/app/bend/LAWS.bend": "import ./more/laws.bend as M\nlaw l:\n  {0n == 0n : Nat}\ndef l():\n  {==}\n" });
+    const said = (verdict: string) => proveLaws(files, (args) => (args.includes("--verdict") ? { ok: false, out: verdict } : { ok: true, out: "ALL PROOFS CHECK" }), "/app/bend/LAWS.bend", { verdict: true });
+    expect(said("SOME PROOFS FAIL\nIn l:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "l", file: "/app/bend/LAWS.bend" });
+    expect(said("SOME PROOFS FAIL\nIn more_2f_laws_3a_big__one:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "big_one", file: join("/app/bend/more/laws.bend") });
+    expect(said("SOME PROOFS FAIL\nIn l:\nexpected: a\nobserved: b")).toMatchObject({ ok: false, reason: "verdict-failed" });
+  });
+
   test("a law without a proof is named without running bend", () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "law lonely:\n  {0n == 0n : Nat}\n" });
     expect(proveLaws(files, noBend, "/app/bend/LAWS.bend")).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });

@@ -248,6 +248,13 @@ const PROOF_STOP: Record<"bare-constructor" | "failed" | "verdict-failed", (laws
   "verdict-failed": (f) => `--verdict rejected the proofs in ${f}`,
 };
 
+/** What the build says of a law whose proof the kernel ran out of steps on: `where` is its name and place. */
+const unconfirmed = (where: string): Problem => ({
+  where,
+  problem: "Bend's checker accepts this proof, and the Lean-proven kernel ran out of steps before it could confirm it (a division or a number written as text, on a literal near 10,000 or more, is the usual cause)",
+  fix: "use smaller literals in this law, or state it for every number",
+});
+
 /** One of bend-bridge's own Bend libraries, to write beside the Bend types. Stops the build when a file of the developer's is in its place; `because` says why the build needs it. */
 function libraryFile(file: ReturnType<typeof intBendFile>, because: string, show: (f: string) => string): { readonly path: string; readonly text: string } {
   if ("taken" in file) throw new BuildError(`${because}, so bend-ts puts its ${basename(file.path)} at ${show(file.path)}, but ${file.taken}; rename or move your file (nothing was written)`);
@@ -520,6 +527,11 @@ export async function build({ config: cfg, configPath, files, bend, startBend, t
           `${res.unproven.length === 1 ? "this law has" : "these laws have"} no proof: ${res.unproven.join(", ")}`,
           "write `def <law name>(<its for-parameters>):` with the proof right under each law",
         );
+      if (res.reason === "out-of-steps") {
+        const { def, file } = res;
+        const law = file === paths.laws ? frontend.laws.find(({ name }) => name === def) : undefined;
+        throw new BuildError(`the Lean-proven kernel could not confirm: ${def}`, listed([unconfirmed(`${def} (${law?.at ?? show(file)})`)]));
+      }
       throw new BuildError(PROOF_STOP[res.reason](show(lawsFile)), res.output);
     }
     statuses.push(res.status);

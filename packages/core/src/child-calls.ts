@@ -4,10 +4,14 @@
  * read here as one that is given the answers for the parts it asks about, and calls itself nowhere: {@link childCalls} replaces each
  * call by a variable, and says which part each variable is the answer for. Lowering computes those answers.
  *
+ * And a function that calls itself with one less than a number it is given, under a test that the number is not 0. {@link countedCalls} reads
+ * it as what it does at 0, where it calls itself nowhere, and what it does at one more than another number, which each call is given.
+ *
  * @module
  */
-import { armOf, callsIn, direct, fieldsRead, hasBody, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsIn, direct, fieldsRead, hasBody, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, tagsByArm, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Field, K, Problem } from "./ir.ts";
+import { NAT, OPS, type OpName } from "./ops.ts";
 
 /** What the function's answers are asked for: `field` of the parameter, or with `each` every item of the list it is; and the arguments it is called with, in order. The one for the parameter itself has no use. */
 export type Asked = { readonly field: string; readonly each: boolean; readonly args: readonly Value[] };
@@ -204,4 +208,158 @@ export function childCalls<C extends Shape>(fn: HostFn, casesOf: (k: K) => reado
   const [refused = notAPart(fn, fn.at)] = (onParts ?? tries[0])?.refused ?? [];
   const { where, problem, fix } = refused;
   return { ok: false, problems: [{ where, problem, fix }] };
+}
+
+/** A call of the function itself. */
+type SelfCall = Extract<Value, { v: "call" }>;
+
+/**
+ * A function by the number it counts down, parameter number `place`: what it does `atZero`, and what it does `above` that, where variable `less`
+ * is the number less 1. `keepsBefore`: whether each call passes the parameters before that one as they are.
+ * Or `why` it can't be read so, as the end of a fix; undefined where it has no such number, or calls itself on parts of another parameter.
+ */
+export type CountedCalls =
+  | { readonly ok: true; readonly place: number; readonly less: string; readonly atZero: readonly Stmt[]; readonly above: readonly Stmt[]; readonly keepsBefore: boolean }
+  | { readonly ok: false; readonly why: string | undefined };
+
+/** What a function that calls itself on a number has to do, for a fix. */
+export const COUNTED_RULE = "a function may call itself with n - 1, under a test that n is not 0";
+
+const isNat = (k: K): boolean => k.k === "num" && k.bend === "Nat";
+const isVar = (v: Value | undefined, name: string): boolean => v?.v === "var" && v.name === name;
+const truthOf = (v: Value): boolean | undefined => (v.v === "lit" && typeof v.value === "boolean" ? v.value : undefined);
+
+const RELATIONS: ReadonlySet<OpName> = new Set<OpName>(["nat.eq", "nat.ne", "nat.lt", "nat.le", "nat.gt", "nat.ge"]);
+
+/** What `fn` does where its number `n` is 0, or where it is `above` that, with each test that settles taken; and the calls of itself that leaves. */
+function atNumber(fn: HostFn, n: string, less: string, above: boolean, sets: ReadonlySet<string>, casesOf: (k: K) => readonly Shape[]): { readonly stmts: readonly Stmt[]; readonly calls: readonly SelfCall[] } {
+  const calls: SelfCall[] = [];
+  /** The locals whose value is settled, or is `less`: each read of one is that value. */
+  type Known = ReadonlyMap<string, Value>;
+  /** What is known at one point of a path, and the type of each variable that has one in `fn`. */
+  type Here = { readonly known: Known; readonly kinds: ReadonlyMap<string, K> };
+  const bool = (value: boolean, { at }: Value): Value => ({ v: "lit", k: { k: "bool" }, value, at });
+
+  /** What comparing `n` with a literal gives, where it is the same for every number `n` can be here. */
+  const settled = ({ op, args: [a, b] }: Extract<Value, { v: "op" }>): boolean | undefined => {
+    const other = a && isVar(a, n) ? b : a;
+    if (!RELATIONS.has(op) || !a || !b || !(isVar(a, n) || isVar(b, n)) || other?.v !== "lit") return undefined;
+    // A comparison changes at the literal or nowhere.
+    const [first, ...others] = (above ? [1, Math.max(1, Number(other.value)), Infinity] : [0]).map((x) => OPS[op].js(other === b ? x : other.value, other === b ? other.value : x) === true);
+    return others.every((x) => x === first) ? first : undefined;
+  };
+
+  /** `a && b`, or `a || b`: `b` is computed only where `a` doesn't settle it, so a call in it is on a side of its own. */
+  const connected = (v: Extract<Value, { v: "op" }>, a: Value, b: Value, known: Known): Value => {
+    const settles = v.op === "bool.or";
+    const left = value(a, known);
+    const truth = truthOf(left);
+    if (truth !== undefined) return truth === settles ? left : value(b, known);
+    const right = value(b, known);
+    const second = truthOf(right);
+    if (second !== undefined) return second === settles ? right : left;
+    if (!callsIn(right).includes(fn.id)) return { ...v, args: [left, right] };
+    return settles ? { v: "pick", cond: left, yes: bool(true, v), no: right, at: v.at } : { v: "pick", cond: left, yes: right, no: bool(false, v), at: v.at };
+  };
+
+  const value = (v: Value, known: Known): Value => {
+    if (v.v === "var") return v.name === n && !above ? { v: "lit", k: NAT, value: 0, at: v.at } : (known.get(v.name) ?? v);
+    if (v.v === "pick") {
+      const cond = value(v.cond, known);
+      const truth = truthOf(cond);
+      return truth === undefined ? { ...v, cond, yes: value(v.yes, known), no: value(v.no, known) } : value(truth ? v.yes : v.no, known);
+    }
+    if (v.v === "op") {
+      const [a, b] = v.args;
+      const truth = settled(v);
+      if (truth !== undefined) return bool(truth, v);
+      if (above && v.op === "nat.sub" && isVar(a, n) && b?.v === "lit" && b.value === 1) return { v: "var", name: less, at: v.at };
+      if (a && b && (v.op === "bool.and" || v.op === "bool.or")) return connected(v, a, b, known);
+      const inside = v.op === "bool.not" && a ? value(a, known) : undefined;
+      const negated = inside && truthOf(inside);
+      if (inside) return negated === undefined ? { ...v, args: [inside] } : bool(!negated, v);
+    }
+    const x = mapParts(v, (part) => value(part, known));
+    if (x.v === "call" && x.fn === fn.id) calls.push(x);
+    return x;
+  };
+
+  /** `stmts` up to where every path has left them, with the side a settled test takes in its place; and whether every path has. */
+  const list = (stmts: readonly Stmt[], here: Here): { readonly stmts: readonly Stmt[]; readonly leaves: boolean } => {
+    const [first, ...rest] = stmts;
+    if (!first) return { stmts: [], leaves: false };
+    const { known, kinds } = here;
+    const own = (v: Value): Value => value(v, known);
+    /** `done`, then the statements after it where some path goes on. */
+    const then = (done: readonly Stmt[], leaves = false, next = here): ReturnType<typeof list> => {
+      if (leaves) return { stmts: done, leaves };
+      const after = list(rest, next);
+      return { stmts: [...done, ...after.stmts], leaves: after.leaves };
+    };
+    const taken = (side: readonly Stmt[]): ReturnType<typeof list> => {
+      const inside = list(side, here);
+      return then(inside.stmts, inside.leaves);
+    };
+    switch (first.s) {
+      case "return":
+      case "continue":
+      case "break": return then([mapOwnValues(first, own)], true);
+      case "let": {
+        const given = own(first.value);
+        if (!sets.has(first.name) && (truthOf(given) !== undefined || isVar(given, less))) return then([], false, { known: new Map(known).set(first.name, given), kinds });
+        return then([{ ...first, value: given }], false, { known, kinds: new Map(kinds).set(first.name, first.k) });
+      }
+      case "set": return then([mapOwnValues(first, own)]);
+      case "each": return then([{ ...first, list: own(first.list), body: list(first.body, here).stmts }]);
+      case "count": return then([{ ...first, from: own(first.from), to: own(first.to), body: list(first.body, here).stmts }]);
+      case "if": {
+        const cond = own(first.cond);
+        const truth = truthOf(cond);
+        if (truth !== undefined) return taken(truth ? first.yes : first.no);
+        const [yes, no] = [list(first.yes, here), list(first.no, here)];
+        return then([{ ...first, cond, yes: yes.stmts, no: no.stmts }], yes.leaves && no.leaves);
+      }
+      case "branch": {
+        const on = known.get(first.on);
+        const truth = on && truthOf(on);
+        if (truth !== undefined) return taken(armOf(first, String(truth)));
+        const arms = first.arms.map((arm) => ({ arm, inside: list(arm.body, here) }));
+        const otherwise = list(first.otherwise, here);
+        const k = kinds.get(first.on);
+        const tags = k ? casesOf(k).flatMap((c) => c.tag ?? []) : [];
+        const isListed = tags.length > 0 && tagsByArm(first.arms, tags).at(-1)?.length === 0;
+        return then([{ ...first, arms: arms.map(({ arm, inside }) => ({ ...arm, body: inside.stmts })), otherwise: otherwise.stmts }], arms.every(({ inside }) => inside.leaves) && (isListed || otherwise.leaves));
+      }
+    }
+  };
+
+  const { stmts } = list(fn.body, { known: new Map(), kinds: new Map(fn.params.map((p) => [p.name, p.k])) });
+  return { stmts: direct(stmts, sets), calls };
+}
+
+/** Read `fn`, whose statements are {@link direct}, as {@link CountedCalls} by the first number that every call of the function itself is given less 1. `casesOf` gives the cases of a type. */
+export function countedCalls(fn: HostFn, casesOf: (k: K) => readonly Shape[]): CountedCalls {
+  const sets = new Set(setIn(fn.body));
+  const tries = fn.params.flatMap(({ name, k }, place) => {
+    if (!isNat(k)) return [];
+    // No host variable has a space in its name, so this one can't clash with one.
+    const less = `${name} less 1`;
+    const [zero, above] = [atNumber(fn, name, less, false, sets, casesOf), atNumber(fn, name, less, true, sets, casesOf)];
+    const counts = above.calls.length > 0 && above.calls.every((c) => c.args.length === fn.params.length && isVar(c.args[place], less));
+    return [{ name, place, less, zero, above, counts, isSet: sets.has(name) }];
+  });
+  const read = tries.find((t) => t.counts && !t.isSet && !t.zero.calls.length);
+  if (read) {
+    const before = fn.params.slice(0, read.place);
+    const keepsBefore = read.above.calls.every((c) => before.every((p, i) => isVar(c.args[i], p.name) && !sets.has(p.name)));
+    return { ok: true, place: read.place, less: read.less, atZero: read.zero.stmts, above: read.above.stmts, keepsBefore };
+  }
+  const [first] = tries;
+  const names = new Set(fn.params.map((p) => p.name));
+  const isPart = (v: Value | undefined): boolean => v !== undefined && (isPartRead(v) || (v.v === "var" && !names.has(v.name)));
+  const onParts = first?.above.calls.length && fn.params.some(({ k }, i) => (k.k === "ref" || k.k === "array" || k.k === "maybe") && first.above.calls.every((c) => isPart(c.args[i])));
+  if (!first || onParts) return { ok: false, why: undefined };
+  const counted = tries.find((t) => t.counts);
+  if (!counted) return { ok: false, why: "here no parameter is passed less 1 at every call" };
+  return { ok: false, why: counted.isSet ? `here ${counted.name} is given a new value` : `here ${counted.name} can be 0 where it calls itself` };
 }

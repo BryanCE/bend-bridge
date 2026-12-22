@@ -64,7 +64,7 @@ const uncopiedIn = (cx: Context, literal: ObjectLiteralExpression, [field, ...de
 };
 
 /** Where the code that can run before `whole` ends, once `declared` has run: a loop around `whole`, or the callback of a `forEach`, runs all of its body again. */
-const reachOf = (whole: Expression, declared: VariableDeclaration): number => {
+export const reachOf = (whole: Expression, declared: VariableDeclaration): number => {
   let { end } = whole;
   for (let n: Node = whole; n.pos > declared.pos; n = n.parent) if (isLoop(n) || isArrowFunction(n)) ({ end } = n);
   return end;

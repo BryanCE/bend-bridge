@@ -8,16 +8,15 @@ import type { CallExpression, Expression } from "typescript/ast";
 import { isBinaryExpression } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { Value } from "@bend-bridge/core";
-import { type CallbackForm, callbackIn } from "./callbacks.ts";
+import { type CallbackForm, callbackIn, givenAs } from "./callbacks.ts";
 import { type Context, type Operand, refuseForm, type Scope } from "./context.ts";
 import type { Comparison } from "./emptiness.ts";
 import type { Items } from "./items.ts";
 import { INT, related } from "./operators.ts";
 import { bothPlain } from "./optional.ts";
-import { receivedInPlace } from "./patterns.ts";
 import { bare, joinedBy, methodIn } from "./syntax.ts";
 
-const COMPARATOR: CallbackForm = { takes: ["item", "item"], fix: "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie" };
+const COMPARATOR: CallbackForm = { takes: ["item", "item"], fix: "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie", named: "hold the comparator in a local, or write it in place: `(a, b) => a.n - b.n`" };
 
 /** The names of the two items a comparator compares, in the IR. */
 type Pair = readonly [first: string, second: string];
@@ -91,12 +90,12 @@ const noLater = async (cx: Context, [e, ...ties]: readonly [Expression, ...Expre
 export const ordered = async (cx: Context, e: CallExpression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
   const [comparator] = e.arguments;
   if (!comparator) return cx.refuse(e, `\`${methodIn(e)?.name.text}\` with no comparator orders by text, where 10 goes before 9`, "say how two items compare, e.g. `(a, b) => a - b`");
-  const written = callbackIn(comparator, COMPARATOR);
-  if ("what" in written) return refuseForm(cx, comparator, written);
+  const written = await callbackIn(cx, e, comparator, COMPARATOR, scope);
+  if (!written) return undefined;
   const [first, second] = written.items;
   if (!first || !second) return refuseForm(cx, comparator, { what: "a comparator that doesn't take both items", fix: COMPARATOR.fix });
-  const one = await receivedInPlace(cx, first, k, scope);
-  const other = one && (await receivedInPlace(cx, second, k, one.scope));
+  const one = await givenAs(cx, first, k, written.within);
+  const other = one && (await givenAs(cx, second, k, one.scope));
   const body = other && (await noLater(cx, joinedBy(written.gives, SyntaxKind.BarBarToken), [one.name, other.name], other.scope));
   return body && { v: "sort", list, first: one.name, second: other.name, k, body, at: cx.where(e) };
 };

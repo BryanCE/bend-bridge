@@ -10,7 +10,7 @@ import { tagsOf } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { affixesAfter, firstsAfter, whereTold } from "./affixes.ts";
 import { isOnArray, noMethod } from "./arrays.ts";
-import { addToSet, assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
+import { addToSet, assignmentIn, conditionalIn, pairsIn, rearrange, rearrangementIn, setBy, setTogether, setWhere, stepsIn, stepsRun, withSteps } from "./assignments.ts";
 import { lets } from "./bindings.ts";
 import { caseNamed, constantIn, fixedIn, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, hold, nameFor, nameIn, type Operand, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
@@ -60,8 +60,15 @@ const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccess
 };
 
 /** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array or `Set`, or loops over an array. */
-const ranFor = async (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const e = bare(written);
+const ranFor = (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> =>
+  withSteps(cx, written, stepsRun(written), scope, (inside, here) => ranOnce(inside, bare(written), ret, here));
+
+/** {@link ranFor}, of `e` once the steps in it are statements of their own. */
+const ranOnce = async (cx: Context, e: Expression, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const conditional = conditionalIn(e);
+  if (conditional) return setWhere(cx, conditional, scope);
+  const pairs = pairsIn(e);
+  if (pairs) return setTogether(cx, pairs, scope);
   const assignment = assignmentIn(cx, e, scope);
   if (assignment) return setBy(cx, e, assignment, scope);
   const method = methodIn(e);
@@ -370,10 +377,11 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
 };
 
 /** A `return` of `e`, written at `at`: a statement of its own, or an arrow's whole body. */
-const returned = async (cx: Context, e: Expression, at: Node, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const v = await cx.read.value(cx, e, ret, scope);
-  return v && { stmts: [{ s: "return", value: v, at: cx.where(at) }], scope };
-};
+const returned = (cx: Context, e: Expression, at: Node, ret: K, scope: Scope): Promise<Run | undefined> =>
+  withSteps(cx, e, stepsIn(e), scope, async (inside, here) => {
+    const v = await inside.read.value(inside, e, ret, here);
+    return v && { stmts: [{ s: "return", value: v, at: inside.where(at) }], scope: here };
+  }, true);
 
 /** What the `return` statement `st` does: it gives the function's result, or, in the callback of a `forEach`, goes on to the next item. */
 const returnOf = async (cx: Context, st: ReturnStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
@@ -387,7 +395,7 @@ const returnOf = async (cx: Context, st: ReturnStatement, ret: K, scope: Scope):
 const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise<Run | undefined> => {
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return returnOf(cx, st, ret, scope);
-  if (isVariableStatement(st)) return lets(cx, st, scope);
+  if (isVariableStatement(st)) return withSteps(cx, st, st.declarationList.declarations.flatMap((d) => (d.initializer ? stepsIn(d.initializer) : [])), scope, (inside, here) => lets(inside, st, here));
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));

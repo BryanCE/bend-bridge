@@ -13,6 +13,7 @@ import { callsIn } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
 import type { Exported, KindReader } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
+import { declaredBy } from "./read/calls.ts";
 import { type Context, contextFor, type Found } from "./read/context.ts";
 import { lawCalls, readLaws } from "./read/laws.ts";
 import { calculated, extreme, joinedText, operation } from "./read/operators.ts";
@@ -82,7 +83,7 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
     tag: TARGET_TAG,
     runtime,
     show,
-    read: { value, operand, condition, both, withOther, kindOf, operation, calculated, extreme, joinedText, overArray },
+    read: { value, operand, condition, both, withOther, kindOf, operation, calculated, extreme, joinedText, declaredBy, overArray },
   });
   await selectTargets(cx, prove);
   const selected = [...cx.selected.values()];

@@ -58,6 +58,8 @@ export const mapBendFile = (files: Files, typesBendFile: string): LibraryFile =>
 export type ProveResult =
   | { readonly ok: true; readonly status: string; readonly output: string }
   | { readonly ok: false; readonly reason: "unproven"; readonly unproven: readonly string[]; readonly output: string }
+  /** Bend's checker accepts every proof, and the kernel ran out of steps on that of `def`, in `file`. */
+  | { readonly ok: false; readonly reason: "out-of-steps"; readonly def: string; readonly file: string; readonly output: string }
   | { readonly ok: false; readonly reason: "bare-constructor" | "failed" | "verdict-failed"; readonly output: string };
 
 /** `file` and every Bend file it imports, at any depth, with its source. */
@@ -104,7 +106,9 @@ export function proveLaws(files: Files, bend: Bend, lawsFile: string, opts: { re
   if (opts.verdict) {
     const v = bend([basename(lawsFile), "--verdict"], cwd);
     output += `\n${v.out}`;
-    if (!v.ok || readBendOutcome(v.out).kind !== "checks") return { ok: false, reason: "verdict-failed", output };
+    const outcome = readBendOutcome(v.out);
+    if (outcome.kind === "out-of-steps") return { ok: false, reason: "out-of-steps", def: outcome.def, file: outcome.file === undefined ? lawsFile : join(cwd, outcome.file), output };
+    if (!v.ok || outcome.kind !== "checks") return { ok: false, reason: "verdict-failed", output };
     status += " (also --verdict, the Lean-proven kernel)";
   }
   return { ok: true, status, output };

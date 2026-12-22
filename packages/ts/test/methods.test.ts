@@ -356,7 +356,6 @@ export type Pair = [Nat, string];
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
       ["return log.some((entry, { length }) => entry.allowed);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
       ["return log.reduce(({ rank }, entry) => entry, first).allowed;", "a pattern in place of `reduce`'s running value isn't translated yet", "name the running value, and read its parts from that"],
-      ["return log.some(({ allowed, ...others }) => allowed);", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
       ["return states.some(({ kind }) => true);", "a pattern takes apart a State here, and only a record can be", NAME_IT],
       ["const out = log.toSorted(({ rank: a }, { line: { qty: b } }) => a - b); return true;", "`a - b` isn't a number of one item less the same number of the other", COMPARE],
       ["const out = log.toSorted(({ rank: a, bonus: b = a }, { bonus: c = a }) => b - c); return true;", "`b - c` isn't a number of one item less the same number of the other", COMPARE],
@@ -539,7 +538,7 @@ describe("sort", () => {
     const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
       ["return ns.toSorted();", ...textOrder("toSorted")],
       ["return [...ns].sort();", ...textOrder("sort")],
-      ["return ns.toSorted(byText);", "a function passed by name (`byText`) isn't translated yet", COMPARE],
+      ["return ns.toSorted(byText);", "a function passed by name (`byText`) isn't translated yet", "hold the comparator in a local, or write it in place: `(a, b) => a.n - b.n`"],
       ["return ns.toSorted((x) => x);", "a comparator that doesn't take both items isn't translated yet", COMPARE],
       ["return ns.toSorted((x, y) => { const by = x - y; return by; });", "a callback with more than a `return` in its body isn't translated yet", COMPARE],
       ["return ns.toSorted((x, y) => (x < y ? -1 : 1));", ...noKey("x < y ? -1 : 1")],
@@ -930,7 +929,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.some((n, i, all) => n > i);", ...TAKES_ARRAY],
     ["return ns.some((n, i = 1) => n > i);", "a callback parameter that is optional, or takes the rest of them, isn't translated yet", WRITE],
     ["return ns.some((n) => { const twice = n + n; return twice > 2; });", "a callback with more than a `return` in its body isn't translated yet", WRITE],
-    ["return ns.some(positive);", "a function passed by name (`positive`) isn't translated yet", WRITE],
+    ["return ns.some(Boolean);", "a function passed by name (`Boolean`) isn't translated yet", WRITE],
     ["return ns.some(function (n) { return n > 1; });", "a callback that isn't an arrow function isn't translated yet", WRITE],
     ["return ns.some(async (n) => n > 1);", "an async callback isn't translated yet", WRITE],
     ["return ns.some(() => on);", "a callback that doesn't take the item isn't translated yet", WRITE],
@@ -939,7 +938,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.reduce((acc, n, i, all) => all.length, 0) > 1;", ...TAKES_ARRAY],
     ["return ns.reduce((acc) => acc, 0) > 1;", "a callback that doesn't take the running value and the item isn't translated yet", WRITE_REDUCER],
     ["return ns.reduce((acc, n) => { const next = Math.max(acc, n); return next; }, 0) > 1;", "a callback with more than a `return` in its body isn't translated yet", WRITE_REDUCER],
-    ["return ns.reduce(larger, 0) > 1;", "a function passed by name (`larger`) isn't translated yet", WRITE_REDUCER],
+    ["return ns.reduce(Math.max, 0) > 1;", "a function passed by name (`Math.max`) isn't translated yet", WRITE_REDUCER],
     ["return ns.reduce((acc, n) => Math.max(acc, n), 0, 1) > 1;", "`reduce` is translated only with a callback and a start value, and it is given 3 argument(s)", "write `xs.reduce((acc, x) => <expression>, start)`"],
     ["return ns.reduce((acc, n) => small, 0) > 1;", "`reduce` starts from a Nat, and its callback gives a U32", "hold the start value in a const with its type, e.g. `const start: U32 = ...`"],
     ["return ns.reduce((acc, n) => ns[0], 0) > 1;", "`ns[0]` may be undefined here", IN_CONST],
@@ -995,7 +994,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
   ];
   const params = "a: Nat, b: Nat, i: Int, small: U32, name: string, on: boolean, ns: Nat[], lines: LineItem[], role: Role, roles: Role[], gaps: (Nat | undefined)[], rows: Nat[][], names: string[], team: Team";
-  const refused = await read(METHODS, "methods-refused", `const positive = (n: Nat): boolean => n > 0;\nconst larger = (a: Nat, b: Nat): Nat => Math.max(a, b);\n${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
+  const refused = await read(METHODS, "methods-refused", `${cases.map(([code], at) => `export function f${at}(${params}): boolean { ${code} }\n`).join("")}`);
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);

@@ -6,11 +6,12 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { ConditionalExpression, Expression, Identifier } from "typescript/ast";
-import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNonNullExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNonNullExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isTemplateExpression } from "typescript/ast/is";
 import { innerOf, kindOf as typeOf, tagsOf } from "@bend-bridge/core";
 import type { K, Kinds, PlainType, Value } from "@bend-bridge/core";
 import { indexed } from "./arrays.ts";
-import { called } from "./calls.ts";
+import { functionAmong, functionValue, heldBy } from "./callbacks.ts";
+import { called, calledByName } from "./calls.ts";
 import { constantIn, constantValue, memberIn, memberValue, sidesOf, tableIn } from "./constants.ts";
 import { type Context, declOf, eitherIn, heldAs, heldKind, isAll, kindName, type Left, nameIn, NAT, type Operand, type Refusal, refuseForm, type Scope, type Sides } from "./context.ts";
 import { asserted, NON_NULL } from "./emptiness.ts";
@@ -21,7 +22,7 @@ import { casesKnown, toldBy, usedIn } from "./narrowing.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, settled, STRING } from "./operators.ts";
 import { absentIn, forPlace, lifted, misplaced, noneOf, OPTIONAL_INDEX, refuseTruthiness, widened } from "./optional.ts";
 import { newSetIn, setLeaves, setUnheld } from "./sets.ts";
-import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
+import { bare, booleanIn, chainIn, partsWritten, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
 import { tupleIn, tupleMade } from "./tuples.ts";
 
@@ -31,7 +32,6 @@ const stepAsValue = (op: "+" | "-"): Refusal => ({ what: `\`${op}${op}\``, fix: 
 /** The refusal of each expression that isn't translated and is no binary operator. A new form adds a row. */
 const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.PrefixUnaryExpression, { what: "this operator", fix: "compute the value in TypeScript, outside the proven function (`!` and `-` are the only prefix operators translated)" }],
-  [SyntaxKind.ArrowFunction, { what: "a function value", fix: "write a named function and call it" }],
   [SyntaxKind.FunctionExpression, { what: "a function value", fix: "write a named function and call it" }],
   [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
   [SyntaxKind.NonNullExpression, NON_NULL],
@@ -91,8 +91,9 @@ const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined
   const constant = await constantIn(cx, e);
   if (constant) return constantValue(cx, e, constant, want, scope);
   if (isIdentifier(e)) {
+    if (scope.passed?.e === e) return calledByName(cx, e, scope.passed.args, scope);
     const name = await nameIn(cx, e, scope);
-    if (!name) return unknownName(cx, e);
+    if (!name) return (await heldBy(cx, e, scope)) ? refuseForm(cx, e, functionValue(e)) : unknownName(cx, e);
     const local = scope.locals.get(name);
     return local?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : usedIn(cx, scope, local?.part ?? { v: "var", name, at });
   }
@@ -104,12 +105,15 @@ const presentAsWritten = async (cx: Context, e: Expression, place: K | undefined
     const table = await tableIn(cx, e.expression);
     return table ? chosenFrom(cx, e, table, want, scope) : indexed(cx, e, scope);
   }
+  const held = await functionAmong(cx, partsWritten(e) ?? [], scope);
+  if (held) return refuseForm(cx, held, functionValue(held));
   if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
   if (isArrayLiteralExpression(e)) {
     const tuple = tupleIn(cx, want);
     return want && tuple ? tupleMade(cx, e, want, tuple, scope) : listOf(cx, e, want, scope);
   }
   if (isCallExpression(e)) return called(cx, e, want, scope);
+  if (isArrowFunction(e)) return refuseForm(cx, e, functionValue(e));
   if (isNonNullExpression(e)) return asserted(cx, e, want, scope);
   if (isNewExpression(e)) return (await newSetIn(cx, e)) ? cx.refuse(e, ...setUnheld(e)) : newMap(cx, e, want);
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);

@@ -12,11 +12,13 @@
  * compute the same thing from the same values are one value, and a name given a new value leaves
  * what was known of the old one behind. An optional number has the range of the number it may hold, and an `either` that of its number case. A loop is walked until what its locals can hold stops
  * growing, where one the loop only adds to grows by at most what a round adds, once for each round. A `fold` is walked as the loop it is. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
- * callee again with that wider range.
+ * callee again with that wider range. What a function that counts a number down adds to its own result is added at most once for each number
+ * it can count from, as what a loop adds is once for each round.
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
+import { countedCalls } from "./child-calls.ts";
+import { beforeItems, bodyVariables, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, casesOfType, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
@@ -282,12 +284,17 @@ type Around = {
   readonly nameOf: (id: string) => string;
   /** The type a function returns, by its id. */
   readonly resultOf: (id: string) => K | undefined;
+  /** The number a function counts down when it calls itself ({@link countedCalls}), by the function's id; undefined for one that does not. */
+  readonly countedBy: (id: string) => string | undefined;
   readonly call: (id: string, args: readonly Reach[]) => Reach;
   readonly report: (op: OpValue, finding: RangeFinding) => void;
 };
 
-/** Walk `fn` with parameters reaching `params`, reporting each operation that might differ; gives how far what it returns reaches. */
-function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, resultOf, call, report }: Around): Reach {
+/** How far what a function returns reaches, and the ranges it stays in where it adds a step to its own result for each number it counts down: `whole` for every call, and `inside` for the calls it makes itself. */
+type Returned = { readonly reach: Reach; readonly counted: { readonly whole: Range; readonly inside: Range } | undefined };
+
+/** Walk `fn` with parameters reaching `params`, reporting each operation that might differ; gives what it returns. */
+function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, resultOf, countedBy, call, report }: Around): Returned {
   const keys = new Map<string, string>();
   /** A short key for `text`, so a key stays short however deep the value it names. */
   const keyFor = (text: string): string => {
@@ -298,6 +305,10 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
 
   /** `a >= b`, for the keys of two values where one is computed as the lower or the higher of itself and others: true on every path. */
   const byDefinition = new Set<string>();
+
+  /** The number `fn` counts down, and the most it is where `fn` calls itself. */
+  const counter = countedBy(fn.id);
+  let countsFrom = 0n;
 
   /** Whether the value of key `big` is shown to be at least that of `small` on `path`. */
   const isAtLeast = (path: Path, big: string, small: string): boolean => {
@@ -448,7 +459,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const [a, b = a] = v.args;
         return a && b && isArithmetic(v.op) ? { range: ARITHMETIC[v.op](numberOf(path, a), numberOf(path, b)), over: NOTHING_OVER } : UNKNOWN;
       }
-      case "call": return call(v.fn, v.args.map((x) => reachOf(path, x)));
+      case "call":
+        if (v.fn === fn.id && counter !== undefined) countsFrom = most(countsFrom, numberOf(path, { v: "var", name: counter, at: v.at }).hi);
+        return call(v.fn, v.args.map((x) => reachOf(path, x)));
       case "field":
       case "item": {
         const decl = declOf(typeOf(path, v.of));
@@ -839,7 +852,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   let inRound: Round | undefined;
 
   /** Note what `s` does to the local it sets, for the round it is in. */
-  const step = (path: Path, s: Extract<Stmt, { s: "set" }>): void => {
+  const noteSet = (path: Path, s: Extract<Stmt, { s: "set" }>): void => {
     if (!inRound) return;
     const { steps } = inRound;
     const added = addedTo(s.name, s.value);
@@ -968,6 +981,38 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   };
 
   let returned: Reach | undefined;
+  /** What `fn` returns with no step added to its own result, and the most and least a step adds. */
+  let base: Range | undefined;
+  let step: Range = STILL;
+
+  /** What `v` adds to what a call of `fn` itself returns; undefined where it is anything but that result with values added. */
+  const addedToOwn = (path: Path, v: Value): Range | undefined => {
+    if (v.v === "call") return v.fn === fn.id ? STILL : undefined;
+    if (v.v === "var") {
+      const from = path.names.get(v.name)?.from;
+      return from && addedToOwn({ ...path, names: from.names }, from.value);
+    }
+    if (v.v !== "op" || (v.op !== "nat.add" && v.op !== "int.add")) return undefined;
+    const [a, b] = v.args;
+    if (!a || !b) return undefined;
+    const [left, right] = [addedToOwn(path, a), addedToOwn(path, b)];
+    const own = left ?? right;
+    return own && ARITHMETIC["int.add"](own, hull(STILL, numberOf(path, left ? b : a)));
+  };
+
+  /** Note whether `v`, which `fn` returns, is its own result with a step added, on each side it can choose. */
+  const noteStep = (path: Path, v: Value): void => {
+    if (v.v === "pick" || v.v === "cases") {
+      for (const side of sidesOf(path, v)) noteStep(side.path, side.value);
+      return;
+    }
+    const added = addedToOwn(path, v);
+    if (added) step = hull(step, added);
+    else {
+      const { range } = reachOf(path, v);
+      base = base && range ? hull(base, range) : (base ?? range);
+    }
+  };
 
   /** What is known after `s`; undefined when no path gets past it. */
   const statement = (path: Path, s: Stmt): Path | undefined => {
@@ -976,6 +1021,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         check(path, s.value);
         const value = reachOf(path, s.value);
         returned = returned ? either(returned, value) : value;
+        if (counter !== undefined) noteStep(path, s.value);
         return undefined;
       }
       case "let":
@@ -983,7 +1029,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return bound(path, s.name, s.k, s.value);
       case "set":
         check(path, s.value);
-        step(path, s);
+        noteSet(path, s);
         return bound(path, s.name, path.names.get(s.name)?.k ?? fn.ret, s.value);
       case "each":
       case "count":
@@ -1024,7 +1070,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (range) ranges.set(key, range);
   }
   walk(fn.body, { names, ranges, atLeast: new Set() });
-  return returned ?? UNKNOWN;
+  const reach = returned ?? UNKNOWN;
+  if (!base || countsFrom === 0n) return { reach, counted: undefined };
+  // A call `fn` makes is given one less, so it has one step fewer left.
+  const [whole, inside] = [countsFrom, countsFrom - 1n].map((times) => ARITHMETIC["int.add"](base!, repeated(step, times))) as [Range, Range];
+  return { reach, counted: { whole, inside } };
 }
 
 /** A function being walked. A call back to it takes `result`, and sets `asked`: its walk then has to stay inside `result`. */
@@ -1052,6 +1102,12 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
   const found = new Map<OpValue, RangeFinding>();
   const walked = new Map<string, Reach>();
   const running = new Map<string, Running>();
+  const counters = new Map(fns.flatMap((fn) => {
+    if (!callsOf(fn.body).includes(fn.id)) return [];
+    const counted = countedCalls({ ...fn, body: direct(fn.body) }, (k) => casesOfType(k, decls));
+    const counter = counted.ok ? fn.params[counted.place] : undefined;
+    return counter ? [[fn.id, counter.name] as const] : [];
+  }));
 
   /** An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
   const report = (op: OpValue, finding: RangeFinding): void => {
@@ -1067,11 +1123,14 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
     if (before) return before;
     const outer = running.get(fn.id);
     let result = ofType(fn.ret, decls);
-    for (;;) {
+    for (let rounds = 0; ; rounds++) {
       const here: Running = { params, result, asked: false };
       running.set(fn.id, here);
-      const reach = walkFunction(fn, params, around);
-      const wider = here.asked ? raised(result, reach) : result;
+      const { reach: walkedTo, counted } = walkFunction(fn, params, around);
+      const reach = capped(walkedTo, counted?.whole);
+      const past = here.asked ? raised(result, capped(walkedTo, counted?.inside)) : result;
+      // What it returns with no step added can be worked out from its own result, and then no range from that holds: it is raised as any other.
+      const wider = past === result || rounds >= LOOP_ROUNDS ? past : capped(past, counted?.inside);
       if (wider === result) {
         if (outer) running.set(fn.id, outer);
         else running.delete(fn.id);
@@ -1101,7 +1160,7 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
     }));
   };
 
-  const around: Around = { decls, nameOf: (id) => byId.get(id)?.name ?? id, resultOf: (id) => byId.get(id)?.ret, call, report };
+  const around: Around = { decls, nameOf: (id) => byId.get(id)?.name ?? id, resultOf: (id) => byId.get(id)?.ret, countedBy: (id) => counters.get(id), call, report };
   const typed = (params: HostFn["params"]): readonly Reach[] => params.map((p) => ofType(p.k, decls));
   return {
     found,

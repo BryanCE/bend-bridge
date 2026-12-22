@@ -64,6 +64,23 @@ describe("Bend's output as text", () => {
     });
   });
 
+  const SORRY = "Sorry - this is a mismatch between the TypeScript implementation, and the formalized BendTT kernel. Your proofs may or may not be correct, and we cannot validate them yet. This will be addressed in a future update. Meanwhile, feel free to open an issue to report this bug.";
+
+  test.each([
+    ["in the file Bend was given", "t", { def: "t", file: undefined }],
+    ["in a file it imports", "laws_2d_ts_3a_a__number__as__text", { def: "a_number_as_text", file: "laws-ts.bend" }],
+    ["in another folder, beside a digit and a dot", "_2e_._2f_x_2f_up_3a_Nat.show__2", { def: "Nat.show_2", file: "../x/up.bend" }],
+  ])("the kernel out of steps names the def %s", (_, name, { def, file }) => {
+    const spent = `SOME PROOFS FAIL\nIn ${name}:\nout of fuel\n${SORRY}`;
+    expect(readBendOutcome(spent)).toEqual({ kind: "out-of-steps", def, file });
+    expect(readBendOutcome(spent.replaceAll("\n", "\r\n"))).toEqual({ kind: "out-of-steps", def, file });
+  });
+
+  test("a proof the kernel refuses is not one it ran out of steps on", () => {
+    const refused = `SOME PROOFS FAIL\nIn t:\nexpected: (.Zero, ())\nobserved: (.Succ, ((.Zero, ()), ()))\n${SORRY}`;
+    expect(readBendOutcome(refused)).toEqual({ kind: "other", text: refused });
+  });
+
   test("only the exact verdict line is a pass, and text of no known shape is kept whole", () => {
     for (const text of ["", "ALL PROOFS CHECKED", " ALL PROOFS CHECK", "warning\nALL PROOFS CHECK", "SOME PROOFS FAIL", "SOME PROOFS FAIL\nError:\nLocation: f"]) {
       expect(readBendOutcome(text)).toEqual({ kind: "other", text });

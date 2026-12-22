@@ -4,7 +4,7 @@
  * @module
  */
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration, WhileStatement } from "typescript/ast";
-import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isNumericLiteral, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
+import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isNumericLiteral, isPostfixUnaryExpression, isPrefixUnaryExpression, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { OpName, Stmt, Value } from "@bend-bridge/core";
 import { countOf, isOnArray, itemsOf, onlyArgument } from "./arrays.ts";
@@ -15,7 +15,7 @@ import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, r
 import { belowNat, leftAfter, natIn } from "./optional.ts";
 import { received } from "./patterns.ts";
 import { setNamed } from "./sets.ts";
-import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, negativeIn } from "./syntax.ts";
+import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, negativeIn, stepIn } from "./syntax.ts";
 
 /** How to write a `for` or `while` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
@@ -28,9 +28,12 @@ const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Pro
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
     const ran = ranBy(n);
-    const changed = ran && changedBy(cx, bare(ran), scope);
-    const target = changed && fieldPathIn(changed).root;
-    if (target && isIdentifier(target)) targets.push(target);
+    // A step such as `n++` changes its target wherever it is written: `const id = n++`.
+    const step = isPostfixUnaryExpression(n) || isPrefixUnaryExpression(n) ? stepIn(n) : undefined;
+    for (const changed of [...(ran ? changedBy(cx, bare(ran), scope) : []), ...(step ? [step.target] : [])]) {
+      const { root } = fieldPathIn(changed);
+      if (isIdentifier(root)) targets.push(root);
+    }
     n.forEachChild(visit);
   };
   runs.forEach(visit);

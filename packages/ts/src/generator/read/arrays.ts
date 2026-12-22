@@ -8,7 +8,7 @@ import { SyntaxKind } from "typescript/ast";
 import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
-import { type CallbackForm, callbackIn, NO_ITEM, withIndex } from "./callbacks.ts";
+import { type CallbackForm, callbackIn, givenAs, NO_ITEM, passing, withIndex } from "./callbacks.ts";
 import { textOf } from "./constants.ts";
 import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
@@ -17,7 +17,6 @@ import { valueAt } from "./maps.ts";
 import { BOOL, equality, INT, noComparison, pickedBy, related, unlike } from "./operators.ts";
 import { sameRead, usedIn, whenPresent } from "./narrowing.ts";
 import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
-import { receivedInPlace } from "./patterns.ts";
 import { ordered } from "./sorting.ts";
 import { refuseByUnits, textsJoined } from "./strings.ts";
 import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
@@ -169,14 +168,15 @@ const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want
   const items = callback && (await of());
   if (!items) return undefined;
   const { list, item: k } = items;
-  const read = callbackIn(callback, ITEM_CALLBACK);
-  if ("what" in read) return refuseForm(cx, callback, read);
+  const read = await callbackIn(cx, e, callback, ITEM_CALLBACK, scope);
+  if (!read) return undefined;
   const [named] = read.items;
   if (!named) return refuseForm(cx, callback, { what: NO_ITEM, fix: ITEM_CALLBACK.fix });
-  const item = await receivedInPlace(cx, named, k, scope);
+  const item = await givenAs(cx, named, k, read.within);
   const bound = item && (await withIndex(cx, item, k, read.index, "parameter"));
   if (!bound) return undefined;
-  const { names, scope: inside } = bound;
+  const { names } = bound;
+  const inside = passing(read, [names.item], bound.scope);
   const at = cx.where(e);
   if (how === "map") {
     const body = await cx.read.value(cx, read.gives, want?.k === "array" ? want.item : undefined, inside);
@@ -224,8 +224,8 @@ const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   const [callback, start, ...more] = e.arguments;
   if (!callback || more.length) return cx.refuse(e, `\`reduce\` is translated only with a callback and a start value, and it is given ${e.arguments.length} argument(s)`, "write `xs.reduce((acc, x) => <expression>, start)`");
   if (!start) return cx.refuse(e, "reduce without a start value throws on an empty array", "pass the start value as the second argument");
-  const read = callbackIn(callback, REDUCER);
-  if ("what" in read) return refuseForm(cx, callback, read);
+  const read = await callbackIn(cx, e, callback, REDUCER, scope);
+  if (!read) return undefined;
   const { running, items: [named], index } = read;
   if (!running || !named) return refuseForm(cx, callback, { what: "a callback that doesn't take the running value and the item", fix: REDUCER.fix });
   const items = await of();
@@ -233,10 +233,10 @@ const folded: MethodReader = async (cx, { e, of, want, scope }) => {
   if (!from) return undefined;
   const { list, item: k } = items;
   const { value: init, k: to } = from;
-  const acc = await receivedInPlace(cx, running, to, scope);
-  const item = acc && (await receivedInPlace(cx, named, k, acc.scope));
+  const acc = await givenAs(cx, running, to, read.within);
+  const item = acc && (await givenAs(cx, named, k, acc.scope));
   const bound = item && (await withIndex(cx, item, k, index, "parameter"));
-  const body = bound && (await nextIn(cx, read.gives, to, bound.scope));
+  const body = bound && (await nextIn(cx, read.gives, to, passing(read, [acc.name, item.name], bound.scope)));
   return body && { v: "over", how: "fold", list, ...bound.names, acc: acc.name, init, to, body, at: cx.where(e) };
 };
 
@@ -369,8 +369,9 @@ const fromLast = (look: MethodReader, placed?: typeof fromStart): MethodReader =
 /** `look`, whose callback can't take the item's position: that counts from the start, and in the items last first it would count from the end. */
 const withoutIndex = (look: MethodReader): MethodReader => async (cx, call) => {
   const [callback] = call.e.arguments;
-  const read = callback && callbackIn(callback, ITEM_CALLBACK);
-  return read && "index" in read && read.index
+  const read = callback && (await callbackIn(cx, call.e, callback, ITEM_CALLBACK, call.scope));
+  if (callback && !read) return undefined;
+  return callback && read?.index
     ? cx.refuse(callback, "the index here counts from the start, and this reads the list from the end", "use findIndex on a reversed copy, or a loop")
     : look(cx, call);
 };

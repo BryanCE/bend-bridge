@@ -1,8 +1,8 @@
 // The Nat lemma library: Bend proves every law in nat.bend, and every law the proof search rewrites with is there.
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { basename, dirname } from "node:path";
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeBend } from "../src/index.ts";
 
@@ -76,6 +76,10 @@ const LAWS: Readonly<Record<string, string>> = {
   mod_le: "Nat.is_le(Nat.mod(a, b), a) == True{} : Bool",
   div_le: "Nat.is_le(Nat.div(a, b), a) == True{} : Bool",
   not_not: "Bool.not(Bool.not(b)) == b : Bool",
+  sub_cheap: "Nat.sub(a, b) == Nat.cheap.sub(a, b) : Nat",
+  div_cheap: "Nat.div(a, b) == Nat.cheap.div(a, b) : Nat",
+  mod_cheap: "Nat.mod(a, b) == Nat.cheap.mod(a, b) : Nat",
+  show_cheap: "Nat.show(n) == Nat.cheap.show(n) : String",
 };
 
 /** Each lemma that needs facts, by its name after `Nat.lemma.`: the `facts` it takes to be true, in order, and what it `states`. */
@@ -136,6 +140,32 @@ describe("nat.bend", () => {
   test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
     const { ok, out } = bend([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
+    expect(ok).toBe(true);
+  }, { timeout: 120_000 });
+
+  // Computed as they stand, each of these takes --verdict's kernel more steps than it has.
+  test.each([
+    ["sub", "54321n, 54314n", "7n", "Nat"],
+    ["div", "54321n, 7n", "7760n", "Nat"],
+    ["mod", "54321n, 7n", "1n", "Nat"],
+    ["show", "54321n", '"54321"', "String"],
+  ])("Nat.%s(%s) is proven to be %s under --verdict, by its cheap form", (op, args, value, type) => {
+    const dir = mkdtempSync(join(tmpdir(), "bend-bridge-cheap-"));
+    copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
+    writeFileSync(join(dir, "large.bend"), [
+      "import Base",
+      "import ./nat.bend as N",
+      "",
+      "law large:",
+      `  {Nat.${op}(${args}) == ${value} : ${type}}`,
+      "",
+      "def large():",
+      `  %Equal.sym(${type}, Nat.${op}(${args}), N.Nat.cheap.${op}(${args}), N.Nat.lemma.${op}_cheap(${args})) : {_ == ${value} : ${type}}`,
+      "  {==}",
+      "",
+    ].join("\n"));
+    const { ok, out } = bend(["large.bend", "--verdict"], dir);
+    expect(out).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 120_000 });
 });

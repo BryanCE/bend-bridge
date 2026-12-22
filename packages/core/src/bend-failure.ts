@@ -17,10 +17,22 @@ export type BendOutcome =
   | ({ readonly kind: "mismatch" } & Refusal)
   /** A proof of something else, such as a call of a law: `expected` is the equality to prove, `observed` the statement the proof has. */
   | ({ readonly kind: "wrong-proof" } & Refusal)
+  /** `--verdict`'s kernel used up its steps on `def` before it could confirm it, which shows no mistake in it. `file` is the one that holds it, from the folder of the file Bend was given; undefined for that file itself. The kernel stops at the first such def. */
+  | { readonly kind: "out-of-steps"; readonly def: string; readonly file: string | undefined }
   /** Anything else Bend printed (a parse error, an unknown name), kept whole. */
   | { readonly kind: "other"; readonly text: string };
 
 const TODOS = /^SOME PROOFS FAIL\nError: (\d+) TODOs? found\./;
+
+/** What the kernel prints when it runs out of steps: the def, as {@link kernelName} reads it. */
+const OUT_OF_STEPS = /^SOME PROOFS FAIL\nIn (\S+):\nout of fuel$/m;
+
+/** The def a name in the kernel's output stands for. Bend writes `<file>:<def>` there, the file without its `.bend`, with `_` as `__` and any other character a name can't have as its code in hex between two `_`. */
+function kernelName(name: string): { readonly def: string; readonly file: string | undefined } {
+  const plain = name.replace(/_([0-9a-f]*)_/g, (_, code: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : "_"));
+  const colon = plain.lastIndexOf(":");
+  return { def: plain.slice(colon + 1), file: colon < 0 ? undefined : `${plain.slice(0, colon)}.bend` };
+}
 
 /** A refusal, cut into its sections. A parse error names no def after `Location:`. */
 const REFUSED = /^SOME PROOFS FAIL\nError:\n(?<error>.*?)\n(?:Context:\n(?<context>.*?)\n)?Location: (?<def>\S+)\n(?<source>.*)/s;
@@ -63,6 +75,8 @@ export function readBendOutcome(output: string): BendOutcome {
   if (text.split("\n", 1)[0] === "ALL PROOFS CHECK") return { kind: "checks" };
   const todos = TODOS.exec(text)?.[1];
   if (todos !== undefined) return { kind: "todo", count: Number(todos) };
+  const spent = OUT_OF_STEPS.exec(text)?.[1];
+  if (spent !== undefined) return { kind: "out-of-steps", ...kernelName(spent) };
   return readRefusal(text) ?? { kind: "other", text: output };
 }
 

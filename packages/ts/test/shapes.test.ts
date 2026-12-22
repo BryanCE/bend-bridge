@@ -216,14 +216,11 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ['if (on && state.status === "placed") { const x: Shipment = { ...state, status: "shipped" }; } return on;', "`state.days` is read where state's case isn't known", "test the tag in its own if first, and put the rest inside it"],
     ['const next = { ...bill, note: "a" }; return on;', ...UNTYPED],
     ["const next = { ...point, z: now + 1 }; return on;", ...UNTYPED],
-    ["const { sku, ...others } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
-    ["const { bill: { id, ...others } } = line; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { tags: [, second] } = parcel; return on;", "a hole in an array pattern (`[, b]`) isn't translated yet", "read the item by its position, e.g. `const b = xs[1]`"],
     ["const { bill: [first] } = line; return on;", "an array pattern takes apart a Bill here, and only an array or a tuple can be", NAME_IT],
     ["const { tags: { length } } = parcel; return on;", "a pattern takes apart a string[] here, and only a record can be", NAME_IT],
     ["const [first] = line; return on;", "an array pattern takes apart a Line here, and only an array or a tuple can be", NAME_IT],
     ["const { status } = state; return on;", "a pattern takes apart a Shipment here, and only a record can be", NAME_IT],
-    ["for (const { qty, ...others } of lines) return on; return on;", "a rest pattern (`...others`) isn't translated yet", NAME_IT],
     ["const { sku } = line; line.sku = sku; return on;", "`line.sku` is assigned here, and the caller would see the change", "build a new object: { ...line, sku }"],
     ["line.qty = 2; return on;", "`line.qty` is assigned here, and the caller would see the change", "build a new object: { ...line, qty: ... }"],
     ["return now > CALLED;", notLiteral("CALLED"), PARAMETER],
@@ -233,9 +230,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[], parcel: Parcel, point: Point, offset: Offset";
   const constants = "const CALLED = Math.max(1, 2);\nconst FIRST = 1;\nconst COPIED = FIRST;\nconst OBJECT = { most: 3 };\nexport interface Wrong { id: string; totalCents: U32 }\nexport interface Point { x: Nat; y: Nat }\nexport interface Offset { x: Nat; y: Nat }\n";
   const functions = cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`);
-  const parameter = "export function parameter({ bill: { id, ...others } }: Line): string { return id; }\n";
+  const parameter = "export function parameter({ bill: { [\"id\"]: id } }: Line): string { return id; }\n";
   const refused = await read({ ...SHAPES, imports: SHAPES.imports + constants }, "shapes-refused", functions.join("") + parameter);
-  const found = [...cases.map(([, problem, fix]) => [problem, fix]), ["a rest pattern (`...others`) isn't translated yet", NAME_IT]];
+  const found = [...cases.map(([, problem, fix]) => [problem, fix]), ["a computed name in a pattern isn't translated yet", NAME_IT]];
   expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(found);
   expect(refused.fns.map((f) => f.name)).toEqual(["step"]);
 }, T);

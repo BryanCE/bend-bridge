@@ -147,7 +147,11 @@ You trust these parts, and nothing proves them:
 | `&&`, `\|\|`, `!`, `===` and `!==` on booleans | `!a && (a \|\| b)`, `a !== b`, `on === false` |
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
 | `const`, `let` and assignment | `let k = n; if (k < 10) k += 1;` |
-| object destructuring, with defaults for what may be `undefined` | `const { id } = order;`, `const { name, nickname = "friend" } = user;` |
+| a `let` with a type and no first value, given one on every path before it is read | `let label: string; if (n > 9) label = "many"; else label = "few";` |
+| `??=` on a local or a field of a fresh local copy that may be absent, and `\|\|=` and `&&=` on a boolean | `label ??= "none";`, `next.nickname ??= next.name;`, `on \|\|= n > 9;` |
+| `x++`, `++x`, `x--` and `--x` as all of what a local is given, a `return` or an argument, where the statement doesn't name `x` again | `const id = next++;`, `out.push(next++);` |
+| locals given the items of an array literal together | `[a, b] = [b, a];` |
+| object destructuring, with defaults for what may be `undefined`, and the rest of a record | `const { id } = order;`, `const { name, nickname = "friend" } = user;`, `const { id, ...rest } = item;` |
 | a pattern inside an object or array pattern, where what it takes apart is always there or has a default | `const { ends: [first, last] } = range;`, `const [[a, b], c] = pairs;`, `const [{ id } = none] = items;` |
 | a top-level constant: a literal, a list, or a lookup table | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]` |
 | field reads | `order.customer.name`, `f(n).total` |
@@ -166,6 +170,8 @@ You trust these parts, and nothing proves them:
 | `toSorted`, and `sort` on a copy or a fresh local array, by the difference of a number of each item, with `\|\|` before what settles a tie | `xs.toSorted((a, b) => b - a)`, `[...users].sort((a, b) => a.age - b.age \|\| a.id - b.id)` |
 | `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
 | `some`, `every`, `filter`, `find`, `findLast`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.findLast((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
+| a function a `const` local holds, called or passed to an array method | `const cap = (k: Nat): Nat => Math.min(k, limit); return cap(a) + cap(b);`, `const over = (k: Nat) => k > limit; return xs.filter(over);` |
+| a top-level function passed to an array method by its name, except to `sort`, `toSorted` and `forEach` | `xs.filter(isBig)` |
 | the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
 | a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
 | the keys or the values of a `Record<string, T>`, only through `length`, `some`, `every` or `includes`, with no index in the callback | `Object.keys(stock).length`, `Object.keys(stock).includes(sku)`, `Object.values(stock).some((n) => n > 2)` |
@@ -363,7 +369,7 @@ folder.
 | `bendTypes` | `bend-ts/types.bend` | You want the generated Bend files in another folder. The other generated Bend files go beside this one. |
 | `codecs` | `bend-ts/types.gen.ts` | You want the generated TS files in another folder. The compiled translation goes beside this one. |
 | `importExtension` | `".js"` | You run TypeScript directly and need `".ts"` in the generated imports. |
-| `verdict` | `true` | You want to skip the second check of the proofs, by Bend's Lean-proven kernel. |
+| `verdict` | `true` | You want to skip the second check of the proofs, by Bend's Lean-proven kernel. That kernel has a fixed number of steps, so a build also stops on a true law that divides a literal near 10,000 or more, or writes one as text. |
 
 ### Generated files
 
