@@ -64,6 +64,9 @@ export const INVITE = ref("Invite");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
 export const TREE = ref("Tree");
+export const USER = ref("User");
+const LEVEL = ref("Level");
+const ADDRESS = ref("Address");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -82,6 +85,9 @@ const types: TypeSet = {
     { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
     { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
     { kind: "union", name: "Tree", bendName: "Tree", tsExpr: "App.Tree", tagKey: "kind", cases: [{ tag: "leaf", ctor: "Leaf", fields: [] }, { tag: "node", ctor: "Node", fields: [{ ts: "left", bend: "left", type: TREE }, { ts: "right", bend: "right", type: TREE }, { ts: "label", bend: "label", type: STRING }] }] },
+    { kind: "enum", name: "Level", bendName: "Level", tsExpr: "App.Level", values: [{ value: "basic", ctor: "Basic" }, { value: "gold", ctor: "Gold" }] },
+    { kind: "record", name: "Address", bendName: "Address", tsExpr: "App.Address", ctor: "Address", fields: [{ ts: "city", bend: "city", type: STRING }, { ts: "zip", bend: "zip", type: STRING }] },
+    { kind: "record", name: "User", bendName: "User", tsExpr: "App.User", ctor: "User", fields: [{ ts: "name", bend: "name", type: STRING }, { ts: "level", bend: "level", type: LEVEL }, { ts: "address", bend: "address", type: ADDRESS }, { ts: "logins", bend: "logins", type: NAT }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -212,7 +218,16 @@ export const hasLabel = fnOf("hasLabel", { tree: TREE, label: STRING }, BOOL, on
   leaf: [ret(lit(BOOL, false))],
   node: [ret(op("bool.or", op("bool.or", op("string.eq", field("tree", "label"), v("label")), again("hasLabel", field("tree", "left"), v("label"))), again("hasLabel", field("tree", "right"), v("label"))))],
 }));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel];
+const record = (type: K, fields: Record<string, Value>): Value => ({ v: "make", type, tag: undefined, fields: new Map(Object.entries(fields)), at });
+/** `<of>.address.<name>`. */
+const inAddress = (of: string, name: string): Value => ({ v: "field", of: field(of, "address"), field: name, at });
+// `return { ...user, address: { ...user.address, city } };`
+export const moveTo = fnOf("moveTo", { user: USER, city: STRING }, USER, ret(record(USER, {
+  name: field("user", "name"), level: field("user", "level"), address: record(ADDRESS, { city: v("city"), zip: inAddress("user", "zip") }), logins: field("user", "logins"),
+})));
+// `return a.address.city === b.address.city;`
+export const sameCity = fnOf("sameCity", { a: USER, b: USER }, BOOL, ret(op("string.eq", inAddress("a", "city"), inAddress("b", "city"))));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, moveTo, sameCity];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

@@ -5,11 +5,11 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isIdentifier, isParenthesizedExpression, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
+import { isBinaryExpression, isPrefixUnaryExpression } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, heldKind, kindName, membersAt, nameIn, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, whenPresent, widened } from "./optional.ts";
 import { bare, negativeIn, objectIn } from "./syntax.ts";
 
@@ -280,31 +280,4 @@ export const operation = (cx: Context, e: Expression, want: K | undefined, scope
   if (!isPrefixUnaryExpression(e)) return undefined;
   if (e.operator === SyntaxKind.ExclamationToken) return connected(cx, e, "bool.not", [e.operand], scope);
   return e.operator === SyntaxKind.MinusToken ? negated(cx, e, want, scope) : undefined;
-};
-
-/** The variable whose tag `read` reads: `x.tag` of a union, or `x` itself when it is a set of string literals. */
-export const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<string | undefined> => {
-  const subject = isPropertyAccessExpression(read) && !read.questionDotToken ? read.expression : read;
-  const on = isIdentifier(subject) ? await nameIn(cx, subject, scope) : undefined;
-  const d = on === undefined ? undefined : declOf(cx, heldKind(scope, on));
-  const readsTag = isPropertyAccessExpression(read) ? d?.kind === "union" && d.tagKey === read.name.text : d?.kind === "enum";
-  return readsTag ? on : undefined;
-};
-
-/** `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable): the variable, its tags, and whether the test is true for them. */
-export const tagTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ on: string; tags: string[]; when: boolean } | undefined> => {
-  if (isParenthesizedExpression(e)) return tagTest(cx, e.expression, scope);
-  if (!isBinaryExpression(e)) return undefined;
-  const op = e.operatorToken.kind;
-  if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) {
-    const [l, r] = [await tagTest(cx, e.left, scope), await tagTest(cx, e.right, scope)];
-    const join = op === SyntaxKind.BarBarToken;
-    // a || b on one variable is true for both sets; a && b of two "not" tests is false for both.
-    return l && r && l.on === r.on && l.when === join && r.when === join ? { on: l.on, tags: [...l.tags, ...r.tags], when: join } : undefined;
-  }
-  if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
-  const { typed, other } = await sidesOf(cx, e.left, e.right);
-  const tag = await textOf(cx, other);
-  const on = tag === undefined ? undefined : await tagReadBy(cx, bare(typed), scope);
-  return on && tag !== undefined ? { on, tags: [tag], when: op === SyntaxKind.EqualsEqualsEqualsToken } : undefined;
 };

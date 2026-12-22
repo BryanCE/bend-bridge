@@ -1,22 +1,23 @@
 /**
- * Statements to host statements, and a function's whole body with the names its parameters bind.
+ * Statements to host statements: the dispatcher, assignments and calls on a line of their own, branches and returns, and a function's whole body with the names its parameters bind. Declarations are in bindings.ts, loops in loops.ts, and what an assignment sets in assignments.ts.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { ArrayBindingPattern, BindingElement, BindingName, Expression, ExpressionStatement, ForOfStatement, ForStatement, Identifier, IfStatement, Node, ObjectBindingPattern, Statement, SwitchStatement, VariableDeclaration, VariableStatement } from "typescript/ast";
-import { isArrayBindingPattern, isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isStringLiteral, isSwitchStatement, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
-import { innerOf, readsOf } from "@bend-bridge/core";
-import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
-import { isOnArray, itemNamed, itemsOf, noMethod } from "./arrays.ts";
-import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
+import type { BindingName, Expression, ExpressionStatement, IfStatement, Node, Statement, SwitchStatement } from "typescript/ast";
+import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
+import type { HostFn, K, Stmt } from "@bend-bridge/core";
+import { isOnArray, noMethod } from "./arrays.ts";
+import { assignmentIn, setBy } from "./assignments.ts";
+import { lets, received } from "./bindings.ts";
+import { sidesOf, textOf } from "./constants.ts";
+import { type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
+import { countedOf, eachOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
-import { ARITHMETIC, calculating, COMPOUND, noArithmetic, tagReadBy, tagTest } from "./operators.ts";
-import { belowNat, forPlace, leavesWhenAbsent, lifted, natIn, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
+import { leavesWhenAbsent, presenceTest, presentAfter } from "./optional.ts";
 import { signatureOf } from "./select.ts";
-import { bare, countingIn, declaredBy, docOf, isConst, methodIn, stepIn } from "./syntax.ts";
-import { refusalOf, unknownName } from "./values.ts";
+import { bare, docOf, methodIn } from "./syntax.ts";
+import { refusalOf } from "./values.ts";
 
 const COUNT_INSTEAD = "write a for loop with a count, or for...of";
 
@@ -32,23 +33,8 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.TryStatement, { what: "`try`", fix: "keep error handling in TypeScript, outside the proven function" }],
 ]);
 
-/** How to write a `for` loop bend-ts refuses. */
-const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
-
-/** How to write a pattern bend-ts refuses. */
-const NAME_THE_VALUE = "name the value and read its fields";
-
 /** What is wrong with a `break` that isn't its case's last statement, and the fix. */
 const EARLY_BREAK = ["a `break` before the end of a case isn't translated", "end the case with its `break` or `return`"] as const;
-
-/** The field one element of an object pattern takes, and the name or the object pattern it takes it `to`; or what the element is called, when it does more than that. */
-const takenBy = ({ name, propertyName, dotDotDotToken, initializer }: BindingElement): { readonly to: Identifier | ObjectBindingPattern; readonly field: string } | string => {
-  if (dotDotDotToken) return "a rest pattern (`...others`)";
-  if (initializer) return "a default in a pattern (`qty = 0`)";
-  if (!name || isArrayBindingPattern(name)) return "an array pattern inside an object pattern";
-  const key = propertyName ?? name;
-  return (isIdentifier(key) || isStringLiteral(key)) ? { to: name, field: key.text } : "a computed name in a pattern";
-};
 
 /** Whether a `break` at `n` ends a switch's case, and not a loop. */
 const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDefaultClause(parent) || ((isBlock(parent) || isIfStatement(parent)) && leavesSwitch(parent));
@@ -56,256 +42,42 @@ const leavesSwitch = ({ parent }: Node): boolean => isCaseClause(parent) || isDe
 /** Why a statement of `st`'s kind is refused. */
 const refusalFor = (st: Statement): Refusal => REFUSED.get(st.kind) ?? { what: "this statement", fix: "use const, let, assignment, return, if, for, for...of, and switch on a tag" };
 
-/** Statements as they are read, and the names in scope after them. Which of those are present there is for {@link stmts} to say. */
-type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
-
-/** A name a pattern binds, and what it binds it to. */
-type Taken = Operand & { readonly name: Identifier };
-
-/** What each name of an object pattern takes: a field of record `of`, or a field of one of its fields where the pattern holds another. */
-const fieldsTaken = (cx: Context, pattern: ObjectBindingPattern, { value: of, k: whole }: Operand): readonly Taken[] | undefined => {
-  if (declOf(cx, whole)?.kind !== "record") return cx.refuse(pattern, `a pattern takes apart a ${kindName(whole)} here, and only a record can be`, NAME_THE_VALUE);
-  const fields = fieldsOfCase(cx, whole, undefined);
-  const out: Taken[] = [];
-  for (const element of pattern.elements) {
-    const taken = takenBy(element);
-    if (typeof taken === "string") return cx.refuse(element, `${taken} isn't translated yet`, NAME_THE_VALUE);
-    const { to, field } = taken;
-    const k = fields.get(field);
-    if (!k) return cx.refuse(element, `${kindName(whole)} has no field ${field}`, "take a field the type declares");
-    const value: Value = { v: "field", of, field, at: cx.where(element) };
-    const inner = isIdentifier(to) ? [{ name: to, k, value }] : fieldsTaken(cx, to, { value, k });
-    if (!inner) return undefined;
-    out.push(...inner);
-  }
-  return out;
-};
-
-/** The name one element of an array pattern binds; or why the element is refused, when it does more than take an item or the rest of them. */
-const itemNameIn = ({ name, initializer }: BindingElement): Identifier | Refusal => {
-  if (!name) return { what: "a hole in an array pattern (`[, b]`)", fix: "read the item by its position, e.g. `const b = xs[1]`" };
-  if (initializer) return { what: "a default in an array pattern (`[a = 1]`)", fix: "take the item, and write `??` with its default where you use it" };
-  return isIdentifier(name) ? name : { what: "a nested pattern", fix: "name the item, and test it for undefined before you read it" };
-};
-
-/** What each name of an array pattern takes: the item at its position, or every item from there on (`...rest`). */
-const itemsTaken = async (cx: Context, pattern: ArrayBindingPattern, { value: list, k }: Operand): Promise<readonly Taken[] | undefined> => {
-  if (k.k !== "array") return cx.refuse(pattern, `an array pattern takes apart a ${kindName(k)} here, and only an array can be`, NAME_THE_VALUE);
-  const out: Taken[] = [];
-  for (const [i, element] of pattern.elements.entries()) {
-    const name = itemNameIn(element);
-    if ("what" in name) return refuseForm(cx, element, name);
-    const at = cx.where(element);
-    const from: Value = { v: "lit", k: NAT, value: i, at };
-    const taken: Operand | undefined = element.dotDotDotToken ? { value: { v: "slice", list, from, at }, k } : await itemNamed(cx, name, { list, item: k.item }, from);
-    if (!taken) return undefined;
-    out.push({ name, ...taken });
-  }
-  return out;
-};
-
-/** One `let` for each name a pattern binds to a part of `of`. */
-const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
-  const taken = isArrayBindingPattern(pattern) ? await itemsTaken(cx, pattern, of) : fieldsTaken(cx, pattern, of);
-  if (!taken) return undefined;
-  const out: Stmt[] = [];
-  let here = scope;
-  for (const { name, k, value } of taken) {
-    const symbol = await cx.checker.getSymbolAtLocation(name);
-    if (!symbol) return undefined;
-    const bound = bind(here, symbol, name.text, { k, by });
-    out.push({ s: "let", name: bound.name, k, value, at: value.at });
-    here = bound.scope;
-  }
-  return { stmts: out, scope: here };
-};
-
-/** A value that arrives under one name, as a parameter or a loop's item: that name, and what a pattern written in its place binds. */
-const received = async (cx: Context, to: BindingName, k: K, by: Local["by"], scope: Scope): Promise<(Run & { readonly name: string }) | undefined> => {
-  if (isIdentifier(to)) {
-    const symbol = await cx.checker.getSymbolAtLocation(to);
-    return symbol && { ...bind(scope, symbol, to.text, { k, by }), stmts: [] };
-  }
-  const held = hold(scope, nameFor(k), { k, by });
-  const taken = await takenApart(cx, to, { value: { v: "var", name: held.name, at: cx.where(to) }, k }, by, held.scope);
-  return taken && { ...taken, name: held.name };
-};
-
-/** What declaration `d` binds to `of`: its name, or each name of its pattern. */
-const boundTo = async (cx: Context, d: VariableDeclaration, of: Operand, by: Local["by"], scope: Scope): Promise<Run | undefined> => {
-  if (!isIdentifier(d.name)) return takenApart(cx, d.name, of, by, scope);
-  const symbol = await cx.checker.getSymbolAtLocation(d.name);
-  if (!symbol) return undefined;
-  const bound = bind(scope, symbol, d.name.text, { k: of.k, by });
-  return { stmts: [{ s: "let", name: bound.name, k: of.k, value: of.value, at: cx.where(d) }], scope: bound.scope };
-};
-
-/** A `const` or `let` statement's bindings, and the scope after them. */
-const lets = async (cx: Context, st: VariableStatement, scope: Scope): Promise<Run | undefined> => {
-  const by = declaredBy(st.declarationList);
-  if (!by) return cx.refuse(st, "a `var` or `using` local isn't translated yet", "declare it with const, or with let when it is assigned again");
-  const out: Stmt[] = [];
-  let here = scope;
-  for (const d of st.declarationList.declarations) {
-    const written = d.name.getText();
-    if (!d.initializer) return cx.refuse(d, `\`${written}\` has no value`, "give the local its value where it is declared");
-    const declared = d.type ? await cx.kindAt(d.name, `${by} ${written}`) : undefined;
-    if (d.type && !declared) return undefined;
-    const v = await cx.read.value(cx, d.initializer, declared, here);
-    const k = declared ?? (v && (await cx.read.kindOf(cx, v, d.initializer, here)));
-    if (!v || !k) return undefined;
-    const bound = await boundTo(cx, d, { value: v, k }, by, here);
-    if (!bound) return undefined;
-    out.push(...bound.stmts);
-    here = bound.scope;
-  }
-  return { stmts: out, scope: here };
-};
-
-/** Why `target` can't be assigned to: only a `let` local can. `from` is the expression its value comes from. */
-const unassignable = async (cx: Context, target: Expression, from: Expression, scope: Scope): Promise<undefined> => {
-  const text = target.getText();
-  if (isPropertyAccessExpression(target)) {
-    const field = target.name.text;
-    return cx.refuse(target, `\`${text}\` is a field, and it is assigned here`, `build a new object: { ...${target.expression.getText()}, ${from.getText() === field ? field : `${field}: ...`} }`);
-  }
-  if (isElementAccessExpression(target)) return cx.refuse(target, `\`${text}\` is an item of an array or object, and it is assigned here`, "build a new array with the changed item");
-  if (!isIdentifier(target)) return cx.refuse(target, "destructuring isn't translated yet", "assign one local at a time");
-  const name = await nameIn(cx, target, scope);
-  const local = name === undefined ? undefined : scope.locals.get(name);
-  if (local?.by === "index") return cx.refuse(target, `the loop's own update is the only place \`${text}\` changes`, "copy it into a let local first");
-  return local ? cx.refuse(target, `\`${text}\` is a ${local.by}, and it is assigned here`, "copy it into a let local first") : unknownName(cx, target);
-};
-
-/** An assignment: what it assigns to, the expression its value comes from, and that value, given the local it assigns to and that local's declared type. */
-type Assignment = { readonly to: Expression; readonly from: Expression; readonly valueFor: (name: string, k: K) => Promise<Value | undefined> };
-
-/** What the step `e` gives `target`, local `name`, whose type here is `k`: 1 more or 1 less. */
-const stepped = (cx: Context, e: Expression, { target, by }: { readonly target: Expression; readonly by: "+" | "-" }, name: string, k: K, scope: Scope): Value | undefined => {
-  if (k.k === "maybe") return refuseOptional(cx, target, k, scope);
-  const op = k.k === "num" ? calculating(k, by === "+" ? "add" : "sub") : undefined;
-  if (!op) return cx.refuse(e, ...noArithmetic(`${by}${by}`, k));
-  const at = cx.where(e);
-  return { v: "op", op, args: [{ v: "var", name, at }, { v: "lit", k, value: 1, at }], at };
-};
-
-/** The assignment `e` makes: `x = value`, `x += value` and its like, or `x++` and its like. Undefined when it makes none. */
-const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignment | undefined => {
-  const step = stepIn(e);
-  if (step) return { to: step.target, from: e, valueFor: (name, k) => Promise.resolve(stepped(cx, e, step, name, heldKind(scope, name) ?? k, scope)) };
-  if (!isBinaryExpression(e)) return undefined;
-  if (e.operatorToken.kind === SyntaxKind.EqualsToken) return { to: e.left, from: e.right, valueFor: async (_, k) => forPlace(cx, e.right, await cx.read.operand(cx, e.right, k, scope), k, scope)?.value };
-  const compound = COMPOUND.get(e.operatorToken.kind);
-  return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (_, k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
-};
-
-/** Each variable of `scope` that the body of loop `st` assigns to, by its name in the IR, with a place that does. */
-const assignedIn = async (cx: Context, st: ForOfStatement | ForStatement, scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
-  const targets: Identifier[] = [];
-  const visit = (n: Node): void => {
-    const assignment = isExpressionStatement(n) ? assignmentIn(cx, bare(n.expression), scope) : undefined;
-    const target = assignment && bare(assignment.to);
-    if (target && isIdentifier(target)) targets.push(target);
-    n.forEachChild(visit);
-  };
-  visit(st.statement);
-  const assigned = new Map<string, Identifier>();
-  for (const target of targets) {
-    const name = await nameIn(cx, target, scope);
-    if (name !== undefined) assigned.set(name, target);
-  }
-  return assigned;
-};
-
-/** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
-const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
-  if (!scope.present.size) return scope;
-  const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
-  return { ...scope, present: presentAfter(cx, sets, scope) };
-};
-
-/** Why `target`, a `let` local of type `held`, can't be given a value of type `k`; undefined when it can. TypeScript takes any number for a `let` whose type came from a literal: `let n = 0` is a Nat here. */
-const misfit = async (cx: Context, target: Identifier, held: K, k: K): Promise<Advice | undefined> => {
-  const [inner, given] = [innerOf(held), innerOf(k)];
-  if (given.k !== "num" || kindName(given) === kindName(inner)) return undefined;
-  const declared = await (await symbolRead(cx, target))?.declarations[0]?.resolve();
-  const below = declared && isVariableDeclaration(declared) && declared.type ? belowNat(target.text, k, held) : undefined;
-  return below ?? [`\`${target.text}\` is a ${kindName(held)}, and it is assigned a ${kindName(k)}`, `declare it with its type, e.g. \`let ${target.text}: ${kindName(k)} = ...\``];
-};
-
 /** A statement that is an expression: only an assignment to a `let` local has a meaning in Bend. */
 const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promise<Run | undefined> => {
   const e = bare(st.expression);
   const assignment = assignmentIn(cx, e, scope);
-  if (!assignment) {
-    const method = methodIn(e);
-    const why = method && noMethod(method.name.text);
-    if (why && (await isOnArray(cx, method))) return cx.refuse(st, ...why);
-    return refuseForm(cx, st, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(st));
+  if (assignment) return setBy(cx, st, assignment, scope);
+  const method = methodIn(e);
+  const why = method && noMethod(method.name.text);
+  if (why && (await isOnArray(cx, method))) return cx.refuse(st, ...why);
+  return refuseForm(cx, st, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(st));
+};
+
+/** The variable whose tag `read` reads: `x.tag` of a union, or `x` itself when it is a set of string literals. */
+const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<string | undefined> => {
+  const subject = isPropertyAccessExpression(read) && !read.questionDotToken ? read.expression : read;
+  const on = isIdentifier(subject) ? await nameIn(cx, subject, scope) : undefined;
+  const d = on === undefined ? undefined : declOf(cx, heldKind(scope, on));
+  const readsTag = isPropertyAccessExpression(read) ? d?.kind === "union" && d.tagKey === read.name.text : d?.kind === "enum";
+  return readsTag ? on : undefined;
+};
+
+/** `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable): the variable, its tags, and whether the test is true for them. */
+const tagTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ on: string; tags: string[]; when: boolean } | undefined> => {
+  if (isParenthesizedExpression(e)) return tagTest(cx, e.expression, scope);
+  if (!isBinaryExpression(e)) return undefined;
+  const op = e.operatorToken.kind;
+  if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) {
+    const [l, r] = [await tagTest(cx, e.left, scope), await tagTest(cx, e.right, scope)];
+    const join = op === SyntaxKind.BarBarToken;
+    // a || b on one variable is true for both sets; a && b of two "not" tests is false for both.
+    return l && r && l.on === r.on && l.when === join && r.when === join ? { on: l.on, tags: [...l.tags, ...r.tags], when: join } : undefined;
   }
-  const target = bare(assignment.to);
-  if (!isIdentifier(target)) return unassignable(cx, target, assignment.from, scope);
-  const name = await nameIn(cx, target, scope);
-  const local = name === undefined ? undefined : scope.locals.get(name);
-  if (name === undefined || local?.by !== "let") return unassignable(cx, target, assignment.from, scope);
-  const v = await assignment.valueFor(name, local.k);
-  const k = v && (await cx.read.kindOf(cx, v, assignment.from, scope));
-  if (!k) return undefined;
-  const { value, k: given } = lifted({ value: v, k }, local.k);
-  const why = await misfit(cx, target, local.k, given);
-  if (why) return cx.refuse(e, ...why);
-  scope.tested.delete(name);
-  return { stmts: [{ s: "set", name, value, at: cx.where(st) }], scope };
-};
-
-/** `for (const x of xs) body`, over an array. */
-const eachOf = async (cx: Context, st: ForOfStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const head = st.initializer;
-  if (st.awaitModifier) return cx.refuse(st, "a `for await` loop isn't translated yet", "await the items in TypeScript, and pass them in as an array");
-  const d = isVariableDeclarationList(head) && isConst(head) ? head.declarations[0] : undefined;
-  if (!d) return cx.refuse(head, "a `for...of` loop is translated only when it declares its item with const", "write `for (const x of xs)`");
-  const items = await itemsOf(cx, st.expression, scope);
-  if (!items) return undefined;
-  const { list, item: k } = items;
-  const item = await received(cx, d.name, k, "const", inRound(cx, await assignedIn(cx, st, scope), scope));
-  const body = item && (await stmts(cx, [st.statement], ret, item.scope));
-  return body && { stmts: [{ s: "each", item: item.name, k, list, body: [...item.stmts, ...body.stmts], at: cx.where(st) }], scope };
-};
-
-/** `e` read as a Nat, the only number a loop counts with. */
-const countOf = (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> =>
-  natIn(cx, e, scope, (text, k) => belowNat(text, k, NAT) ?? [`\`${text}\` is a ${kindName(k)}, and a loop counts only with Nat values`, "count with a Nat"]);
-
-/** Whether the index of a counted loop is a Nat, as its declaration says or, with no type written, as the loop counts. */
-const countsNats = async (cx: Context, index: Identifier): Promise<boolean> => {
-  if (!isVariableDeclaration(index.parent) || !index.parent.type) return true;
-  const k = await cx.kindAt(index, `let ${index.text}`);
-  if (!k || kindName(k) === kindName(NAT)) return k !== undefined;
-  cx.refuse(index, `\`${index.text}\` is a ${kindName(k)}, and a loop counts only with Nat values`, "count with a Nat");
-  return false;
-};
-
-/** `for (let i = from; i < bound; i++) body`. JavaScript reads the bound again before every round and Bend computes it once, so nothing it reads may change in the loop. */
-const countedOf = async (cx: Context, st: ForStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const head = countingIn(st);
-  if (typeof head === "string") return refuseForm(cx, st, { what: head, fix: COUNT_UP });
-  const { index, bound, through } = head;
-  if (!(await countsNats(cx, index))) return undefined;
-  const from = await countOf(cx, head.from, scope);
-  const declared = from && (await cx.checker.getSymbolAtLocation(index));
-  if (!declared) return undefined;
-  const { name, scope: inside } = bind(scope, declared, index.text, { k: NAT, by: "index" });
-  const last = await countOf(cx, bound, inside);
-  if (!last) return undefined;
-  const reads = readsOf(last);
-  if (reads.includes(name)) return refuseForm(cx, st, { what: `a \`for\` loop whose bound reads \`${index.text}\``, fix: COUNT_UP });
-  const assigned = await assignedIn(cx, st, scope);
-  const changed = reads.flatMap((read) => assigned.get(read) ?? [])[0];
-  if (changed) return cx.refuse(bound, `the loop's bound reads \`${changed.text}\`, and the loop assigns to it`, "copy the bound into a const before the loop");
-  const at = cx.where(bound);
-  const to: Value = through ? { v: "op", op: "nat.add", args: [last, { v: "lit", k: NAT, value: 1, at }], at } : last;
-  const body = await stmts(cx, [st.statement], ret, inRound(cx, assigned, inside));
-  return body && { stmts: [{ s: "count", index: name, from, to, body: body.stmts, at: cx.where(st) }], scope };
+  if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
+  const { typed, other } = await sidesOf(cx, e.left, e.right);
+  const tag = await textOf(cx, other);
+  const on = tag === undefined ? undefined : await tagReadBy(cx, bare(typed), scope);
+  return on && tag !== undefined ? { on, tags: [tag], when: op === SyntaxKind.EqualsEqualsEqualsToken } : undefined;
 };
 
 /** Both sides of `st`, each read in its own scope. */
@@ -387,8 +159,8 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   if (isVariableStatement(st)) return lets(cx, st, scope);
   if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
-  if (isForOfStatement(st)) return eachOf(cx, st, ret, scope);
-  if (isForStatement(st)) return countedOf(cx, st, ret, scope);
+  if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
+  if (isForStatement(st)) return countedOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
   if (isExpressionStatement(st)) return setOf(cx, st, scope);
   if (isBreakStatement(st) && leavesSwitch(st)) return cx.refuse(st, ...EARLY_BREAK);
   if (isBreakStatement(st) || isContinueStatement(st)) return { stmts: [{ s: isBreakStatement(st) ? "break" : "continue", at: cx.where(st) }], scope };

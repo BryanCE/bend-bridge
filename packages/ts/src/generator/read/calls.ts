@@ -1,0 +1,81 @@
+/**
+ * Calls to host values: of a function of the app's, of `Math`'s, or of a method of an array, a string or a `Map`.
+ *
+ * @module
+ */
+import { SyntaxKind } from "typescript/ast";
+import type { BinaryExpression, CallExpression, Expression } from "typescript/ast";
+import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
+import type { K, Value } from "@bend-bridge/core";
+import { isOnArray } from "./arrays.ts";
+import { type Context, isGlobal, type Param, refuseForm, type Scope, type Signature } from "./context.ts";
+import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
+import { absentIn, OPTIONAL_CALL, refuseOptional } from "./optional.ts";
+import { calleeOf, signatureOf } from "./select.ts";
+import { textTest, textTestOf } from "./strings.ts";
+import { bare, methodIn } from "./syntax.ts";
+
+/** The `a / b` that is all a call is given; undefined for any other call. */
+const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {
+  const division = only && !rest.length ? bare(only) : undefined;
+  return division && isBinaryExpression(division) && division.operatorToken.kind === SyntaxKind.SlashToken ? division : undefined;
+};
+
+/** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
+const functionOf = async (cx: Context, owner: "Math" | "Object", { expression }: CallExpression): Promise<string | undefined> =>
+  isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
+
+/** Refuse the call `e`, of what is no function of the app's. */
+export const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
+  const listing = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "");
+  return listing ? refuseForm(cx, e, listing) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+};
+
+/** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
+const argumentIn = async (cx: Context, a: Expression, { name, k, leftOut }: Param, scope: Scope): Promise<Value | undefined> => {
+  if (leftOut?.by !== "default") return cx.read.value(cx, a, k, scope);
+  if ((await absentIn(cx, a)) === "undefined") return cx.refuse(a, `\`undefined\` is passed for ${name.getText()}, and JavaScript takes its default there`, "leave the argument out, or pass a value");
+  const v = await cx.read.value(cx, a, k, scope);
+  const read = v && (k.k === "maybe" ? await cx.read.kindOf(cx, v, a, scope) : k);
+  return read?.k === "maybe" && read.style !== "null" ? refuseOptional(cx, a, read, scope) : v;
+};
+
+/** What `e` passes for each parameter of the function it calls: the argument it writes, or what stands for one it leaves out. */
+const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature, scope: Scope): Promise<readonly Value[] | undefined> => {
+  const args: Value[] = [];
+  for (const [i, param] of params.entries()) {
+    const a = e.arguments[i];
+    if (!a && !param.leftOut) return cx.refuse(e, `this call leaves out ${param.name.getText()}, which has no default`, "pass a value for it");
+    const v = a ? await argumentIn(cx, a, param, scope) : param.leftOut && { ...param.leftOut.value, at: cx.where(e) };
+    if (!v) return undefined;
+    args.push(v);
+  }
+  return args;
+};
+
+/** A call: of an array's, a string's or a `Map`'s method, of `Math`'s, or of a function of the app's. */
+export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const at = cx.where(e);
+  if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
+  const method = methodIn(e);
+  if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
+  const test = method && (await textTestOf(cx, method));
+  if (test) return textTest(cx, e, method, test, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  if (method && (await isOnMap(cx, method))) return mapCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  const math = await functionOf(cx, "Math", e);
+  const division = math === "floor" ? divisionIn(e) : undefined;
+  if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
+  if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
+  const callee = await calleeOf(cx, e);
+  if (!callee) return refuseCall(cx, e);
+  if (callee.is === "package") return cx.refuse(e, `${e.expression.getText()} comes from ${callee.name}, which bend-ts doesn't read`, "call it outside the proven function and pass its result in");
+  const t = callee.target;
+  if (callee.is === "unselected" && scope.law !== undefined) {
+    const file = cx.show(t.file);
+    return cx.refuse(e, `law ${scope.law} calls ${t.name}, which isn't selected for proving`, `add @${cx.tag} above ${t.name} in ${file}, or list ${file} under "prove" in bend-ts.json`);
+  }
+  if (callee.is === "unselected" && !cx.helpers.has(t.id)) cx.helpers.set(t.id, callee);
+  const signature = await signatureOf(cx, callee);
+  const args = signature && (await argumentsOf(cx, e, signature, scope));
+  return args && { v: "call", fn: t.id, args, at };
+};

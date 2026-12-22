@@ -8,7 +8,7 @@ import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
-import type { Decl, K, Problem, Value, Where } from "@bend-bridge/core";
+import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Target } from "../read-functions.ts";
 import type { KindReader, Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
@@ -51,6 +51,9 @@ export type Constant = { readonly declared: VariableDeclaration; readonly litera
 
 /** A value read from an expression, with its type. */
 export type Operand = { readonly value: Value; readonly k: K };
+
+/** Statements as they are read, and the names in scope after them. Which of those are present there is for `stmts` in statements.ts to say. */
+export type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 
 /** Two expressions of one type: the one that says which type, and the other, which takes it. `swapped` when the one that says it is the second. */
 export type Sides = { readonly typed: Expression; readonly other: Expression; readonly swapped: boolean };
