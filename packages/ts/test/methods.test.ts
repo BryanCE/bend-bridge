@@ -313,6 +313,153 @@ describe("reverse", () => {
   }, T);
 });
 
+describe("sort", () => {
+  const PARAMS = "ns: Nat[], is: Int[], us: U32[], lines: LineItem[], rows: Nat[][], names: string[], team: { ns: Nat[] }, a: Nat, on: boolean";
+  const functions = (result: string, bodies: readonly string[]): string => `const ALL: Nat[] = [2, 1];\n${bodies.map((code, i) => `export function f${i}(${PARAMS}): ${result} { ${code} }\n`).join("")}`;
+  const sort = (list: unknown, k: unknown, body: unknown, [first, second] = ["x", "y"]) => ({ v: "sort", list, first, second, k, body });
+  const byQty = (name: string, x = "x", y = "y") => op(name, field(x, "qty"), field(y, "qty"));
+  const byPrice = (name: string) => op(name, field("x", "priceCents"), field("y", "priceCents"));
+  const BY = "(x, y) => x.qty - y.qty";
+
+  test("a comparator is the rule that says one item goes no later than another, by each number type and either way round", async () => {
+    const cases: readonly (readonly [code: string, value: unknown])[] = [
+      ["ns.toSorted((x, y) => x - y)", sort(v("ns"), NAT, op("nat.le", v("x"), v("y")))],
+      ["ns.toSorted((x, y) => y - x)", sort(v("ns"), NAT, op("nat.ge", v("x"), v("y")))],
+      ["is.toSorted((x, y) => { return (x) - y; })", sort(v("is"), INT, op("int.le", v("x"), v("y")))],
+      ["us.toSorted((x, y) => y - x)", sort(v("us"), { k: "num", bend: "U32" }, op("u32.ge", v("x"), v("y")))],
+      [`lines.toSorted(${BY})`, sort(v("lines"), LINE, byQty("nat.le"))],
+      ["lines.toSorted((x, y) => Math.max(x.qty, a) - Math.max(y.qty, a))", sort(v("lines"), LINE, op("nat.le", op("nat.max", field("x", "qty"), v("a")), op("nat.max", field("y", "qty"), v("a"))))],
+      ["rows.toSorted((x, y) => x.length - y.length)", sort(v("rows"), { k: "array", item: NAT }, op("nat.le", count(v("x"), NAT), count(v("y"), NAT)))],
+      ["ns.toSorted((a, on) => a - on)", sort(v("ns"), NAT, op("nat.le", v("a2"), v("on2")), ["a2", "on2"])],
+      ["lines.toSorted((qty, y) => qty.qty - y.qty)", sort(v("lines"), LINE, byQty("nat.le", "qty"), ["qty", "y"])],
+    ];
+    const { fns, problems } = await read(METHODS, "methods-sorted", cases.map(([code], i) => `export function f${i}(${PARAMS}): boolean { const out = ${code}; return on; }\n`).join(""));
+    expect(problems).toEqual([]);
+    for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body[0])]).toMatchObject([code, { s: "let", value }]);
+  }, T);
+
+  test("a key after || settles a tie in the one before it", async () => {
+    const tied = (first: string, rest: unknown) => op("bool.or", byQty(first), op("bool.and", byQty("nat.eq"), rest));
+    const cases: readonly (readonly [code: string, body: unknown])[] = [
+      ["x.qty - y.qty || x.priceCents - y.priceCents", tied("nat.lt", byPrice("nat.le"))],
+      ["(y.qty - x.qty) || (x.priceCents - y.priceCents)", tied("nat.gt", byPrice("nat.le"))],
+      ["x.qty - y.qty || y.priceCents - x.priceCents || x.qty - y.qty", tied("nat.lt", op("bool.or", byPrice("nat.gt"), op("bool.and", byPrice("nat.eq"), byQty("nat.le"))))],
+    ];
+    const { fns, problems } = await read(METHODS, "methods-sort-ties", functions("LineItem[]", cases.map(([code]) => `return lines.toSorted((x, y) => ${code});`)));
+    expect(problems).toEqual([]);
+    expect(cases.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body))).toEqual(cases.map(([, body]) => [{ s: "return", value: sort(v("lines"), LINE, body) }]));
+  }, T);
+
+  test("sort on an array nothing else holds is read as toSorted is", async () => {
+    const UP = "(x, y) => x - y";
+    const OWN = "const out: Nat[] = [a, ...ns];";
+    const pairs: readonly (readonly [sorted: string, written: string])[] = [
+      [`return [...ns].sort(${UP});`, `return ns.toSorted(${UP});`],
+      [`return ns.slice().sort(${UP});`, `return ns.toSorted(${UP});`],
+      [`return ns.filter((n) => n > a).sort(${UP});`, `return ns.filter((n) => n > a).toSorted(${UP});`],
+      [`return ns.slice(1).sort(${UP}).reverse();`, `return ns.slice(1).toSorted(${UP}).toReversed();`],
+      [`${OWN} out.sort(${UP}); return out;`, `let out: Nat[] = [a, ...ns]; out = out.toSorted(${UP}); return out;`],
+      [`${OWN} return out.sort(${UP});`, `${OWN} return out.toSorted(${UP});`],
+      [`${OWN} return on ? out.sort(${UP}) : out;`, `${OWN} return on ? out.toSorted(${UP}) : out;`],
+    ];
+    const bodiesOf = async (name: string, side: 0 | 1) => {
+      const { fns, problems } = await read(METHODS, name, functions("Nat[]", pairs.map((pair) => pair[side])));
+      expect(problems).toEqual([]);
+      return pairs.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+    };
+    const [sorted, written] = await Promise.all([bodiesOf("methods-sort-fresh", 0), bodiesOf("methods-to-sorted", 1)]);
+    expect(sorted).toEqual(written);
+    expect(sorted[0]).toEqual([{ s: "return", value: sort(v("ns"), NAT, op("nat.le", v("x"), v("y"))) }]);
+  }, T);
+
+  test("slice with no position is all the items", async () => {
+    const { fns, problems } = await read(METHODS, "methods-slice-all", "export function all(ns: Nat[]): Nat[] { return ns.slice(); }\n");
+    expect(problems).toEqual([]);
+    expect(plain(fns.find((f) => f.name === "all")?.body)).toEqual([{ s: "return", value: v("ns") }]);
+  }, T);
+
+  test("a law takes the same form", async () => {
+    const { laws, problems } = await read(METHODS, "methods-sort-law", `export function in_order(lines: LineItem[]): LineItem[] { return [...lines].sort(${BY}); }\n`, `import { eq, law } from "@bend-bridge/ts";\nimport { in_order } from "./methods.ts";\nimport type { LineItem } from "./types.ts";\nexport const same = law((lines: LineItem[]) => eq(in_order(lines), lines.toSorted(${BY})));\n`);
+    expect(problems).toEqual([]);
+    expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ rhs: sort(v("lines"), LINE, byQty("nat.le")), k: { k: "array", item: LINE } });
+  }, T);
+
+  test("any other comparator, and a sort that something else would see, are refused", async () => {
+    const COMPARE = "write the comparator as `(a, b) => a.n - b.n`, with `||` before what settles a tie";
+    const OWN = "const out: Nat[] = [a, ...ns];";
+    const seen = (array: string) => ["sort changes the array in place, and the caller would see it", `copy it first: [...${array}].sort(...)`] as const;
+    const textOrder = (name: string) => [`\`${name}\` with no comparator orders by text, where 10 goes before 9`, "say how two items compare, e.g. `(a, b) => a - b`"] as const;
+    const noKey = (code: string) => [`\`${code}\` isn't a number of one item less the same number of the other`, COMPARE] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["return ns.toSorted();", ...textOrder("toSorted")],
+      ["return [...ns].sort();", ...textOrder("sort")],
+      ["return ns.toSorted(byText);", "a function passed by name (`byText`) isn't translated yet", COMPARE],
+      ["return ns.toSorted((x) => x);", "a comparator that doesn't take both items isn't translated yet", COMPARE],
+      ["return ns.toSorted((x, y) => { const by = x - y; return by; });", "a callback with more than a `return` in its body isn't translated yet", COMPARE],
+      ["return ns.toSorted((x, y) => (x < y ? -1 : 1));", ...noKey("x < y ? -1 : 1")],
+      ["return ns.toSorted((x, y) => 1);", ...noKey("1")],
+      ["return ns.toSorted((x, y) => x - x);", ...noKey("x - x")],
+      ["return ns.toSorted((x, y) => 2 - 1);", ...noKey("2 - 1")],
+      ["return ns.toSorted((x, y) => x - (y + 1));", ...noKey("x - (y + 1)")],
+      ["return ns.toSorted((x, y) => Math.max(x, y) - Math.max(y, x));", ...noKey("Math.max(x, y) - Math.max(y, x)")],
+      ["const sold = lines.toSorted((x, y) => x.qty - y.priceCents); return ns;", ...noKey("x.qty - y.priceCents")],
+      ["const sold = lines.toSorted((x, y) => x.qty - y.qty || 1); return ns;", ...noKey("1")],
+      ["const sorted = names.toSorted((x, y) => x.localeCompare(y)); return ns;", "localeCompare follows Unicode and locale rules Bend has no copy of", "compute it outside the proven function and pass the result in"],
+      ["return ns.sort((x, y) => x - y);", ...seen("ns")],
+      ["ns.sort((x, y) => x - y); return ns;", ...seen("ns")],
+      ["return team.ns.sort((x, y) => x - y);", ...seen("team.ns")],
+      ["return ALL.sort((x, y) => x - y);", ...seen("ALL")],
+      [`${OWN} const held = out; return out.sort((x, y) => x - y);`, ...seen("out")],
+      [`${OWN} const sorted = out.sort((x, y) => x - y); return out;`, "`sort` changes `out` here, and `out` is read again after it", "copy it first: [...out].sort(...)"],
+    ];
+    const refused = await read(METHODS, "methods-sort-refused", `const byText = (a: Nat, b: Nat): number => 0;\n${functions("Nat[]", cases.map(([code]) => code))}`);
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+
+  test("a refusal quotes code that spans lines on one line", async () => {
+    const refused = await read(METHODS, "methods-one-line", "export function late(ns: Nat[]): Nat[] {\n  return ns.toSorted((x, y) =>\n    x < y\n      ? -1\n      : 1,\n  );\n}\n");
+    expect(refused.problems.map((p) => p.problem)).toEqual(["`x < y ? -1 : 1` isn't a number of one item less the same number of the other"]);
+  }, T);
+});
+
+describe("trim and split", () => {
+  test("trim, trimStart, trimEnd and split by a string literal", async () => {
+    const COMMA = text(",");
+    const cases: readonly (readonly [code: string, value: unknown])[] = [
+      ["s.trim()", op("string.trim", v("s"))],
+      ["s.trimStart()", op("string.trim_start", v("s"))],
+      ["(s + s).trimEnd()", op("string.trim_end", op("string.concat", v("s"), v("s")))],
+      ['s.split(",")', op("string.split", v("s"), COMMA)],
+      ['s.trim().split(", ").length', count(op("string.split", op("string.trim", v("s")), text(", ")), STRING)],
+      ['s.split(",").map((part) => part.trim())', { ...over("map", op("string.split", v("s"), COMMA), "part", STRING, op("string.trim", v("part"))), to: STRING }],
+      ['s.split(",").reverse()', { v: "reverse", list: op("string.split", v("s"), COMMA) }],
+      ["nick?.trim()", { v: "when", of: v("nick"), name: "string", some: { v: "some", value: op("string.trim", v("string")), k: orUndefined(STRING) }, none: { v: "none", k: orUndefined(STRING) } }],
+    ];
+    const { fns, problems } = await read(METHODS, "methods-trim", cases.map(([code], i) => `export function f${i}(s: string, nick: string | undefined): boolean { const out = ${code}; return true; }\n`).join(""));
+    expect(problems).toEqual([]);
+    for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body[0])]).toMatchObject([code, { s: "let", value }]);
+  }, T);
+
+  test("any other separator, and methods that follow Unicode's tables or the locale, are refused", async () => {
+    const OUTSIDE = "compute it outside the proven function and pass the result in";
+    const notLiteral = ["`split` by a separator that isn't a string literal isn't translated yet", 'write the separator out, e.g. `s.split(",")`'] as const;
+    const byLocale = (name: string) => [`${name} follows Unicode and locale rules Bend has no copy of`, OUTSIDE] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ['s.split("")', '`split("")` splits a string into UTF-16 units in JavaScript, and Bend counts characters', OUTSIDE],
+      ["s.split()", "`split` is given no separator, so it splits nothing", 'write the separator, e.g. `s.split(",")`, or `[s]` for the whole string'],
+      ["s.split(by)", ...notLiteral],
+      ["s.split(/,/)", ...notLiteral],
+      ['s.split(",", 2)', "`split` with a limit isn't translated yet", 'take the first parts after it, e.g. `s.split(",").slice(0, 2)`'],
+      ["role.trim()", "`role` is a Role, and `trim` takes only strings", "take a string in its place"],
+      ["s.toUpperCase()", ...byLocale("toUpperCase")],
+      ["s.toLowerCase()", ...byLocale("toLowerCase")],
+      ["s.localeCompare(by)", ...byLocale("localeCompare")],
+    ];
+    const refused = await read(METHODS, "methods-split-refused", cases.map(([code], i) => `export function f${i}(s: string, by: string, role: Role): boolean { const out = ${code}; return true; }\n`).join(""));
+    expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+});
+
 describe("find and reduce", () => {
   const fold = (list: unknown, k: unknown, init: unknown, to: unknown, body: unknown, [acc, item]: readonly [string, string]) => ({ v: "over", how: "fold", list, item, k, acc, init, to, body });
 
@@ -560,7 +707,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const all = rows.flatMap((row) => row, on); return on;", "`flatMap` is translated only with one argument, and it is given 2", WRITE],
     ["ns.forEach((n) => n, on); return on;", "`forEach` is translated only with one argument, and it is given 2", LOOP],
     ["ns.forEach((n) => n); return on;", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],
-    ["const sorted = ns.sort(); return on;", "`sort`, which changes an array in place, isn't translated yet", "sort it outside the proven function and pass the result in"],
     ["ns.push(1); return on;", "`push` changes `ns` here, and the caller would see the change", "copy it first: const out = [...ns]"],
     ["return ns[0] === 1;", "`ns[0]` may be undefined here", IN_CONST],
     ["if (ns[0] === undefined) return on; return ns[0] > 1;", "`ns[0]` may be undefined here", IN_CONST],
@@ -570,7 +716,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const some = ns.slice(0, -1); return on;", "`-1` is a negative position", POSITIONS],
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
     ["const some = ns.slice(a, small); return on;", "`small` is a U32, and a position in an array is a Nat", POSITIONS],
-    ["const all = ns.slice(); return on;", "`slice` takes one or two positions, and it is given 0", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],
     ["const one = name[0]; return on;", "indexing a string (`name[0]`) isn't translated yet", INDEX_ARRAY],
     ['const one = team["roles"]; return on;', 'indexing a Team (`team["roles"]`) isn\'t translated yet', INDEX_ARRAY],

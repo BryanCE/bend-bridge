@@ -168,6 +168,13 @@ describe("the ops table agrees with Bend", () => {
       .toBe(`[${parts.map(([, , split]) => `[${split.map((x) => JSON.stringify(x)).join(", ")}]`).join(", ")}]`);
   }, T);
 
+  test("a string's length counts a character past U+FFFF as two, and any other as one", () => {
+    const { bend: def, js } = OPS["string.length"];
+    const texts = ["", "a", "héllo", "😀", "a😀b", "\uFFFF", "\u{10000}", "\u{10FFFF}", "a".repeat(300), "é😀".repeat(150)];
+    expect(texts.map((s) => js(s))).toEqual([0, 1, 5, 2, 4, 1, 2, 2, 300, 450]);
+    expect(printed("Nat", texts.map((s) => `${def}(${JSON.stringify(s)})`))).toBe(`[${texts.map((s) => `${String(js(s))}n`).join(", ")}]`);
+  }, T);
+
   test("off those pairs, JavaScript and Bend give different answers", () => {
     expect(printed("Nat", ["Nat.sub(1n, 2n)", "Nat.div(7n, 0n)", "Nat.mod(7n, 0n)"])).toBe("[0n, 0n, 7n]");
     expect(OPS["nat.sub"].js(1, 2)).toBe(-1);

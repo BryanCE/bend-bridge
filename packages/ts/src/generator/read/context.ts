@@ -71,7 +71,7 @@ export type Run = { readonly stmts: readonly Stmt[]; readonly scope: Scope };
 export type Sides = { readonly typed: Expression; readonly other: Expression; readonly swapped: boolean };
 
 /** The arithmetic an operator does. */
-export type Arithmetic = "add" | "sub" | "mul" | "div" | "mod";
+export type Arithmetic = "add" | "sub" | "mul" | "div" | "div_ceil" | "mod";
 
 /** A problem and its fix. */
 export type Advice = readonly [problem: string, fix: string];
@@ -93,7 +93,7 @@ type Readers = {
   readonly kindOf: (cx: Context, v: Value, e: Expression, scope: Scope) => Promise<K | undefined>;
   /** operators.ts: an operator's expression; undefined, and no promise, when `e` isn't one that is translated. */
   readonly operation: (cx: Context, e: Expression, want: K | undefined, scope: Scope) => Promise<Value | undefined> | undefined;
-  readonly calculated: (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored?: boolean) => Promise<Value | undefined>;
+  readonly calculated: (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, rounded?: boolean) => Promise<Value | undefined>;
   readonly extreme: (cx: Context, e: CallExpression, name: "min" | "max", scope: Scope) => Promise<Value | undefined>;
   readonly joinedText: (cx: Context, e: TemplateExpression, scope: Scope) => Promise<Value | undefined>;
   /** arrays.ts: a call of an array's method. */
@@ -152,13 +152,19 @@ export type Context = Shared & {
   readonly kindLike: (n: Node) => Promise<K | undefined>;
 };
 
+/** `text` on one line, where it quotes code that spans lines. */
+const onOneLine = (text: string): string => text.replace(/\s*[\r\n]\s*/g, " ");
+
 /** The context that reads a function whose type parameters stand for `standing`, and puts what it finds wrong in `problems`. */
 const contextOver = (shared: Shared, standing: Standing, problems: Problem[]): Context => {
   const { checker, kOf, where } = shared;
+  const report = (found: Problem): void => {
+    problems.push({ where: onOneLine(found.where), problem: onOneLine(found.problem), fix: onOneLine(found.fix) });
+  };
   const kindOfType: Context["kindOfType"] = async (type, label, mentionedBy, site) => {
     const r = await kOf.read(type, label, mentionedBy, site, standing);
     if ("k" in r) return r.k;
-    problems.push(...r.problems);
+    r.problems.forEach(report);
     return undefined;
   };
   return {
@@ -166,7 +172,7 @@ const contextOver = (shared: Shared, standing: Standing, problems: Problem[]): C
     standing,
     problems,
     refuse: (n, problem, fix) => {
-      problems.push({ where: where(n), problem, fix });
+      report({ where: where(n), problem, fix });
       return undefined;
     },
     kindOfType,
@@ -233,6 +239,8 @@ export const heldKind = (scope: Scope, name: string): K | undefined => {
   const k = scope.locals.get(name)?.k;
   return k && scope.present.has(name) ? innerOf(k) : k;
 };
+
+export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
 /** Refuse `n`, a form that isn't translated. */
 export const refuseForm = (cx: Context, n: Node, { what, fix }: Refusal): undefined => cx.refuse(n, `${what} isn't translated yet`, fix);

@@ -318,7 +318,7 @@ describe("items added to a local's own array", () => {
       ["const last = ns.pop(); return ns;", inPlace("pop"), FIRST],
       [`${OWN} out.shift(); return out;`, inPlace("shift"), "take the array apart: `const [first, ...rest] = xs`"],
       [`${OWN} out.splice(0, 1); return out;`, inPlace("splice"), "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`"],
-      [`${OWN} out.sort(); return out;`, inPlace("sort"), "sort it outside the proven function and pass the result in"],
+      [`${OWN} out.sort(); return out;`, "`sort` with no comparator orders by text, where 10 goes before 9", "say how two items compare, e.g. `(a, b) => a - b`"],
     ];
     const refused = await read(LOOPS, "push-refused", listing(cases.map(([code]) => code)));
     expect(refused.problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));

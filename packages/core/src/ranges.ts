@@ -11,12 +11,12 @@
  * conditions on each path say. What is known is about values, not names: two expressions that
  * compute the same thing from the same values are one value, and a name given a new value leaves
  * what was known of the old one behind. An optional number has the range of the number it may hold. A loop is walked until what its locals can hold stops
- * growing, and a `fold` is walked as the loop it is. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
+ * growing, where one the loop only adds to grows by at most what a round adds, once for each round. A `fold` is walked as the loop it is. A call that passes more than a parameter's type holds, as `f(a + b)` can, walks the
  * callee again with that wider range.
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
@@ -105,7 +105,7 @@ const ROUNDINGS: Readonly<Record<Division, string>> = { "nat.div": "Math.floor",
 const isDivision = (op: OpName): op is Division => op in ROUNDINGS;
 
 /** How a guard spells each operation between its two operands. */
-const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | ShowOp | MethodOp>, string>> = {
+const SYMBOLS: Readonly<Record<Exclude<OpName, "bool.not" | Division | "int.neg" | "int.abs" | "int.from_nat" | "string.length" | ShowOp | MethodOp>, string>> = {
   "bool.and": "&&", "bool.or": "||", "string.eq": "===",
   "nat.add": "+", "nat.sub": "-", "nat.mul": "*", "nat.mod": "%", "nat.min": "Math.min", "nat.max": "Math.max", "string.concat": "+",
   "nat.eq": "===", "nat.ne": "!==", "nat.lt": "<", "nat.le": "<=", "nat.gt": ">", "nat.ge": ">=",
@@ -140,7 +140,7 @@ const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
   Int: { lo: -NAT_MAX, hi: NAT_MAX },
 };
 
-/** How many items a list can have: a JavaScript array holds no more. */
+/** How many items a list, or UTF-16 units a string, can have: a JavaScript array holds no more, and a string fewer. */
 const COUNT: Range = { lo: 0n, hi: 2n ** 32n - 1n };
 /** Where in a list an item is. */
 const PLACE: Range = { lo: 0n, hi: COUNT.hi - 1n };
@@ -204,11 +204,32 @@ type Path = {
   readonly atLeast: ReadonlySet<string>;
 };
 
-/** The paths that left a round of a loop, by how. */
-type Left = { readonly continue: Path[]; readonly break: Path[] };
+/** One walk of a loop's body: the paths that left the round, by how, and what it does to each local it sets. */
+type Round = {
+  readonly continue: Path[];
+  readonly break: Path[];
+  /** The most a round takes from a local and adds to it, as a range around 0, where all it does to the local is add to it. Undefined for one it sets in any other way, or in a loop inside it. */
+  readonly steps: Map<string, Range | undefined>;
+};
 
 /** How many times a loop's locals may grow by what the loop adds before they are raised to the {@link widest} they could be. */
 const LOOP_ROUNDS = 3;
+
+const STILL: Range = { lo: 0n, hi: 0n };
+
+/** `r` reached from 0 `times` times over, for a range around 0. */
+const repeated = (r: Range, times: bigint): Range => ({ lo: r.lo * times, hi: r.hi * times });
+
+/** What setting `name` to `v` adds to it; undefined when `v` isn't `name` and a value that doesn't read it, added. */
+const addedTo = (name: string, v: Value): Value | undefined => {
+  if (v.v !== "op" || (v.op !== "nat.add" && v.op !== "int.add")) return undefined;
+  const others = v.args.filter((x) => x.v !== "var" || x.name !== name);
+  const [added] = others;
+  return added && others.length === v.args.length - 1 && !readsOf(added).includes(name) ? added : undefined;
+};
+
+/** `reach`, a number's kept inside `cap` where there is one. */
+const capped = (reach: Reach, cap: Range | undefined): Reach => (reach.range && cap ? { ...reach, range: meet(reach.range, cap) ?? reach.range } : reach);
 
 const fact = (big: string, small: string): string => `${big} >= ${small}`;
 
@@ -387,6 +408,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "op": {
         const same = sameNumber(v);
         if (same) return reachOf(path, same);
+        if (v.op === "string.length") return { range: COUNT, over: NOTHING_OVER };
         const [a, b = a] = v.args;
         return a && b && isArithmetic(v.op) ? { range: ARITHMETIC[v.op](numberOf(path, a), numberOf(path, b)), over: NOTHING_OVER } : UNKNOWN;
       }
@@ -577,7 +599,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? named.get(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && x.op !== "string.length" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -623,6 +645,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.op === "bool.not") return `!${v.args.map(operand).join("")}`;
         if (v.op === "int.neg") return `-${v.args.map(operand).map((x) => (x.startsWith("-") ? `(${x})` : x)).join("")}`;
         if (v.op === "int.abs") return `Math.abs(${v.args.map(each).join("")})`;
+        if (v.op === "string.length") return `${v.args.map(operand).join("")}.length`;
         if (isShow(v.op)) return `String(${v.args.map(each).join("")})`;
         if (isDivision(v.op)) return `${ROUNDINGS[v.op]}(${v.args.map(operand).join(" / ")})`;
         if (v.op === "nat.min" || v.op === "nat.max") return `Math.${v.op === "nat.min" ? "min" : "max"}(${v.args.map(each).join(", ")})`;
@@ -752,8 +775,22 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return { ...after, atLeast: facts };
   };
 
-  /** The paths that have left a round of the loop being walked; undefined outside a loop. */
-  let left: Left | undefined;
+  /** The round being walked of the nearest loop; undefined outside a loop. */
+  let inRound: Round | undefined;
+
+  /** Note what `s` does to the local it sets, for the round it is in. */
+  const step = (path: Path, s: Extract<Stmt, { s: "set" }>): void => {
+    if (!inRound) return;
+    const { steps } = inRound;
+    const added = addedTo(s.name, s.value);
+    const before = steps.has(s.name) ? steps.get(s.name) : STILL;
+    // A round runs each `set` at most once, or not at all.
+    steps.set(s.name, added && before && ARITHMETIC["int.add"](before, hull(STILL, numberOf(path, added))));
+  };
+
+  /** The most rounds loop `s`, reached from `path`, can run for. */
+  const mostRounds = (path: Path, s: LoopStmt): bigint =>
+    s.s === "each" ? numberOf(path, { v: "over", how: "count", list: s.list, k: s.k, at: s.at }).hi : most(0n, numberOf(path, s.to).hi - numberOf(path, s.from).lo);
 
   /**
    * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variables hold an item of the
@@ -770,23 +807,23 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (hi <= lo) return undefined;
     const [from, to] = [keyOf(path, s.from), keyOf(path, s.to)];
     return (start) => {
-      const inRound = holding(start, name, k, { range: { lo, hi: hi - 1n }, over: NOTHING_OVER });
-      const index = keyOf(inRound, { v: "var", name, at: s.at });
-      return { ...inRound, atLeast: new Set([...inRound.atLeast, fact(index, from), fact(to, index)]) };
+      const inside = holding(start, name, k, { range: { lo, hi: hi - 1n }, over: NOTHING_OVER });
+      const index = keyOf(inside, { v: "var", name, at: s.at });
+      return { ...inside, atLeast: new Set([...inside.atLeast, fact(index, from), fact(to, index)]) };
     };
   };
 
-  /** Walk one round of loop `s` from `start`, which `enter` begins: what is known where it goes on with the next round, and at each `break`. */
-  const round = (s: LoopStmt, start: Path, enter: (start: Path) => Path): { readonly next: Path | undefined; readonly breaks: readonly Path[] } => {
-    const outer = left;
-    const early: Left = { continue: [], break: [] };
-    left = early;
+  /** Walk one round of loop `s` from `start`, which `enter` begins: what is known where it goes on with the next round, and at each `break`, and its {@link Round} steps. */
+  const round = (s: LoopStmt, start: Path, enter: (start: Path) => Path): { readonly next: Path | undefined; readonly breaks: readonly Path[]; readonly steps: Round["steps"] } => {
+    const outer = inRound;
+    const early: Round = { continue: [], break: [], steps: new Map() };
+    inRound = early;
     const end = walk(s.body, enter(start));
-    left = outer;
-    return { next: joined(start, [end, ...early.continue]), breaks: early.break };
+    inRound = outer;
+    return { next: joined(start, [end, ...early.continue]), breaks: early.break, steps: early.steps };
   };
 
-  /** What is known after a loop, however many rounds it ran for: what each round starts from, once no round adds to it, or what a `break` left. */
+  /** What is known after a loop, however many rounds it ran for: what each round starts from, once no round adds to it, with what the last one adds, or what a `break` left. */
   const looped = (path: Path, s: LoopStmt): Path | undefined => {
     const enter = entering(path, s);
     if (!enter) return path;
@@ -794,16 +831,33 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       const named = path.names.get(name);
       return named ? [{ name, k: named.k, reach: heldBy(path, name) }] : [];
     });
+    const before = most(0n, mostRounds(path, s) - 1n);
+    /** All that local `name` can hold where a round starts, by what the rounds before it add; undefined where they do more to it than add. */
+    const byRounds = (name: string, steps: Round["steps"]): Range | undefined => {
+      const { range } = heldBy(path, name);
+      const added = steps.get(name);
+      return range && added && ARITHMETIC["int.add"](range, repeated(added, before));
+    };
+    // Locals that add one another settle in a round each. Any still growing after that could take a round for every number there is.
+    const settled = LOOP_ROUNDS + locals.length;
     for (let rounds = 0; ; rounds++) {
       const start = locals.reduce((p, { name, k, reach }) => holding(p, name, k, reach), path);
-      const { next, breaks } = round(s, start, enter);
-      const grown = locals.map((x) => {
-        const now = next ? heldBy(next, x.name) : x.reach;
-        const wider = raised(x.reach, now);
-        return wider === x.reach ? x : { ...x, reach: rounds < LOOP_ROUNDS ? either(x.reach, now) : wider };
+      const { next, breaks, steps } = round(s, start, enter);
+      const walked = locals.map((x) => {
+        const ended = next ? either(x.reach, heldBy(next, x.name)) : x.reach;
+        const cap = byRounds(x.name, steps);
+        const again = capped(ended, cap);
+        const wider = raised(x.reach, again);
+        if (wider === x.reach) return { local: x, ended };
+        return { local: { ...x, reach: rounds < LOOP_ROUNDS ? again : rounds < settled ? capped(wider, cap) : wider }, ended };
       });
-      if (grown.every((x, i) => x === locals[i])) return joined(start, [start, ...breaks]);
-      locals = grown;
+      if (walked.every(({ local }, i) => local === locals[i])) {
+        // The last round ends past what any round starts from only for a local kept to its cap.
+        const last = walked.filter(({ local, ended }) => raised(local.reach, ended) !== local.reach);
+        const after = last.reduce((p, { local: { name, k }, ended }) => holding(p, name, k, { ...ended, range: ended.range && exactly(ended.range) }), start);
+        return joined(after, [after, ...breaks]);
+      }
+      locals = walked.map(({ local }) => local);
     }
   };
 
@@ -834,14 +888,16 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         return bound(path, s.name, s.k, s.value);
       case "set":
         check(path, s.value);
+        step(path, s);
         return bound(path, s.name, path.names.get(s.name)?.k ?? fn.ret, s.value);
       case "each":
       case "count":
         for (const v of ownValues(s)) check(path, v);
+        for (const name of setIn(s.body)) inRound?.steps.set(name, undefined);
         return looped(path, s);
       case "continue":
       case "break":
-        left?.[s.s].push(path);
+        inRound?.[s.s].push(path);
         return undefined;
       case "if":
         check(path, s.cond);

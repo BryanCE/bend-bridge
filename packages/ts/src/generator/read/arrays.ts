@@ -4,20 +4,21 @@
  * @module
  */
 import { TypeFlags } from "typescript/async";
-import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
-import type { ArrowFunction, BindingName, CallExpression, ElementAccessExpression,Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
+import type { CallExpression, ElementAccessExpression, Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
+import { isArrayLiteralExpression, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
-import type { K, Stmt, Value, Where } from "@bend-bridge/core";
+import type { K, Value, Where } from "@bend-bridge/core";
+import { bindParameter, type CallbackForm, callbackIn, NO_ITEM, withIndex } from "./callbacks.ts";
 import { textOf } from "./constants.ts";
-import { type Advice, bind, type Context, declOf, hold, kindName, type Local, membersAt, nameFor, nameIn, NAT, type Operand, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
-import { reversalSeen } from "./fresh.ts";
+import { type Advice, type Context, declOf, hold, kindName, membersAt, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from "./operators.ts";
 import { openedIn, sameRead } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
+import { ordered } from "./sorting.ts";
 import { textsJoined } from "./strings.ts";
-import { bare, methodIn, negativeIn, objectIn, returnedBy } from "./syntax.ts";
+import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
 /** The array methods that read as an `over` of the same name. */
@@ -26,77 +27,14 @@ type CallbackMethod = "some" | "every" | "filter" | "find" | "findIndex" | "map"
 /** The array methods that take positions. */
 type PositionMethod = "at" | "slice";
 
-/** How a method's callback is written: the `most` parameters it can take before the array itself, and the fix for one that is written any other way. */
-type CallbackForm = { readonly most: number; readonly fix: string };
-
 const ITEM_CALLBACK: CallbackForm = { most: 2, fix: "write the callback as (x) => <expression>" };
 
 const REDUCER: CallbackForm = { most: 3, fix: "write the callback as (acc, x) => <expression>" };
 
-export const ROUND: CallbackForm = { most: 2, fix: "write a for...of loop" };
-
 const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
-
-export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
 /** JavaScript appends an argument of `concat` that isn't an array as one item. */
 const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it: a.concat([x])" };
-
-const NO_ITEM = "a callback that doesn't take the item";
-
-const NO_PLAIN_NAME = "a callback parameter that isn't a plain name";
-
-/** The arrow function that `e`, an array method's callback, writes; or why the callback is refused, when it isn't one of the `form` its method takes. */
-const arrowIn = (e: Expression, { most, fix }: CallbackForm): ArrowFunction | Refusal => {
-  const written = bare(e);
-  if (isIdentifier(written) || isPropertyAccessExpression(written)) return { what: `a function passed by name (\`${written.getText()}\`)`, fix };
-  if (!isArrowFunction(written)) return { what: "a callback that isn't an arrow function", fix };
-  if ((getCombinedModifierFlags(written) & ModifierFlags.Async) !== 0) return { what: "an async callback", fix };
-  return written.parameters.length > most ? { what: "a callback that takes the array itself", fix: "read the array by its own name" } : written;
-};
-
-/** What `e`, the callback of a `forEach`, names or takes apart as its item, what it names the item's position, if it takes that, and the body it runs for each; or why the callback is refused. */
-export const roundIn = (e: Expression): { readonly item: BindingName; readonly index: Identifier | undefined; readonly body: ArrowFunction["body"] } | Refusal => {
-  const { fix } = ROUND;
-  const written = arrowIn(e, ROUND);
-  if ("what" in written) return written;
-  if (written.parameters.some((p) => p.dotDotDotToken !== undefined || p.questionToken !== undefined || p.initializer !== undefined)) return { what: "a callback parameter that is optional, or takes the rest of them,", fix };
-  const [item, index] = written.parameters.map((p) => p.name);
-  if (!item) return { what: NO_ITEM, fix };
-  return index && !isIdentifier(index) ? { what: NO_PLAIN_NAME, fix } : { item, index, body: written.body };
-};
-
-/** What an array method's callback names its parameters, and the expression it gives for them; or why the callback is refused, when it isn't one of the `form` the method takes. */
-const callbackIn = (e: Expression, form: CallbackForm): { readonly names: readonly Identifier[]; readonly gives: Expression } | Refusal => {
-  const { fix } = form;
-  const written = arrowIn(e, form);
-  if ("what" in written) return written;
-  const names: Identifier[] = [];
-  for (const { name, dotDotDotToken, questionToken, initializer } of written.parameters) {
-    if (!isIdentifier(name) || dotDotDotToken || questionToken || initializer) return { what: NO_PLAIN_NAME, fix };
-    names.push(name);
-  }
-  const gives = returnedBy(written);
-  return gives ? { names, gives } : { what: "a callback with more than a `return` in its body", fix };
-};
-
-/** Callback parameter `name`, of type `k`, as a variable of its own. */
-const bindParameter = async (cx: Context, name: Identifier, k: K, scope: Scope): Promise<ReturnType<typeof bind> | undefined> => {
-  const symbol = await cx.checker.getSymbolAtLocation(name);
-  return symbol && bind(scope, symbol, name.text, { k, by: "parameter" });
-};
-
-/** The names what is run for each item of a list has for one: for the item, of type `k`, and for its position, where that has a name. */
-type ItemNames = Pick<Extract<Stmt, { s: "each" }>, "item" | "index" | "k">;
-
-/** `item`, a list's item of type `k` that was just bound, with its position as a variable of its own where `index` names that. */
-export const withIndex = async (cx: Context, item: ReturnType<typeof bind>, k: K, index: Identifier | undefined, by: Local["by"]): Promise<{ readonly names: ItemNames; readonly scope: Scope } | undefined> => {
-  const { name, scope } = item;
-  if (!index) return { names: { item: name, k }, scope };
-  const symbol = await cx.checker.getSymbolAtLocation(index);
-  const bound = symbol && bind(scope, symbol, index.text, { k: NAT, by });
-  return bound && { names: { item: name, index: bound.name, k }, scope: bound.scope };
-};
 
 /** Whether `method` is one of an array's, which may be absent. */
 export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await presentTypeAt(cx, method.expression));
@@ -217,12 +155,13 @@ const atBack = (cx: Context, e: CallExpression, items: Items, back: number): Val
     ? fromEnd(cx, e, items, back)?.value
     : cx.refuse(e, "`at` counts back from the end only of an array that a variable or a field holds", `hold the array in a const first, and write \`xs.at(-${back})\` on that`);
 
-/** `xs.at(i)`, or `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
+/** `xs.at(i)`, or `xs.slice()`, which has all the items of `xs`, `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
 const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, scope }) => {
   const items = await of();
   if (!items) return undefined;
   const [first, second, ...more] = e.arguments;
-  if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "one or two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
+  if (how === "slice" && !first) return items.list;
+  if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "at most two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
   const back = -(negativeIn(first) ?? 0);
   if (how === "at" && isBack(back)) return atBack(cx, e, items, back);
   const from = await positionIn(cx, first, scope);
@@ -396,17 +335,26 @@ const joined: MethodReader = async (cx, { e, of, scope }) => {
   return items && textsJoined(cx, e, items.list, items.item, scope);
 };
 
-/** `xs.toReversed()`: the items last first, as an array of their own. A copy, `[...xs]`, has the items of `xs`. */
-const reversed: MethodReader = async (cx, { e, of }) => {
-  const items = await of();
-  if (!items) return undefined;
-  const { list } = items;
+/** The list that `list` copies, where it is a copy, `[...xs]`, whose items are those of `xs`; else `list` itself. */
+const uncopied = (list: Value): Value => {
   const [copied, ...more] = list.v === "join" ? list.parts : [];
-  return { v: "reverse", list: copied && !more.length ? copied : list, at: cx.where(e) };
+  return copied && !more.length ? copied : list;
 };
 
-/** The array methods whose result nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse` gives the array it is called on, and is read only where nothing else holds that. */
-const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flat", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse"]);
+/** `xs.toReversed()`: the items last first, as an array of their own. */
+const reversed: MethodReader = async (cx, { e, of }) => {
+  const items = await of();
+  return items && { v: "reverse", list: uncopied(items.list), at: cx.where(e) };
+};
+
+/** `xs.toSorted((a, b) => a.n - b.n)`: the items in the order the comparator says, as an array of their own. */
+const sorted: MethodReader = async (cx, { e, of, scope }) => {
+  const items = await of();
+  return items && ordered(cx, e, { ...items, list: uncopied(items.list) }, scope);
+};
+
+/** The methods whose resulting array nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse` and `sort` give the array they are called on, and are read only where nothing else holds that. */
+const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flat", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse", "sort", "split"]);
 
 /** Whether `e` writes an array that nothing else can hold: a literal, or what a method just built. */
 const isNew = (e: Expression): boolean => {
@@ -415,14 +363,14 @@ const isNew = (e: Expression): boolean => {
   return isArrayLiteralExpression(written) || (method !== undefined && GIVES_NEW.has(method.name.text));
 };
 
-/** `xs.reverse()` used as a value. It changes `xs` in place, so `xs` is an array just made, or a local's own that isn't read after it. */
-const reversedInPlace: MethodReader = async (cx, call) => {
+/** `xs.reverse()` or `xs.sort(by)` used as a value, which `anew` reads. It changes `xs` in place, so `xs` is an array just made, or a local's own that isn't read after it. */
+const inPlace = (how: Reordering["how"], anew: MethodReader): MethodReader => async (cx, call) => {
   const { e, scope } = call;
   const on = bare(objectIn(e));
-  if (isNew(on)) return reversed(cx, call);
+  if (isNew(on)) return anew(cx, call);
   const name = isIdentifier(on) ? await nameIn(cx, on, scope) : undefined;
-  const why = await reversalSeen(cx, e, on, name === undefined ? undefined : scope.locals.get(name)?.by);
-  return why ? cx.refuse(e, ...why) : reversed(cx, call);
+  const why = await reorderingSeen(cx, arrayReordered(e, how, on), on, name === undefined ? undefined : scope.locals.get(name)?.by);
+  return why ? cx.refuse(e, ...why) : anew(cx, call);
 };
 
 /** How each translated method of an array is read, by its name. A new method adds a row. */
@@ -443,7 +391,9 @@ const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>
   ["concat", concatenated],
   ["join", joined],
   ["toReversed", reversed],
-  ["reverse", reversedInPlace],
+  ["reverse", inPlace("reverse", reversed)],
+  ["toSorted", sorted],
+  ["sort", inPlace("sort", sorted)],
 ]);
 
 /** The refusal of each array method that has a fix of its own, by its name. Those that are translated on a line of their own, or as what a loop goes over, are refused here as values. */
@@ -456,7 +406,6 @@ const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
   ["pop", { what: "`pop`, which changes an array in place,", fix: "read the last item with `xs.at(-1)`" }],
   ["shift", { what: "`shift`, which changes an array in place,", fix: "take the array apart: `const [first, ...rest] = xs`" }],
   ["splice", { what: "`splice`, which changes an array in place,", fix: "build a new array from its parts, e.g. `[...xs.slice(0, i), ...xs.slice(i + 1)]`" }],
-  ["sort", { what: "`sort`, which changes an array in place,", fix: "sort it outside the proven function and pass the result in" }],
 ]);
 
 /** Why array method `name` is refused, when no reader has it. */

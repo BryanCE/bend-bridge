@@ -1,4 +1,4 @@
-# bend-bridge String: JavaScript's trim and split, and lemmas about Base's String, each proven.
+# bend-bridge String: JavaScript's trim, split and length, and lemmas about Base's String, each proven.
 #
 # Bend only evaluates: it doesn't know that a string it can't see equals itself.
 # Each String.lemma.* law is one such fact, stated left to right as a rewrite.
@@ -81,6 +81,20 @@ def String.split_by.go(s: String, +by: String, left: Nat) -> List<&2, String>:
 
 def String.split_by(s: String, by: String) -> List<&2, String>:
   String.split_by.go(s, by, 0n)
+
+# --- the length JavaScript gives -----------------------------------------------
+
+# JavaScript counts UTF-16 units, and Base's String.length counts characters. A
+# character past U+FFFF is two units, and any other is one; `wide` is whether it is past.
+def String.units.with(rest: Nat, wide: Bool) -> Nat:
+  match wide:
+    case False{}: 1n+rest
+    case True{}: 2n+rest
+
+def String.units(s: String) -> Nat:
+  match s:
+    case SNil{}: 0n
+    case SCon{Chr{x}, t}: String.units.with(String.units(t), U32.is_gt(x, 65535))
 
 # --- a value against itself ----------------------------------------------------
 

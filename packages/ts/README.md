@@ -159,25 +159,26 @@ You trust these parts, and nothing proves them:
 | `break` and `continue` in a `for` or `for...of` loop | `if (x.done) break;` |
 | `findIndex` and `indexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")` |
 | `toReversed`, and `reverse` on a copy or a fresh local array | `xs.toReversed()`, `[...xs].reverse()`, `const out = [...xs]; out.reverse();` |
+| `toSorted`, and `sort` on a copy or a fresh local array, by the difference of a number of each item, with `\|\|` before what settles a tie | `xs.toSorted((a, b) => b - a)`, `[...users].sort((a, b) => a.age - b.age \|\| a.id - b.id)` |
 | `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
 | `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.map((x, i) => i)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
 | the item's index in a callback: the parameter after the item, for `some`, `every`, `filter`, `find`, `findIndex`, `map`, `flatMap` and `reduce` | `xs.filter((x, i) => x > i)`, `xs.reduce((most, x, i) => Math.max(most, i), 0)` |
 | a `Set` of strings, numbers, booleans or string literals that a local holds and that never leaves the function: `has`, `add`, `size`, spread, `Array.from` and `for...of` | `const seen = new Set<string>(); for (const x of xs) { if (seen.has(x)) return true; seen.add(x); }`, `const seen = new Set(xs); return [...seen];` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
-| `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
+| `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)`, `Math.trunc(a / b)`, `Math.ceil(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
-| strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes` | `` `${first} ${last}` ``, `sku.startsWith("gift-")` |
+| strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes`, `trim`, `trimStart`, `trimEnd`, and `split` by a literal | `` `${first} ${last}` ``, `sku.startsWith("gift-")`, `line.trim().split(",")` |
 | a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | generic functions, one translation per concrete type a law or caller uses | `first<string>(names)` |
 | generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
 | string enums | `user.level === Level.Pro` |
-| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `xs.slice(1)` |
+| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `xs.slice(1)`, `xs.slice()` |
 
 A function that a selected function calls is translated with it and needs no tag. Export every named
 type your functions use, because the generated code names it. A type written inline in a signature,

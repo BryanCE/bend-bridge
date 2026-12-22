@@ -29,6 +29,8 @@ export function add(a: Nat, b: Nat): Nat { return a + b; }
 export function times(a: Nat, b: Nat): Nat { if (a <= 1000 && b <= 1000) { return a * b; } return 0; }
 export function minus(a: Nat, b: Nat): Nat { if (a >= b) { return a - b; } return 0; }
 export function over(a: Nat, b: Nat): Nat { if (b > 0) { return Math.floor(a / b); } return 0; }
+export function over_cut(a: Nat, b: Nat): Nat { if (b > 0) { return Math.trunc(a / b); } return 0; }
+export function over_up(a: Nat, b: Nat): Nat { if (b > 0) { return Math.ceil((a / b)); } return 0; }
 export function rest(a: Nat, b: Nat): Nat { if (b !== 0) { return a % b; } return 0; }
 export function literals(a: Nat): Nat { return 1 + a; }
 export function compound(a: Nat, b: Nat): Nat { let sum = a; sum += b; return sum; }
@@ -50,12 +52,14 @@ describe("what is read", () => {
     expect(plain(body("literals"))).toEqual([ret(op("nat.add", nat(1), v("a")))]);
   });
 
-  test("a * b, a - b, Math.floor(a / b) and a % b, each under its guard", () => {
+  test("a * b, a - b, a / b made whole by Math.floor, Math.trunc or Math.ceil, and a % b, each under its guard", () => {
     const small = op("bool.and", op("nat.le", v("a"), nat(1000)), op("nat.le", v("b"), nat(1000)));
     const zero = ret(nat(0));
     expect(plain(body("times"))).toEqual([iff(small, ret(op("nat.mul", v("a"), v("b")))), zero]);
     expect(plain(body("minus"))).toEqual([iff(op("nat.ge", v("a"), v("b")), ret(op("nat.sub", v("a"), v("b")))), zero]);
     expect(plain(body("over"))).toEqual([iff(op("nat.gt", v("b"), nat(0)), ret(op("nat.div", v("a"), v("b")))), zero]);
+    expect(plain(body("over_cut"))).toEqual(plain(body("over")));
+    expect(plain(body("over_up"))).toEqual([iff(op("nat.gt", v("b"), nat(0)), ret(op("nat.div_ceil", v("a"), v("b")))), zero]);
     expect(plain(body("rest"))).toEqual([iff(op("nat.ne", v("b"), nat(0)), ret(op("nat.mod", v("a"), v("b")))), zero]);
   });
 
@@ -82,6 +86,7 @@ test("arithmetic that JavaScript and Bend could compute differently is refused, 
     ["let left = a; left -= b; return left;", belowZero("left - b"), guard("left >= b")],
     ["let left = a; left--; return left;", belowZero("left - 1"), guard("left >= 1")],
     ["return Math.floor(a / b);", "b can be zero here", guard("b !== 0")],
+    ["return Math.ceil(a / b);", "b can be zero here", guard("b !== 0")],
     ["return a % b;", "b can be zero here", guard("b !== 0")],
   ];
   const refused = await read(SUMS, "arithmetic-ranges", `function pick(when: boolean, x: Nat): Nat { if (when) return x; return 0; }\n${cases.map(([code], i) => `export function f${i}(a: Nat, b: Nat, c: Nat): Nat { ${code} }\n`).join("")}`);
@@ -99,7 +104,7 @@ test("Int arithmetic is refused where it leaves what JavaScript holds exactly, o
 }, T);
 
 test("arithmetic with no translation is refused, naming the type it is on", async () => {
-  const ONLY = "isn't translated yet (only +, -, *, % and Math.floor(a / b) on Nat are, +, - and * on Int, and + on string)";
+  const ONLY = "isn't translated yet (only +, -, *, %, Math.floor(a / b) and Math.ceil(a / b) on Nat are, +, - and * on Int, and + on string)";
   const INSTEAD = "write it with those, or compute it outside the proven function and pass the result in";
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return a / b;", "a / b gives a fraction in JavaScript", "write Math.floor(a / b) for whole-number division"],
@@ -111,6 +116,8 @@ test("arithmetic with no translation is refused, naming the type it is on", asyn
     ["const shorter = name - 1; return a;", `- on string ${ONLY}`, INSTEAD],
     ["const half = signed / 2; return a;", `/ on Int ${ONLY}`, INSTEAD],
     ["const half = Math.floor(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
+    ["const half = Math.ceil(signed / 2); return a;", `/ on Int ${ONLY}`, INSTEAD],
+    ["return Math.round(a / b);", "Math.round(a / b) can differ from whole-number rounding for large numbers", "round with whole numbers: Math.floor((2 * a + b) / (2 * b))"],
     ["const rest = signed % 2; return a;", `% on Int ${ONLY}`, INSTEAD],
     ["let x = a; const y = x++; return y;", "`++` isn't translated yet", "write `x += 1` on a line of its own"],
     ["let x = a; return b + --x;", "`--` isn't translated yet", "write `x -= 1` on a line of its own"],

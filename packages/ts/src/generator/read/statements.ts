@@ -48,7 +48,7 @@ const roundOf = (cx: Context, body: ArrowFunction["body"], ret: K, scope: Scope)
 /** What the call of an array's `method`, which `e` writes on a line of its own, does: it changes a local's own array in place or loops over the array, or is refused. */
 const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, ret: K, scope: Scope): Promise<Run | undefined> => {
   const rearrangement = rearrangementIn(e);
-  if (rearrangement) return rearrange(cx, e, rearrangement, scope);
+  if (rearrangement) return rearrange(cx, rearrangement, scope);
   if (method.name.text === "forEach") return forEachOf(cx, e, method, scope, (body, inside) => roundOf(cx, body, ret, inside));
   const why = noMethod(method.name.text);
   return why ? cx.refuse(e, ...why) : refuseForm(cx, e, refusalFor(SyntaxKind.ExpressionStatement));

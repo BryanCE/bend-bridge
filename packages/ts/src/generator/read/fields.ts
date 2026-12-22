@@ -6,15 +6,15 @@
 import type { Expression, Node, PropertyAccessExpression } from "typescript/ast";
 import { innerOf, optionalOf, tagName } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { countOf, overRead, PASS_RESULT } from "./arrays.ts";
+import { countOf, overRead } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
-import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
+import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, PASS_RESULT, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
 import { casesKnown, openedIn, tagWritten, trialOf, whenPresent } from "./narrowing.ts";
 import { isOnNumber, numberCall } from "./numbers.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { setNamed } from "./sets.ts";
-import { textTest, textTestOf } from "./strings.ts";
+import { textMethodOf } from "./strings.ts";
 import { bare, type Link } from "./syntax.ts";
 
 /** Whether some of `cases`, of the union `k`, lack the field `field` that others of its cases have. */
@@ -68,8 +68,8 @@ const linked = async (cx: Context, { access, call }: Link, of: Operand, want: K 
   if (of.k.k === "array") return overRead(cx, call, access, of, want, scope);
   if (of.k.k === "map") return mapCall(cx, call, access, of, scope);
   if (await isOnNumber(cx, access)) return numberCall(cx, call, access, of, scope);
-  const test = await textTestOf(cx, access);
-  return test ? textTest(cx, call, access, test, of, scope) : refuseCall(cx, call);
+  const onText = await textMethodOf(cx, access);
+  return onText ? onText(cx, { e: call, method: access, of, scope }) : refuseCall(cx, call);
 };
 
 /** What chain `e` gives from `of`, the value before `links`. What follows a `?.` is read only where the value before that is present, and the chain is `undefined` where it is absent. */

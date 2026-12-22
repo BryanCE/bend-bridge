@@ -1,5 +1,5 @@
 /**
- * What gives a local a new value: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)` and `xs.reverse()` on a local's own array, and `seen.add(value)` on a local `Set`. Any other target is refused, with why.
+ * What gives a local a new value: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)`, `xs.reverse()` and `xs.sort(by)` on a local's own array, and `seen.add(value)` on a local `Set`. Any other target is refused, with why.
  *
  * @module
  */
@@ -7,14 +7,15 @@ import { SyntaxKind } from "typescript/ast";
 import type { CallExpression, Expression, Identifier, PropertyAccessExpression } from "typescript/ast";
 import { isBinaryExpression, isCallExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
-import type { K, Value, Where } from "@bend-bridge/core";
+import type { K, Value } from "@bend-bridge/core";
 import { type Items, itemsOf } from "./arrays.ts";
 import { type Advice, type Context, kindName, nameIn, type Run, type Scope, symbolRead } from "./context.ts";
-import { arrayChanged, arrayReversed, type Change, fieldSet, refused, seenElsewhere } from "./fresh.ts";
+import { arrayChanged, arrayReordered, type Change, fieldSet, refused, type Reordering, seenElsewhere } from "./fresh.ts";
 import { withField, withItems } from "./literals.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic } from "./operators.ts";
 import { belowNat, forPlace, lifted, refuseOptional } from "./optional.ts";
 import { setAfterAdd, type SetLocal } from "./sets.ts";
+import { ordered } from "./sorting.ts";
 import { bare, fieldPathIn, methodIn, stepIn } from "./syntax.ts";
 import { unknownName } from "./values.ts";
 
@@ -54,33 +55,37 @@ export const assignmentIn = (cx: Context, e: Expression, scope: Scope): Assignme
   return compound === undefined ? undefined : { to: e.left, from: e, valueFor: (k) => cx.read.calculated(cx, e, ARITHMETIC.get(compound), k, scope) };
 };
 
-/** How an array method changes an array in place: the change that the call `whole` makes to `array`, and the array that `items` are after it, given the method's arguments. */
+/** How an array method changes an array in place: the change that the call `whole` makes to `array`, and the array that `items` are after it. */
 type Rearranging = {
   readonly change: (whole: Expression, array: Expression) => Change;
-  readonly after: (cx: Context, items: Items, given: readonly Expression[], at: Where, scope: Scope) => Promise<Value | undefined>;
+  readonly after: (cx: Context, items: Items, whole: CallExpression, scope: Scope) => Promise<Value | undefined>;
 };
 
 /** `method`, which adds items at one `end` of an array. `anew` writes the array with an item `x` added instead. */
 const adding = (method: string, end: "first" | "last", anew: (array: string) => string): Rearranging => ({
   change: (whole, array) => arrayChanged(whole, method, array, anew(array.getText())),
-  after: (cx, items, given, at, scope) => withItems(cx, items, given, end, at, scope),
+  after: (cx, items, whole, scope) => withItems(cx, items, [...whole.arguments], end, cx.where(whole), scope),
 });
+
+/** The method `how`, which puts an array's items in another order. */
+const reordering = (how: Reordering["how"], after: Rearranging["after"]): Rearranging => ({ change: (whole, array) => arrayReordered(whole, how, array), after });
 
 /** Each array method that is translated as a change in place, by its name. */
 const REARRANGES: ReadonlyMap<string, Rearranging> = new Map([
   ["push", adding("push", "last", (array) => `[...${array}, x]`)],
   ["unshift", adding("unshift", "first", (array) => `[x, ...${array}]`)],
-  ["reverse", { change: arrayReversed, after: (_, { list }, __, at) => Promise.resolve({ v: "reverse", list, at }) }],
+  ["reverse", reordering("reverse", (cx, { list }, whole) => Promise.resolve({ v: "reverse", list, at: cx.where(whole) }))],
+  ["sort", reordering("sort", (cx, items, whole, scope) => ordered(cx, whole, items, scope))],
 ]);
 
-/** A change to an array in place: the array, how its method changes it, and the arguments the method is given. */
-type Rearrangement = { readonly array: Expression; readonly how: Rearranging; readonly given: readonly Expression[] };
+/** A change to an array in place: the call that makes it, the array, and how its method changes it. */
+type Rearrangement = { readonly whole: CallExpression; readonly array: Expression; readonly how: Rearranging };
 
 /** The change that the call `e` makes to an array in place; undefined when it is no call of a method that is translated as one. */
 export const rearrangementIn = (e: Expression): Rearrangement | undefined => {
   const access = methodIn(e);
   const how = access && REARRANGES.get(access.name.text);
-  return how && isCallExpression(e) ? { array: bare(access.expression), how, given: [...e.arguments] } : undefined;
+  return how && isCallExpression(e) ? { whole: e, array: bare(access.expression), how } : undefined;
 };
 
 /** What the call `e` of `add` adds to; undefined for any other expression. */
@@ -121,8 +126,8 @@ export const addToSet = async (cx: Context, e: CallExpression, on: Expression, s
   return value && setTo(cx, e, set.name, value, scope);
 };
 
-/** What the call `e` does, which changes an array in place. Nothing but its local holds the array, so the local is given the array it is after that, `const` or not. */
-export const rearrange = async (cx: Context, e: Expression, { array, how, given: args }: Rearrangement, scope: Scope): Promise<Run | undefined> => {
+/** What a call does that changes an array in place. Nothing but its local holds the array, so the local is given the array it is after that, `const` or not. */
+export const rearrange = async (cx: Context, { whole: e, array, how }: Rearrangement, scope: Scope): Promise<Run | undefined> => {
   const { root } = fieldPathIn(array);
   const name = isIdentifier(root) ? await nameIn(cx, root, scope) : undefined;
   if (isIdentifier(root) && name === undefined) return unknownName(cx, root);
@@ -132,7 +137,7 @@ export const rearrange = async (cx: Context, e: Expression, { array, how, given:
   const why = await seenElsewhere(cx, change, array, [], local?.by);
   if (why) return cx.refuse(e, ...why);
   const items = await itemsOf(cx, array, scope);
-  const value = items && (await how.after(cx, items, args, cx.where(e), scope));
+  const value = items && (await how.after(cx, items, e, scope));
   return local && name !== undefined && value ? setTo(cx, e, name, lifted({ value, k: { k: "array", item: items.item } }, local.k).value, scope) : undefined;
 };
 

@@ -21,7 +21,7 @@ export type OpName =
   | "nat.show" | "u32.show" | "int.show"
   | "string.eq" | "string.concat" | "string.join"
   | "string.starts_with" | "string.ends_with" | "string.includes"
-  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split";
+  | "string.trim" | "string.trim_start" | "string.trim_end" | "string.split" | "string.length";
 
 /** An op that writes a number as text. */
 export type ShowOp = Extract<OpName, `${string}.show`>;
@@ -120,4 +120,6 @@ export const OPS: Readonly<Record<OpName, Op>> = {
   "string.trim_end": trimming("String.strip_end", (s) => s.trimEnd()),
   // An empty separator is the frontend's to refuse: JavaScript splits at every UTF-16 unit, and the def nowhere.
   "string.split": { args: [STRING, STRING], ret: { k: "array", item: STRING }, bend: `${TRANSLATION_ALIASES.strings}.String.split_by`, js: (s, by) => String(s).split(String(by)) },
+  // Both count UTF-16 units, where Base's String.length counts characters.
+  "string.length": { args: [STRING], ret: NAT, bend: `${TRANSLATION_ALIASES.strings}.String.units`, js: (s) => String(s).length },
 };

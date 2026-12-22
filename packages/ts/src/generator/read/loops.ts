@@ -7,9 +7,10 @@ import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfState
 import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { Stmt, Value } from "@bend-bridge/core";
-import { countOf, isOnArray, itemsOf, onlyArgument, ROUND, roundIn, withIndex } from "./arrays.ts";
+import { countOf, isOnArray, itemsOf, onlyArgument } from "./arrays.ts";
 import { changedBy } from "./assignments.ts";
 import { received } from "./bindings.ts";
+import { ROUND, roundIn, withIndex } from "./callbacks.ts";
 import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
 import { belowNat, natIn, presentAfter } from "./optional.ts";
 import { setNamed } from "./sets.ts";

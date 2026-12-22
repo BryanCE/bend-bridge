@@ -41,7 +41,7 @@ const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
   [SyntaxKind.BarBarToken, OR],
 ]);
 
-type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
+export type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
 /** The comparison each operator makes, by its token. Its operands' type picks the operation ({@link comparing}). `==` and `!=` make one only with `undefined` or `null`. */
 const COMPARISONS: ReadonlyMap<SyntaxKind, Comparison | undefined> = new Map<SyntaxKind, Comparison | undefined>([
@@ -67,7 +67,7 @@ export const comparing = (k: K, by: Comparison): { readonly op: OpName; readonly
   return k.k === "num" && k.bend !== "F32" ? { op: `${FAMILIES[k.bend]}.${by}`, negated: false } : undefined;
 };
 
-/** The arithmetic each operator does, by its token; undefined when bend-ts has none. Its operands' type picks the operation ({@link calculating}). `/` has one only inside `Math.floor`. */
+/** The arithmetic each operator does, by its token; undefined when bend-ts has none. Its operands' type picks the operation ({@link calculating}). `/` has one only inside a function of `Math`'s that makes it whole. */
 export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic | undefined> = new Map<SyntaxKind, Arithmetic | undefined>([
   [SyntaxKind.PlusToken, "add"],
   [SyntaxKind.MinusToken, "sub"],
@@ -81,7 +81,7 @@ export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic | undefined> = new M
 export const calculating = (k: K, by: Arithmetic | undefined): OpName | undefined => {
   if (k.k !== "num" || by === undefined) return undefined;
   if (k.bend === "Nat") return `nat.${by}`;
-  return k.bend === "Int" && by !== "div" && by !== "mod" ? `int.${by}` : undefined;
+  return k.bend === "Int" && by !== "div" && by !== "div_ceil" && by !== "mod" ? `int.${by}` : undefined;
 };
 
 /** The arithmetic operator in each compound assignment, by the assignment's token. */
@@ -113,7 +113,7 @@ export const STRING: K = { k: "string" };
 
 export const BOOL: K = { k: "bool" };
 
-const INT: K = { k: "num", bend: "Int" };
+export const INT: K = { k: "num", bend: "Int" };
 
 const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
 
@@ -133,7 +133,7 @@ export const pickedBy = (cx: Context, e: Expression, cond: Value, [yes, no]: rea
 
 /** Why arithmetic operator `token` on a value of type `k` is refused. */
 export const noArithmetic = (token: string, k: K): Advice => [
-  `${token} on ${kindName(k)} isn't translated yet (only +, -, *, % and Math.floor(a / b) on Nat are, +, - and * on Int, and + on string)`,
+  `${token} on ${kindName(k)} isn't translated yet (only +, -, *, %, Math.floor(a / b) and Math.ceil(a / b) on Nat are, +, - and * on Int, and + on string)`,
   "write it with those, or compute it outside the proven function and pass the result in",
 ];
 
@@ -346,15 +346,15 @@ const tested = async (cx: Context, e: BinaryExpression, by: Comparison | undefin
   return by ? compared(cx, e, by, scope) : refuseForm(cx, e, looseEquality(e.operatorToken.getText()));
 };
 
-/** Arithmetic on two numbers, or a `+` that joins text: the value of `a + b`, or the one `a += b` assigns. `floored` is whether `Math.floor` is around it, which makes a division whole. */
-export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored = false): Promise<Value | undefined> => {
+/** Arithmetic on two numbers, or a `+` that joins text: the value of `a + b`, or the one `a += b` assigns. `rounded` is whether a function of `Math`'s is around it, which makes a division whole. */
+export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, rounded = false): Promise<Value | undefined> => {
   if (by === "add" && (await isText(cx, e))) return textsAdded(cx, e, scope);
   const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
   const [left, right] = alike(operands);
   const op = operationOn(e.operatorToken.getText(), by, left.k, right.k);
   if (typeof op !== "string") return cx.refuse(e, ...op);
-  if (op === "nat.div" && !floored) {
+  if (op === "nat.div" && !rounded) {
     const divisor = e.right.getText();
     const quotient = `${e.left.getText()} / ${isBinaryExpression(e.right) ? `(${divisor})` : divisor}`;
     return cx.refuse(e, `${quotient} gives a fraction in JavaScript`, `write Math.floor(${quotient}) for whole-number division`);

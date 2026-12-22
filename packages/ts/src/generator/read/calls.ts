@@ -8,7 +8,7 @@ import type { BinaryExpression, CallExpression, Expression } from "typescript/as
 import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
-import { type Context, type Found, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, type Found, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
 import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
 import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
@@ -16,7 +16,7 @@ import { textRead } from "./operators.ts";
 import { absentIn, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { isOnSet, newSetIn, setCall, setNamed, setUnheld } from "./sets.ts";
-import { textTest, textTestOf } from "./strings.ts";
+import { textMethodOf } from "./strings.ts";
 import { bare, methodIn } from "./syntax.ts";
 
 /** The `a / b` that is all a call is given; undefined for any other call. */
@@ -53,6 +53,26 @@ const absolute = async (cx: Context, e: CallExpression, scope: Scope): Promise<V
   const { value, k } = read;
   if (k.k === "num" && k.bend === "Nat") return value;
   return k.k === "num" && k.bend === "Int" ? { v: "op", op: "int.abs", args: [value], at: cx.where(e) } : refuseCall(cx, e);
+};
+
+/** The division that each function of `Math`'s makes of the `a / b` it is given, by its name. A Nat has no sign, so `trunc` rounds it as `floor` does. */
+const ROUNDINGS: ReadonlyMap<string, Arithmetic> = new Map([
+  ["floor", "div"],
+  ["trunc", "div"],
+  ["ceil", "div_ceil"],
+]);
+
+/** Why `Math.round` of a division is refused. */
+const HALF_ROUNDED: Advice = ["Math.round(a / b) can differ from whole-number rounding for large numbers", "round with whole numbers: Math.floor((2 * a + b) / (2 * b))"];
+
+/** The call `e` of `Math`'s function `name`. */
+const mathCall = async (cx: Context, e: CallExpression, name: string, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  if (name === "min" || name === "max") return cx.read.extreme(cx, e, name, scope);
+  if (name === "abs") return absolute(cx, e, scope);
+  const division = divisionIn(e);
+  const rounding = ROUNDINGS.get(name);
+  if (division && rounding) return cx.read.calculated(cx, division, rounding, want, scope, true);
+  return division && name === "round" ? cx.refuse(e, ...HALF_ROUNDED) : refuseCall(cx, e);
 };
 
 /** `String(x)`: the text of a number, or a string as it is. */
@@ -106,17 +126,14 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
   const method = methodIn(e);
   if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
-  const test = method && (await textTestOf(cx, method));
-  if (test) return textTest(cx, e, method, test, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  const onText = method && (await textMethodOf(cx, method));
+  if (onText) return onText(cx, { e, method, of: await cx.read.operand(cx, method.expression, undefined, scope), scope });
   if (method && (await isOnMap(cx, method))) return mapCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (method && (await isOnSet(cx, method))) return setCall(cx, e, method, scope);
   if (method && (await isOnNumber(cx, method))) return numberCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (await callsGlobal(cx, e, "String")) return stringOf(cx, e, scope);
   const math = await functionOf(cx, "Math", e);
-  const division = math === "floor" ? divisionIn(e) : undefined;
-  if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
-  if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
-  if (math === "abs") return absolute(cx, e, scope);
+  if (math !== undefined) return mathCall(cx, e, math, want, scope);
   if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, scope);
   const callee = await calleeOf(cx, e);
   if (!callee) return refuseCall(cx, e);

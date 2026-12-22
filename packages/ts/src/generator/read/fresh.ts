@@ -37,10 +37,13 @@ export const arrayChanged = (whole: Expression, name: string, array: Expression,
   caller: copyFirst("array", MADE.array.name, array.getText()),
 });
 
-/** The call `whole` of `reverse`, which turns `array` around in place. */
-export const arrayReversed = (whole: Expression, array: Expression): Change => {
-  const copied = `${MADE.array.copy(array.getText())}.reverse()`;
-  return { ...arrayChanged(whole, "reverse", array, copied), always: ["reverse changes the array in place, and the caller would see it", `copy it first: ${copied}`] };
+/** A change to the order of an array's items in place, by `how`, and its refusal, whose fix is to change a copy. */
+export type Reordering = Change & { readonly how: "reverse" | "sort"; readonly always: Advice };
+
+/** The call `whole` of the method `how`, which puts the items of `array` in another order in place. */
+export const arrayReordered = (whole: Expression, how: Reordering["how"], array: Expression): Reordering => {
+  const copied = `${MADE.array.copy(array.getText())}.${how}(${how === "sort" ? "..." : ""})`;
+  return { ...arrayChanged(whole, how, array, copied), how, always: [`${how} changes the array in place, and the caller would see it`, `copy it first: ${copied}`] };
 };
 
 /** Why `change` is refused, when `why` is what is wrong with it. */
@@ -165,12 +168,11 @@ export const seenElsewhere = async (cx: Context, change: Change, root: Expressio
   return refused(change, `\`${[text, ...fieldsReadFrom(use)].join(".")}\` is already used as a whole value ${where}`, instead);
 };
 
-/** Why `whole`, a `root.reverse()` whose result is used, is refused: something else holds the array, or `root` is read again, where it would have to be the array turned around. Undefined when neither is so. */
-export const reversalSeen = async (cx: Context, whole: Expression, root: Expression, by: Local["by"] | undefined): Promise<Advice | undefined> => {
-  const change = arrayReversed(whole, root);
+/** Why `change`, to the order of the array `root` by a call whose result is used, is refused: something else holds the array, or `root` is read again, where it would have to be the array in its new order. Undefined when neither is so. */
+export const reorderingSeen = async (cx: Context, change: Reordering, root: Expression, by: Local["by"] | undefined): Promise<Advice | undefined> => {
   const local = by && (await declarationOf(cx, root));
   if (!local || !isIdentifier(root)) return change.always;
   const why = await seenElsewhere(cx, change, root, [], by);
   if (why) return why;
-  return (await readAgain(cx, root, whole, local)) ? [`${change.did}, and \`${root.text}\` is read again after it`, `copy it first: ${MADE.array.copy(root.text)}.reverse()`] : undefined;
+  return (await readAgain(cx, root, change.whole, local)) ? [`${change.did}, and \`${root.text}\` is read again after it`, change.always[1]] : undefined;
 };

@@ -170,6 +170,16 @@ describe("subtraction needs a >= b", () => {
     expect(less(op("string.eq", joined, "s")).map((x) => (x.kind === "needs-guard" ? x.left : x.kind))).toEqual(["(([s, p].join(p)) === s) ? a : 1"]);
   });
 
+  test("a string's length is 0 to 2^32 - 1, needs no guard of its own, and is spelled as the host writes it", () => {
+    const g = (x: Value) => check(fn("f", { s: { k: "string" }, a: NAT }, [ret(x)]));
+    const size = op("string.length", "s");
+    expect(g(size)).toEqual([]);
+    expect(g(op("nat.mul", size, 2 ** 21))).toEqual([]);
+    expect(g(op("nat.mul", size, 2 ** 22))).toEqual([exceeds("f", "nat.mul", (2n ** 32n - 1n) * 2n ** 22n)]);
+    expect(g(op("nat.sub", size, 1))).toEqual([guard("nat.sub", "s.length", "1")]);
+    expect(g(op("nat.sub", op("nat.mul", size, 2), op("string.length", op("string.concat", "s", "s"))))).toEqual([guard("nat.sub", "s.length * 2", "(s + s).length")]);
+  });
+
   test("a number as text has no finding of its own, its operand is checked, and it is spelled as the host writes it", () => {
     for (const show of ["nat.show", "u32.show", "int.show"] as const) expect(f(ret(op(show, "a")))).toEqual([]);
     expect(f(ret(op("nat.show", minus)))).toEqual([guard("nat.sub", "a", "b")]);
@@ -394,6 +404,8 @@ describe("loops", () => {
   const g = (...body: Stmt[]) => check(fn("f", { xs: NATS, a: NAT, b: NAT }, body));
   const total = local("total", 0);
   const add = set("total", op("nat.add", "total", "x"));
+  /** The findings on `body` where `total` has to be at most `hi` after it. */
+  const most = (hi: bigint, ...body: Stmt[]) => g(...body, ret(op("nat.add", "total", { v: "lit", k: NAT, value: Number(SAFE_MAX - hi), at })));
 
   test("a sum over a list may exceed; one that stops at a limit doesn't", () => {
     expect(g(total, each("xs", add), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
@@ -408,6 +420,54 @@ describe("loops", () => {
     const lower = set("n", op("nat.sub", "n", "x"));
     expect(g(local("n", "a"), iff(op("nat.lt", "n", "b"), [ret(0)]), each("xs", iff(op("nat.ge", "n", "x"), [lower])), ret(op("nat.sub", "n", "b")))).toEqual([guard("nat.sub", "n", "b")]);
     expect(g(iff(op("nat.lt", "a", "b"), [ret(0)]), each("xs", iff(op("nat.gt", "x", 5), [ret("x")])), ret(minus))).toEqual([]);
+  });
+
+  describe("that only add to a local", () => {
+    const LIST_TOP = 2n ** 32n - 1n;
+    const plus = (n: Operand) => set("total", op("nat.add", "total", n));
+    /** `body` in a loop, where `total` is at most `hi` after it, and no less. */
+    const reaches = (hi: bigint, ...body: Stmt[]) => {
+      expect(most(hi, total, each("xs", ...body))).toEqual([]);
+      expect(most(hi - 1n, total, each("xs", ...body))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, SAFE_MAX - hi + 1n)]);
+    };
+
+    test("it is at most what the most items a list has add to it, either way round", () => {
+      reaches(LIST_TOP, plus(1));
+      reaches(2n * LIST_TOP, plus(2));
+      reaches(LIST_TOP, set("total", op("nat.add", 1, "total")));
+      expect(g(total, each("xs", plus("x")), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + NAT_TOP)]);
+    });
+
+    test("each place that adds to it counts once a round, a `continue` or a `break` among them", () => {
+      const is = (n: number) => op("nat.eq", "x", n);
+      reaches(3n * LIST_TOP, plus(1), iff(is(7), [{ s: "continue", at }]), iff(is(8), [plus(2), { s: "break", at }]));
+    });
+
+    test("a list a condition keeps short adds less", () => {
+      const size: Value = { v: "over", how: "count", list: v("xs"), k: NAT, at };
+      const short = (hi: bigint) => most(hi, total, iff(op("nat.gt", size, 5), [ret(0)]), each("xs", plus(1)));
+      expect(short(5n)).toEqual([]);
+      expect(short(4n)).toHaveLength(1);
+    });
+
+    test("one that adds up another is at most what the other's most adds; two that add each other up may exceed", () => {
+      const other = local("other", 0);
+      expect(g(total, other, each("xs", set("other", op("nat.add", "other", 1)), iff(op("nat.le", "other", 1000), [plus("other")])), ret("total"))).toEqual([]);
+      const crossed = each("xs", plus("other"), set("other", op("nat.add", "other", "total")));
+      expect(g(local("total", 1), other, crossed, ret("total")).map((x) => x.kind)).toEqual(["may-exceed", "may-exceed"]);
+    });
+
+    test("one added to in a loop inside it, or also set to something else, may exceed", () => {
+      const past = [exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)];
+      expect(g(total, each("xs", { s: "each", item: "y", k: NAT, list: v("xs"), body: [plus(1)], at }), ret("total"))).toEqual(past);
+      expect(g(total, each("xs", plus(1), iff(op("nat.eq", "x", 7), [set("total", "x")])), ret("total"))).toEqual(past);
+    });
+
+    test("an Int added to goes as far below what it starts at as the loop takes it", () => {
+      const steps = (by: number) => g(local("n", 0, INT), each("xs", set("n", op("int.add", "n", { v: "lit", k: INT, value: by, at }))), ret(op("int.mul", "n", 2 ** 21)));
+      expect(steps(-1)).toEqual([]);
+      expect(steps(-2)).toEqual([exceeds("f", "int.mul", 0n, -(2n ** 22n) * LIST_TOP)]);
+    });
   });
 
   describe("left early", () => {
@@ -455,11 +515,17 @@ describe("loops", () => {
       expect(g(local("n", "a"), count(0, "n", set("n", op("nat.sub", "n", "i"))), ret("n"))).toEqual([guard("nat.sub", "n", "i")]);
     });
 
-    test("a local it adds to may exceed; one that stops at a limit doesn't, nor one a `break` stops there", () => {
+    test("a local that stops at a limit doesn't exceed, nor one a `break` stops there", () => {
       const large = op("nat.gt", "total", 1000);
-      expect(g(total, count(0, "a", oneMore), ret("total"))).toEqual([exceeds("f", "nat.add", SAFE_MAX + 1n, 1n)]);
       expect(g(total, count(0, "a", iff(op("nat.le", "total", 1000), [oneMore])), ret("total"))).toEqual([]);
       expect(g(total, count(0, "a", iff(large, [{ s: "break", at }]), oneMore), ret("total"))).toEqual([]);
+    });
+
+    test("a local it adds 1 to is at most how many rounds it can have", () => {
+      expect(most(NAT_TOP, total, count(0, "a", oneMore))).toEqual([]);
+      expect(most(6n, local("total", 1), count(5, 10, oneMore))).toEqual([]);
+      expect(most(1n, total, count(5, 6, oneMore))).toEqual([]);
+      expect(most(NAT_TOP - 1n, total, count(0, "a", oneMore))).toHaveLength(1);
     });
 
     test("its ends are checked, once each", () => {
