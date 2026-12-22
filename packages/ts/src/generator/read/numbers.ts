@@ -10,6 +10,7 @@ import { isBinaryExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { type Advice, type Arithmetic, type Context, isAll, type Operand, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { asText, BOOL, comparing, CONVERT_OUTSIDE, notTranslated, powered } from "./operators.ts";
+import { isRead, readOnce } from "./narrowing.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
 
@@ -79,8 +80,10 @@ const signOf = async (cx: Context, e: CallExpression, scope: Scope): Promise<Val
   const lit = (n: number): Value => ({ v: "lit", k, value: n, at });
   if (k.k === "num" && k.bend === "Nat") return { v: "pick", cond: { v: "op", op: "nat.gt", args: [value, lit(0)], at }, yes: lit(1), no: lit(0), at };
   if (k.k !== "num" || k.bend !== "Int") return cx.refuse(e, ...notTranslated(e));
-  const below: Value = { v: "pick", cond: { v: "op", op: "int.lt", args: [value, lit(0)], at }, yes: lit(-1), no: lit(0), at };
-  return { v: "pick", cond: { v: "op", op: "int.gt", args: [value, lit(0)], at }, yes: lit(1), no: below, at };
+  return readOnce(at, read, scope, ({ value: once }) => {
+    const below: Value = { v: "pick", cond: { v: "op", op: "int.lt", args: [once, lit(0)], at }, yes: lit(-1), no: lit(0), at };
+    return { v: "pick", cond: { v: "op", op: "int.gt", args: [once, lit(0)], at }, yes: lit(1), no: below, at };
+  });
 };
 
 /** `Math.pow(base, exponent)`. */
@@ -111,6 +114,6 @@ export const isInteger = async (cx: Context, e: CallExpression, scope: Scope): P
   const { value, k } = read;
   const at = cx.where(e);
   const same = comparing(k, "eq");
-  const held = value.v === "var" || value.v === "lit" || value.v === "field" || value.v === "item";
-  return held || !same ? { v: "lit", k: BOOL, value: true, at } : { v: "op", op: same.op, args: [value, value], at };
+  if (isRead(value) || !same) return { v: "lit", k: BOOL, value: true, at };
+  return readOnce(at, read, scope, ({ value: once }) => ({ v: "op", op: same.op, args: [once, once], at }));
 };

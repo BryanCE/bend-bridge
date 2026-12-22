@@ -15,7 +15,7 @@ import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { itemAt, type Items, saidAbsent } from "./items.ts";
 import { valueAt } from "./maps.ts";
 import { BOOL, equality, INT, noComparison, pickedBy, related, unlike } from "./operators.ts";
-import { sameRead, usedIn, whenPresent } from "./narrowing.ts";
+import { readOnce, sameRead, usedIn, whenPresent } from "./narrowing.ts";
 import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
 import { refuseByUnits, textsJoined } from "./strings.ts";
@@ -121,10 +121,6 @@ export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Sc
   return known !== read.value || known.v === "item" ? known : (await saidAbsent(cx, e, read))?.value;
 };
 
-/** Whether `e`, a call of `how` that counts back from the end of `list`, can: it reads the array more than once, so that has to be one that a name or a path of fields reads. */
-const countsBack = (cx: Context, e: CallExpression, how: PositionMethod, list: Value): true | undefined =>
-  sameRead(list, list) || cx.refuse(e, `\`${how}\` counts back from the end only of an array that a variable or a field holds`, `hold the array in a const first, and write \`xs.${how}(${e.arguments.map((x) => x.getText()).join(", ")})\` on that`);
-
 /** `position`, one that `e`, a call of `slice` on `items`, takes. JavaScript counts a negative one back from the end, and stops at the array's start: `xs.length >= back ? xs.length - back : 0`. */
 const cutAt = (cx: Context, e: CallExpression, items: Items, position: Expression, scope: Scope): Promise<Value | undefined> => {
   const written = bare(position);
@@ -133,27 +129,35 @@ const cutAt = (cx: Context, e: CallExpression, items: Items, position: Expressio
     const places = written.operand.getText();
     return Promise.resolve(cx.refuse(position, `\`${written.getText()}\` counts back from the end by a number that isn't written out`, `write a literal, e.g. \`xs.slice(0, -1)\`, or a guarded subtraction: \`xs.length >= ${places} ? xs.length - ${places} : 0\``));
   }
-  const back = -(known ?? 0);
+  const back = placesBack(position);
   if (!isBack(back)) return positionIn(cx, position, scope);
   const { place, reaches } = placeBack(cx, e, items, back);
   const start: Value = { v: "lit", k: NAT, value: 0, at: cx.where(e) };
-  return Promise.resolve(countsBack(cx, e, "slice", items.list) && reaches && pickedBy(cx, e, reaches, [{ value: place, k: NAT }, { value: start, k: NAT }]));
+  return Promise.resolve(reaches && pickedBy(cx, e, reaches, [{ value: place, k: NAT }, { value: start, k: NAT }]));
 };
 
-/** `xs.at(i)`, or `xs.slice()`, which has all the items of `xs`, `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. */
+/** How many places back from the end the position `e` is, where it is a negative literal; 0 for any other. */
+const placesBack = (e: Expression): number => -(negativeIn(e) ?? 0);
+
+/** `xs.at(i)`, or `xs.slice()`, which has all the items of `xs`, `xs.slice(from)` and `xs.slice(from, to)`. TypeScript always says that `at` can give undefined. One that counts back from the end reads the array's length too, so that is read once. */
 const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, scope }) => {
   const items = await of();
   if (!items) return undefined;
   const [first, second, ...more] = e.arguments;
   if (how === "slice" && !first) return items.list;
   if (!first || more.length || (how === "at" && second)) return cx.refuse(e, `\`${how}\` takes ${how === "at" ? "one position" : "at most two positions"}, and it is given ${e.arguments.length}`, WHOLE_POSITIONS);
-  const back = -(negativeIn(first) ?? 0);
-  if (how === "at" && isBack(back)) return countsBack(cx, e, how, items.list) && fromEnd(cx, e, items, back)?.value;
-  const from = await (how === "at" ? positionIn(cx, first, scope) : cutAt(cx, e, items, first, scope));
-  if (!from) return undefined;
-  if (how === "at") return itemAt(cx, e, items, from)?.value;
-  const to = second && (await cutAt(cx, e, items, second, scope));
-  return second && !to ? undefined : { v: "slice", list: items.list, from, ...(to && { to }), at: cx.where(e) };
+  const at = cx.where(e);
+  const back = placesBack(first);
+  const placed = async (on: Items, inside: Scope): Promise<Value | undefined> => {
+    if (how === "at" && isBack(back)) return fromEnd(cx, e, on, back)?.value;
+    const from = await (how === "at" ? positionIn(cx, first, inside) : cutAt(cx, e, on, first, inside));
+    if (!from) return undefined;
+    if (how === "at") return itemAt(cx, e, on, from)?.value;
+    const to = second && (await cutAt(cx, e, on, second, inside));
+    return second && !to ? undefined : { v: "slice", list: on.list, from, ...(to && { to }), at };
+  };
+  if (!e.arguments.some((x) => isBack(placesBack(x)))) return placed(items, scope);
+  return readOnce(at, { value: items.list, k: { k: "array", item: items.item } }, scope, ({ value: list }, inside) => placed({ list, item: items.item }, inside));
 };
 
 /** The one argument that `e`, a call of a method or of a function by its name, takes. */

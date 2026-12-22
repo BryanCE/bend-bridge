@@ -6,7 +6,7 @@
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import { SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, Expression, Identifier, Node } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isCallExpression, isIdentifier, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isShorthandPropertyAssignment, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBindingElement, isCallExpression, isIdentifier, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isShorthandPropertyAssignment, isVariableDeclaration } from "typescript/ast/is";
 import type { K, Stmt } from "@bend-bridge/core";
 import { bind, type Context, type Held, hold, type Local, NAT, type Refusal, refuseForm, type Scope, symbolRead } from "./context.ts";
 import { reachOf } from "./fresh.ts";
@@ -123,6 +123,18 @@ const identifiersIn = (n: Node, picks: (n: Node) => Identifier | undefined): rea
   };
   visit(n);
   return found;
+};
+
+/** The names that `to` binds. */
+const namesIn = (to: BindingName): readonly Identifier[] => (isIdentifier(to) ? [to] : [...to.elements].flatMap((element) => (isBindingElement(element) ? namesIn(element.name) : [])));
+
+/** How many times the body of `arrow` reads the names that its parameter `to` binds. */
+export const timesRead = async (cx: Context, arrow: ArrowFunction, to: BindingName): Promise<number> => {
+  const names = new Map<string, number | undefined>();
+  for (const id of namesIn(to)) names.set(id.text, (await cx.checker.getSymbolAtLocation(id))?.id);
+  let times = 0;
+  for (const id of identifiersIn(arrow.body, (n) => (isIdentifier(n) && names.has(n.text) ? n : undefined))) if ((await symbolRead(cx, id))?.id === names.get(id.text)) times++;
+  return times;
 };
 
 /** A variable that the function `held` reads and that can be set between where that is declared and its use at `e`; undefined when there is none. */

@@ -20,6 +20,18 @@ export const sameRead = (a: Value, b: Value): boolean => {
   return a.v === "var" && b.v === "var" && a.name === b.name;
 };
 
+/** Whether reading `v` again computes nothing: it is a literal, or {@link sameRead} can follow what it reads. */
+export const isRead = (v: Value): boolean => sameRead(v, v);
+
+/** What `gives` makes of `read`, which it may read more than once: `read` itself where that {@link isRead}, and else a name for it, so that what is at `at` computes it once. The one owner of a local inside an expression. */
+export const readOnce = async (at: Where, read: Operand, scope: Scope, gives: (once: Operand, inside: Scope) => Promise<Value | undefined> | Value | undefined, written = nameFor(innerOf(read.k))): Promise<Value | undefined> => {
+  const { value, k } = read;
+  if (isRead(value)) return gives(read, scope);
+  const { name, scope: inside } = hold(scope, written, { k, by: "const" });
+  const body = await gives({ value: { v: "var", name, at }, k }, inside);
+  return body && { v: "bind", name, k, value, body, at };
+};
+
 /** Whether `a` and `b` are one value: a name in a callback's pattern is the same one wherever it is written, and any other is one by what it reads. */
 const isOne = (a: Value, b: Value): boolean => a === b || sameRead(a, b);
 

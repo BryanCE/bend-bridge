@@ -415,8 +415,9 @@ export const powered = async (cx: Context, e: Expression, base: Expression, expo
   const op = calculating(k, "mul");
   if (!op) return cx.refuse(e, ...noArithmetic("**", k));
   const at = cx.where(e);
-  const [first, ...rest] = Array.from({ length: times }, () => value);
-  return first ? rest.reduce((product, factor) => ({ v: "op", op, args: [product, factor], at }), first) : { v: "lit", k, value: 1, at };
+  if (times === 0) return { v: "lit", k, value: 1, at };
+  if (times === 1) return value;
+  return readOnce(at, read, scope, ({ value: factor }) => Array.from({ length: times - 1 }, () => factor).reduce((product, next) => ({ v: "op", op, args: [product, next], at }), factor));
 };
 
 /** Arithmetic on two numbers, or a `+` that joins text: the value of `a + b`, or the one `a += b` assigns. `rounded` is whether a function of `Math`'s is around it, which makes a division whole. */

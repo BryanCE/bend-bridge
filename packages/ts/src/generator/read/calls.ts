@@ -7,7 +7,7 @@ import type { CallExpression, Expression, Identifier, ParameterDeclaration } fro
 import { isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { isOnArray, onlyArgument } from "./arrays.ts";
-import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld } from "./callbacks.ts";
+import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld, timesRead } from "./callbacks.ts";
 import { type Context, type Found, type Held, heldKind, isGlobal, kindName, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
 import { isOnMap, listed, listingNamed, mapCall } from "./maps.ts";
@@ -135,7 +135,7 @@ export const calledByName = async (cx: Context, e: Identifier, names: readonly s
   return signature && { v: "call", fn: f.target.id, args, at: cx.where(e) };
 };
 
-/** `f(args)`, where `f` is a local that holds the arrow function `held`: its body, read here ({@link Held}). */
+/** `f(args)`, where `f` is a local that holds the arrow function `held`: its body, read here ({@link Held}). An argument is read in the place of its parameter, once where the body reads that more than once. */
 const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const { arrow } = held;
   const within = await scopeOfHeld(cx, held, e.expression, scope);
@@ -143,19 +143,28 @@ const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | 
   const body = calledInPlace(arrow);
   if ("what" in body) return refuseForm(cx, e, body);
   const name = held.declared.name.getText();
-  let inside: Scope | undefined = within;
-  for (const [i, p] of arrow.parameters.entries()) {
+  const given = [...arrow.parameters];
+  /** The body, where each parameter before number `i` has its argument, once those from `i` on have theirs. */
+  const from = async (i: number, inside: Scope): Promise<Value | undefined> => {
+    const p = given[i];
+    if (!p) {
+      if (!arrow.type) return (await cx.read.operand(cx, body.gives, want, inside))?.value;
+      const ret = await cx.kindAt(arrow.type, `${name}'s result`, `\`${name}\``, { owner: name, part: "result" });
+      return ret && cx.read.value(cx, body.gives, ret, inside);
+    }
     const a = e.arguments[i];
     const part = p.name.getText();
     if (!a) return cx.refuse(e, `this call leaves out ${part}, which has no default`, "pass a value for it");
     const k = await cx.kindAt(p.type ?? p, `parameter ${part}`, `\`${name}\``, { owner: name, part });
     const value = k && (await cx.read.value(cx, a, k, scope));
-    inside = value && inside && (await givenInPlace(cx, p.name, { value, k }, inside));
-    if (!inside) return undefined;
-  }
-  if (!arrow.type) return (await cx.read.operand(cx, body.gives, want, inside))?.value;
-  const ret = await cx.kindAt(arrow.type, `${name}'s result`, `\`${name}\``, { owner: name, part: "result" });
-  return ret && cx.read.value(cx, body.gives, ret, inside);
+    if (!value) return undefined;
+    const then = async (of: Operand, here: Scope): Promise<Value | undefined> => {
+      const next = await givenInPlace(cx, p.name, of, here);
+      return next && from(i + 1, next);
+    };
+    return (await timesRead(cx, arrow, p.name)) > 1 ? readOnce(cx.where(a), { value, k }, inside, then, isIdentifier(p.name) ? part : undefined) : then({ value, k }, inside);
+  };
+  return from(0, within);
 };
 
 /** A call: of an array's, a string's, a number's, a `Map`'s or a local `Set`'s method, of `Math`'s, of `String`, of what lists a record, or of a function of the app's. */

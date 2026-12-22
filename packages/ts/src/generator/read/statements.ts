@@ -288,9 +288,6 @@ const bodyFrom = (cx: Context, clauses: readonly CaseOrDefaultClause[], from: nu
   return body;
 };
 
-/** Whether `v` reads a variable, or a field of one by a path of any length: reading it again computes nothing. */
-const isPath = (v: Value): boolean => v.v === "var" || ((v.v === "field" || v.v === "item") && isPath(v.of));
-
 /** The value of `label`, the label of a case of a switch on `subject`, and the `test` of it against that, as `===` compares them. */
 const labelTest = async (cx: Context, label: Expression, subject: Operand, scope: Scope): Promise<{ readonly test: Value; readonly value: Value } | undefined> => {
   if (!(await fixedIn(cx, (await constantIn(cx, label))?.literal ?? label))) return cx.refuse(label, "a case must be a literal here", "write the test as an `if`");
@@ -334,7 +331,7 @@ const plainSwitch = async (cx: Context, st: SwitchStatement, ret: K, scope: Scop
   const { k, value } = read;
   if (k.k !== "bool" && !comparing(k, "eq")) return cx.refuse(subj, "only a switch on a union's tag, a set of string literals, a string, a boolean or a whole number is translated", "switch on the tag field, e.g. `switch (state.status)`");
   const at = cx.where(subj);
-  const held = isPath(value) || value.v === "lit" ? undefined : hold(scope, nameFor(k), { k, by: "const" });
+  const held = isRead(value) ? undefined : hold(scope, nameFor(k), { k, by: "const" });
   const inside = held?.scope ?? scope;
   const groups = await groupsOf(cx, [...st.caseBlock.clauses], held ? { value: { v: "var", name: held.name, at }, k } : read, inside);
   const chain = async ([group, ...rest]: readonly Group[], here: Scope): Promise<Run | undefined> => {

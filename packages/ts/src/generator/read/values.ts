@@ -178,6 +178,8 @@ const kindsIn = (cx: Context, scope: Scope, known: ReadonlyMap<string, Left> = n
       return others.length ? cx.narrowed.get(of)?.get(part) : k;
     },
     inCase: (v, tag) => kindsIn(cx, scope, new Map(known).set(v.name, leftInCase(cx, scope, v, tag, known))),
+    // Every variable of the reader's has a name of its own, whose type `scope.used` has.
+    naming: () => kinds,
   };
   return kinds;
 };

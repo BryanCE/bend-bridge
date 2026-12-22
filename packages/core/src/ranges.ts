@@ -689,7 +689,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       if (same) return operand(same);
       const of = x.v === "var" ? namedFor(x.name) : undefined;
       if (of) return operand(of);
-      return isChoice(x) || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && x.op !== "string.length" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
+      return isChoice(x) || x.v === "bind" || x.v === "is" || (x.v === "op" && !isDivision(x.op) && x.op !== "bool.not" && x.op !== "int.neg" && x.op !== "int.abs" && x.op !== "string.length" && !isShow(x.op)) ? `(${spelled(path, x)})` : spelled(path, x);
     };
     switch (v.v) {
       case "var": {
@@ -759,6 +759,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     if (same) return compared(path, same);
     const of = v.v === "var" ? namedFor(v.name) : undefined;
     if (of) return compared(path, of);
+    if (v.v === "bind") return compared({ ...path, names: naming(path, v.name, v.value, v.k, NOTHING_OVER) }, v.body);
     return isChoice(v) ? `(${spelled(path, v)})` : spelled(path, v);
   };
 
