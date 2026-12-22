@@ -22,8 +22,8 @@ const conditionalAssignment = (op: string): Refusal => ({ what: `this operator (
 const ASSIGNED_VALUE: Refusal = { what: "an assignment used as a value", fix: "put the assignment on a line of its own, and use the local after it" };
 
 /**
- * How an operator joins conditions: the operation it reads as, and what a test for absence on its left says of an absent value where
- * the right side runs only for a present one. That is also the answer where the value is absent: `false` for `&&`, `true` for `||`.
+ * How an operator joins conditions: the operation it reads as, and the answer (`absent`) of a test for absence that keeps an absent
+ * value from its right side. The right side doesn't run then, so that is the answer of the whole: `false` for `&&`, `true` for `||`.
  */
 type Connective = { readonly op: OpName; readonly absent: boolean };
 

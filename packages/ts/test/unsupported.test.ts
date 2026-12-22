@@ -87,7 +87,7 @@ test("an item by position, and a value by key, is refused where TypeScript hides
   writeFileSync(join(dir, "src", "indexed.ts"), `import type { Nat } from "@bend-bridge/ts";\n${functions.map((f) => `/** @bend-ts */\nexport function ${f}\n`).join("")}`);
   const { fns, problems } = await readProject(dir);
   const hidden = (read: string, line: number) => ({ where: `src/indexed.ts:${line}`, problem: `\`${read}\` can be undefined, and TypeScript doesn't say so here`, fix: "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of" });
-  expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7), hidden("stock[sku]", 13)]);
+  expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7), { ...hidden("stock[sku]", 13), fix: "turn on noUncheckedIndexedAccess in your tsconfig" }]);
   expect(fns.map((f) => f.name)).toEqual(["the_rest", "by_method", "by_get", "step"]);
 }, 60_000);
 

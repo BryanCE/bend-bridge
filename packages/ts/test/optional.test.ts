@@ -47,7 +47,7 @@ export function discounted(discount: Nat | undefined): Nat { return discount ?? 
 export function either(first: Nat | undefined, second: Nat | undefined): Nat | undefined { return first ?? second; }
 export function left_out(total: Nat): Receipt { return { totalCents: total, memo: null }; }
 export function passed(total: Nat): Nat { return discounted(total); }
-export function tested(receipt: Receipt): boolean { return receipt.note !== undefined && receipt.memo === null; }
+export function tested(receipt: Receipt): boolean { return receipt.memo === null && receipt.note !== undefined; }
 export function loose(note: string | null | undefined): boolean { return note != null; }
 export function call_tested(total: Nat): boolean { return found(total) === undefined; }
 export function filled(start: Nat | undefined): Nat | undefined { let best = start; if (best === undefined) { best = 1; } return best; }
@@ -82,7 +82,7 @@ describe("a test for absence", () => {
   });
 
   test("anywhere else it is an `is`, on a variable, a field or a call", () => {
-    expect(body("tested")).toEqual([ret(op("bool.and", is(field("receipt", "note"), maybe(STRING), "some"), is(field("receipt", "memo"), maybe(STRING, "null"), "none")))]);
+    expect(body("tested")).toEqual([ret(op("bool.and", is(field("receipt", "memo"), maybe(STRING, "null"), "none"), is(field("receipt", "note"), maybe(STRING), "some")))]);
     expect(body("loose")).toEqual([ret(is(v("note"), maybe(STRING, "nullish"), "some"))]);
     expect(body("call_tested")).toEqual([ret(is(call("found", v("total")), maybe(COUPON), "none"))]);
   });
@@ -146,6 +146,47 @@ describe("a test for absence in a `?:`", () => {
   test("nothing is refused", async () => expect((await reading).problems).toEqual([]), T);
   test.each(cases.map(([name, , , value], i) => [name, i, value] as const))("%s: it opens the value it tests", async (_, i, value) => {
     expect(plain((await reading).fns.find((f) => f.name === `f${i}`)?.body)).toEqual([ret(value)]);
+  }, T);
+});
+
+describe("a test for absence on the left of `&&` or `||`", () => {
+  const signature = "(on: boolean, have: Nat | undefined, want: Nat | undefined, memo: string | null, both: string | null | undefined, basket: Basket)";
+  // Each with the form it stands for written out.
+  const cases: readonly (readonly [code: string, written: string])[] = [
+    ["return have !== undefined && have > 0;", "return have !== undefined ? have > 0 : false;"],
+    ["return have === undefined || have > 0;", "return have === undefined ? true : have > 0;"],
+    ["return (undefined !== have) && (have > 0);", "return have !== undefined ? have > 0 : false;"],
+    ['return memo !== null && memo === "a";', 'return memo !== null ? memo === "a" : false;'],
+    ['return memo === null || memo === "a";', 'return memo === null ? true : memo === "a";'],
+    ['return both != null && both === "a";', 'return both != null ? both === "a" : false;'],
+    ['return both == null || both === "a";', 'return both == null ? true : both === "a";'],
+    ["return basket.coupon !== undefined && basket.coupon.percent > 0;", "return basket.coupon !== undefined ? basket.coupon.percent > 0 : false;"],
+    ["return have !== undefined && on;", "return have !== undefined ? on : false;"],
+    ["return have !== undefined && want !== undefined && have < want;", "return have !== undefined ? want !== undefined ? have < want : false : false;"],
+    ["return have === undefined || want === undefined || have < want;", "return have === undefined ? true : want === undefined ? true : have < want;"],
+    ["return have !== undefined && (want === undefined || have < want);", "return have !== undefined ? (want === undefined ? true : have < want) : false;"],
+    ["return on && have !== undefined && have > 0;", "return on && (have !== undefined ? have > 0 : false);"],
+    ["return !(have === undefined || have > 0);", "return !(have === undefined ? true : have > 0);"],
+    ["if (have !== undefined && have > 1) { return have > 2; } return on;", "if (have !== undefined) { if (have > 1) { return have > 2; } } return on;"],
+    ["if (have !== undefined && have > 1) return on; return have === undefined;", "if (have !== undefined) { if (have > 1) return on; } return have === undefined;"],
+    ["if (have !== undefined && want !== undefined) return have < want; return on;", "if (have !== undefined) { if (want !== undefined) return have < want; } return on;"],
+    ["if (have !== undefined && want !== undefined && on) return have < want; return on;", "if (have !== undefined) { if (want !== undefined) { if (on) return have < want; } } return on;"],
+    ["if (have !== undefined && on) { return have > 2; } else { return on; }", "if (have !== undefined) { if (on) { return have > 2; } else { return on; } } else { return on; }"],
+    ["if (have !== undefined && on) { return on; } else { return have === undefined; }", "if (have !== undefined ? on : false) { return on; } else { return have === undefined; }"],
+    ["if (have === undefined || have > 1) return true; return on;", "if (have === undefined ? true : have > 1) return true; return on;"],
+  ];
+  const functions = cases.flatMap(([code, written], i) => [`export function f${i}${signature}: boolean { ${code} }\n`, `export function w${i}${signature}: boolean { ${written} }\n`]).join("");
+  const reading = read(OPTIONAL, "optional-connective", functions);
+  const bodyOf = async (name: string): Promise<unknown> => plain((await reading).fns.find((f) => f.name === name)?.body);
+
+  test("nothing is refused", async () => expect((await reading).problems).toEqual([]), T);
+  test.each(cases.map(([code], i) => [code, i] as const))("`%s` opens the value it tests", async (_, i) => {
+    expect(await bodyOf(`f${i}`)).toBeDefined();
+    expect(await bodyOf(`f${i}`)).toEqual(await bodyOf(`w${i}`));
+  }, T);
+  test("the right side is in the present arm, and the absent one has the answer", async () => {
+    expect(await bodyOf("f0")).toEqual([ret(when(v("have"), "nat", op("nat.gt", v("nat"), nat(0)), { v: "lit", k: { k: "bool" }, value: false }))]);
+    expect(await bodyOf("f14")).toEqual([branch("have", "some", [{ s: "if", cond: op("nat.gt", v("have"), nat(1)), yes: [ret(op("nat.gt", v("have"), nat(2)))], no: [] }]), ret(v("on"))]);
   }, T);
 });
 
@@ -217,7 +258,13 @@ test("every use Bend can't keep is refused, with its fix", async () => {
     ["const p = x === undefined ? x + 1 : 0; return on;", "`x` may be undefined here", ownIf("x")],
     ["const p = r.note === undefined ? memo.length : 0; return on;", "`memo` may be null here", "test it in its own if first, e.g. `if (memo === null) return ...`, and use it after that"],
     ["const p = c!.percent; return on;", "a non-null assertion (`!`) isn't translated yet", FIRST],
-    ["if (x !== undefined && x > 1) return true; return on;", "`x` may be undefined here", ownIf("x")],
+    ["return x > 1 && x !== undefined;", "`x` may be undefined here", ownIf("x")],
+    ["return x > 1 || x === undefined;", "`x` may be undefined here", ownIf("x")],
+    ["return x === undefined && x > 1;", "`x` may be undefined here", ownIf("x")],
+    ["return x !== undefined || x > 1;", "`x` may be undefined here", ownIf("x")],
+    ["if (x > 1 && x !== undefined) return true; return on;", "`x` may be undefined here", ownIf("x")],
+    ["if (x !== undefined && on) { return x > 1; } else { return x === undefined; }", "`x` may be undefined here", ownIf("x")],
+    ["if (r.note !== undefined && on) { const note: string = r.note; } return on;", "`r.note` may be undefined here", IN_CONST],
     ["let left = x; if (left === undefined) return on; for (const n of ns) { if (left > n) return true; left = x; } return on;", "`left` may be undefined here", ownIf("left")],
     ["if (r.note !== undefined) { const note: string = r.note; } return on;", "`r.note` may be undefined here", IN_CONST],
     ["return both === undefined;", "`both` can be null or undefined, and this tests only for undefined", "write `both == null`"],
