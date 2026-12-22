@@ -5,8 +5,8 @@
  *
  * @module
  */
-import { hostToJson, type Decl, type HostFn, type K } from "@bend-bridge/core";
-import type { CheckReport, Pairs } from "../runtime/check.ts";
+import { hostToJson, type Decl, type HostFn } from "@bend-bridge/core";
+import type { CheckReport, Drawn, Pairs } from "../runtime/check.ts";
 import { relativeSpecifier } from "./ts-text.ts";
 
 /** Runs a TypeScript file with the app's own module resolution, in `cwd`: whether it exited 0, and what it printed. */
@@ -27,9 +27,9 @@ export type Run = {
   readonly reading: readonly HostFn[];
   readonly seed: number;
   readonly runs: number;
-  readonly laws: readonly { readonly name: string; readonly params: readonly K[]; readonly law: Ref }[];
+  readonly laws: readonly { readonly name: string; readonly params: readonly Drawn[]; readonly law: Ref }[];
   /** `fn`: the function's id in `reading`. */
-  readonly compare: readonly { readonly name: string; readonly fn: string; readonly params: readonly K[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
+  readonly compare: readonly { readonly name: string; readonly fn: string; readonly params: readonly Drawn[]; readonly original: Ref; readonly candidate: Ref & { readonly key: string } }[];
 };
 
 /** The runner script for `run`. */

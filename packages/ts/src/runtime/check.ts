@@ -11,7 +11,7 @@
  *
  * @module
  */
-import { hostFromJson, runHost, type Decl, type HostRun, type K } from "@bend-bridge/core";
+import { hostFromJson, runHost, type Decl, type HostFn, type HostRun, type K } from "@bend-bridge/core";
 import { isClaim, isLaw } from "./laws.ts";
 import { BendRuntimeError, BridgeError, NAT_MAX, U32_MAX } from "./index.ts";
 
@@ -39,13 +39,19 @@ const DEPTH = 5;
 /** The largest finite single-precision number. */
 const F32_MAX = (2 - 2 ** -23) * 2 ** 127;
 
-/** The numbers each kind is always tried with: zero, one and its largest, and for Int the negatives too. */
-const BOUNDS: Record<Extract<K, { k: "num" }>["bend"], readonly number[]> = {
-  Nat: [0, 1, NAT_MAX],
-  U32: [0, 1, U32_MAX],
-  Int: [0, 1, NAT_MAX, -1, -NAT_MAX],
-  F32: [0, 1, F32_MAX],
-};
+type NumKind = Extract<K, { k: "num" }>["bend"];
+
+/** The largest number of each kind. An Int goes as far below zero. */
+const LARGEST: Record<NumKind, number> = { Nat: NAT_MAX, U32: U32_MAX, Int: NAT_MAX, F32: F32_MAX };
+
+/** The largest whole number drawn for a parameter that bounds a loop, so a run of the function ends soon. */
+export const LOOP_BOUND_MAX = 64;
+
+/** A parameter to draw values for. `boundsLoop`: it can decide how many rounds a loop runs (core's `loopBounds`), so every whole number in it is at most {@link LOOP_BOUND_MAX}. */
+export type Drawn = { readonly k: K; readonly boundsLoop: boolean };
+
+/** `params` as parameters to draw, where `bounding` names those that bound a loop. */
+export const drawnParams = (params: HostFn["params"], bounding: ReadonlySet<string> | undefined): readonly Drawn[] => params.map(({ name, k }) => ({ k, boundsLoop: bounding?.has(name) ?? false }));
 
 /** One top-level case of a type: how to make a value of it, and whether a value is one. */
 type Shape = { readonly make: (r: Random) => unknown; readonly holds: (v: unknown) => boolean };
@@ -57,8 +63,8 @@ const tagOf = (v: unknown, tagKey: string): unknown => (typeof v === "object" &&
 /** Values of the type IR, made and made smaller. */
 type Generator = ReturnType<typeof generator>;
 
-/** Generates values of type IR `k` over `decls`, and smaller values of the same type for shrinking. `size` bounds lists and nesting, so recursive types end. */
-export function generator(decls: ReadonlyMap<string, Decl>) {
+/** Generates values of type IR `k` over `decls`, and smaller values of the same type for shrinking. `size` bounds lists and nesting, so recursive types end. `boundsLoop` is {@link Drawn}'s. */
+export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean) {
   const pick = <T>(r: Random, xs: readonly T[]): T => xs[Math.floor(r() * xs.length)]!;
   const whole = (r: Random, max: number): number => {
     const roll = r();
@@ -67,16 +73,24 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
     if (roll < 0.9) return Math.floor(r() * 1_000_000);
     return roll < 0.95 ? max : Math.floor(r() * max);
   };
+  const largest = (bend: NumKind): number => (boundsLoop && bend !== "F32" ? LOOP_BOUND_MAX : LARGEST[bend]);
+  /** The numbers a kind is always tried with: zero, one and its largest, and for Int the negatives too. */
+  const edges = (bend: NumKind): readonly number[] => [0, 1, largest(bend), ...(bend === "Int" ? [-1, -largest(bend)] : [])];
+  const wholeOf = (bend: NumKind, r: Random): number => (boundsLoop ? Math.floor(r() * (LOOP_BOUND_MAX + 1)) : whole(r, largest(bend)));
+  const num = (bend: NumKind, r: Random): number => {
+    switch (bend) {
+      case "Nat":
+      case "U32": return wholeOf(bend, r);
+      case "Int": return (r() < 0.5 ? -1 : 1) * wholeOf(bend, r) || 0;
+      case "F32": return Math.fround((r() - 0.5) * 1000);
+    }
+  };
   const gen = (k: K, r: Random, size: number): unknown => {
     switch (k.k) {
       case "bool": return r() < 0.5;
       case "string": return Array.from({ length: Math.floor(r() * Math.min(size, 6)) }, () => pick(r, ALPHABET)).join("");
       case "date": return new Date(whole(r, 32_503_680_000_000));
-      case "num":
-        if (k.bend === "Nat") return whole(r, NAT_MAX);
-        if (k.bend === "U32") return whole(r, U32_MAX);
-        if (k.bend === "Int") return (r() < 0.5 ? -1 : 1) * whole(r, NAT_MAX) || 0;
-        return Math.fround((r() - 0.5) * 1000);
+      case "num": return num(k.bend, r);
       case "array": return Array.from({ length: Math.floor(r() * Math.min(size, 4)) }, () => gen(k.item, r, size - 1));
       case "maybe": return r() < 0.3 ? (k.style === "undefined" ? undefined : null) : gen(k.inner, r, size - 1);
       case "map": {
@@ -117,7 +131,7 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
   const split = (k: K): readonly Shape[] => {
     switch (k.k) {
       case "bool": return [exactly(false), exactly(true)];
-      case "num": return BOUNDS[k.bend].map(exactly);
+      case "num": return edges(k.bend).map(exactly);
       case "maybe": return [
         { make: () => (k.style === "undefined" ? undefined : null), holds: (v) => v === null || v === undefined },
         { make: (r) => gen(k.inner, r, DEPTH - 1), holds: (v) => v !== null && v !== undefined },
@@ -195,6 +209,13 @@ export function generator(decls: ReadonlyMap<string, Decl>) {
   };
 }
 
+/** The generator of each parameter's values. */
+const generatorsOver = (decls: ReadonlyMap<string, Decl>): ((p: Drawn) => Generator) => {
+  const any = generator(decls, false);
+  const bounding = generator(decls, true);
+  return (p) => (p.boundsLoop ? bounding : any);
+};
+
 /** Every way to take one index below each count, in order. */
 const combinations = (counts: readonly number[]): number[][] =>
   counts.reduce<number[][]>((rows, n) => rows.flatMap((row) => Array.from({ length: n }, (_, x) => [...row, x])), [[]]);
@@ -203,22 +224,22 @@ const combinations = (counts: readonly number[]): number[][] =>
 const combinationCount = (counts: readonly number[]): number => counts.reduce((product, n) => product * n, 1);
 
 /**
- * The argument rows for parameters of kinds `params`: every combination of their top-level cases,
+ * The argument rows for `params`: every combination of their top-level cases,
  * then random rows, `runs` in total. When the combinations outnumber `runs`, one row per case of
  * each parameter takes their place, and all of those are made even past `runs`. The same seed
  * gives the same rows.
  */
-export function caseRows(decls: ReadonlyMap<string, Decl>, params: readonly K[], seed: number, runs: number): readonly unknown[][] {
-  const gen = generator(decls);
+export function caseRows(decls: ReadonlyMap<string, Decl>, params: readonly Drawn[], seed: number, runs: number): readonly unknown[][] {
+  const genOf = generatorsOver(decls);
   const r = seeded(seed);
   /** One row: shape `fixed[j]` of parameter j where given, a random value where not. */
   const row = (fixed: readonly (number | undefined)[]): unknown[] =>
-    params.map((k, j) => {
+    params.map((p, j) => {
       const x = fixed[j];
-      return x === undefined ? gen.value(k, r) : gen.shapes(k, r)[x];
+      return x === undefined ? genOf(p).value(p.k, r) : genOf(p).shapes(p.k, r)[x];
     });
   // `shapes` draws from `r`, so this count is part of what a seed gives.
-  const counts = params.map((k) => gen.shapes(k, r).length);
+  const counts = params.map((p) => genOf(p).shapes(p.k, r).length);
   const first = combinationCount(counts) <= runs
     ? combinations(counts).map(row)
     : counts.flatMap((n, i) => Array.from({ length: n }, (_, x) => row(params.map((__, j) => (i === j ? x : undefined)))));
@@ -319,14 +340,14 @@ const attempt = <T>(f: () => T): Outcome<T> => {
   }
 };
 
-/** One law to run against the original: its name, parameter types, and the exported `law(...)`. */
-export type LawCase = { readonly name: string; readonly params: readonly K[]; readonly law: unknown };
+/** One law to run against the original: its name, its parameters, and the exported `law(...)`. */
+export type LawCase = { readonly name: string; readonly params: readonly Drawn[]; readonly law: unknown };
 /** One translated function: the original TS, its reading and the candidate (the bound Bend translation). */
 export type CompareCase = {
   readonly name: string;
   /** The function's id in the reading. */
   readonly fn: string;
-  readonly params: readonly K[];
+  readonly params: readonly Drawn[];
   /** Methods, so any function with typed parameters is one (the generated inputs are of those types). */
   original(...args: unknown[]): unknown;
   candidate(...args: unknown[]): unknown;
@@ -348,13 +369,13 @@ export type CheckReport = {
 };
 
 /** A failing case, shrunk while it still fails (a bounded number of steps): its arguments as shown, and why it fails. */
-const shrink = (args: unknown[], why: string, failure: (a: unknown[]) => string | undefined, params: readonly K[], smaller: Generator["smaller"]): { args: string; why: string } => {
+const shrink = (args: unknown[], why: string, failure: (a: unknown[]) => string | undefined, params: readonly Drawn[], genOf: (p: Drawn) => Generator): { args: string; why: string } => {
   let best = { args, why };
   for (let step = 0, better = true; better && step < 500; step++) {
     better = false;
     for (const [i, x] of best.args.entries()) {
-      const k = params[i];
-      for (const s of k ? smaller(x, k) : []) {
+      const p = params[i];
+      for (const s of p ? genOf(p).smaller(x, p.k) : []) {
         const next = best.args.map((y, j) => (i === j ? s : y));
         const w = failure(next);
         if (w === undefined) continue;
@@ -451,13 +472,13 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
       return ret ? asBound(returned, ret, decls) : returned;
     },
   };
-  const gen = generator(decls);
+  const genOf = generatorsOver(decls);
   /** The cases of one law or function ({@link caseRows}), and how many case combinations the first `ran` of them cover. */
-  const cases = (params: readonly K[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
+  const cases = (params: readonly Drawn[], salt: number): { readonly rows: readonly unknown[][]; readonly pairs: (ran: number) => Pairs } => {
     const rows = caseRows(decls, params, input.seed ^ salt, input.runs);
-    const of = combinationCount(params.map(gen.shapeCount));
+    const of = combinationCount(params.map((p) => genOf(p).shapeCount(p.k)));
     // Read before any run: a function under test may write to its arguments.
-    const hit = rows.map((args) => params.map((k, j) => gen.shapeOf(args[j], k)));
+    const hit = rows.map((args) => params.map((p, j) => genOf(p).shapeOf(args[j], p.k)));
     return { rows, pairs: (ran) => ({ covered: new Set(hit.slice(0, ran).filter((h) => !h.includes(-1)).map(String)).size, of }) };
   };
   const laws = input.laws.map((l, i) => {
@@ -466,7 +487,7 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
     for (const [n, args] of rows.entries()) {
       const verdict = judge(l.law, args);
       if (verdict.kind !== "inapplicable") applied++;
-      if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, pairs: pairs(n + 1), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l.law, a), l.params, gen.smaller) };
+      if (verdict.kind === "failed") return { name: l.name, cases: rows.length, applied, pairs: pairs(n + 1), ok: false as const, ...shrink(args, verdict.why, (a) => lawFailure(l.law, a), l.params, genOf) };
     }
     const ran = { name: l.name, cases: rows.length, applied, pairs: pairs(rows.length) };
     return applied === 0
@@ -484,7 +505,7 @@ export function runChecks(input: { readonly decls: readonly Decl[]; readonly rea
       switch (comparison.kind) {
         case "differs": {
           const { culprit, why } = comparison;
-          return { name: c.name, cases: rows.length, pairs: pairs(n + 1), reading: read, agreed, beyondBend, ok: false as const, ...shrink(args, why, (a) => mistakeOf(culprit, c, reading, a), c.params, gen.smaller) };
+          return { name: c.name, cases: rows.length, pairs: pairs(n + 1), reading: read, agreed, beyondBend, ok: false as const, ...shrink(args, why, (a) => mistakeOf(culprit, c, reading, a), c.params, genOf) };
         }
         case "agreed": agreed++; break;
         case "beyond-bend": beyondBend++; break;

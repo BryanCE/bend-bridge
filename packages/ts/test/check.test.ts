@@ -2,12 +2,14 @@
 import { describe, expect, mock, test } from "bun:test";
 import { hostToJson, type Decl, type HostFn, type K, type Value } from "@bend-bridge/core";
 import { BendRuntimeError, bind, eq, implies, int, law, NAT_MAX, type BendInt, type Int, type Nat } from "../src/runtime/index.ts";
-import { generator, runChecks, same } from "../src/runtime/check.ts";
+import { generator, LOOP_BOUND_MAX, runChecks, same, type Drawn } from "../src/runtime/check.ts";
 import { parseReport } from "../src/generator/checks.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const INT: K = { k: "num", bend: "Int" };
 const STATE: K = { k: "ref", name: "S" };
+/** A parameter that bounds no loop: any value of `k`. */
+const any = (k: K): Drawn => ({ k, boundsLoop: false });
 const decls: Decl[] = [{
   kind: "union", name: "S", bendName: "S", tsExpr: "App.S", tagKey: "status",
   cases: [{ tag: "open", ctor: "Open", fields: [] }, { tag: "paid", ctor: "Paid", fields: [{ ts: "cents", bend: "cents", type: NAT }] }],
@@ -45,7 +47,7 @@ const zero = reads("f", PAIR.map((k, i) => ({ name: `p${i}`, k })), NAT, { v: "l
 const spyOnPairs = (runs: number) => {
   const seen: [string, string][] = [];
   const original = (l: Tagged, r: Tagged): number => { seen.push([l.tag, r.tag]); return 0; };
-  const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed: 7, runs, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR, original, candidate: () => 0 }] });
+  const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed: 7, runs, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR.map(any), original, candidate: () => 0 }] });
   return { entry: report.compared[0]!, seen };
 };
 
@@ -69,7 +71,7 @@ describe("runChecks on every case", () => {
     for (const [seed, runs] of [[1, 1], [2, 200], [3, 3]] as const) {
       const seen = new Set<number>();
       const original = (n: number): number => { seen.add(n); return n; };
-      runChecks({ decls: [], reading: hostToJson([id]), seed, runs, laws: [], compare: [{ name: "id", fn: id.id, params: [NAT], original, candidate: (n: number) => n }] });
+      runChecks({ decls: [], reading: hostToJson([id]), seed, runs, laws: [], compare: [{ name: "id", fn: id.id, params: [any(NAT)], original, candidate: (n: number) => n }] });
       expect([0, 1, NAT_MAX].filter((n) => seen.has(n))).toEqual([0, 1, NAT_MAX]);
     }
   });
@@ -78,9 +80,65 @@ describe("runChecks on every case", () => {
     const original = (_l: Tagged, _r: Tagged): number => 0;
     const candidate = (l: Tagged, r: Tagged): number => (l.tag === "c" && r.tag === "y" ? 1 : 0);
     for (let seed = 1; seed <= 20; seed++) {
-      const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed, runs: 12, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR, original, candidate }] });
+      const report = runChecks({ decls: UNIONS, reading: hostToJson([zero]), seed, runs: 12, laws: [], compare: [{ name: "f", fn: zero.id, params: PAIR.map(any), original, candidate }] });
       expect(report.compared[0]).toMatchObject({ ok: false, args: '{ "tag": "c" }, { "tag": "y" }' });
     }
+  });
+});
+
+describe("runChecks on a parameter that bounds a loop", () => {
+  const bounding = (k: K): Drawn => ({ k, boundsLoop: true });
+
+  test("a function with a counted loop is compared on all its inputs, each bound at most 64", () => {
+    const seen: number[] = [];
+    const twice = (n: number): number => {
+      seen.push(n);
+      let total = 0;
+      for (let i = 0; i < n; i++) total += 2;
+      return total;
+    };
+    const lit = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+    const twiceRead: HostFn = {
+      ...reads("twice", [{ name: "n", k: NAT }], NAT, read("total")),
+      body: [
+        { s: "let", name: "total", k: NAT, value: lit(0), at },
+        { s: "count", index: "i", from: lit(0), to: read("n"), body: [{ s: "set", name: "total", value: { v: "op", op: "nat.add", args: [read("total"), lit(2)], at }, at }], at },
+        { s: "return", value: read("total"), at },
+      ],
+    };
+    const report = runChecks({ ...base, reading: hostToJson([twiceRead]), laws: [], compare: [{ name: "twice", fn: twiceRead.id, params: [bounding(NAT)], original: twice, candidate: (n: number) => n * 2 }] });
+    expect(report.compared[0]).toEqual({ name: "twice", cases: 200, pairs: { covered: 3, of: 3 }, reading: 200, agreed: 200, beyondBend: 0, ok: true });
+    expect(seen).toHaveLength(200);
+    expect(Math.min(...seen)).toBe(0);
+    expect(Math.max(...seen)).toBe(LOOP_BOUND_MAX);
+  });
+
+  test("a law's bound is drawn small, and its other parameters as before", () => {
+    const seen: [number, number][] = [];
+    const holds = law((n: Nat, other: Nat) => { seen.push([n, other]); return eq(n, n); });
+    expect(runChecks({ ...base, compare: [], laws: [{ name: "l", params: [bounding(NAT), any(NAT)], law: holds }] }).laws[0]).toMatchObject({ ok: true, cases: 200 });
+    expect(Math.max(...seen.map(([n]) => n))).toBe(LOOP_BOUND_MAX);
+    expect(Math.max(...seen.map(([, other]) => other))).toBe(NAT_MAX);
+  });
+
+  test("every whole number inside it is small: in fields, items and optionals, an Int on both sides of 0", () => {
+    const U32: K = { k: "num", bend: "U32" };
+    const nested: Decl = { kind: "record", name: "R", bendName: "R", tsExpr: "App.R", fields: [
+      { ts: "tries", bend: "tries", type: { k: "maybe", inner: U32, style: "undefined" } },
+      { ts: "deltas", bend: "deltas", type: { k: "array", item: INT } },
+      { ts: "state", bend: "state", type: STATE },
+    ] };
+    const numbers: number[] = [];
+    const collect = (x: unknown): void => {
+      if (typeof x === "number") numbers.push(x);
+      else if (typeof x === "object" && x !== null) Object.values(x).forEach(collect);
+    };
+    const holds = law((r: object) => { collect(r); return eq(0, 0); });
+    runChecks({ ...base, decls: [...decls, nested], compare: [], laws: [{ name: "l", params: [bounding({ k: "ref", name: "R" })], law: holds }] });
+    expect(numbers.length).toBeGreaterThan(200);
+    expect(Math.max(...numbers)).toBeLessThanOrEqual(LOOP_BOUND_MAX);
+    expect(Math.min(...numbers)).toBeLessThan(0);
+    expect(Math.min(...numbers)).toBeGreaterThanOrEqual(-LOOP_BOUND_MAX);
   });
 });
 
@@ -89,8 +147,8 @@ describe("runChecks", () => {
     const r = runChecks({
       ...base, compare: [],
       laws: [
-        { name: "holds", params: [NAT], law: law((n: Nat) => eq(pay(pay({ status: "open" }, n), 1), { status: "paid", cents: n })) },
-        { name: "wrong", params: [NAT], law: law((n: Nat) => eq(pay({ status: "open" }, n), { status: "paid", cents: 0 })) },
+        { name: "holds", params: [any(NAT)], law: law((n: Nat) => eq(pay(pay({ status: "open" }, n), 1), { status: "paid", cents: n })) },
+        { name: "wrong", params: [any(NAT)], law: law((n: Nat) => eq(pay({ status: "open" }, n), { status: "paid", cents: 0 })) },
       ],
     });
     expect(r.laws[0]).toEqual({ name: "holds", cases: 200, applied: 200, pairs: { covered: 3, of: 3 }, ok: true });
@@ -98,7 +156,7 @@ describe("runChecks", () => {
   });
 
   /** One law over a Nat, run: its report entry. */
-  const runLaw = (holds: Parameters<typeof law<[Nat]>>[0]) => runChecks({ ...base, compare: [], laws: [{ name: "l", params: [NAT], law: law(holds) }] }).laws[0]!;
+  const runLaw = (holds: Parameters<typeof law<[Nat]>>[0]) => runChecks({ ...base, compare: [], laws: [{ name: "l", params: [any(NAT)], law: law(holds) }] }).laws[0]!;
 
   test("a law with a condition counts the cases the condition held on", () => {
     const entry = runLaw((a) => implies(a > 5, () => eq(pay({ status: "open" }, a), { status: "paid", cents: a })));
@@ -130,7 +188,7 @@ describe("runChecks", () => {
 
   /** `pay` compared with its reading and `candidate`: its report entry. */
   const comparePay = (candidate: (s: S, n: Nat) => S, original = pay, read = payRead) =>
-    runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name: "pay", fn: read.id, params: [STATE, NAT], original, candidate }] }).compared[0]!;
+    runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name: "pay", fn: read.id, params: [any(STATE), any(NAT)], original, candidate }] }).compared[0]!;
 
   test("a translation that differs from a reading that agrees is the translator's mistake, shrunk to the smallest disagreement", () => {
     const wrong = (s: S, n: Nat): S => (s.status === "open" ? { status: "paid", cents: n > 10 ? n - 1 : n } : s);
@@ -197,7 +255,7 @@ describe("runChecks", () => {
   /** An `Int` function of one parameter, compared with its reading (`value`) and `candidate`: its report entry. */
   const compareInt = (name: string, value: Value, original: (a: Int) => Int, candidate: (a: Int) => Int) => {
     const read = reads(name, [{ name: "a", k: INT }], INT, value);
-    return runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name, fn: read.id, params: [INT], original, candidate }] }).compared[0]!;
+    return runChecks({ ...base, reading: hostToJson([read]), laws: [], compare: [{ name, fn: read.id, params: [any(INT)], original, candidate }] }).compared[0]!;
   };
   const prev = (a: Int): Int => a - 1;
   const prevRead: Value = { v: "op", op: "int.sub", args: [read("a"), { v: "lit", k: INT, value: 1, at }], at };
@@ -220,11 +278,11 @@ describe("runChecks", () => {
     expect(Object.is(negate(0), translated(0))).toBe(false);
     expect(compareInt("negate", { v: "op", op: "int.neg", args: [read("a")], at }, negate, translated)).toMatchObject({ ok: true, reading: 200, agreed: 200 });
     const zero = law((a: Int) => implies(a === 0, () => eq(negate(a), 0)));
-    expect(runChecks({ ...base, compare: [], laws: [{ name: "zero", params: [INT], law: zero }] }).laws[0]).toMatchObject({ ok: true });
+    expect(runChecks({ ...base, compare: [], laws: [{ name: "zero", params: [any(INT)], law: zero }] }).laws[0]).toMatchObject({ ok: true });
   });
 
   test("the same seed gives the same cases", () => {
-    const g = generator(new Map(decls.map((d) => [d.name, d])));
+    const g = generator(new Map(decls.map((d) => [d.name, d])), false);
     let a = 1, b = 1;
     const ra = () => ((a = (a * 16807) % 2147483647) / 2147483647);
     const rb = () => ((b = (b * 16807) % 2147483647) / 2147483647);
@@ -244,7 +302,7 @@ describe("runChecks", () => {
 
   test("the report is parsed at the boundary: app output around it is ignored, a bad report is refused", () => {
     const paidOnce = law((n: Nat) => implies(n > 0, () => eq(pay({ status: "open" }, n), { status: "paid", cents: n })));
-    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [NAT], law: paidOnce }], compare: [{ name: "pay", fn: payRead.id, params: [STATE, NAT], original: pay, candidate: pay }] });
+    const r = runChecks({ ...base, laws: [{ name: "paidOnce", params: [any(NAT)], law: paidOnce }], compare: [{ name: "pay", fn: payRead.id, params: [any(STATE), any(NAT)], original: pay, candidate: pay }] });
     expect(parseReport(`app log line\nbend-ts-report ${JSON.stringify(r)}\nmore output`)).toEqual(r);
     expect(parseReport("no report here")).toBe("the property runner printed no report");
     expect(parseReport('bend-ts-report {"seed":1,"laws":[{"name":1}],"compared":[]}')).toBe("a law in the report has the wrong shape");

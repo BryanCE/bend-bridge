@@ -56,14 +56,12 @@ describe("about real loops", () => {
     expect(gate([amountIsKept], found)).toBe(PROVEN);
   }, T);
 
-  test("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", () => {
+  test("a law that fixes a value the loop only reads needs no helper law: with no index, the law on the rest of the list is the goal", () => {
     const zero = lit(NAT, 0);
     const addsNothing = law("adds_nothing", { events: EVENTS }, of(addEach, v("events"), zero), zero, [], NAT);
     const { found, open } = search([addsNothing], undefined, undefined, natLemmas);
     expect(open).toEqual([]);
-    expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing.helper1", "adds_nothing"], ["adds_nothing", undefined]]);
-    expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }]);
-    expect(printExpr(found[0]!.law.lhs)).toBe("P.addEach.for_e(events, 0n, 0n)");
+    expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing", undefined]]);
     expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
     expect(gate([addsNothing], found)).toBe(PROVEN);
   }, T);

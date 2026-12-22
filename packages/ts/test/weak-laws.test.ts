@@ -1,6 +1,6 @@
 // The changes no law catches, on the host IR of the payments `step` and its two laws.
 import { describe, expect, test } from "bun:test";
-import type { Decl, HostFn, HostLaw, K, Stmt, Value } from "@bend-bridge/core";
+import { loopBounds, type Decl, type HostFn, type HostLaw, type K, type Stmt, type Value } from "@bend-bridge/core";
 import { weakLaws } from "../src/generator/weak-laws.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
@@ -63,7 +63,7 @@ const refundReturnsTheAmount = law("refund_returns_the_amount", ["a"],
 );
 const declineFails = law("decline_fails", [], call(make(STATE, "pending"), make(EVENT, "decline")), make(STATE, "failed"));
 
-const run = (laws: readonly HostLaw[], fns: readonly HostFn[] = [step]) => weakLaws({ fns, laws, decls, seed: 7, runs: 50 });
+const run = (laws: readonly HostLaw[], fns: readonly HostFn[] = [step]) => weakLaws({ fns, laws, bounds: loopBounds(fns, laws), decls, seed: 7, runs: 50 });
 const DECLINE_CHANGE = 'returns state where it returned { status: "failed" }';
 
 describe("weakLaws", () => {

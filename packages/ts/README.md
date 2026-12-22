@@ -182,45 +182,56 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 
 ## When bend-ts can't find a proof
 
-The search splits on at most two parameters. This law about a payment's `step` function needs a split on
-three, so the build stops:
+The search doesn't reorder the terms of a sum yet. This law about a payment's `step` function needs
+`b` and `c` swapped inside one, so the build stops:
 
 ```ts
-/** Handling the same event twice in a row changes nothing more. */
-export const repeat_changes_nothing = law((s: PaymentState, e1: PaymentEvent, e2: PaymentEvent) =>
-  eq(step(step(step(s, e1), e2), e2), step(step(s, e1), e2)));
+/** A refund gives back the same amount however the sum is grouped. */
+export const refund_regroups_a_sum = law((a: Nat, b: Nat, c: Nat, d: Nat) =>
+  eq(step({ status: "paid", amountCents: a + b + (c + d) }, { type: "refund" }), { status: "refunded", amountCents: a + c + (b + d) }),
+);
 ```
 
 It prints the law in Bend, Bend's last output, which is cut here, and a stub:
 
 ```
-    # law repeat_changes_nothing:
-    #   for +s: T.PaymentState
-    #   for +e1: T.PaymentEvent
-    #   for +e2: T.PaymentEvent
-    #   {P.step(P.step(P.step(s, e1), e2), e2) == P.step(P.step(s, e1), e2) : T.PaymentState}
+    # law refund_regroups_a_sum:
+    #   for +a: Nat
+    #   for +b: Nat
+    #   for +c: Nat
+    #   for +d: Nat
+    #   {P.step(T.Paid{Nat.add(Nat.add(a, b), Nat.add(c, d))}, T.Refund{}) == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}
   Bend's output for the last attempt:
     ...
   prove it by hand: add it to bend/proofs.bend
-    def L.repeat_changes_nothing(s, e1, e2):
+    def L.refund_regroups_a_sum(a, b, c, d):
       {==}
 
   bend/proofs.bend doesn't exist yet; start it with:
     import Base
     import ../bend-ts/types.bend as T
+    import ../bend-ts/int.bend as BendBridgeInt
     import ../bend-ts/proven-ts.bend as P
     import ../bend-ts/nat.bend as N
     import ../bend-ts/laws-ts.bend as L
 
-bend-ts: bend-ts couldn't find a proof for: repeat_changes_nothing
+bend-ts: bend-ts couldn't find a proof for: refund_regroups_a_sum
 ```
 
 1. Check that the law is true. The search also stops here when a law is false on an input that the 200
    samples missed.
 2. Try a smaller law that says part of it. bend-ts uses laws it has proved to prove others.
 3. Otherwise write the proof. Put the import lines and the stub in `bend/proofs.bend`, and replace
-   `{==}` with a `match` on each value that matters. For this law that is `s`, then `e1`, then `e2`, with
-   `{==}` in every case.
+   `{==}` with the steps. Each `%` line rewrites the goal with a proven fact from `nat.bend`. Here two
+   lines group both sums to the right, and one swaps `b` and `c`:
+
+```
+def L.refund_regroups_a_sum(a, b, c, d):
+  %Equal.sym(Nat, Nat.add(Nat.add(a, b), Nat.add(c, d)), Nat.add(a, Nat.add(b, Nat.add(c, d))), N.Nat.lemma.add_assoc(a, b, Nat.add(c, d))) : {T.Refunded{_} == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}
+  %Equal.sym(Nat, Nat.add(Nat.add(a, c), Nat.add(b, d)), Nat.add(a, Nat.add(c, Nat.add(b, d))), N.Nat.lemma.add_assoc(a, c, Nat.add(b, d))) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{_} : T.PaymentState}
+  %N.Nat.fact.add_left_comm(b, c, d) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{Nat.add(a, _)} : T.PaymentState}
+  {==}
+```
 
 The next build reports `proven by your proof in bend/proofs.bend`. bend-ts never writes that file.
 

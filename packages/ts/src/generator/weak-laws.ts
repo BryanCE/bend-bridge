@@ -5,8 +5,8 @@
  *
  * @module
  */
-import { callsIn, evalHost, mutantsOf, runHost, type Decl, type HostFn, type HostLaw, type HostRun } from "@bend-bridge/core";
-import { caseRows, same, show } from "../runtime/check.ts";
+import { callsIn, evalHost, mutantsOf, runHost, type Decl, type HostFn, type HostLaw, type HostRun, type LoopBounds } from "@bend-bridge/core";
+import { caseRows, drawnParams, same, show } from "../runtime/check.ts";
 import { lawTargets } from "./translation.ts";
 
 export type WeakLaws = {
@@ -51,14 +51,15 @@ const sameRun = (a: HostRun, b: HostRun): boolean => (a.kind === "value" ? b.kin
  * Run every law on the functions as they are, then on each mutant of each function. A law that
  * already fails is reported in `misread`, judges no mutant, and the functions it calls are not
  * mutated. A law that applies to no row of the functions as they are judges no mutant. A mutant that returns what the function returns on every row is left out.
+ * `bounds` names the parameters that bound a loop, which are drawn small.
  */
-export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws: readonly HostLaw[]; readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number }): WeakLaws {
+export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws: readonly HostLaw[]; readonly bounds: LoopBounds; readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number }): WeakLaws {
   const decls: Decls = new Map(input.decls.map((d) => [d.name, d]));
   const fns: Fns = new Map(input.fns.map((f) => [f.id, f]));
-  const rowsFor = (params: HostLaw["params"]) => caseRows(decls, params.map((p) => p.k), input.seed, input.runs);
+  const rowsFor = (params: HostLaw["params"], bounding: ReadonlySet<string> | undefined) => caseRows(decls, drawnParams(params, bounding), input.seed, input.runs);
 
   const tried = input.laws.map((law) => {
-    const rows = rowsFor(law.params);
+    const rows = rowsFor(law.params, input.bounds.laws.get(law.name));
     for (const args of rows) {
       const why = failureOn(fns, decls, law, args);
       if (why !== undefined) return { law, rows, failure: { law: law.name, args: args.map(show).join(", "), why } };
@@ -74,7 +75,7 @@ export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws
 
   const uncaughtIn = (fn: HostFn): readonly string[] => {
     if (doubted.has(fn.id)) return [];
-    const rows = rowsFor(fn.params);
+    const rows = rowsFor(fn.params, input.bounds.fns.get(fn.id));
     const before = rows.map((args) => runHost(fns, decls, fn.id, args));
     return mutantsOf(fn, decls).flatMap((mutant) => {
       const broken: Fns = new Map(fns).set(fn.id, mutant.fn);

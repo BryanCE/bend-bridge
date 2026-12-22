@@ -7,7 +7,7 @@
  * @module
  */
 import { INT_ALIAS, TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
-import { PAST_BEND_WHOLE, type Pairs } from "../runtime/check.ts";
+import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, type Pairs } from "../runtime/check.ts";
 
 /** The report file's name, beside bend-ts.json. */
 export const REPORT_FILE = "bend-ts.report.json";
@@ -34,8 +34,9 @@ export type FunctionReport = {
   /**
    * `reading`: how many inputs bend-ts's reading agreed with the original on. `agreed`: how many the translation did.
    * `beyondBend`: how many were past compiled Bend's whole-number limit, so were not compared with the translation.
+   * `small`: the parameters whose whole numbers were drawn small because they bound a loop, by name.
    */
-  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs };
+  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly pairs: Pairs; readonly small: readonly string[] };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
   readonly uncaught: readonly string[] | undefined;
 };
@@ -87,11 +88,22 @@ const uncaughtLines = (uncaught: FunctionReport["uncaught"]): string[] => {
 
 const readingText = ({ cases, reading }: FunctionReport["compared"]): string => `agreed on ${reading} of ${count(cases, "input")}`;
 
-const translationText = ({ cases, agreed, beyondBend, pairs }: FunctionReport["compared"]): string => {
-  const agreement = `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`;
-  if (beyondBend === 0) return agreement;
-  return `${agreement}; ${count(beyondBend, "input")} ${beyondBend === 1 ? "was" : "were"} ${PAST_BEND_WHOLE} and ${beyondBend === 1 ? "was" : "were"} not compared`;
+const beyondText = (beyondBend: number): string => {
+  const were = beyondBend === 1 ? "was" : "were";
+  return `${count(beyondBend, "input")} ${were} ${PAST_BEND_WHOLE} and ${were} not compared`;
 };
+
+const smallText = (small: readonly string[]): string => {
+  const [were, bound] = small.length === 1 ? ["was", "it bounds"] : ["were", "they bound"];
+  return `${listed(small)} ${were} drawn from 0 to ${LOOP_BOUND_MAX}, since ${bound} a loop`;
+};
+
+const translationText = ({ cases, agreed, beyondBend, pairs, small }: FunctionReport["compared"]): string =>
+  [
+    `agreed on ${agreed} of ${count(cases, "input")}, ${pairsText(pairs)}`,
+    ...(beyondBend === 0 ? [] : [beyondText(beyondBend)]),
+    ...(small.length === 0 ? [] : [smallText(small)]),
+  ].join("; ");
 
 const functionLines = (f: FunctionReport, laws: readonly LawReport[]): string[] => {
   const own = laws.filter((l) => f.laws.includes(l.name));
