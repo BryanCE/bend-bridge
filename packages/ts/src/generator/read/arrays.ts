@@ -107,7 +107,7 @@ const sameReads = (read: Node): readonly Node[] => {
 /** Refuse `read`, an `xs[i]`, a `stock[key]` or a name a pattern gives an item, unless TypeScript says it can be undefined: there, or at the test that narrows it there. */
 const saidAbsent = async (cx: Context, read: Node, of: Operand): Promise<Operand | undefined> => {
   for (const n of sameReads(read)) if ((await membersAt(cx, n)).some((t) => (t.flags & TypeFlags.Undefined) !== 0)) return of;
-  return cx.refuse(read, `\`${read.getText()}\` can be undefined, and TypeScript doesn't say so here`, "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of");
+  return cx.refuse(read, `\`${read.getText()}\` can be undefined, and TypeScript doesn't say so here`, `turn on noUncheckedIndexedAccess in your tsconfig${of.value.v === "lookup" ? "" : ", or loop over the array with for...of"}`);
 };
 
 /** The item that `name`, in an array pattern, takes at position `index`. */

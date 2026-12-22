@@ -15,7 +15,7 @@ import { type Context, declOf, heldKind, kindName, nameIn, NAT, type Operand, ty
 import { chained, fieldOf } from "./fields.ts";
 import { listOf, made } from "./literals.ts";
 import { newMap } from "./maps.ts";
-import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
+import { BOOL, REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
 import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_INDEX, refuseTruthiness, testedBy, whenPresent } from "./optional.ts";
 import { bare, chainIn, objectIn, stepIn, textIn } from "./syntax.ts";
 
@@ -40,8 +40,6 @@ export const refusalOf = (e: Expression): Refusal | undefined => {
   const step = stepIn(e);
   return step ? stepAsValue(step.by) : REFUSED.get(e.kind);
 };
-
-const BOOL: K = { k: "bool" };
 
 /** Refuse the name `id`, which is no variable in scope and no constant. */
 export const unknownName = (cx: Context, id: Identifier): undefined => cx.refuse(id, `\`${id.text}\` isn't a parameter or a local of this function`, "use only the function's parameters, the locals declared before this line, and top-level constants set to a literal");

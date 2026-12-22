@@ -24,7 +24,7 @@ export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" 
  * variable by such a test and Bend doesn't. A branch on the variable, or a new value for it, takes it out.
  * `present` holds each optional variable that is its inner value here. Core says which those are (`presentAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
- * `opened` holds each optional value that a `?:` or `?.` around this shows is present, a variable or a field path, with the name of its inner value.
+ * `opened` holds each optional value that a `?:`, `?.`, `&&` or `||` around this shows is present, a variable or a field path, with the name of its inner value.
  */
 export type Scope = { readonly names: ReadonlyMap<number, string>; readonly locals: ReadonlyMap<string, Local>; readonly given: Map<number, string>; readonly used: Set<string>; readonly tested: Map<string, ReadonlySet<string>>; readonly present: ReadonlySet<string>; readonly opened: readonly { readonly of: Value; readonly name: string }[]; readonly law: string | undefined };
 

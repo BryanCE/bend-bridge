@@ -10,8 +10,8 @@ import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { sidesOf, textOf } from "./constants.ts";
 import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, whenPresent, widened } from "./optional.ts";
-import { bare, negativeIn, objectIn } from "./syntax.ts";
+import { type AbsenceTest, absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, testedBy, whenPresent, widened } from "./optional.ts";
+import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -21,10 +21,19 @@ const conditionalAssignment = (op: string): Refusal => ({ what: `this operator (
 
 const ASSIGNED_VALUE: Refusal = { what: "an assignment used as a value", fix: "put the assignment on a line of its own, and use the local after it" };
 
-/** The operation on booleans each operator between two conditions reads as, by its token. */
-const CONNECTIVES: ReadonlyMap<SyntaxKind, OpName> = new Map([
-  [SyntaxKind.AmpersandAmpersandToken, "bool.and"],
-  [SyntaxKind.BarBarToken, "bool.or"],
+/**
+ * How an operator joins conditions: the operation it reads as, and what a test for absence on its left says of an absent value where
+ * the right side runs only for a present one. That is also the answer where the value is absent: `false` for `&&`, `true` for `||`.
+ */
+type Connective = { readonly op: OpName; readonly absent: boolean };
+
+/** `&&`, as a list of conditions that all have to hold is joined. */
+const AND: Connective = { op: "bool.and", absent: false };
+
+/** Each operator between two conditions, by its token. */
+const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
+  [SyntaxKind.AmpersandAmpersandToken, AND],
+  [SyntaxKind.BarBarToken, { op: "bool.or", absent: true }],
 ]);
 
 type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
@@ -95,6 +104,8 @@ export const REFUSED_OPERATORS: ReadonlyMap<SyntaxKind, Refusal> = new Map([
 
 export const STRING: K = { k: "string" };
 
+export const BOOL: K = { k: "bool" };
+
 const INT: K = { k: "num", bend: "Int" };
 
 const isInt = (k: K): boolean => k.k === "num" && k.bend === "Int";
@@ -136,15 +147,37 @@ const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: 
   return calculating(right, by) ? (mixing(token, left, right) ?? op) : noArithmetic(token, right);
 };
 
-/** `&&`, `||` or `!` over conditions. */
-const connected = async (cx: Context, e: Expression, op: OpName, operands: readonly Expression[], scope: Scope): Promise<Value | undefined> => {
-  const args: Value[] = [];
+/** `test`, which `e` writes, then `rest`, which JavaScript reads only where the value tested is present: it is its inner value there. */
+const openedBy = async (cx: Context, e: Expression, test: AbsenceTest, by: Connective, rest: readonly Expression[], scope: Scope): Promise<Value | undefined> => {
+  const of = await testedBy(cx, e, test, scope);
+  return of && whenPresent(cx, e, of, scope, async (_, inside) => {
+    const some = await connected(cx, by, rest, inside);
+    return some && { some, none: { v: "lit", k: BOOL, value: by.absent, at: cx.where(e) } };
+  });
+};
+
+/** `operands` joined by `&&` or `||`, from left to right. A test for absence opens the value it tests in those after it. `whenOptional` is the fix for an optional value as the first. */
+const connected = async (cx: Context, by: Connective, operands: readonly Expression[], scope: Scope, whenOptional?: string): Promise<Value | undefined> => {
+  let before: Value | undefined;
   for (const [i, operand] of operands.entries()) {
-    const v = await cx.read.condition(cx, operand, scope, op === "bool.or" && i === 0 ? "write `??`" : undefined);
-    if (!v) return undefined;
-    args.push(v);
+    const rest = operands.slice(i + 1);
+    const test = rest.length ? await absenceTest(cx, operand) : undefined;
+    const opens = test?.absent === by.absent ? test : undefined;
+    const read = await (opens ? openedBy(cx, operand, opens, by, rest, scope) : cx.read.condition(cx, operand, scope, i === 0 ? whenOptional : undefined));
+    if (!read) return undefined;
+    before = before ? { v: "op", op: by.op, args: [before, read], at: before.at } : read;
+    if (opens) return before;
   }
-  return { v: "op", op, args, at: cx.where(e) };
+  return before;
+};
+
+/** Whether every one of `tests` holds, as `&&` between them says it. */
+export const allOf = (cx: Context, tests: readonly Expression[], scope: Scope): Promise<Value | undefined> => connected(cx, AND, tests, scope);
+
+/** `!x`, of a condition. */
+const opposite = async (cx: Context, e: PrefixUnaryExpression, scope: Scope): Promise<Value | undefined> => {
+  const read = await cx.read.condition(cx, e.operand, scope);
+  return read && { v: "op", op: "bool.not", args: [read], at: cx.where(e) };
 };
 
 /** `x ?? fallback`: one type on both sides, where the fallback may be absent too. */
@@ -272,12 +305,12 @@ export const operation = (cx: Context, e: Expression, want: K | undefined, scope
   if (isBinaryExpression(e)) {
     const token = e.operatorToken.kind;
     const connective = CONNECTIVES.get(token);
-    if (connective) return connected(cx, e, connective, [e.left, e.right], scope);
+    if (connective) return connected(cx, connective, joinedBy(e, token), scope, token === SyntaxKind.BarBarToken ? "write `??`" : undefined);
     if (token === SyntaxKind.QuestionQuestionToken) return fallenBack(cx, e, scope);
     if (COMPARISONS.has(token)) return tested(cx, e, COMPARISONS.get(token), scope);
     return ARITHMETIC.has(token) ? calculated(cx, e, ARITHMETIC.get(token), want, scope) : undefined;
   }
   if (!isPrefixUnaryExpression(e)) return undefined;
-  if (e.operator === SyntaxKind.ExclamationToken) return connected(cx, e, "bool.not", [e.operand], scope);
+  if (e.operator === SyntaxKind.ExclamationToken) return opposite(cx, e, scope);
   return e.operator === SyntaxKind.MinusToken ? negated(cx, e, want, scope) : undefined;
 };

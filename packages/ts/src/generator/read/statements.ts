@@ -5,7 +5,7 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BindingName, Expression, ExpressionStatement, IfStatement, Node, Statement, SwitchStatement } from "typescript/ast";
-import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
+import { isBinaryExpression, isBlock, isBreakStatement, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement } from "typescript/ast/is";
 import type { HostFn, K, Stmt } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
 import { assignmentIn, setBy } from "./assignments.ts";
@@ -14,9 +14,10 @@ import { sidesOf, textOf } from "./constants.ts";
 import { type Context, declOf, emptyScope, type Found, heldKind, nameIn, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { countedOf, eachOf } from "./loops.ts";
 import { mapMethodRefusal } from "./maps.ts";
+import { allOf } from "./operators.ts";
 import { leavesWhenAbsent, presenceTest, presentAfter } from "./optional.ts";
 import { signatureOf } from "./select.ts";
-import { bare, docOf, methodIn } from "./syntax.ts";
+import { bare, docOf, joinedBy, mentions, methodIn } from "./syntax.ts";
 import { refusalOf } from "./values.ts";
 
 const COUNT_INSTEAD = "write a for loop with a count, or for...of";
@@ -62,17 +63,30 @@ const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<s
   return readsTag ? on : undefined;
 };
 
-/** `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable): the variable, its tags, and whether the test is true for them. */
-const tagTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ on: string; tags: string[]; when: boolean } | undefined> => {
-  if (isParenthesizedExpression(e)) return tagTest(cx, e.expression, scope);
+/** What a condition tests of a variable's tag: the variable, the tags, and whether it is true `when` the tag is one of them. */
+type TagTest = { readonly on: string; readonly tags: readonly string[]; readonly when: boolean };
+
+/** The one test that `tests` make, joined by `token` (`||` or `&&`); undefined when they aren't all of one variable's tag, or make no one test. */
+const tagTests = async (cx: Context, tests: readonly Expression[], token: SyntaxKind, scope: Scope): Promise<TagTest | undefined> => {
+  const read: TagTest[] = [];
+  for (const test of tests) {
+    const one = await tagTest(cx, test, scope);
+    if (!one) return undefined;
+    read.push(one);
+  }
+  const [first, ...rest] = read;
+  if (!first || !rest.length) return first;
+  // a || b on one variable is true for both sets; a && b of two "not" tests is false for both.
+  const join = token === SyntaxKind.BarBarToken;
+  return read.every(({ on, when }) => on === first.on && when === join) ? { on: first.on, tags: read.flatMap(({ tags }) => tags), when: join } : undefined;
+};
+
+/** The test `x.tag === "a"` (or `!==`, or `||` / `&&` of those on one variable) is; undefined for any other condition. */
+const tagTest = async (cx: Context, condition: Expression, scope: Scope): Promise<TagTest | undefined> => {
+  const e = bare(condition);
   if (!isBinaryExpression(e)) return undefined;
   const op = e.operatorToken.kind;
-  if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) {
-    const [l, r] = [await tagTest(cx, e.left, scope), await tagTest(cx, e.right, scope)];
-    const join = op === SyntaxKind.BarBarToken;
-    // a || b on one variable is true for both sets; a && b of two "not" tests is false for both.
-    return l && r && l.on === r.on && l.when === join && r.when === join ? { on: l.on, tags: [...l.tags, ...r.tags], when: join } : undefined;
-  }
+  if (op === SyntaxKind.BarBarToken || op === SyntaxKind.AmpersandAmpersandToken) return tagTests(cx, joinedBy(e, op), op, scope);
   if (op !== SyntaxKind.EqualsEqualsEqualsToken && op !== SyntaxKind.ExclamationEqualsEqualsToken) return undefined;
   const { typed, other } = await sidesOf(cx, e.left, e.right);
   const tag = await textOf(cx, other);
@@ -80,10 +94,13 @@ const tagTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ on: 
   return on && tag !== undefined ? { on, tags: [tag], when: op === SyntaxKind.EqualsEqualsEqualsToken } : undefined;
 };
 
+/** The `else` of `st`; nothing runs when it has none. */
+const elseOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise<Run | undefined> => (st.elseStatement ? stmts(cx, [st.elseStatement], ret, scope) : { stmts: [], scope });
+
 /** Both sides of `st`, each read in its own scope. */
 const sidesOfIf = async (cx: Context, st: IfStatement, ret: K, inYes: Scope, inNo: Scope): Promise<{ readonly yes: Run; readonly no: Run } | undefined> => {
   const yes = await stmts(cx, [st.thenStatement], ret, inYes);
-  const no = st.elseStatement ? await stmts(cx, [st.elseStatement], ret, inNo) : { stmts: [], scope: inNo };
+  const no = await elseOf(cx, st, ret, inNo);
   return yes && no && { yes, no };
 };
 
@@ -96,19 +113,36 @@ const branchOn = (cx: Context, st: Statement, on: string, arms: readonly Arm[], 
   scope,
 });
 
+/** `scope` where optional variable `on` is present. */
+const presentIn = (cx: Context, on: string, scope: Scope): Scope => ({ ...scope, present: presentAfter(cx, [leavesWhenAbsent(on)], scope) });
+
 /** `if (x === undefined)` and its like, on an optional variable `on`; `tag` is what the test is true of. The variable is its inner value in the present side. */
 const presenceIf = async (cx: Context, st: IfStatement, on: string, tag: "none" | "some", ret: K, scope: Scope): Promise<Run | undefined> => {
-  const present: Scope = { ...scope, present: presentAfter(cx, [leavesWhenAbsent(on)], scope) };
+  const present = presentIn(cx, on, scope);
   const sides = await (tag === "some" ? sidesOfIf(cx, st, ret, present, scope) : sidesOfIf(cx, st, ret, scope, present));
   return sides && branchOn(cx, st, on, [{ tags: [tag], run: sides.yes }], sides.no, scope);
 };
 
-const ifOf = async (cx: Context, st: IfStatement, ret: K, scope: Scope): Promise<Run | undefined> => {
-  const presence = await presenceTest(cx, st.expression, scope);
-  if (presence) return presenceIf(cx, st, presence.on, presence.tag, ret, scope);
-  const test = await tagTest(cx, st.expression, scope);
+/** One condition or more, which all have to hold. */
+type Tests = readonly [Expression, ...Expression[]];
+
+/** `if (x !== undefined && rest)`, on an optional variable `on`: `if (rest)` where it is present, and the `else` where it is absent. */
+const openedIf = async (cx: Context, st: IfStatement, on: string, rest: Tests, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const some = await ifAll(cx, st, rest, ret, presentIn(cx, on, scope));
+  const none = some && (await elseOf(cx, st, ret, scope));
+  return none && branchOn(cx, st, on, [{ tags: ["some"], run: some }], none, scope);
+};
+
+/** `st`, with `tests` as its condition. */
+const ifAll = async (cx: Context, st: IfStatement, tests: Tests, ret: K, scope: Scope): Promise<Run | undefined> => {
+  const [first, second, ...more] = tests;
+  const presence = await presenceTest(cx, first, scope);
+  if (presence && !second) return presenceIf(cx, st, presence.on, presence.tag, ret, scope);
+  // An `else` runs on both sides of the branch, so one that reads the variable would read two types.
+  if (presence?.tag === "some" && second && !(st.elseStatement && mentions(st.elseStatement, presence.written))) return openedIf(cx, st, presence.on, [second, ...more], ret, scope);
+  const test = await tagTests(cx, tests, SyntaxKind.AmpersandAmpersandToken, scope);
   if (test) scope.tested.delete(test.on);
-  const cond = test ? undefined : await cx.read.condition(cx, st.expression, scope);
+  const cond = test ? undefined : await allOf(cx, tests, scope);
   if (!test && !cond) return undefined;
   const sides = await sidesOfIf(cx, st, ret, scope, scope);
   if (!sides) return undefined;
@@ -157,7 +191,7 @@ const stmtOf = async (cx: Context, st: Statement, ret: K, scope: Scope): Promise
   if (isBlock(st)) return stmts(cx, st.statements, ret, scope);
   if (isReturnStatement(st)) return st.expression ? returned(cx, st.expression, st, ret, scope) : cx.refuse(st, "a `return` without a value", "return a value of the function's type");
   if (isVariableStatement(st)) return lets(cx, st, scope);
-  if (isIfStatement(st)) return ifOf(cx, st, ret, scope);
+  if (isIfStatement(st)) return ifAll(cx, st, joinedBy(st.expression, SyntaxKind.AmpersandAmpersandToken), ret, scope);
   if (isSwitchStatement(st)) return switchOf(cx, st, ret, scope);
   if (isForOfStatement(st)) return eachOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));
   if (isForStatement(st)) return countedOf(cx, st, scope, (inside) => stmts(cx, [st.statement], ret, inside));

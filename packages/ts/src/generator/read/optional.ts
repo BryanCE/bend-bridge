@@ -80,7 +80,7 @@ const sameRead = (a: Value, b: Value): boolean => {
   return a.v === "var" && b.v === "var" && a.name === b.name;
 };
 
-/** `read` as it is in `scope`: its inner value, where a `?:` or `?.` around it shows it is present. */
+/** `read` as it is in `scope`: its inner value, where a `?:`, `?.`, `&&` or `||` around it shows it is present. */
 export const openedIn = (scope: Scope, read: Value): Value => {
   const known = scope.opened.find(({ of }) => sameRead(of, read));
   return known ? { v: "var", name: known.name, at: read.at } : read;
@@ -146,7 +146,7 @@ const EQUALITIES: ReadonlyMap<SyntaxKind, { readonly absent: boolean; readonly l
 ]);
 
 /** A comparison with `undefined` or `null`: what it tests, the value it `sought`, and which side it is true of ({@link EQUALITIES}). */
-type AbsenceTest = { readonly of: Expression; readonly sought: Absent; readonly absent: boolean; readonly loose: boolean };
+export type AbsenceTest = { readonly of: Expression; readonly sought: Absent; readonly absent: boolean; readonly loose: boolean };
 
 /** The test for absence `e` is, with the absent value on either side; undefined for any other expression. */
 export const absenceTest = async (cx: Context, e: Expression): Promise<AbsenceTest | undefined> => {
@@ -183,14 +183,14 @@ export const absenceValue = async (cx: Context, e: Expression, test: AbsenceTest
   return read && { v: "is", of: read.value, type: read.k, tags: [tagSought(test)], at: cx.where(e) };
 };
 
-/** The optional variable that the whole of condition `e` tests, and the tag it is true of; undefined for any other condition, and for a test that is refused as a value. */
-export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly on: string; readonly tag: "none" | "some" } | undefined> => {
+/** The optional variable that the whole of condition `e` tests, by its name in the IR and as it is `written`, and the tag it is true of; undefined for any other condition, and for a test that is refused as a value. */
+export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly on: string; readonly written: string; readonly tag: "none" | "some" } | undefined> => {
   const test = await absenceTest(cx, e);
   if (!test) return undefined;
   const read = bare(test.of);
   const on = isIdentifier(read) ? await nameIn(cx, read, scope) : undefined;
   const k = on === undefined ? undefined : heldKind(scope, on);
-  return on !== undefined && k?.k === "maybe" && !misses(test, k) ? { on, tag: tagSought(test) } : undefined;
+  return isIdentifier(read) && on !== undefined && k?.k === "maybe" && !misses(test, k) ? { on, written: read.text, tag: tagSought(test) } : undefined;
 };
 
 /** What follows `stmts` in the form core opens them to: it goes into the `some` arm of a branch that only that arm goes on from. */

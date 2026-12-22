@@ -64,6 +64,7 @@ export const INVITE = ref("Invite");
 export const ACTION = ref("Action");
 export const FLAGS = ref("Flags");
 export const TREE = ref("Tree");
+export const PANEL = ref("Panel");
 export const USER = ref("User");
 const LEVEL = ref("Level");
 const ADDRESS = ref("Address");
@@ -85,6 +86,7 @@ const types: TypeSet = {
     { kind: "union", name: "Action", bendName: "Action", tsExpr: "App.Action", tagKey: "type", cases: [{ tag: "upgrade", ctor: "Upgrade", fields: [] }, { tag: "addSeat", ctor: "AddSeat", fields: [] }, { tag: "suspend", ctor: "Suspend", fields: [] }] },
     { kind: "record", name: "Flags", bendName: "Flags", tsExpr: "App.Flags", ctor: "Flags", fields: ["a", "b", "c", "d"].map((name) => ({ ts: name, bend: name, type: BOOL })) },
     { kind: "union", name: "Tree", bendName: "Tree", tsExpr: "App.Tree", tagKey: "kind", cases: [{ tag: "leaf", ctor: "Leaf", fields: [] }, { tag: "node", ctor: "Node", fields: [{ ts: "left", bend: "left", type: TREE }, { ts: "right", bend: "right", type: TREE }, { ts: "label", bend: "label", type: STRING }] }] },
+    { kind: "record", name: "Panel", bendName: "Panel", tsExpr: "App.Panel", ctor: "Panel", fields: [{ ts: "title", bend: "title", type: STRING }, { ts: "flags", bend: "flags", type: FLAGS }] },
     { kind: "enum", name: "Level", bendName: "Level", tsExpr: "App.Level", values: [{ value: "basic", ctor: "Basic" }, { value: "gold", ctor: "Gold" }] },
     { kind: "record", name: "Address", bendName: "Address", tsExpr: "App.Address", ctor: "Address", fields: [{ ts: "city", bend: "city", type: STRING }, { ts: "zip", bend: "zip", type: STRING }] },
     { kind: "record", name: "User", bendName: "User", tsExpr: "App.User", ctor: "User", fields: [{ ts: "name", bend: "name", type: STRING }, { ts: "level", bend: "level", type: LEVEL }, { ts: "address", bend: "address", type: ADDRESS }, { ts: "logins", bend: "logins", type: NAT }] },

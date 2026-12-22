@@ -17,6 +17,15 @@ export const isConst = (list: VariableDeclarationList): boolean => declaredBy(li
 /** `e` without the parentheses around it. */
 export const bare = (e: Expression): Expression => (isParenthesizedExpression(e) ? bare(e.expression) : e);
 
+/** What `e` joins by operator `token`, from left to right: `a`, `b` and `c` of `a && b && c`. `e` alone when it joins nothing by it. */
+export const joinedBy = (e: Expression, token: SyntaxKind): readonly [Expression, ...Expression[]] => {
+  const written = bare(e);
+  return isBinaryExpression(written) && written.operatorToken.kind === token ? [...joinedBy(written.left, token), written.right] : [e];
+};
+
+/** Whether `n` has the name `name` anywhere in it. */
+export const mentions = (n: Node, name: string): boolean => (isIdentifier(n) && n.text === name) || (n.forEachChild((part) => mentions(part, name) || undefined) ?? false);
+
 /** The text `e` writes out, as a string literal; undefined for any other expression. */
 export const textIn = (e: Expression): string | undefined => {
   const text = bare(e);
