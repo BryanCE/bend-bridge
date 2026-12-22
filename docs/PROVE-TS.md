@@ -21,25 +21,31 @@ compares the translation with the original. `examples/access` is the test bed, a
 - **What the TS reader takes.** `switch` and `if` on a tag, `if` on a condition, `const` and `let`,
   assignment, `for...of` over an array, counted loops (`for (let i = a; i < b; i++)` with a bound the body
   leaves alone), `break`, `continue`, `x++`, field reads and property chains (`order.customer.name`,
-  `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), object and array literals,
-  object spread, `[first, ...rest]`, record destructuring, module constants, calls between translated
-  functions, array methods (`some`, `every`, `filter`, `map`, `includes`, `length`), optional values
-  (`T | undefined`, `null`, `??`, a test for absence), template literals and string concat, comparisons on
-  `Nat`, `U32`, `Int` and strings, `&&`, `||`, `!`, `Nat` arithmetic (`+`, `-`, `*`, `%`,
-  `Math.floor(a / b)`, `Math.min`, `Math.max`, `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`). It
-  refuses what JavaScript means differently, with the fix. The reader is one file per concern under
-  `packages/ts/src/generator/read/`.
+  `f(x).total`), `cond ? a : b`, a tag test as a value (`action !== "delete"`), string enums, object and
+  array literals, object spread, `[first, ...rest]`, object and array patterns to any depth, module
+  constants, calls between translated functions, default and optional parameters, types written inline
+  in a signature, array methods (`some`, `every`, `filter`, `map`, `find`, `reduce`, `includes`,
+  `length`, `slice`), an item by position (`xs[i]`, when TypeScript types it with `undefined`), optional
+  values (`T | undefined`, `null`, `??`, `?.`, a test for absence), template literals, string concat,
+  `startsWith`, `endsWith` and `includes` on strings, comparisons on `Nat`, `U32`, `Int` and strings,
+  `&&`, `||`, `!`, `Nat` arithmetic (`+`, `-`, `*`, `%`, `Math.floor(a / b)`, `Math.min`, `Math.max`,
+  `+=`) and `Int` arithmetic (`+`, `-`, `*`, unary `-`). It refuses what JavaScript means differently,
+  with the fix. The reader is one file per concern under `packages/ts/src/generator/read/`.
 - **Number ranges.** core `ranges.ts` walks every function and law. A subtraction that can go below zero
   and a division by a possible zero need a guard. A result that can pass 2^53 - 1 is refused.
-- **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, `Nat`
-  induction and list induction. Then it rewrites the goal Bend prints with the proven lemmas in
-  `packages/core/bend/nat.bend` and `int.bend`, with the project's own laws it has already proved, and
-  with a law's own conditions. For a `for...of` loop or a counted loop it states and proves the helper law itself. When a goal is stuck
-  on a condition it can't compute, it states the helper law that makes the condition a variable and keeps
-  the condition as a fact. When a goal is stuck on a variable or a field, it splits on that. It closes a
-  case a law's condition rules out by refuting the condition. A law Bend shows false in one case is
-  reported as false, with the case. Bend checks every candidate, and each found proof says how it was
-  found. A rebuild checks each law's proof from the last build first and searches only for the rest.
+- **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, and
+  induction on a `Nat`, a list or one of the developer's own recursive types. Then it rewrites the goal
+  Bend prints with the proven lemmas in `packages/core/bend/nat.bend` and `int.bend`, with the project's
+  own laws it has already proved, and with a law's own conditions. For a `for...of` loop or a counted
+  loop it states and proves the helper law itself. When a goal is stuck on a condition it can't compute,
+  it states the helper law that makes the condition a variable and keeps the condition as a fact. When a
+  goal is stuck on a variable, a field or an optional value, it splits on that. A goal that is only
+  boolean algebra over stuck terms is closed by its truth table, and one that differs only in how a sum
+  or product is grouped and ordered by a written chain of rewrites. It closes a case a law's condition
+  rules out by refuting the condition. A law Bend shows false in one case is reported as false, with the
+  case. Bend checks every candidate, and each found proof says how it was found. A rebuild checks each
+  law's proof from the last build first and searches only for the rest. The steps are one file each
+  under `packages/core/src/search/`.
 - **Proof files.** `laws-ts.bend` holds the open statements, `proofs-ts.bend` the found proofs, and
   `check-ts.bend` is the entry the gate checks. The entry also imports the developer's optional
   `bend/proofs.bend`.
@@ -271,14 +277,15 @@ units or locale, so they are refused; the fix is to normalize outside the proven
    (`read/`); the condition split, the field split and proof reuse in the search.
 8. Done: array methods lower to plain recursion, so a law about one method applied to another
    (`allDone(completeAll(tasks))`) proves by induction; the search is one file per step under
-   `packages/core/src/search/`; helper laws for counted loops; a value in core that opens an optional
-   inside an expression.
-9. In progress: optional chaining (`a?.b`) and inline types in a signature in the reader; induction on
-   the developer's own recursive types in the search; inputs that bound a counted loop drawn small in
-   the comparison; the item at a position in a list in core.
-10. Next: `xs[i]`, array patterns and `slice` in the reader; string `startsWith`, `endsWith` and
-    `includes`; `find` and `reduce`; record lookups and record literals; sums with their terms
-    reordered in the search.
+   `packages/core/src/search/`, with helper laws for counted loops, induction on the developer's own
+   recursive types, goals that are only boolean algebra, sums with their terms reordered, and splits on
+   optional values.
+9. Done in the reader: optional chaining, inline types in a signature, string enums, default and
+   optional parameters, nested patterns, `xs[i]`, array patterns, `slice`, `find`, `reduce`, and string
+   `startsWith`, `endsWith` and `includes`. Inputs that bound a counted loop are drawn small.
+10. In progress: record lookups and record literals in the reader; the search opening a nested record a
+    goal waits on. Next: setting a field on a fresh local copy, and the reader's two largest files split
+    by concern.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every counter and running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.
