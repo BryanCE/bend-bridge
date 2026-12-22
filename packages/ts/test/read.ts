@@ -1,12 +1,12 @@
 // Reads a fixture's types, functions and laws the way a build does: in one TS session over its project.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { bendBaseNames, type TypeSet } from "@bend-bridge/core";
+import { bendBaseNames, declsByName, lowerFunctions, type HostFn, type TypeSet } from "@bend-bridge/core";
 import { readFunctions, type Frontend } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { proveEntries } from "../src/generator/select.ts";
 import { withProject } from "../src/generator/ts-project.ts";
-import { BEND, workCopy } from "./helpers.ts";
+import { BEND, WORK, workCopy } from "./helpers.ts";
 
 /** The type set of `typesFile`, read with the TypeScript bend-ts imports. */
 export const typesOf = (typesFile: string, baseNames: Set<string>): Promise<TypeSet> =>
@@ -38,6 +38,10 @@ export const read = (fixture: Fixture, name: string, functions: string, laws = "
   if (laws) writeFileSync(join(dir, "src", `${fixture.file}.laws.ts`), laws);
   return readProject(dir);
 };
+
+/** What core lowers `fns` to, with the types of the copy `name` that {@link read} read them from. */
+export const lowered = async (name: string, fns: readonly HostFn[]): Promise<ReturnType<typeof lowerFunctions>> =>
+  lowerFunctions(fns, declsByName(await typesOf(join(WORK, name, "src", "types.ts"), new Set())), (id) => id.replace(/.*#/, ""));
 
 /** Host IR as plain data, without where each part is. */
 export const plain = (x: unknown): unknown => {

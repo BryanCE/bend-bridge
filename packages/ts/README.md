@@ -160,6 +160,7 @@ You trust these parts, and nothing proves them:
 | `Object.assign` into a new object, except to make a `Record`, and `structuredClone` | `Object.assign({}, order, { total: 0 })`, `structuredClone(order)` |
 | a field set on a fresh local copy | `const next = { ...order }; next.total = 0;` |
 | array literals, with spreads, where TypeScript gives them an array type that bend-ts reads; an empty one, or one with a plain number in it, needs a typed place | `[a, b]`, `[first, ...rest]`, `[header, ...rows].join("\n")`, `const none: Nat[] = [];` |
+| an array made from a count that a test bounds | `if (n <= 100) return Array.from({ length: n }, (_, i) => i);`, `if (n <= 100) return new Array<Nat>(n).fill(0);` |
 | a list built with `push` or `unshift` on a fresh local array | `const out: Nat[] = []; for (const x of xs) { if (x > 0) out.push(x); }` |
 | `pop`, `shift`, `splice`, `fill` and `length = 0` on a fresh local array | `const out = [...xs]; out.pop();`, `out.splice(i, 1, x);`, `out.fill(0);`, `out.length = 0;` |
 | the item `pop` or `shift` gives, as all of what a local is given, a `return` or an argument, or before its `??`, where the statement doesn't name the array again | `const last = out.pop();`, `const first = out.shift() ?? 0;` |

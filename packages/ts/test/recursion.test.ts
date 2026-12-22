@@ -2,10 +2,10 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { lowerFunctions, printDef, runHost } from "@bend-bridge/core";
+import { printDef, runHost } from "@bend-bridge/core";
 import type { BuildReport } from "../src/generator/report.ts";
 import { build, importGenerated, WORK, workCopy } from "./helpers.ts";
-import { read, type Fixture } from "./read.ts";
+import { lowered, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
 const ROUNDS = [0, 1, 2, 50];
@@ -35,7 +35,7 @@ const ACCEPTED: readonly Accepted[] = [
 const sourceOf = (all: readonly Accepted[]): string => all.map(({ name, params, ret, body }) => `export function ${name}(${params}): ${ret} { ${body} }\n`).join("");
 
 const { fns, problems } = await read(RECURSION, "recursion-read", sourceOf(ACCEPTED));
-const { defs, problems: refused } = lowerFunctions(fns, new Map(), (id) => id.replace(/.*#/, ""));
+const { defs, problems: refused } = await lowered("recursion-read", fns);
 
 describe("a function that calls itself with n - 1, under a test that n is not 0", () => {
   const defOf = (name: string): string => defs.filter((d) => d.name === name).flatMap(printDef).join("\n");
@@ -76,13 +76,13 @@ describe("is refused", () => {
     for (const [i, [params, body, problem, fix]] of cases.entries()) {
       const taken = await read(RECURSION, `recursion-refused-${i}`, `export function f(${params}): boolean { ${body} }\n`);
       expect(taken.problems).toEqual([]);
-      const found = lowerFunctions(taken.fns, new Map(), () => "f").problems.map((p) => `${p.problem}\n${p.fix}`);
+      const found = (await lowered(`recursion-refused-${i}`, taken.fns)).problems.map((p) => `${p.problem}\n${p.fix}`);
       expect(found).toContain(`${problem}\n${fix}`);
     }
     // The reader asks for the test itself, as for any difference.
     const untested = await read(RECURSION, "recursion-untested", "export function f(n: Nat): boolean { return !f(n - 1); }\n");
     expect(untested.problems.map((p) => p.fix)).toEqual(["guard it: if (n >= 1) { ... }"]);
-    expect(lowerFunctions(untested.fns, new Map(), () => "f").problems.map((p) => [p.problem, p.fix])).toEqual(untested.fns.length ? [["f calls itself where Bend can't see that it ends", `${RULE}n can be 0 where it calls itself`]] : []);
+    expect((await lowered("recursion-untested", untested.fns)).problems.map((p) => [p.problem, p.fix])).toEqual(untested.fns.some((f) => f.name === "f") ? [["f calls itself where Bend can't see that it ends", `${RULE}n can be 0 where it calls itself`]] : []);
   }, T);
 
   test("where its result can pass what JavaScript holds exactly", async () => {

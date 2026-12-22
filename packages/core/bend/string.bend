@@ -246,3 +246,35 @@ def String.lemma.append_assoc(a, b, c):
     case SCon{+h, +t}:
       %String.lemma.append_assoc(t, b, c) : {SCon{h, String.append(String.append(t, b), c)} == SCon{h, _} : String}
       {==}
+
+# --- parts, replacing and order ------------------------------------------------
+
+law String.lemma.drop_zero:
+  for s: String
+  {String.drop(s, 0n) == s : String}
+
+def String.lemma.drop_zero(s):
+  match s:
+    case SNil{}: {==}
+    case SCon{h, t}: {==}
+
+law String.lemma.replace_first_here:
+  for t: String
+  for h: Char
+  for from: String
+  for to: String
+  {String.replace_first.go(t, h, from, to, True{}) == String.append(to, String.drop(SCon{h, t}, String.length(from))) : String}
+
+def String.lemma.replace_first_here(t, h, from, to):
+  match t:
+    case SNil{}: {==}
+    case SCon{next, rest}: {==}
+
+law String.lemma.none_before_empty:
+  for s: String
+  {Cmp.is_lt(String.unit_order.go(s, "", EQ{})) == False{} : Bool}
+
+def String.lemma.none_before_empty(s):
+  match s:
+    case SNil{}: {==}
+    case SCon{Chr{x}, t}: {==}

@@ -778,11 +778,18 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return isChoice(v) ? `(${spelled(path, v)})` : spelled(path, v);
   };
 
-  /** The condition that `a - b` stays at zero or above still needs here; undefined when it is shown. */
-  const guardAtLeast = (path: Path, a: Value, b: Value): string | undefined => {
-    const shown = isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi;
-    return shown ? undefined : `${compared(path, a)} >= ${compared(path, b)}`;
+  /** `a + b`, as a value to compare with. */
+  const plus = (a: Value, b: Value): Value => ({ v: "op", op: "nat.add", args: [a, b], at: a.at });
+
+  /** Whether `a` is shown to be at least `b` on `path`. A difference is, where what it takes from is at least `b` with what it takes away added. */
+  const isShownAtLeast = (path: Path, a: Value, b: Value): boolean => {
+    if (isAtLeast(path, keyOf(path, a), keyOf(path, b)) || numberOf(path, a).lo >= numberOf(path, b).hi) return true;
+    const [difference] = differencesIn(a);
+    return difference !== undefined && isShownAtLeast(path, difference.from, plus(b, difference.taken));
   };
+
+  /** The condition that `a - b` stays at zero or above still needs here; undefined when it is shown. */
+  const guardAtLeast = (path: Path, a: Value, b: Value): string | undefined => (isShownAtLeast(path, a, b) ? undefined : `${compared(path, a)} >= ${compared(path, b)}`);
 
   /** The condition arithmetic on `a` and `b` still needs here; undefined when it needs none. */
   const guardFor = (path: Path, op: Arithmetic, a: Value, b: Value): string | undefined => {
@@ -953,7 +960,6 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   /** `path` where `small` is below `big`, which is no 0 then: one more than `small` is at most `big`. A difference is at most what it takes from, so there `small` is below that too, also with what is taken away added to it. */
   const strictly = (path: Path, small: Value, big: Value): Path => {
     const { at } = small;
-    const plus = (a: Value, b: Value): Value => ({ v: "op", op: "nat.add", args: [a, b], at });
     const one: Value = { v: "lit", k: NAT, value: 1, at };
     const differences = differencesIn(big);
     const pairs = [{ less: small, more: big }, ...differences.flatMap(({ from, taken }) => [{ less: small, more: from }, { less: plus(taken, small), more: from }])];

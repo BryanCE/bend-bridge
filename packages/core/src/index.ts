@@ -21,7 +21,7 @@ export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDe
 export { bendTypeOf, declsByName, emitBend, INT_ALIAS } from "./emit-bend.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
 export { atMost, type Limiter } from "./at-most.ts";
-export { BendNotFoundError, bendBaseNames, bendVersion, nodeBend, startNodeBend, type BendPlace } from "./bend.ts";
+export { BendNotFoundError, bendBaseNames, bendVersion, checksAtOnce, nodeBend, startNodeBend, type BendPlace } from "./bend.ts";
 export { nodeFiles } from "./node-files.ts";
 export type { Bend, BendRun, Files, StartBend } from "./workspace.ts";
 export { checkText, compileModule, INT_BEND_PATH, intBendFile, LIST_BEND_PATH, listBendFile, MAP_BEND_PATH, mapBendFile, NAT_BEND_PATH, natBendFile, proveLaws, STRING_BEND_PATH, stringBendFile, type CompileResult, type ProveResult } from "./steps.ts";

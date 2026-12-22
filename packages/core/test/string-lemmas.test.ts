@@ -12,6 +12,9 @@ const LEMMAS: Readonly<Record<string, string>> = {
   append_empty: 'String.append(s, "") == s : String',
   empty_append: 'String.append("", s) == s : String',
   append_assoc: "String.append(String.append(a, b), c) == String.append(a, String.append(b, c)) : String",
+  drop_zero: "String.drop(s, 0n) == s : String",
+  replace_first_here: "String.replace_first.go(t, h, from, to, True{}) == String.append(to, String.drop(SCon{h, t}, String.length(from))) : String",
+  none_before_empty: 'Cmp.is_lt(String.unit_order.go(s, "", EQ{})) == False{} : Bool',
 };
 
 describe("string.bend", () => {

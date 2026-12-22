@@ -9,7 +9,7 @@ import { isArrowFunction, isCallExpression, isIdentifier, isParenthesizedExpress
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { type Advice, type Context, declOf, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { tagWritten } from "./narrowing.ts";
+import { tagWritten, usedIn } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
@@ -90,11 +90,13 @@ const mapUnder = (cx: Context, e: CallExpression, method: PropertyAccessExpressi
   return k.k === "map" ? { value, k } : cx.refuse(e, `\`${method.expression.getText()}\` is a ${kindName(k)}, and \`${method.name.text}\` is called on a Map`, OUTSIDE);
 };
 
-/** What `e`, a call of `get` or `has` on a map, gives. TypeScript always says that `get` can give undefined. */
+/** What `e`, a call of `get` or `has` on a map, gives. TypeScript always says that `get` can give undefined. Where a test around it says that the key is there, `get` gives the value that test opened. */
 const readByKey = async (cx: Context, e: CallExpression, by: ByKey, { value, k }: { readonly value: Value; readonly k: MapKind }, scope: Scope): Promise<Value | undefined> => {
   const [key, ...more] = e.arguments;
   if (!key || more.length) return cx.refuse(e, `\`${by}\` takes one key, and it is given ${e.arguments.length}`, `write \`stock.${by}(key)\``);
-  return by === "has" ? hasKey(cx, e, value, k, key, scope) : (await valueAt(cx, e, value, k, key, scope))?.value;
+  if (by === "has") return hasKey(cx, e, value, k, key, scope);
+  const read = await valueAt(cx, e, value, k, key, scope);
+  return read && usedIn(cx, scope, read.value);
 };
 
 /** A call of a `Map`'s `method` whose result is used, on `of`, which was read before it. */

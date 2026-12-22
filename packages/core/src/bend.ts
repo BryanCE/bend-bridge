@@ -9,6 +9,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 import type { Bend, BendRun, StartBend } from "./workspace.ts";
 
@@ -96,6 +97,12 @@ export function startNodeBend(place: BendPlace): StartBend {
     });
   };
 }
+
+/** The cores one run of Bend's checker keeps busy, about: it runs on several threads. */
+const CORES_PER_CHECK = 3;
+
+/** The most checks to run at once on this machine, at least one, so that together they ask for no more cores than it has. */
+export const checksAtOnce = (): number => Math.max(1, Math.floor(availableParallelism() / CORES_PER_CHECK));
 
 /** The installed Bend version, e.g. "2.0.40". */
 export function bendVersion(bend: Bend, cwd: string): string {

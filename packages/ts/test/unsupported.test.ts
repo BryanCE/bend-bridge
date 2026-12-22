@@ -168,8 +168,6 @@ test("a Set that leaves the function, holds what it can't compare, or is used in
     [`${NEW} const other = seen; return other.size;`, "`other` is a second name for the Set that `seen` holds", "use the first name, or start a new Set from its items: `new Set([...seen])`"],
     ["return new Set(names).size;", unheld("new Set(names)"), HOLD],
     ["return new Set(names).has(name) ? 1 : 0;", unheld("new Set(names)"), HOLD],
-    ["return [...new Set(names)].length;", unheld("new Set(names)"), HOLD],
-    ["return Array.from(new Set(names)).length;", unheld("new Set(names)"), HOLD],
     ["return ALLOWED.has(name) ? 1 : 0;", unheld("ALLOWED"), HOLD],
     ["let seen = new Set<string>(); seen = new Set(names); return seen.size;", unheld("new Set(names)"), HOLD],
     ["const seen = new Set<Point>(); return seen.size;", "a Set of records compares by identity", ID],

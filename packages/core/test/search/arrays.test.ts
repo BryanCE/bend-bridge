@@ -2,13 +2,14 @@
 // their list, and the laws a developer would write about them, found with the lemmas the build uses.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { availableParallelism, homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
 import type { How } from "../../src/find-proof.ts";
 import {
   atMost,
+  checksAtOnce,
   checkText,
   declsByName,
   emitAttempt,
@@ -125,7 +126,7 @@ describe("laws about array methods", () => {
   const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
   const bend = nodeBend(place);
   const startBend = startNodeBend(place);
-  const inTurn = atMost(availableParallelism() - 1);
+  const inTurn = atMost(checksAtOnce());
   const files = nodeFiles(process.platform);
   const imports: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
   /** The files of lemmas every build ships, in the build's order. */

@@ -131,12 +131,12 @@ describe("slice by a position from the end", () => {
   test("an array that nothing holds is named inside the expression, and computed once", async () => {
     const some = { v: "over", how: "filter", list: v("ns"), item: "n", k: NAT, body: op("nat.gt", v("n"), lit(NAT, 1)) };
     const NATS = { k: "array", item: NAT };
-    const held = { v: "over", how: "count", list: v("array"), k: NAT };
-    const once = (value: unknown, body: unknown) => ({ v: "bind", name: "array", k: NATS, value, body });
+    const held = { v: "over", how: "count", list: v("nat[]"), k: NAT };
+    const once = (value: unknown, body: unknown) => ({ v: "bind", name: "nat[]", k: NATS, value, body });
     const fromEnd = (places: number, none: unknown) => ({ v: "pick", cond: op("nat.ge", held, lit(NAT, places)), yes: op("nat.sub", held, lit(NAT, places)), no: none });
     await readsAs("search-slice-once", [
-      ["Nat[]", "ns.filter((n) => n > 1).slice(0, -1)", once(some, { v: "slice", list: v("array"), from: lit(NAT, 0), to: fromEnd(1, lit(NAT, 0)) })],
-      ["Nat | undefined", "ns.filter((n) => n > 1).at(-2)", once(some, { ...fromEnd(2, { v: "none", k: { k: "maybe", inner: NAT, style: "undefined" } }), yes: { v: "at", list: v("array"), index: op("nat.sub", held, lit(NAT, 2)) } })],
+      ["Nat[]", "ns.filter((n) => n > 1).slice(0, -1)", once(some, { v: "slice", list: v("nat[]"), from: lit(NAT, 0), to: fromEnd(1, lit(NAT, 0)) })],
+      ["Nat | undefined", "ns.filter((n) => n > 1).at(-2)", once(some, { ...fromEnd(2, { v: "none", k: { k: "maybe", inner: NAT, style: "undefined" } }), yes: { v: "at", list: v("nat[]"), index: op("nat.sub", held, lit(NAT, 2)) } })],
       ["Nat[]", "ns.filter((n) => n > 1).slice(1)", { v: "slice", list: some, from: lit(NAT, 1) }],
     ]);
   }, T);

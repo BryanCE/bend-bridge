@@ -44,7 +44,7 @@ describe("an array made from a count", () => {
   test("is refused where nothing says what is in it, or its callback takes what isn't there", async () => {
     const EMPTY = "fill it where it is made: `new Array<Nat>(n).fill(0)`, or `Array.from({ length: n }, (_, i) => i)`";
     const cases: readonly (readonly [ret: string, code: string, problem: string, fix: string])[] = [
-      ["unknown[]", "Array.from({ length: n })", "`Array.from({ length: n })` with no callback, which makes an array of `undefined`, isn't translated yet", "give each item: `Array.from({ length: n }, (_, i) => i)`"],
+      ["Nat[]", "Array.from({ length: n })", "`Array.from({ length: n })` with no callback, which makes an array of `undefined`, isn't translated yet", "give each item: `Array.from({ length: n }, (_, i) => i)`"],
       ["Nat[]", "new Array<Nat>(n)", "an array with nothing in its places (`new Array<Nat>(n)`) isn't translated yet", EMPTY],
       ["Nat[]", "Array(n)", "an array with nothing in its places (`Array(n)`) isn't translated yet", EMPTY],
       ["Nat[]", "new Array<Nat>(a, b)", "`new Array<Nat>(a, b)` isn't translated yet", "write the array's items: `[a, b]`"],

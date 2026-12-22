@@ -320,9 +320,9 @@ units or locale, so they are refused; the fix is to normalize outside the proven
     lemmas that simplify applied before a sum is sorted, a two-part filter condition split whole, and
     the hypothesis used at the values a loop carries on. Nineteen untuned trial modules build from
     scratch with every law found, 172 laws in all.
-    In progress, from a notes trial that finds 7 of 16: string lemmas, a hypothesis brought to normal
-    form, induction on a list that is a field, loops that carry two counters, and a known prefix cut
-    from a string.
+    Since then: string lemmas, a hypothesis brought to normal form, induction on a list that is a field
+    and loops that carry two counters in the search, and a known prefix or suffix cut from a string in
+    the reader. The trial modules have not been built again since.
 11. Open: whether a result that can pass 2^53 - 1 prints its condition beside the law or refuses the
     build. It refuses today, which refuses `price * qty` and every running total in a loop.
 12. Open: what a `throw` means for a law. It is refused today.

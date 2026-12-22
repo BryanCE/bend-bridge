@@ -161,7 +161,7 @@ describe("a top-level function passed by its name", () => {
   }, T);
 });
 
-test("a build proves laws about functions that use both, and they agree with the original", () => {
+test("a build proves laws about functions that use both, and about a value named inside an expression, and they agree with the original", () => {
   const dir = workCopy("local-build", "access");
   const src = (name: string) => join(dir, "src", name);
   for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
@@ -185,23 +185,40 @@ export function above(xs: Nat[], limit: Nat): Nat[] {
 export function big(xs: Nat[]): Nat[] {
   return xs.filter(isBig);
 }
+
+export function all_but_last(xs: Nat[]): Nat[] {
+  return big(xs).slice(0, -1);
+}
+
+export function squared(a: Nat, b: Nat): Nat {
+  if (a > 1000 || b > 1000) return 0;
+  return (a + b) ** 2;
+}
+
+export function doubled(xs: Nat[]): Nat {
+  const twice = (k: Nat): Nat => (k > 1000 ? 0 : k + k);
+  return twice(big(xs).length);
+}
 `,
   );
   writeFileSync(
     src("local.laws.ts"),
     `import { eq, law, type Nat } from "@bend-bridge/ts";
-import { above, big, capped } from "./local.ts";
+import { above, all_but_last, big, capped, doubled, squared } from "./local.ts";
 
 export const nothing_is_capped_to_nothing = law((limit: Nat) => eq(capped(0, 0, limit), 0));
 export const none_above = law((limit: Nat) => eq(above([], limit), []));
 export const only_the_big = law((xs: Nat[]) => eq(big([11, ...xs]), [11, ...big(xs)]));
+export const nothing_before_the_last = law(() => eq(all_but_last([11]), []));
+export const square_of_a_sum = law(() => eq(squared(2, 3), 25));
+export const two_for_each_big = law(() => eq(doubled([11, 5, 12]), 4));
 `,
   );
   const b = build(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
-  expect(functions.map((f) => f.name).sort()).toEqual(["above", "big", "capped"]);
+  expect(functions.map((f) => f.name).sort()).toEqual(["above", "all_but_last", "big", "capped", "doubled", "squared"]);
   // A sum past compiled Bend's whole numbers is compared with the reading only.
   for (const { compared } of functions) expect([compared.reading, compared.agreed + compared.beyondBend]).toEqual([compared.cases, compared.cases]);
 }, 240_000);

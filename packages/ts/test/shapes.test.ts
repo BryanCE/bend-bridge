@@ -1,10 +1,7 @@
 // How object spread, destructuring, tuples and top-level constants read into the host IR, in functions and in laws,
 // and which of them are refused.
 import { describe, expect, test } from "bun:test";
-import { join } from "node:path";
-import { declsByName, lowerFunctions } from "@bend-bridge/core";
-import { WORK } from "./helpers.ts";
-import { plain, read, typesOf, type Fixture } from "./read.ts";
+import { plain, read, lowered, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
 
@@ -495,8 +492,7 @@ export type Kind = "free" | "held" | "sold";
     const before = await readAll("shapes-tag-before", [["boolean", 'return s.days > 0 && s.kind === "held";'], ["boolean", "return r.seats > 0 && r.ok;"], ["Nat", "if (r.ok || on) return r.seats; return 0;"]]);
     expect(before.problems).toEqual([]);
     expect(plain(before.fns.find((f) => f.name === "f1")?.body)).toEqual([ret(op("bool.and", above(field("r", "seats")), is(v("r"), "Result", "true")))]);
-    const types = await typesOf(join(WORK, "shapes-tag-before", "src", "types.ts"), new Set());
-    const { problems } = lowerFunctions(before.fns, declsByName(types), (id) => id.replace(/.*#/, ""));
+    const { problems } = await lowered("shapes-tag-before", before.fns);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual([
       ...[["s", "days"], ["r", "seats"]].map(([name, part]) => [problem(name!, part!), `branch on ${name}'s tag first, and read the field inside the branch`]),
       // The body is read once more where `r.ok` is false.

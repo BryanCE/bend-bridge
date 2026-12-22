@@ -3,14 +3,15 @@
 // build wrote nothing). They run the built dist/, i.e. what ships.
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { basename, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
 import { nodeBend } from "@bend-bridge/core";
 
 export const PKG = resolve(import.meta.dir, "..");
 export const REPO = resolve(PKG, "..", "..");
-export const WORK = join(import.meta.dir, ".work");
+/** Where the running test file builds its copies: a folder of its own, so that test files run side by side share none. */
+export const WORK = join(import.meta.dir, ".work", basename(Bun.main, ".test.ts"));
 const CLI = join(PKG, "dist", "cli.js");
 const TSC = join(REPO, "node_modules", "typescript", "bin", "tsc");
 
@@ -63,7 +64,7 @@ export function copyExample(example: Example, dir: string, installedIn = dir): v
   symlinkSync(join(source, "node_modules"), join(installedIn, "node_modules"), "junction");
 }
 
-/** A fresh copy of `example` in test/.work/<name>. */
+/** A fresh copy of `example` in {@link WORK}, by `name`. */
 export function workCopy(name: string, example: Example = "payments"): string {
   const dir = join(WORK, name);
   copyExample(example, dir);
