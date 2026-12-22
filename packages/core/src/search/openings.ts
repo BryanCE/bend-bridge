@@ -7,7 +7,7 @@ import type { Refusal } from "../bend-failure.ts";
 import { natOf, printedLemma, readTerm, type Term } from "../bend-read.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { Arm, Opening } from "./candidate.ts";
-import { ofList, type PatternsOf } from "./shapes.ts";
+import { ofList, type Pattern, type PatternsOf } from "./shapes.ts";
 import { BOOL_DEFS, helperDef, termsIn, type Call } from "./terms.ts";
 
 /** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. Opening a type with one constructor isn't counted. */
@@ -37,6 +37,12 @@ export function awaited(call: Call): readonly Term[] {
   return isTranslated(call) ? args : [];
 }
 
+/**
+ * Whether `by`, which waits on a value, computes further once that is split into `patterns`. A translated def that matches a list goes over all of it, so a
+ * split leaves it waiting on the rest: only induction gets anywhere there.
+ */
+export const getsFurther = (by: Call, patterns: readonly Pattern[]): boolean => !(ofList(patterns) && isTranslated(by));
+
 /** The value inside a present optional, which a def that matches the optional matches next; any other term is itself. */
 const present = (x: Term): Term => (x.t === "ctor" && x.ctor === "Some" ? x.args[0] ?? x : x);
 
@@ -57,18 +63,14 @@ function* waitsOn({ expected, observed, context }: Refusal): Generator<Waited> {
   }
 }
 
-/**
- * The split of the first variable `goal`, refused in `arm`, waits on, where `choices` splits its type; undefined when there is none, or the arm has no more.
- * A translated def that matches a list goes over all of it, so a split of that list leaves it waiting on the rest: only induction gets anywhere there.
- */
+/** The split of the first variable `goal`, refused in `arm`, waits on, where `choices` splits its type; undefined when there is none, or the arm has no more. */
 export function openingFor(arm: Arm, goal: Refusal | undefined, choices: PatternsOf): Opening | undefined {
   if (!goal || arm.openings === MAX_OPENINGS) return undefined;
   const types = new Map(goal.context.map((c) => [c.name, c.type]));
   for (const { name, by } of waitsOn(goal)) {
     const patterns = choices(types.get(name) ?? "");
-    if (patterns && ofList(patterns) && isTranslated(by)) continue;
     const origin = arm.origins.get(name);
-    if (patterns && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
+    if (patterns && getsFurther(by, patterns) && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
   }
   return undefined;
 }

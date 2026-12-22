@@ -1,23 +1,56 @@
-// Laws stuck on a list, or on what a call gives: a job queue that starts, finishes and counts its jobs.
+// Laws stuck on a list, or on what a call gives, about a job queue: a list is split into empty and one with a first item, and a call's result into its cases.
 import { expect, test } from "bun:test";
-import type { Value } from "../../src/index.ts";
-import { at, field, finish, gate, hasRoom, JOBS, listLemmas, LIMIT, lawWithDefs, make, NAT, natLemmas, of, op, OUTCOME, PROVEN, QUEUE, search, size, start, STRING, T, v } from "./fixtures.ts";
+import type { BendLaw, Value } from "../../src/index.ts";
+import { at, field, finish, gate, hasRoom, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, make, NAT, natLemmas, of, op, OUTCOME, PROVEN, QUEUE, search, size, start, STRING, T, v } from "./fixtures.ts";
 
 const queue = v("queue");
-const lemmas = [...natLemmas, ...listLemmas];
-const succeeded = make(OUTCOME, "true");
+const failed = field("queue", "failed");
 const failedOf = (of: Value): Value => ({ v: "field", of, field: "failed", at });
+const succeeded = make(OUTCOME, "true");
+const searchQueue = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...listLemmas]);
 
-const A = lawWithDefs("a_full_queue_starts_nothing", { queue: QUEUE }, of(start, queue), queue, [op("bool.not", of(hasRoom, queue))], QUEUE);
-const B = lawWithDefs("a_success_keeps_the_failed", { queue: QUEUE, id: STRING }, failedOf(of(finish, queue, v("id"), succeeded)), field("queue", "failed"), [], JOBS);
-const C = lawWithDefs("starting_keeps_the_size", { queue: QUEUE }, of(size, of(start, queue)), of(size, queue), [], NAT);
+const fullStartsNothing = lawWithDefs("a_full_queue_starts_nothing", { queue: QUEUE }, of(start, queue), queue, [op("bool.not", of(hasRoom, queue))], QUEUE);
+const successKeepsFailed = lawWithDefs("a_success_keeps_the_failed", { queue: QUEUE, id: STRING }, failedOf(of(finish, queue, v("id"), succeeded)), failed, [], JOBS);
+const sizeStays = lawWithDefs("starting_keeps_the_size", { queue: QUEUE }, of(size, of(start, queue)), of(size, queue), [], NAT);
+const noFailed: Value = { v: "list", k: JOB, items: [], at };
+const noneIsEmpty = lawWithDefs("a_count_of_none_is_empty", { queue: QUEUE }, failed, noFailed, [op("nat.eq", jobCount(failed), lit(NAT, 0))], JOBS);
 
-test.each([{ name: "A", ...A }, { name: "B", ...B }, { name: "C", ...C }])("probe $name", ({ l, module }) => {
-  const tried: string[] = [];
-  const r = search([l], LIMIT, module, lemmas, undefined, tried);
-  console.log(r.attempts, r.found.map((f) => [f.law.name, f.law.params, f.body.join("\n"), f.how]));
-  for (const x of r.open) console.log(x.output);
-  if (r.open.length) console.log(tried.join("\n---\n"));
-  expect(r.open).toEqual([]);
-  expect(gate([l], r.found, module)).toBe(PROVEN);
+test("a list field whose first item and rest the goal reads is split where the goal waits on it, and its first item opened", () => {
+  const { l, module } = fullStartsNothing;
+  const { found, open } = searchQueue(l, module);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["queue", "queue.waiting"], uses: [] }]);
+  const lines = found[0]!.body.map((line) => line.trim());
+  expect(lines).toContain("case Nil{}: {==}");
+  expect(lines).toContain("case Con{queue_waiting_head, +queue_waiting_tail}:");
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("a goal that waits on the job a helper finds is split on whether there is one, and each side is told which", () => {
+  const { l, module } = successKeepsFailed;
+  const { found, open } = searchQueue(l, module);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([[`${l.name}.helper1`, l.name], [l.name, undefined]]);
+  const [helper] = found;
+  expect(helper!.law.params[0]).toEqual({ name: "b", type: "Maybe<&2, T.Job>" });
+  expect(helper!.law.params.at(-1)).toEqual({ name: "e", type: "{P.finish.find_j(queue_running, id, Unit{}) == b : Maybe<&2, T.Job>}" });
+  expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses: [] });
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("a list whose length a condition compares with a number written out is split, and its side with an item refuted", () => {
+  const { l, module } = noneIsEmpty;
+  const { found, open } = searchQueue(l, module);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["queue", "queue.failed"], uses: [] }]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("a law that needs two facts about lists in one arm, and one that `xs.slice(0)` is `xs`, which no shipped lemma says, stays open, inside the limit of its own turn and its helper laws'", () => {
+  const { l, module } = sizeStays;
+  const { found, refuted, open, attempts } = searchQueue(l, module);
+  expect(found).toEqual([]);
+  expect(refuted).toEqual([]);
+  expect(open.map((o) => o.law)).toEqual([l]);
+  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
 }, T);

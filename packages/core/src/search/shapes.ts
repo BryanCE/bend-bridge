@@ -23,7 +23,7 @@ type Slot = { readonly name: string; readonly read: string } & (
 );
 
 /** One constructor a variable is split into: its Bend name, and its fields. */
-type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] };
+export type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] };
 
 /** Whether these are the constructors of a list. */
 export const ofList = (patterns: readonly Pattern[]): boolean => patterns.some((p) => p.ctor === "Con");

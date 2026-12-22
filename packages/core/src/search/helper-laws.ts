@@ -9,7 +9,8 @@ import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts"
 import { freshName } from "../lower-host.ts";
 import { COMPUTE, isEquation } from "./candidate.ts";
 import { NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
-import { awaited, isTranslated } from "./openings.ts";
+import { awaited, getsFurther, isTranslated } from "./openings.ts";
+import type { Pattern } from "./shapes.ts";
 import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /** A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them. */
@@ -211,8 +212,8 @@ export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper
 const callsInside = (x: Term): readonly Call[] =>
   childrenOf(x).flatMap((at) => [...callsInside(at), ...(at.t === "call" && !BOOL_DEFS.has(at.fn) ? [at] : [])]);
 
-/** The Bend type of what a call gives where a proof can split that into two cases or more; undefined for any other call. */
-export type SplitResult = (at: Call) => string | undefined;
+/** The Bend type of what a call gives, and its constructors, where a proof can split that into two cases or more; undefined for any other call. */
+export type SplitResult = (at: Call) => { readonly gives: string; readonly patterns: readonly Pattern[] } | undefined;
 
 /**
  * The helper laws about what a refused goal of Bend type `type` is stuck on, wherever it is in the goal, the innermost first: one for each call in it whose result
@@ -223,11 +224,12 @@ export type SplitResult = (at: Call) => string | undefined;
 export function* resultHelpers(stuck: Stuck, type: string, splitResult: SplitResult): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  const waitedOn = new Set(sides.flatMap((side) => [...termsIn(side)]).flatMap((at) => (at.t === "call" ? awaited(at) : [])).map(showTerm));
+  const waiting = sides.flatMap((side) => [...termsIn(side)]).flatMap((by) => (by.t === "call" ? awaited(by).map((on) => ({ by, on: showTerm(on) })) : []));
   const calls = new Map(sides.flatMap(atomsOf).flatMap(callsInside).map((at) => [showTerm(at), at]));
   for (const [text, call] of calls) {
-    const gives = splitResult(call);
-    if (gives === BOOL || (gives !== undefined && isTranslated(call) && waitedOn.has(text))) yield helperOn({ call, gives }, sides, stuck, together(stuck.inHand), type);
+    const { gives, patterns } = splitResult(call) ?? {};
+    if (gives === undefined || patterns === undefined) continue;
+    if (gives === BOOL || (isTranslated(call) && waiting.some(({ by, on }) => on === text && getsFurther(by, patterns)))) yield helperOn({ call, gives }, sides, stuck, together(stuck.inHand), type);
   }
 }
 

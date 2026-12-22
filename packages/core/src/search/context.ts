@@ -70,7 +70,8 @@ function factOf({ law, helps }: FoundProof): readonly Fact[] {
 /** What each call in the goals of `law` gives, where a proof can split it. */
 export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitResult => (at) => {
   const gives = resultOf(at, (fn) => typeOf(fn, law));
-  return gives !== undefined && (ways.choices(gives)?.length ?? 0) > 1 ? gives : undefined;
+  const patterns = gives === undefined ? undefined : ways.choices(gives);
+  return gives !== undefined && patterns && patterns.length > 1 ? { gives, patterns } : undefined;
 };
 
 /** A search over `input` that has found nothing yet. */
