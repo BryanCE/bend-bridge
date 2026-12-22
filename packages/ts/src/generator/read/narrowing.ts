@@ -73,7 +73,7 @@ type Cases = Extract<Value, { v: "cases" }>;
 /** The value that `e` chooses by the case of the union value `of`, which goes by `name` in each one. */
 const chosenByCase = (cx: Context, e: Node, { value: on, k: type }: Operand, name: string, { arms, otherwise }: Pick<Cases, "arms" | "otherwise">): Cases => ({ v: "cases", on, name, type, arms, otherwise, at: cx.where(e) });
 
-/** The tag of the union value `of`, which `e` reads, as text of type `k`: the literal of the case that `of` is. */
+/** The tag of `of`, a union's value or one of a set of string literals, which `e` reads, as text of type `k`: the literal of the case that `of` is. */
 export const tagWritten = (cx: Context, e: Node, of: Operand, k: K, scope: Scope): Value | undefined => {
   const arms = tagsOf(of.k, cx.decls).map((tag) => ({ tags: [tag], value: { v: "lit", k, value: tag, at: cx.where(e) } as const }));
   const last = arms.pop();

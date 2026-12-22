@@ -8,7 +8,8 @@ import type { CallExpression, Expression, NewExpression, PropertyAccessExpressio
 import { isIdentifier } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Context, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Context, declOf, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { tagWritten } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
@@ -45,11 +46,13 @@ export const isOnMap = async (cx: Context, method: PropertyAccessExpression): Pr
 /** Why `method`, called on a line of its own, is refused; undefined when it isn't a method of a `Map`, or is one that is translated. */
 export const mapMethodRefusal = async (cx: Context, method: PropertyAccessExpression): Promise<Refusal | undefined> => ((await isOnMap(cx, method)) ? noMapMethod(method.name.text) : undefined);
 
-/** `e` read as a key of a map. */
+/** `e` read as a key of a map. One of a set of string literals is the text of the literal it is. */
 export const keyIn = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {
   const read = plainOnly(cx, e, await cx.read.operand(cx, e, STRING, scope), scope);
   if (!read) return undefined;
-  return read.k.k === "string" ? read.value : cx.refuse(e, `\`${bare(e).getText()}\` is a ${kindName(read.k)}, and a map's key is a string`, "use a string as the key");
+  if (read.k.k === "string") return read.value;
+  const written = declOf(cx, read.k)?.kind === "enum" ? tagWritten(cx, e, read, STRING, scope) : undefined;
+  return written ?? cx.refuse(e, `\`${bare(e).getText()}\` is a ${kindName(read.k)}, and a map's key is a string`, "use a string as the key");
 };
 
 /** The value `map`, of type `k`, has at `key`, which `read` writes: absent where it has no such key. */

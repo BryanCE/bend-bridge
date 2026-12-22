@@ -626,6 +626,25 @@ test("a string's length against 0 or 1 is the comparison with the empty string, 
   expect(lawOf("empty_has_no_length")).toMatchObject({ given: [isEmpty(v("s"))], lhs: isEmpty(v("s")), k: { k: "bool" } });
 });
 
+test("a string's length is its count of UTF-16 units, a Nat, anywhere but in a test for the empty string", async () => {
+  const size = op("string.length", v("s"));
+  const cases: readonly (readonly [code: string, value: unknown])[] = [
+    ["s.length", size],
+    ["s.length > 1", op("nat.gt", size, nat(1))],
+    ["s.length === 2", op("nat.eq", size, nat(2))],
+    ["3 <= s.trim().length", op("nat.le", nat(3), op("string.length", op("string.trim", v("s"))))],
+    ["Math.max(s.length, 1) + 1", op("nat.add", op("nat.max", size, nat(1)), nat(1))],
+    ["s.length < signed", op("int.lt", op("int.from_nat", size), v("signed"))],
+    ["`${s.length}`", op("nat.show", size)],
+    ["nick?.length", { v: "when", of: v("nick"), name: "string", some: { v: "some", value: op("string.length", v("string")), k: orUndefined(NAT) }, none: { v: "none", k: orUndefined(NAT) } }],
+    ["names.toSorted((x, y) => x.length - y.length)", { v: "sort", list: v("names"), first: "x", second: "y", k: STRING, body: op("nat.le", op("string.length", v("x")), op("string.length", v("y"))) }],
+    ["s.length === 0", op("string.eq", v("s"), text(""))],
+  ];
+  const { fns, problems } = await read(METHODS, "methods-length", cases.map(([code], i) => `export function f${i}(s: string, signed: Int, nick: string | undefined, names: string[]): boolean { const out = ${code}; return true; }\n`).join(""));
+  expect(problems).toEqual([]);
+  for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body[0])]).toMatchObject([code, { s: "let", value }]);
+}, T);
+
 test("Int arithmetic, comparisons and negative literals", () => {
   expect(returned("change")).toEqual(op("int.sub", v("a"), v("b")));
   expect(returned("sums")).toEqual(op("int.neg", op("int.add", v("a"), v("b"))));
@@ -655,7 +674,6 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const WRITE = "write the callback as (x) => <expression>";
   const WRITE_REDUCER = "write the callback as (acc, x) => <expression>";
   const OUTSIDE = "compute it outside the proven function and pass the result in";
-  const COMPARE_EMPTY = `${OUTSIDE}; to test for an empty string, compare with ""`;
   const CONVERT = "convert it outside the proven function";
   const LOOP = "write a for...of loop";
   const SAME = "compare two values of the same type";
@@ -669,7 +687,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const TAKES_ARRAY = ["a callback that takes the array itself isn't translated yet", "read the array by its own name"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
   const asText = (value: string, k: string) => `\`${value}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`;
-  const units = (value: string) => `\`${value}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`;
+  const byUnits = (form: string) => [`\`${form}\` reads a string by UTF-16 position, and Bend has characters`, OUTSIDE] as const;
+  const lengthOfTag = ["`role` is a Role, and `length` takes only strings", "take a string in its place"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return ns.some((n, i, all) => n > i);", ...TAKES_ARRAY],
     ["return ns.some((n, i = 1) => n > i);", "a callback parameter that isn't a plain name isn't translated yet", WRITE],
@@ -717,10 +736,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["const one = ns[i]; return on;", "`i` is a Int, and a position in an array is a Nat", POSITIONS],
     ["const some = ns.slice(a, small); return on;", "`small` is a U32, and a position in an array is a Nat", POSITIONS],
     ["const one = gaps[0]; return on;", "`gaps[0]` reads an item that may itself be absent, so an absent item and a position past the end look the same", "put the optional value in a record, and make a list of those"],
-    ["const one = name[0]; return on;", "indexing a string (`name[0]`) isn't translated yet", INDEX_ARRAY],
+    ...["name[0]", "name[a]", "role[0]", "name.at(0)", "name.charAt(a)", "name.charCodeAt(0)", "name.codePointAt(0)", "name.substring(1)", "name.substr(1, 2)", "name.slice(1)", "name.slice()"].map((form) => [`const part = ${form}; return on;`, ...byUnits(form)] as const),
     ['const one = team["roles"]; return on;', 'indexing a Team (`team["roles"]`) isn\'t translated yet', INDEX_ARRAY],
     ["const [, second] = ns; return on;", "a hole in an array pattern (`[, b]`) isn't translated yet", "read the item by its position, e.g. `const b = xs[1]`"],
-    ["const [first = 1] = ns; return on;", "a default in an array pattern (`[a = 1]`) isn't translated yet", "take the item, and write `??` with its default where you use it"],
     ["const [[first]] = rows; return on;", "a nested pattern isn't translated yet", "name the item, test it for undefined if it can be that, and then read it"],
     ["const label = ns.join(); return on;", ...OF_STRINGS],
     ['const label = roles.join(","); return on;', ...OF_STRINGS],
@@ -738,11 +756,8 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ['return name.includes("a", 1);', "`includes` with a position isn't translated yet", WHOLE],
     ['return role.startsWith("o");', "`role` is a Role, and `startsWith` takes only strings", EACH_LITERAL],
     ["return name.includes(role);", "`role` is a Role, and `includes` takes only strings", EACH_LITERAL],
-    ["return name.length > 1;", units("name.length"), COMPARE_EMPTY],
-    ["return name.length === 2;", units("name.length"), COMPARE_EMPTY],
-    ["const size = name.length; return on;", units("name.length"), COMPARE_EMPTY],
-    ["return role.length === 0;", units("role.length"), OUTSIDE],
-    ["return role.length > 1;", units("role.length"), OUTSIDE],
+    ["return role.length === 0;", ...lengthOfTag],
+    ["return role.length > 1;", ...lengthOfTag],
     ["return i < small;", "< mixes Int and U32", "keep the two apart: bend-ts has no conversion yet"],
     ["return ns.includes(small);", "`includes` compares a Nat with a U32", SAME],
   ];

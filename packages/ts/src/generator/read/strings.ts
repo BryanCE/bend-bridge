@@ -1,5 +1,5 @@
 /**
- * A string's methods: whether it starts with, ends with or holds another, the string without the white space around it, and the parts it splits into. And the string an array of them joins to.
+ * A string's length and methods: whether it starts with, ends with or holds another, the string without the white space around it, and the parts it splits into. And the string an array of them joins to.
  *
  * @module
  */
@@ -59,11 +59,17 @@ const splitting: TextReader = (cx, { e, method, of, scope }) => {
   return Promise.resolve(parts());
 };
 
+/** Refuse `e`, which reads part of a string by position. JavaScript counts those in UTF-16 units, and one can be half a character. */
+export const refuseByUnits = (cx: Context, e: Expression): undefined => cx.refuse(e, `\`${bare(e).getText()}\` reads a string by UTF-16 position, and Bend has characters`, PASS_RESULT);
+
+/** A method that takes positions. */
+const byUnits: TextReader = (cx, { e, of }) => Promise.resolve(of && refuseByUnits(cx, e));
+
 /** A method whose answer depends on Unicode's tables or on the locale. */
 const byLocale: TextReader = (cx, { e, method, of }) => Promise.resolve(of && cx.refuse(e, `${method.name.text} follows Unicode and locale rules Bend has no copy of`, PASS_RESULT));
 
 /** How each method of a string is read, by its name, those with a refusal of their own included. A new method adds a row. */
-const METHODS: ReadonlyMap<string, TextReader> = new Map([
+const METHODS: ReadonlyMap<string, TextReader> = new Map<string, TextReader>([
   ["startsWith", testing("string.starts_with")],
   ["endsWith", testing("string.ends_with")],
   ["includes", testing("string.includes")],
@@ -71,6 +77,7 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map([
   ["trimStart", trimming("string.trim_start")],
   ["trimEnd", trimming("string.trim_end")],
   ["split", splitting],
+  ...["at", "charAt", "charCodeAt", "codePointAt", "slice", "substring", "substr"].map((name) => [name, byUnits] as const),
   ["toUpperCase", byLocale],
   ["toLowerCase", byLocale],
   ["localeCompare", byLocale],
@@ -80,6 +87,12 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map([
 export const textMethodOf = async (cx: Context, method: PropertyAccessExpression): Promise<TextReader | undefined> => {
   const reader = METHODS.get(method.name.text);
   return reader && (await isAll(cx, method.expression, TypeFlags.StringLike)) ? reader : undefined;
+};
+
+/** `s.length`, which `e` writes, on the string `of`: how many UTF-16 units it has, in Bend too. */
+export const lengthOfText = (cx: Context, e: PropertyAccessExpression, of: Operand, scope: Scope): Value | undefined => {
+  const text = textOnly(cx, e.expression, "length", of, TAKE_TEXT, scope);
+  return text && { v: "op", op: "string.length", args: [text], at: cx.where(e) };
 };
 
 /** `xs.join(between)`, on `list`, whose items are of type `k`. With nothing `between`, JavaScript puts a comma there. */

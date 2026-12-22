@@ -145,7 +145,7 @@ You trust these parts, and nothing proves them:
 | `&&`, `\|\|`, `!` on booleans | `!a && (a \|\| b)` |
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
 | `const`, `let` and assignment | `let k = n; if (k < 10) k += 1;` |
-| object destructuring | `const { id } = order;` |
+| object destructuring, with defaults for what may be `undefined` | `const { id } = order;`, `const { name, nickname = "friend" } = user;` |
 | a top-level constant: a literal, a list, or a lookup table | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]` |
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
@@ -171,14 +171,14 @@ You trust these parts, and nothing proves them:
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
-| strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes`, `trim`, `trimStart`, `trimEnd`, and `split` by a literal | `` `${first} ${last}` ``, `sku.startsWith("gift-")`, `line.trim().split(",")` |
+| strings: `===`, `!==`, `+`, templates, `length`, `startsWith`, `endsWith`, `includes`, `trim`, `trimStart`, `trimEnd`, and `split` by a literal | `` `${first} ${last}` ``, `name.length <= 20`, `sku.startsWith("gift-")`, `line.trim().split(",")` |
 | a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | generic functions, one translation per concrete type a law or caller uses | `first<string>(names)` |
 | generic type aliases used at a concrete type | `Result<Nat>`, `Page<Order>` |
 | string enums | `user.level === Level.Pro` |
-| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `xs.slice(1)`, `xs.slice()` |
+| an item by position, with `noUncheckedIndexedAccess` on | `xs[0]`, `xs[xs.length - 1]`, `xs.at(-1)`, `const [first, ...rest] = xs`, `const [first = 0] = xs`, `xs.slice(1)`, `xs.slice()` |
 
 A function that a selected function calls is translated with it and needs no tag. Export every named
 type your functions use, because the generated code names it. A type written inline in a signature,
@@ -196,7 +196,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `throw`, `try` | Bend is pure, so a function only returns. | Return a union case for the error. |
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
-| `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. `s.length === 0` and `s.length > 0` are fine: they only ask whether the string is empty. | Compute it outside, and pass the result in. |
+| `<` on a string, or a part of one by position: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)` | JavaScript goes by UTF-16 units, and Bend has characters. | Compute it outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
 | `do...while`, a `while` or `for` that doesn't count up by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
 

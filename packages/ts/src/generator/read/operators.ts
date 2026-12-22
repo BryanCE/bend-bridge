@@ -5,14 +5,14 @@
  */
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
-import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
+import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
 import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { type Advice, type Arithmetic, type Context, declOf, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
 import { toldBy, whenPresent } from "./narrowing.ts";
-import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, widened } from "./optional.ts";
+import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, widened } from "./optional.ts";
 import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
@@ -222,18 +222,22 @@ const opposite = async (cx: Context, e: PrefixUnaryExpression, scope: Scope): Pr
   return read && { v: "op", op: "bool.not", args: [read], at: cx.where(e) };
 };
 
-/** `x ?? fallback`: one type on both sides, where the fallback may be absent too. */
+/** `of` where it is present, and else what `fallback` writes, which may be absent too: one type on both sides of the `form` that `e` writes. */
+export const orElse = (cx: Context, e: Node, form: string, of: Openable, fallback: Expression, scope: Scope): Promise<Value | undefined> =>
+  whenPresent(cx, e, of, scope, async (inner) => {
+    const read = await cx.read.operand(cx, fallback, inner.k, scope);
+    if (!read) return undefined;
+    const none = widened(read, inner.k);
+    const why = unlikeSides(form, inner.k, none.k);
+    return why ? cx.refuse(e, ...why) : { some: lifted(inner, none.k).value, none: none.value };
+  });
+
+/** `x ?? fallback`. */
 const fallenBack = async (cx: Context, e: BinaryExpression, scope: Scope): Promise<Value | undefined> => {
   const of = await cx.read.operand(cx, e.left, undefined, scope);
   if (!of) return undefined;
   if (!isOpenable(of)) return cx.refuse(e, `\`${e.left.getText()}\` is a ${kindName(of.k)}, which is never absent`, "remove the `??` and what follows it");
-  return whenPresent(cx, e, of, scope, async (inner) => {
-    const read = await cx.read.operand(cx, e.right, inner.k, scope);
-    if (!read) return undefined;
-    const none = widened(read, inner.k);
-    const why = unlikeSides("??", inner.k, none.k);
-    return why ? cx.refuse(e, ...why) : { some: lifted(inner, none.k).value, none: none.value };
-  });
+  return orElse(cx, e, "??", of, e.right, scope);
 };
 
 /** What `v`, read from `e`, is compared by: its own value, or the tag of `of` when it is a union's tag or a string-literal type. */
@@ -274,7 +278,7 @@ export const related = (cx: Context, e: Expression, token: string, by: Compariso
   return negatedIf(how.negated, { v: "op", op: how.op, args: [left.value, right.value], at }, at);
 };
 
-/** How each comparison of a string's length that only asks whether it is empty compares the string with `""`. JavaScript and Bend count a string differently, but both count 0 for the empty one alone. */
+/** How each comparison of a string's length that only asks whether it is empty compares the string with `""`. Bend tells a string from the empty one with no count, which leaves a proof less to do. */
 const EMPTINESS: ReadonlyMap<string, "eq" | "ne"> = new Map([
   ["eq 0", "eq"],
   ["lt 1", "eq"],

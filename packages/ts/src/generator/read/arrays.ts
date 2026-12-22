@@ -17,7 +17,7 @@ import { comparing, noComparison, noLiteral, pickedBy, related, unlike } from ".
 import { openedIn, sameRead } from "./narrowing.ts";
 import { forPlace, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
-import { textsJoined } from "./strings.ts";
+import { refuseByUnits, textsJoined } from "./strings.ts";
 import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
@@ -73,7 +73,7 @@ const positionIn = async (cx: Context, e: Expression, scope: Scope): Promise<Val
     : cx.refuse(e, `\`${bare(e).getText()}\` is a negative position`, WHOLE_POSITIONS);
 
 /** The item at position `index`, which `read` writes: absent past the array's end. */
-const itemAt = (cx: Context, read: Node, { list, item }: Items, index: Value): Operand | undefined =>
+export const itemAt = (cx: Context, read: Node, { list, item }: Items, index: Value): Operand | undefined =>
   item.k === "maybe"
     ? cx.refuse(read, `\`${read.getText()}\` reads an item that may itself be absent, so an absent item and a position past the end look the same`, "put the optional value in a record, and make a list of those")
     : { value: { v: "at", list, index, at: cx.where(read) }, k: optionalOf(item) };
@@ -121,7 +121,7 @@ const saidAbsent = async (cx: Context, read: Node, of: Operand): Promise<Operand
   return cx.refuse(read, `\`${read.getText()}\` can be undefined, and TypeScript doesn't say so here`, `turn on noUncheckedIndexedAccess in your tsconfig${of.value.v === "lookup" ? "" : ", or loop over the array with for...of"}`);
 };
 
-/** The item that `name`, in an array pattern, takes at position `index`. */
+/** The item that `name`, in an array pattern, takes at position `index`, with no default for one that is absent. */
 export const itemNamed = async (cx: Context, name: Identifier, items: Items, index: Value): Promise<Operand | undefined> => {
   const read = itemAt(cx, name, items, index);
   return read && saidAbsent(cx, name, read);
@@ -132,6 +132,7 @@ const partAt = async (cx: Context, e: ElementAccessExpression, { value: of, k }:
   if (k.k === "map" && k.style === "record") return valueAt(cx, e, of, k, e.argumentExpression, scope);
   const tuple = tupleIn(cx, k);
   if (tuple) return tupleIndexed(cx, e, of, tuple);
+  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return refuseByUnits(cx, e);
   if (k.k !== "array") return refuseForm(cx, e, { what: `indexing a ${kindName(k)} (\`${e.getText()}\`)`, fix: `index an array, or ${PASS_RESULT}` });
   const index = await positionIn(cx, e.argumentExpression, scope);
   if (!index) return undefined;

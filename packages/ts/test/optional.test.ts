@@ -1,5 +1,5 @@
 // How values that may be absent read into the host IR, in functions and in laws: `undefined` and `null`, tests for them,
-// `??`, `?.` and optional fields, and which uses of an optional value are refused.
+// `??`, `?.`, optional fields and a default in a pattern, and which uses of an optional value are refused.
 import { describe, expect, test } from "bun:test";
 import { plain, read, type Fixture } from "./read.ts";
 
@@ -7,11 +7,12 @@ const T = { timeout: 60_000 };
 
 const OPTIONAL: Fixture = {
   file: "optional",
-  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, PaymentEvent, Receipt } from "./types.ts";\n',
+  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, Loose, PaymentEvent, Receipt } from "./types.ts";\n',
   types: `
 export interface Coupon { percent: Nat; label?: string }
 export interface Receipt { totalCents: Nat; note?: string; memo: string | null }
 export interface Basket { coupon?: Coupon; receipt: Receipt; memo: string | null; codes?: Nat[] }
+export interface Loose { either?: string | null }
 `,
 };
 
@@ -232,6 +233,59 @@ describe("`?.`", () => {
   }, T);
   test("a const holds it, with its optional type", async () => {
     expect(await bodyOf("local")).toEqual([{ s: "let", name: "percent", k: maybe(NAT), value: percent }, branch("percent", "none", [ret(nat(0))]), ret(v("percent"))]);
+  }, T);
+});
+
+describe("a default in a pattern", () => {
+  const PARAMS = "on: boolean, r: Receipt, rs: Receipt[], basket: Basket, loose: Loose, ns: Nat[], pair: [Nat, string | undefined]";
+  const functions = (bodies: readonly string[]): string => bodies.map((code, i) => `export function f${i}(${PARAMS}): boolean { ${code} }\n`).join("");
+
+  test("is read as `??` on the field or the item is, whatever holds the pattern", async () => {
+    const pairs: readonly (readonly [pattern: string, written: string])[] = [
+      ['const { note = "none" } = r; return note === "a";', 'const note = r.note ?? "none"; return note === "a";'],
+      ['let { note: all = "none", totalCents } = r; all += "!"; return all === "a" && totalCents > 1;', 'let all = r.note ?? "none"; let totalCents = r.totalCents; all += "!"; return all === "a" && totalCents > 1;'],
+      ['const { receipt: { totalCents, note = "x" } } = basket; return note === "a" && totalCents > 1;', 'const totalCents = basket.receipt.totalCents; const note = basket.receipt.note ?? "x"; return note === "a" && totalCents > 1;'],
+      ["const { receipt: { totalCents }, codes = [totalCents] } = basket; return codes.length > 1;", "const totalCents = basket.receipt.totalCents; const codes = basket.codes ?? [totalCents]; return codes.length > 1;"],
+      ["const { coupon: { percent } = { percent: 5 } } = basket; return percent > 1;", "const percent = (basket.coupon ?? { percent: 5 }).percent; return percent > 1;"],
+      ["const { note = undefined } = r; return note === undefined;", "const note = r.note ?? undefined; return note === undefined;"],
+      ["const [first = 0, second = first] = ns; return first > second;", "const first = ns[0] ?? 0; const second = ns[1] ?? first; return first > second;"],
+      ['const [n, label = "x"] = pair; return label === "a" && n > 1;', 'const n = pair[0]; const label = pair[1] ?? "x"; return label === "a" && n > 1;'],
+      ['for (const { note = "x" } of rs) if (note === "a") return true; return on;', 'for (const receipt of rs) { const note = receipt.note ?? "x"; if (note === "a") return true; } return on;'],
+    ];
+    const bodiesOf = async (name: string, side: 0 | 1) => {
+      const { fns, problems } = await read(OPTIONAL, name, functions(pairs.map((pair) => pair[side])));
+      expect(problems).toEqual([]);
+      return pairs.map((_, i) => plain(fns.find((f) => f.name === `f${i}`)?.body));
+    };
+    const [patterns, written] = await Promise.all([bodiesOf("optional-defaults", 0), bodiesOf("optional-defaults-written", 1)]);
+    expect(patterns).toEqual(written);
+    expect(patterns[0]).toEqual([{ s: "let", name: "note", k: STRING, value: when(field("r", "note"), "string", v("string"), text("none")) }, ret(op("string.eq", v("note"), text("a")))]);
+  }, T);
+
+  test("is read the same in a parameter", async () => {
+    const { fns, problems } = await read(OPTIONAL, "optional-default-parameter", 'export function pattern({ note = "x" }: Receipt): string { return note; }\nexport function written(receipt: Receipt): string { const note = receipt.note ?? "x"; return note; }\n');
+    expect(problems).toEqual([]);
+    const [pattern, written] = ["pattern", "written"].map((name) => fns.find((f) => f.name === name));
+    expect(plain([pattern?.params, pattern?.body])).toEqual(plain([written?.params, written?.body]));
+  }, T);
+
+  test("never runs where the type has no undefined, so the field is read as it is", async () => {
+    const { fns, problems } = await read(OPTIONAL, "optional-default-unused", functions(["const { totalCents = 5 } = r; return totalCents > 1;"]));
+    expect(problems).toEqual([]);
+    expect(plain(fns.find((f) => f.name === "f0")?.body[0])).toEqual({ s: "let", name: "totalCents", k: NAT, value: field("r", "totalCents") });
+  }, T);
+
+  test("is refused where the value can be null, and where the default itself is", async () => {
+    const LEAVES_NULL = ["a default in a pattern leaves null as it is", "write const x = v.field ?? d"] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ['const { memo = "x" } = r; return on;', ...LEAVES_NULL],
+      ['const { either = "x" } = loose; return on;', ...LEAVES_NULL],
+      ['const { receipt: { memo = "x" } } = basket; return on;', ...LEAVES_NULL],
+      ['const { note = "a".toUpperCase() } = r; return on;', "toUpperCase follows Unicode and locale rules Bend has no copy of", "compute it outside the proven function and pass the result in"],
+      ["const { note = 1 } = r; return on;", "one side of this `=` is a string, and the other is a Nat", "give both sides the same type"],
+    ];
+    const { problems } = await read(OPTIONAL, "optional-defaults-refused", functions(cases.map(([code]) => code)));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   }, T);
 });
 

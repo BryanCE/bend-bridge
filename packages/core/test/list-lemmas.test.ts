@@ -7,7 +7,12 @@ import { lemmasOf, LIST_BEND_PATH, listBendFile, nodeBend, type Files } from "..
 
 /** Each lemma's name after `List.lemma.`, with what it states. */
 const LEMMAS: Readonly<Record<string, string>> = {
+  append_nil: "List.append(&2, A, xs, Nil{}) == xs : List<&2, A>",
+  append_assoc: "List.append(&2, A, List.append(&2, A, xs, ys), zs) == List.append(&2, A, xs, List.append(&2, A, ys, zs)) : List<&2, A>",
+  length_append: "List.length(&2, A, List.append(&2, A, xs, ys)) == Nat.add(List.length(&2, A, xs), List.length(&2, A, ys)) : Nat",
   reverse_reverse: "List.reverse(&2, A, List.reverse(&2, A, xs)) == xs : List<&2, A>",
+  length_reverse: "List.length(&2, A, List.reverse(&2, A, xs)) == List.length(&2, A, xs) : Nat",
+  reverse_append: "List.reverse(&2, A, List.append(&2, A, xs, ys)) == List.append(&2, A, List.reverse(&2, A, ys), List.reverse(&2, A, xs)) : List<&2, A>",
 };
 
 describe("list.bend", () => {

@@ -423,6 +423,25 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
     expect(lawOf("same")).toEqual([put, entries(STOCK, [[sku, v("n")]], stock)]);
   }, T);
 
+  test("takes one of a set of string literals, or of a string enum, as a key: the text of the one it is", async () => {
+    const text = (value: string) => ({ v: "lit", k: { k: "string" }, value });
+    const key = (on: string, type: string, name: string, [first, last]: readonly [string, string]) => ({ v: "cases", on: v(on), name, type: { k: "ref", name: type }, arms: [{ tags: [first], value: text(first) }], otherwise: text(last) });
+    const size = key("size", "Size", "size2", ["large", "small"]);
+    const level = key("level", "Level", "level2", ["free", "pro"]);
+    const cases: readonly (readonly [code: string, value: unknown])[] = [
+      ["stock[size]", { v: "lookup", map: v("stock"), key: size }],
+      ["limits.get(size)", { v: "lookup", map: v("limits"), key: size }],
+      ["stock[level]", { v: "lookup", map: v("stock"), key: level }],
+      ["stock[Level.Pro]", { v: "lookup", map: v("stock"), key: text("pro") }],
+      ["keep({ ...stock, [size]: 1 })", { v: "call", args: [{ v: "entries", base: v("stock"), entries: [{ key: size, value: nat(1) }] }] }],
+      ["keep({ [level]: 1 })", { v: "call", args: [{ v: "entries", entries: [{ key: level, value: nat(1) }] }] }],
+    ];
+    const declared = 'enum Level { Free = "free", Pro = "pro" }\nexport function keep(stock: Stock): Stock { return stock; }\n';
+    const { fns, problems } = await read(MAPS, "values-maps-tags", `  export ${declared}${cases.map(([code], i) => `export function f${i}(size: Size, level: Level, stock: Stock, limits: Map<string, Nat>): boolean { const out = ${code}; return true; }\n`).join("")}`);
+    expect(problems).toEqual([]);
+    for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body[0])]).toMatchObject([code, { s: "let", value }]);
+  }, T);
+
   test("every other form of one is refused, with its fix", async () => {
     const OUTSIDE = "work on the Map in TypeScript, outside the proven function, and pass the result in";
     const listed = (what: string, as: string): string => `list the ${what} in TypeScript, and pass them in as an array${as}`;
@@ -441,8 +460,8 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
       ["const keys = limits.keys(); return on;", "`keys` on a Map isn't translated yet", OUTSIDE],
       ['const next: Map<string, Nat> = new Map([["a", 1]]); return on;', "`new Map` with entries isn't translated yet", "build the Map in TypeScript and pass it in, or hold the values in a Record: `{ [key]: value }`"],
       ["const next = new Map<string, Nat>(); return on;", "this `new Map()` isn't where a Map type is expected", "give it a type, e.g. a typed local: `const stock: Map<string, Nat> = new Map()`"],
-      ["const n = stock[size]; return on;", "`size` is a Size, and a map's key is a string", AS_KEY],
-      ["const next: Stock = { [size]: 1 }; return on;", "`size` is a Size, and a map's key is a string", AS_KEY],
+      ["const n = stock[1]; return on;", "`1` is a Nat, and a map's key is a string", AS_KEY],
+      ["const next: Stock = { [1]: 1 }; return on;", "`1` is a Nat, and a map's key is a string", AS_KEY],
       ["const n = maybes[sku]; return on;", "`maybes[sku]` reads a value that may itself be absent, so an absent value and a missing key look the same", "put the optional value in a record, and make a map of those"],
       ["const next: Stock = { apple: 1, ...stock }; return on;", "a spread after a field isn't translated yet", "put the one spread first"],
       ["const next: Stock = { ...stock, ...stock }; return on;", "a spread after another spread isn't translated yet", "put the one spread first"],

@@ -92,10 +92,17 @@ const seenDone: HostFn = {
 };
 // `return [...tasks].reverse();`
 const newestFirst = fn("newestFirst", "tasks", TASKS, TASKS, { v: "reverse", list: v("tasks"), at });
+// `return tasks.length;`
+const howMany = fn("howMany", "tasks", TASKS, NAT, { v: "over", how: "count", list: v("tasks"), k: TASK, at });
+// `return [...tasks, ...more];`
+const addTasks: HostFn = {
+  id: "addTasks", name: "addTasks", doc: [], at, params: [{ name: "tasks", k: TASKS }, { name: "more", k: TASKS }], ret: TASKS,
+  body: [{ s: "return", value: { v: "join", k: TASK, parts: [v("tasks"), v("more")], at }, at }],
+};
 // `return [...chores].sort((a, b) => a.effort - b.effort);`
 const effort = (of: string): Value => ({ v: "field", of: v(of), field: "effort", at });
 const easiestFirst = fn("easiestFirst", "chores", CHORES, CHORES, { v: "sort", list: v("chores"), first: "a", second: "b", k: CHORE, body: op("nat.le", effort("a"), effort("b")), at });
-const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, startsDone, seenDone, newestFirst, easiestFirst];
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, startsDone, seenDone, newestFirst, howMany, addTasks, easiestFirst];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 
 /** The law `lhs`, a call of `f`, is `rhs` for every value of `params`. */
@@ -174,6 +181,17 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.uses)).toEqual([["E.List.lemma.reverse_reverse"]]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
+  test.each([
+    ["a reversed list is as long as the list", "E.List.lemma.length_reverse", lawOf("reversed_length", howMany, [{ name: "tasks", k: TASKS }], call(howMany, call(newestFirst, v("tasks"))), call(howMany, v("tasks")))],
+    ["two lists joined are as long as both together", "E.List.lemma.length_append", lawOf("joined_length", howMany, addTasks.params, call(howMany, call(addTasks, v("tasks"), v("more"))), op("nat.add", call(howMany, v("tasks")), call(howMany, v("more"))))],
+  ])("%s: found with a lemma of list.bend", (_, lemma, law) => {
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => f.how.uses)).toEqual([[lemma]]);
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 

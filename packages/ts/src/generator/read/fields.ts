@@ -8,13 +8,13 @@ import { innerOf, optionalOf, tagName } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { countOf, overRead } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
-import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, PASS_RESULT, type Scope, tagIs } from "./context.ts";
+import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
 import { casesKnown, openedIn, tagWritten, trialOf, whenPresent } from "./narrowing.ts";
 import { isOnNumber, numberCall } from "./numbers.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { setNamed } from "./sets.ts";
-import { textMethodOf } from "./strings.ts";
+import { lengthOfText, textMethodOf } from "./strings.ts";
 import { bare, type Link } from "./syntax.ts";
 
 /** Whether some of `cases`, of the union `k`, lack the field `field` that others of its cases have. */
@@ -37,10 +37,11 @@ export const fieldRead = (cx: Context, n: Node, of: Value, field: string, owner:
   return { v: "field", of, field, at: cx.where(n) };
 };
 
-/** `of.length`: how many items an array has, or a field of that name. */
-const lengthOf = (cx: Context, e: PropertyAccessExpression, { value: of, k }: Operand, scope: Scope): Value | undefined => {
+/** `of.length`: how many items an array has, a string's length, or a field of that name. */
+const lengthOf = (cx: Context, e: PropertyAccessExpression, read: Operand, scope: Scope): Value | undefined => {
+  const { value: of, k } = read;
   if (k.k === "array") return countOf(cx, e, { list: of, item: k.item });
-  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return cx.refuse(e, `\`${e.getText()}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`, k.k === "string" ? `${PASS_RESULT}; to test for an empty string, compare with ""` : PASS_RESULT);
+  if (k.k === "string" || declOf(cx, k)?.kind === "enum") return lengthOfText(cx, e, read, scope);
   return fieldRead(cx, e, of, "length", bare(e.expression).getText(), scope);
 };
 
