@@ -16,10 +16,10 @@
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariable, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
-import { isShow, type OpName, type ShowOp } from "./ops.ts";
+import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
 
 /** A range of whole numbers, both ends included. */
 export type Range = { readonly lo: bigint; readonly hi: bigint };
@@ -138,6 +138,8 @@ const HELD: Readonly<Partial<Record<NumKind, Range>>> = {
 
 /** How many items a list can have: a JavaScript array holds no more. */
 const COUNT: Range = { lo: 0n, hi: 2n ** 32n - 1n };
+/** Where in a list an item is. */
+const PLACE: Range = { lo: 0n, hi: COUNT.hi - 1n };
 /** Where in a list something is found: -1 is nowhere. */
 const POSITION: Range = { lo: -1n, hi: COUNT.hi };
 
@@ -432,8 +434,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
   };
 
-  /** `path` inside the body of `v`, where its item is any the list can hold. */
-  const withItem = (path: Path, v: Exclude<OverItems, Fold>): Path => holding(path, v.item, v.k, itemReach(reachOf(path, v.list), v.k));
+  /** `path` inside the body of `v`, where its item is any the list can hold, at any position. */
+  const withItem = (path: Path, v: Exclude<OverItems, Fold>): Path => atItem(path, v, itemReach(reachOf(path, v.list), v.k));
 
   /** `path` inside the `some` side of `v`, where its inner value is any the optional can hold. */
   const whenPresent = (path: Path, v: When): Path => {
@@ -588,10 +590,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "list":
       case "tuple": return `[${v.items.map(each).join(", ")}]`;
       case "join": return `[${v.parts.flatMap((part) => (part.v === "list" ? part.items.map(each) : [`...${spelled(path, part)}`])).join(", ")}]`;
-      case "over":
+      case "over": {
         if (v.how === "count") return `${operand(v.list)}.length`;
-        if (v.how === "fold") return `${operand(v.list)}.reduce((${v.acc}, ${v.item}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
-        return `${operand(v.list)}.${v.how}((${v.item}) => ${spelled(path, v.body)})`;
+        const given = bodyVariables(v).map((x) => x.name).join(", ");
+        if (v.how === "fold") return `${operand(v.list)}.reduce((${given}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
+        return `${operand(v.list)}.${v.how}((${given}) => ${spelled(path, v.body)})`;
+      }
       case "reverse": return `[...${spelled(path, v.list)}].reverse()`;
       case "flat": return `${operand(v.list)}.flat()`;
       case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
@@ -698,6 +702,12 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     return { ...path, names: new Map(path.names).set(name, { key, k, from: undefined, over }), ranges: range ? new Map(path.ranges).set(key, range) : path.ranges };
   };
 
+  /** `path` with the variables an item of a list has in a body: the item, which reaches `reach`, and its position where that has a name. */
+  const atItem = (path: Path, { item, k, index }: ItemNames, reach: Reach): Path => {
+    const inside = holding(path, item, k, reach);
+    return index === undefined ? inside : holding(inside, index, NAT, { range: PLACE, over: NOTHING_OVER });
+  };
+
   /** How far variable `name`, which `path` has, reaches. */
   const heldBy = (path: Path, name: string): Reach => reachOf(path, { v: "var", name, at: fn.at });
 
@@ -739,15 +749,15 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
   let left: Left | undefined;
 
   /**
-   * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variable holds an item of the
-   * list, or a number from `from` up to `to`, as those were before the loop. Undefined for a loop that has no round.
+   * What is known in a round of loop `s`, reached from `path`, by what is known before the round: its variables hold an item of the
+   * list and a position in it, or its variable a number from `from` up to `to`, as those were before the loop. Undefined for a loop that has no round.
    */
   const entering = (path: Path, s: LoopStmt): ((start: Path) => Path) | undefined => {
-    const { name, k } = roundVariable(s);
     if (s.s === "each") {
-      const item = itemReach(reachOf(path, s.list), k);
-      return (start) => holding(start, name, k, item);
+      const item = itemReach(reachOf(path, s.list), s.k);
+      return (start) => atItem(start, s, item);
     }
+    const [{ name, k }] = roundVariables(s);
     const { lo } = numberOf(path, s.from);
     const { hi } = numberOf(path, s.to);
     if (hi <= lo) return undefined;

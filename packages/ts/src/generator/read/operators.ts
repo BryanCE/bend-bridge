@@ -10,7 +10,7 @@ import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExp
 import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
-import { type Advice, type Arithmetic, type Context, declOf, kindName, membersAt, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, declOf, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
 import { toldBy, whenPresent } from "./narrowing.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, plainOnly, refuseOptional, widened } from "./optional.ts";
 import { bare, joinedBy, negativeIn, objectIn } from "./syntax.ts";
@@ -74,9 +74,8 @@ export const ARITHMETIC: ReadonlyMap<SyntaxKind, Arithmetic | undefined> = new M
   [SyntaxKind.AsteriskAsteriskToken, undefined],
 ]);
 
-/** The operation that does `by` on two values of type `k`; undefined when bend-ts has none. */
+/** The operation that does `by` on two numbers of type `k`; undefined when bend-ts has none, and for any other type. */
 export const calculating = (k: K, by: Arithmetic | undefined): OpName | undefined => {
-  if (k.k === "string") return by === "add" ? "string.concat" : undefined;
   if (k.k !== "num" || by === undefined) return undefined;
   if (k.bend === "Nat") return `nat.${by}`;
   return k.bend === "Int" && by !== "div" && by !== "mod" ? `int.${by}` : undefined;
@@ -152,11 +151,10 @@ export const noComparison = (token: string, k: K): Advice => [`${token} on ${kin
 /** Why comparing two values of union type `k` by `token` is refused, when neither is a literal. */
 export const noLiteral = (token: string, k: K): Advice => [`${token} compares two values of the union type ${kindName(k)}`, "compare each against a literal"];
 
-const CONVERT_OUTSIDE = "convert it outside the proven function";
+export const CONVERT_OUTSIDE = "convert it outside the proven function";
 
 /** The operation `token`, which does `by`, is on a `left` and a `right`; or why it is refused. */
 const operationOn = (token: string, by: Arithmetic | undefined, left: K, right: K): OpName | Advice => {
-  if (by === "add" && left.k !== right.k && (left.k === "string" || right.k === "string")) return [`${token} joins a ${kindName(left)} and a ${kindName(right)}, and only two strings can be joined`, CONVERT_OUTSIDE];
   const op = calculating(left, by);
   if (!op) return noArithmetic(token, left);
   return calculating(right, by) ? (mixing(token, left, right) ?? op) : noArithmetic(token, right);
@@ -267,7 +265,27 @@ const emptinessIn = (e: BinaryExpression, by: Comparison): { readonly of: Expres
 };
 
 /** Whether `e` is a string there, and not one of a set of literals. */
-const isText = async (cx: Context, e: Expression): Promise<boolean> => (await membersAt(cx, e)).every((t) => (t.flags & TypeFlags.String) !== 0);
+const isText = (cx: Context, e: Expression): Promise<boolean> => isAll(cx, e, TypeFlags.String);
+
+/** `of`, read from `e`, as the text JavaScript writes for it: a string is its own, and a whole number's is its digits. */
+export const asText = (cx: Context, e: Expression, of: Operand | undefined, scope: Scope): Value | undefined => {
+  const plain = plainOnly(cx, e, of, scope);
+  if (!plain) return undefined;
+  const { value, k } = plain;
+  if (k.k === "string") return value;
+  if (k.k !== "num" || k.bend === "F32") return cx.refuse(e, `\`${bare(e).getText()}\` is a ${kindName(k)} used as text, and only a string, ${familiesBy("or")} can be`, CONVERT_OUTSIDE);
+  return { v: "op", op: `${FAMILIES[k.bend]}.show`, args: [value], at: cx.where(e) };
+};
+
+/** `e` read as text ({@link asText}). */
+export const textRead = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => asText(cx, e, await cx.read.operand(cx, e, STRING, scope), scope);
+
+/** `a + b` where JavaScript joins the two as text: one is a string, and the other is written as one. */
+const textsAdded = async (cx: Context, e: BinaryExpression, scope: Scope): Promise<Value | undefined> => {
+  const left = await textRead(cx, e.left, scope);
+  const right = left && (await textRead(cx, e.right, scope));
+  return right && { v: "op", op: "string.concat", args: [left, right], at: cx.where(e) };
+};
 
 /** A comparison of two values of one type, or of a tag with a literal. */
 const compared = async (cx: Context, e: BinaryExpression, by: Comparison, scope: Scope): Promise<Value | undefined> => {
@@ -300,8 +318,9 @@ const tested = async (cx: Context, e: BinaryExpression, by: Comparison | undefin
   return by ? compared(cx, e, by, scope) : refuseForm(cx, e, looseEquality(e.operatorToken.getText()));
 };
 
-/** Arithmetic on two numbers, or `+` on two strings: the value of `a + b`, or the one `a += b` assigns. `floored` is whether `Math.floor` is around it, which makes a division whole. */
+/** Arithmetic on two numbers, or a `+` that joins text: the value of `a + b`, or the one `a += b` assigns. `floored` is whether `Math.floor` is around it, which makes a division whole. */
 export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmetic | undefined, want: K | undefined, scope: Scope, floored = false): Promise<Value | undefined> => {
+  if (by === "add" && (await isText(cx, e))) return textsAdded(cx, e, scope);
   const operands = bothPlain(cx, e.left, e.right, await cx.read.both(cx, e.left, e.right, want, scope), scope);
   if (!operands) return undefined;
   const [left, right] = alike(operands);
@@ -319,7 +338,8 @@ export const calculated = async (cx: Context, e: BinaryExpression, by: Arithmeti
 const negated = async (cx: Context, e: PrefixUnaryExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   const written = negativeIn(e);
-  if (written !== undefined && isInt(want ?? INT)) return { v: "lit", k: INT, value: written, at };
+  // A place that takes no number, such as one for text, says nothing of which number this is.
+  if (written !== undefined && (want?.k !== "num" || isInt(want))) return { v: "lit", k: INT, value: written, at };
   const plain = plainOnly(cx, e.operand, await cx.read.operand(cx, e.operand, want, scope), scope);
   if (!plain) return undefined;
   const read = want ? widened(plain, want) : plain;
@@ -345,10 +365,9 @@ export const joinedText = async (cx: Context, e: TemplateExpression, scope: Scop
   const text = (value: string): readonly Value[] => (value ? [{ v: "lit", k: STRING, value, at }] : []);
   const pieces = [...text(e.head.text)];
   for (const { expression, literal } of e.templateSpans) {
-    const part = plainOnly(cx, expression, await cx.read.operand(cx, expression, STRING, scope), scope);
+    const part = await textRead(cx, expression, scope);
     if (!part) return undefined;
-    if (part.k.k !== "string") return cx.refuse(expression, `\`${expression.getText()}\` is a ${kindName(part.k)} in a template string, and only a string can be joined`, CONVERT_OUTSIDE);
-    pieces.push(part.value, ...text(literal.text));
+    pieces.push(part, ...text(literal.text));
   }
   return pieces.reduce((before, piece) => ({ v: "op", op: "string.concat", args: [before, piece], at }));
 };

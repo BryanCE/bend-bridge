@@ -37,7 +37,7 @@ const stepped = async (cx: Context, e: Expression, { target, by }: { readonly ta
   if (!now) return undefined;
   const { value, k } = now;
   if (k.k === "maybe") return refuseOptional(cx, target, k, scope);
-  const op = k.k === "num" ? calculating(k, by === "+" ? "add" : "sub") : undefined;
+  const op = calculating(k, by === "+" ? "add" : "sub");
   if (!op) return cx.refuse(e, ...noArithmetic(`${by}${by}`, k));
   const at = cx.where(e);
   return { v: "op", op, args: [value, { v: "lit", k, value: 1, at }], at };

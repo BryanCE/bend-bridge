@@ -192,6 +192,14 @@ describe("host IR, run in TypeScript", () => {
       expect(run([1, 2, 3], each("x", NAT, v("xs"), inner), ret(v("n")))).toEqual({ kind: "value", value: 8 });
     });
 
+    test("an item's position counts the rounds a `continue` ends too, and ends with the loop", () => {
+      const placed = (...body: Stmt[]) => (xs: readonly number[], ...after: Stmt[]) =>
+        runHost(fns(fn("f", { xs: { k: "array", item: NAT } }, NAT, { s: "let", name: "last", k: NAT, value: lit(NAT, 9), at }, { s: "each", item: "x", index: "i", k: NAT, list: v("xs"), body, at }, ...after, ret(v("last")))), decls, "f", [xs]);
+      const last = placed(iff({ v: "op", op: "nat.eq", args: [v("x"), lit(NAT, 0)], at }, [next]), set("last", v("i")));
+      expect([last([]), last([0]), last([4, 0, 6, 0])]).toEqual([9, 9, 2].map((value) => ({ kind: "value", value })));
+      expect(last([4], ret(v("i")))).toEqual({ kind: "stuck", why: "`i` isn't bound (payments.ts)" });
+    });
+
     test("each is stuck outside a loop", () => {
       expect(run([], stop)).toEqual({ kind: "stuck", why: "f has a `break` outside a loop (payments.ts)" });
       expect(run([], iff(lit(BOOL, true), [next]))).toEqual({ kind: "stuck", why: "f has a `continue` outside a loop (payments.ts)" });
@@ -386,6 +394,19 @@ describe("host IR, run in TypeScript", () => {
       expect([run(over("some", body(true)), [1, 2]), run(over("every", body(false)), [1, 2]), run(over("find", body(true)), [1, 2]), run(over("findIndex", body(true)), [1, 2])]).toEqual([true, false, 1, 0]);
       const gone = { kind: "stuck", why: "no function `gone`" };
       expect([run(over("some", body(false)), [1, 2]), run(over("every", body(true)), [1, 2]), run(over("find", body(false)), [1, 2]), run(over("findIndex", body(false)), [1, 2])]).toEqual([gone, gone, gone, gone]);
+    });
+
+    test("the item's position is seen in the body, from 0, and only there", () => {
+      const first = op("nat.eq", v("i"), lit(NAT, 0));
+      const late = op("nat.gt", v("i"), lit(NAT, 0));
+      const placed = (how: "some" | "every" | "filter" | "find" | "findIndex", body: Value): Value => ({ v: "over", how, list: v("xs"), item: "x", index: "i", k: NAT, body, at });
+      const places: Value = { v: "over", how: "map", list: v("xs"), item: "x", index: "i", k: NAT, to: NAT, body: v("i"), at };
+      const sum: Value = { v: "over", how: "fold", list: v("xs"), item: "x", index: "i", k: NAT, acc: "acc", init: lit(NAT, 0), to: NAT, body: op("nat.add", v("acc"), v("i")), at };
+      const all = (xs: readonly number[]) => [placed("some", late), placed("every", first), placed("filter", late), placed("find", late), placed("findIndex", late), places, sum].map((value) => run(value, xs));
+      expect(all([])).toEqual([false, true, [], undefined, -1, [], 0]);
+      expect(all([7])).toEqual([false, true, [], undefined, -1, [0], 0]);
+      expect(all([7, 8, 9])).toEqual([true, false, [8, 9], 8, 1, [0, 1, 2], 3]);
+      expect(run(op("bool.and", placed("some", first), first), [5])).toEqual({ kind: "stuck", why: "`i` isn't bound (payments.ts)" });
     });
 
     test("the item is seen only in the body, and a list that isn't an array is stuck", () => {

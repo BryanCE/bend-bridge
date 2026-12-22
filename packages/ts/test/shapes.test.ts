@@ -301,11 +301,12 @@ describe("a union tagged by a boolean", () => {
 describe("a test of a union's tag in a `?:`, `&&` or `||`", () => {
   const SEATS: Fixture = {
     file: "seats",
-    imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Result, Row, Seat } from "./types.ts";\n',
+    imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Kind, Result, Row, Seat } from "./types.ts";\n',
     types: `
 export type Result = { ok: true; seats: Nat } | { ok: false; reason: string };
 export type Seat = { kind: "free"; row: Nat } | { kind: "held"; row: Nat; by: string; days: Nat } | { kind: "sold"; row: Nat; by: string; cents: Nat };
-export interface Row { seat: Seat; other: Seat }
+export interface Row { seat: Seat; other: Seat; all: Seat[]; maybe?: Seat }
+export type Kind = "free" | "held" | "sold";
 `,
   };
   const PARAMS = "r: Result, q: Result, s: Seat, row: Row, on: boolean, n: Nat";
@@ -388,6 +389,37 @@ export interface Row { seat: Seat; other: Seat }
       // The first test takes no name, so the second has the one it would have on its own.
       ["Nat", 'const a = s.kind === "held" ? 1 : 0; return s.kind === "held" ? s.days : a;', [{ s: "let", name: "a", k: NAT, value: pick(isHeld, one, zero) }, ret(seat("held", days, v("a")))]],
     ]);
+  }, T);
+
+  test("isn't needed where the tag itself is read as text: its literal is chosen by case", async () => {
+    const literalOf = (on: unknown, name = "seat") => ({ v: "cases", on, name, type: ref("Seat"), arms: ["free", "held"].map((tag) => ({ tags: [tag], value: lit(STRING, tag) })), otherwise: lit(STRING, "sold") });
+    const kind = literalOf(v("s"));
+    const textOrNone = { k: "maybe", inner: STRING, style: "undefined" };
+    const joined = (...parts: readonly unknown[]) => parts.reduce((before, part) => op("string.concat", before, part));
+    await agree("shapes-tag-text", [
+      ["string", "return s.kind;", [ret(kind)]],
+      ["string", "return (row.seat).kind;", [ret(literalOf(field("row", "seat")))]],
+      ["string", "return `${s.kind}`;", [ret(kind)]],
+      ["string", "return `a ${s.kind} seat`;", [ret(joined(lit(STRING, "a "), kind, lit(STRING, " seat")))]],
+      ["string", 'const label = s.kind + "!"; return label;', [{ s: "let", name: "label", k: STRING, value: joined(kind, lit(STRING, "!")) }, ret(v("label"))]],
+      ["string", "return n + s.kind;", [ret(joined(op("nat.show", v("n")), kind))]],
+      ["string", "return String(s.kind);", [ret(kind)]],
+      ["string", "const kind: string = s.kind; return kind;", [{ s: "let", name: "kind", k: STRING, value: kind }, ret(v("kind"))]],
+      ["string", 'return on ? s.kind : "";', [ret(pick(v("on"), kind, lit(STRING, "")))]],
+      ["string", 'return s.kind === "held" ? s.kind : "";', [ret(pick(is(v("s"), "Seat", "held"), kind, lit(STRING, "")))]],
+      ["string", 'if (s.kind === "held") return s.kind; return "";', [{ s: "branch", on: "s", arms: [{ tags: ["held"], body: [ret(kind)] }], otherwise: [] }, ret(lit(STRING, ""))]],
+      ["string[]", "return row.all.map((x) => x.kind);", [ret({ v: "over", how: "map", list: field("row", "all"), item: "x", k: ref("Seat"), to: STRING, body: literalOf(v("x")) })]],
+      ["string | undefined", "return row.maybe?.kind;", [ret({ v: "when", of: field("row", "maybe"), name: "seat", some: { v: "some", value: literalOf(v("seat"), "seat2"), k: textOrNone }, none: { v: "none", k: textOrNone } })]],
+    ]);
+    const passed = await read(SEATS, "shapes-tag-passed", "export function same(name: string): string { return name; }\nexport function named(s: Seat): string { return same(s.kind); }\n");
+    expect(passed.problems).toEqual([]);
+    expect(plain(passed.fns.find((f) => f.name === "named")?.body)).toEqual([ret({ v: "call", fn: "src/seats.ts#same", args: [kind] })]);
+  }, T);
+
+  test("is still needed where the tag's place is no string", async () => {
+    const refusal = ["`s.kind` is a union's tag, and it is read here as a value", 'compare it against a literal, e.g. `s.kind === "free"`'];
+    const { problems } = await readAll("shapes-tag-untold", [["boolean", "const kind = s.kind; return on;"], ["Kind", "return s.kind;"]]);
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual([refusal, refusal]);
   }, T);
 
   test("opens a law's parameter too", async () => {

@@ -68,6 +68,18 @@ export const whenPresent = async (cx: Context, e: Node, of: Openable, scope: Sco
   return read && { v: "when", of: of.value, name, ...read, at };
 };
 
+type Cases = Extract<Value, { v: "cases" }>;
+
+/** The value that `e` chooses by the case of the union value `of`, which goes by `name` in each one. */
+const chosenByCase = (cx: Context, e: Node, { value: on, k: type }: Operand, name: string, { arms, otherwise }: Pick<Cases, "arms" | "otherwise">): Cases => ({ v: "cases", on, name, type, arms, otherwise, at: cx.where(e) });
+
+/** The tag of the union value `of`, which `e` reads, as text of type `k`: the literal of the case that `of` is. */
+export const tagWritten = (cx: Context, e: Node, of: Operand, k: K, scope: Scope): Value | undefined => {
+  const arms = tagsOf(of.k, cx.decls).map((tag) => ({ tags: [tag], value: { v: "lit", k, value: tag, at: cx.where(e) } as const }));
+  const last = arms.pop();
+  return last && chosenByCase(cx, e, of, openedAs(scope, of.value, of.k).name, { arms, otherwise: last.value });
+};
+
 /** The two sides of a condition: what goes where it is true, and where it is false. */
 type BySide<Side> = { readonly yes: Side; readonly no: Side };
 
@@ -119,5 +131,5 @@ export const toldBy = async <Read>(cx: Context, e: Node, cond: Value, scope: Sco
   const sides = made && values(made);
   if (!sides) return undefined;
   const [value, otherwise] = holds ? [sides.yes, sides.no] : [sides.no, sides.yes];
-  return { chosen: { v: "cases", on: of, name, type: k, arms: [{ tags, value }], otherwise, at: cx.where(e) } };
+  return { chosen: chosenByCase(cx, e, { value: of, k }, name, { arms: [{ tags, value }], otherwise }) };
 };

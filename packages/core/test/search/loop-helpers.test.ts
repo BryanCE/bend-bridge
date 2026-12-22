@@ -32,6 +32,22 @@ test("a goal stuck in a loop's body gives helper laws about the loop, from the v
   });
 });
 
+test("a loop that names each item's position gives helper laws for every position, never for the one it is stuck at", () => {
+  const refusal = (expected: string, observed: string, note = ""): string =>
+    `SOME PROOFS FAIL\nError:\n- expected : ${expected}\n- observed : ${observed}\nContext:\n- events : List<&2, T.PaymentEvent>\nLocation: stuck\n12 | def stuck(events):\n13>|   {==}\n   |   ^^^^\n${note}`;
+  const stated = new Set<string>();
+  findProofs({
+    laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1,
+    accepts: (l, body) => {
+      if (body.join("").trim() === "P.f.forIndex_e") return refusal("{0n == 0n : Nat}", "@events:List<&2, T.PaymentEvent> -> @i:Nat -> @last:Nat -> @step:Nat -> Nat");
+      if (l.name !== "stuck") stated.add(printExpr(l.lhs));
+      return refusal("P.f.forIndex_e(events, 1n, 7n, 3n)", "7n", "Note: the left side of the equality is the expected, the right side is the observed.\n");
+    },
+  });
+  // Position 1 is a constant there too, and no law keeps it.
+  expect([...stated]).toEqual(["P.f.forIndex_e(events, i, 7n, step)", "P.f.forIndex_e(events, i, last, 3n)", "P.f.forIndex_e(events, i, 7n, 3n)"]);
+});
+
 describe("about real loops", () => {
   test("the lowered loops have the shapes these laws are about", () => {
     const loops = lowered.defs.map((d) => d.name).filter((name) => /\.(?:for|body)_/.test(name));

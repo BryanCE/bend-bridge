@@ -158,6 +158,7 @@ You trust these parts, and nothing proves them:
 | `break` and `continue` in a loop | `if (x.done) break;` |
 | `findIndex` and `indexOf`, which give an `Int` | `xs.findIndex((x) => x > 5) !== -1`, `names.indexOf("ada")` |
 | `toReversed`, and `reverse` on a copy or a fresh local array | `xs.toReversed()`, `[...xs].reverse()`, `const out = [...xs]; out.reverse();` |
+| `flat` one level deep, and `flatMap` | `orders.map((o) => o.lines).flat()`, `orders.flatMap((o) => o.lines)` |
 | `some`, `every`, `filter`, `find`, `map`, `reduce`, `includes`, `concat`, `join`, `length` | `xs.some((x) => x > 5)`, `xs.reduce((most, x) => Math.max(most, x), 0)`, `xs.concat(ys)`, `names.join(", ")` |
 | tuples | `const next: Pair = [n, name];`, `pair[0]`, `const [count, label] = pair;` |
 | optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
@@ -167,6 +168,7 @@ You trust these parts, and nothing proves them:
 | `Math.abs` on an `Int` or a `Nat` | `Math.abs(a - b)` |
 | comparisons on `Nat`, `Int` and `U32` | `a < b`, `a === b` |
 | strings: `===`, `!==`, `+`, templates, `startsWith`, `endsWith`, `includes` | `` `${first} ${last}` ``, `sku.startsWith("gift-")` |
+| a `Nat`, `U32` or `Int` in text | `` `${n} item(s)` ``, `"at least " + n`, `String(n)`, `n.toString()` |
 | calls to your own functions | `tier(state.totalCents, limit)` |
 | default and optional parameters | `function seats(level: Level, extra: Nat = 0)` |
 | string enums | `user.level === Level.Pro` |

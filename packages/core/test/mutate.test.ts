@@ -303,6 +303,20 @@ describe("mutants of loops", () => {
     expect(changes(counting(v("n"), { v: "call", fn: "more", args: [v("c")], at }))).toContain("leaves c unchanged where it was set");
   });
 
+  test("an item's position isn't mutated, and a body that reads it is", () => {
+    const events: K = { k: "array", item: EVENT };
+    const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+    const placed = (value: Value): HostFn =>
+      fn("placed", { events }, NAT, { s: "let", name: "c", k: NAT, value: nat(0), at }, { s: "each", item: "e", index: "i", k: EVENT, list: v("events"), body: [set("c", value)], at }, ret(v("c")));
+    expect(mutantsOf(placed(v("i")), decls)).toEqual([]);
+    const isFirst: Value = { v: "op", op: "nat.eq", args: [v("i"), nat(0)], at };
+    const [only, ...others] = mutantsOf(placed({ v: "pick", cond: isFirst, yes: v("i"), no: v("c"), at }), decls);
+    expect(only).toEqual({ fn: placed({ v: "pick", cond: isFirst, yes: v("c"), no: v("i"), at }), at, change: "picks the other side of the condition" });
+    expect(others).toEqual([]);
+    const some = (how: "some" | "every"): HostFn => fn("some", { events }, BOOL, ret({ v: "over", how, list: v("events"), item: "e", index: "i", k: EVENT, body: isFirst, at }));
+    expect(mutantsOf(some("some"), decls)).toEqual([{ fn: some("every"), at, change: "asks for every item where it asked for some" }]);
+  });
+
   test("each end of a counted loop is mutated in its own place", () => {
     const picked = (yes: number, no: number): Value => ({ v: "pick", cond: { v: "op", op: "nat.gt", args: [v("n"), nat(3)], at }, yes: nat(yes), no: nat(no), at });
     const ends = (from: Value, to: Value): HostFn => fn("ends", { n: NAT }, NAT, { s: "count", index: "i", from, to, body: [ret(v("i"))], at }, ret(nat(0)));

@@ -5,6 +5,7 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
+import { printExpr } from "../../src/bend-term.ts";
 import {
   declsByName,
   emitAttempt,
@@ -38,6 +39,7 @@ const T = { timeout: 120_000 };
 const LIMIT = 40;
 const at = "tasks.ts";
 const BOOL: K = { k: "bool" };
+const NAT: K = { k: "num", bend: "Nat" };
 const STRING: K = { k: "string" };
 const PRIORITY: K = { k: "ref", name: "Priority" };
 const TASK: K = { k: "ref", name: "Task" };
@@ -77,9 +79,17 @@ const anyDone: HostFn = {
   id: "anyDone", name: "anyDone", doc: [], at, params: [{ name: "tasks", k: TASKS }, { name: "start", k: BOOL }], ret: BOOL,
   body: [{ s: "return", value: { v: "over", how: "fold", list: v("tasks"), item: "task", k: TASK, acc: "any", init: v("start"), to: BOOL, body: op("bool.or", v("any"), field("done")), at }, at }],
 };
+// `return tasks.some((task, index) => index === 0 && task.done);`
+const isFirst = op("nat.eq", v("index"), { v: "lit", k: NAT, value: 0, at });
+const startsDone = fn("startsDone", "tasks", TASKS, BOOL, { v: "over", how: "some", list: v("tasks"), item: "task", index: "index", k: TASK, body: op("bool.and", isFirst, field("done")), at });
+// `return tasks.reduce((seen, task, index) => seen || (index === 0 && task.done), start);`
+const seenDone: HostFn = {
+  id: "seenDone", name: "seenDone", doc: [], at, params: [{ name: "tasks", k: TASKS }, { name: "start", k: BOOL }], ret: BOOL,
+  body: [{ s: "return", value: { v: "over", how: "fold", list: v("tasks"), item: "task", index: "index", k: TASK, acc: "seen", init: v("start"), to: BOOL, body: op("bool.or", v("seen"), op("bool.and", isFirst, field("done"))), at }, at }],
+};
 // `return [...tasks].reverse();`
 const newestFirst = fn("newestFirst", "tasks", TASKS, TASKS, { v: "reverse", list: v("tasks"), at });
-const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, newestFirst];
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, startsDone, seenDone, newestFirst];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 
 /** The law `lhs`, a call of `f`, is `rhs` for every value of `params`. */
@@ -134,10 +144,10 @@ describe("laws about array methods", () => {
     return r.ok ? r.status : r.output;
   };
 
-  test("the task-list functions lower, each list method to a def that recurses on its list alone", () => {
+  test("the task-list functions lower, each list method to a def that recurses on its list, with an item's position beside it where that is read", () => {
     expect(lowered.problems).toEqual([]);
-    const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some|find|for)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
-    expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]], ["nextTask.find_task", ["tasks", "unit"]], ["anyDone.for_task", ["tasks", "any"]]]);
+    const methods = lowered.defs.filter((d) => /\.(?:map|filter|every|some|find|for|forIndex)_/.test(d.name)).map((d) => [d.name, d.params.map((p) => p.name)]);
+    expect(methods).toEqual([["completeAll.map_task", ["tasks"]], ["openTasks.filter_task", ["tasks"]], ["allDone.every_task", ["tasks", "unit"]], ["hasUrgent.some_task", ["tasks", "unit"]], ["nextTask.find_task", ["tasks", "unit"]], ["anyDone.for_task", ["tasks", "any"]], ["startsDone.some_task", ["tasks", "index", "unit"]], ["seenDone.forIndex_task", ["tasks", "index", "seen"]]]);
   });
 
   test.each([
@@ -161,8 +171,18 @@ describe("laws about array methods", () => {
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
+  test("a fold that reads each position keeps what it has seen: found with a helper law for every position", () => {
+    const law = lawOf("stays_seen", seenDone, [{ name: "tasks", k: TASKS }], call(seenDone, v("tasks"), bool(true)), bool(true));
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => printExpr(f.law.lhs))).toEqual(["P.seenDone.forIndex_task(tasks, index, True{})", "P.seenDone(tasks, True{})"]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
   test.each([
     ["a find over no tasks is absent", lawOf("no_next", nextTask, [], call(nextTask, noTasks), { v: "none", k: nextTask.ret, at })],
+    ["no first task is done where there are no tasks", lawOf("no_first", startsDone, [], call(startsDone, noTasks), bool(false))],
     ["a fold over no tasks is its start value", lawOf("starts", anyDone, [{ name: "start", k: BOOL }], call(anyDone, noTasks, v("start")), v("start"))],
   ])("%s: found by computation", (_, law) => {
     const { found, open, refuted } = search(law);

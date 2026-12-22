@@ -6,7 +6,7 @@
 import { TypeFlags } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, ElementAccessExpression,Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
@@ -215,15 +215,15 @@ const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, sc
   return second && !to ? undefined : { v: "slice", list: items.list, from, ...(to && { to }), at: cx.where(e) };
 };
 
-/** The one argument that `e`, a call of an array's method `name`, takes. */
-export const onlyArgument = (cx: Context, e: CallExpression, name: string, fix: string): Expression | undefined => {
+/** The one argument that `e`, a call of a method or of a function by its name, takes. */
+export const onlyArgument = (cx: Context, e: CallExpression, fix: string): Expression | undefined => {
   const [only, ...more] = e.arguments;
-  return only && !more.length ? only : cx.refuse(e, `\`${name}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
+  return only && !more.length ? only : cx.refuse(e, `\`${(methodIn(e)?.name ?? e.expression).getText()}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
 };
 
 /** `xs.some((x) => cond)` and its like: the callback's expression, with its parameter as the item. */
 const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want, scope }) => {
-  const callback = onlyArgument(cx, e, how, WRITE_CALLBACK);
+  const callback = onlyArgument(cx, e, WRITE_CALLBACK);
   const items = callback && (await of());
   if (!items) return undefined;
   const { list, item: k } = items;
@@ -243,6 +243,27 @@ const overEach = (how: CallbackMethod): MethodReader => async (cx, { e, of, want
   }
   const body = await cx.read.condition(cx, read.gives, inside);
   return body && { v: "over", how, list, item, k, body, at };
+};
+
+/** `list`, whose items are of type `k`, as the one list its items make, which `e` gives; undefined when they are no lists. */
+const flattened = (cx: Context, e: CallExpression, list: Value, k: K): Value | undefined => (k.k === "array" ? { v: "flat", list, at: cx.where(e) } : undefined);
+
+/** `xs.flat()` or `xs.flat(1)`: the items of each array in `xs`, in order. */
+const flat: MethodReader = async (cx, { e, of }) => {
+  const [depth, ...more] = e.arguments;
+  const levels = depth && bare(depth);
+  if (more.length || (levels && !(isNumericLiteral(levels) && Number(levels.text) === 1))) return refuseForm(cx, e, { what: "`flat` with a depth other than 1", fix: "flatten one level at a time, e.g. `xs.flat().flat()`" });
+  const items = await of();
+  return items && (flattened(cx, e, items.list, items.item) ?? refuseForm(cx, e, { what: `\`flat\` on a ${kindName({ k: "array", item: items.item })}`, fix: "call it on an array of arrays" }));
+};
+
+/** `xs.flatMap((x) => ys)`: `xs.map((x) => ys).flat()`. Each `ys` goes in a place of the type the whole does. */
+const flatMapped: MethodReader = async (cx, call) => {
+  const { e, want, scope } = call;
+  const lists = await overEach("map")(cx, { ...call, want: want?.k === "array" ? { k: "array", item: want } : undefined });
+  const k = lists && (await cx.read.kindOf(cx, lists, e, scope));
+  if (!lists || k?.k !== "array") return undefined;
+  return flattened(cx, e, lists, k.item) ?? refuseForm(cx, e, { what: `a \`flatMap\` callback that gives a ${kindName(k.item)}`, fix: "give an array from it, e.g. `(x) => [x]`, or use `map`" });
 };
 
 /** What `gives`, a `reduce` callback's expression, makes of the running value, which has the type `to` of the start value. TypeScript takes any number for a running value that starts as one. */
@@ -298,7 +319,7 @@ const SEEKING = { includes: "some", indexOf: "findIndex" } as const;
 /** `xs.includes(sought)` or `xs.indexOf(sought)`. */
 const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of: from, scope }) => {
   const token = `\`${name}\``;
-  const sought = onlyArgument(cx, e, name, `write \`xs.${name}(x)\``);
+  const sought = onlyArgument(cx, e, `write \`xs.${name}(x)\``);
   const items = sought && (await from());
   if (!items) return undefined;
   const { list, item: k } = items;
@@ -365,7 +386,7 @@ const reversed: MethodReader = async (cx, { e, of }) => {
 };
 
 /** The array methods whose result nothing else holds, those that aren't translated included: a call of one is refused for itself. `reverse` gives the array it is called on, and is read only where nothing else holds that. */
-const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse"]);
+const GIVES_NEW: ReadonlySet<string> = new Set(["filter", "map", "flat", "flatMap", "slice", "concat", "toReversed", "toSorted", "toSpliced", "with", "reverse"]);
 
 /** Whether `e` writes an array that nothing else can hold: a literal, or what a method just built. */
 const isNew = (e: Expression): boolean => {
@@ -392,6 +413,8 @@ const METHODS: ReadonlyMap<string, MethodReader> = new Map<string, MethodReader>
   ["find", overEach("find")],
   ["findIndex", overEach("findIndex")],
   ["map", overEach("map")],
+  ["flat", flat],
+  ["flatMap", flatMapped],
   ["reduce", folded],
   ["includes", seeking("includes")],
   ["indexOf", seeking("indexOf")],

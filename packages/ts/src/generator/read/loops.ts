@@ -73,7 +73,7 @@ export const eachOf = async (cx: Context, st: ForOfStatement, scope: Scope, read
 
 /** `xs.forEach((x) => body)`, which `e` writes on a line of its own: the `for...of` loop over `xs` with that body. */
 export const forEachOf = async (cx: Context, e: CallExpression, method: PropertyAccessExpression, scope: Scope, readBody: (body: ArrowFunction["body"], inside: Scope) => Promise<Run | undefined>): Promise<Run | undefined> => {
-  const callback = onlyArgument(cx, e, "forEach", WRITE_LOOP);
+  const callback = onlyArgument(cx, e, WRITE_LOOP);
   if (!callback) return undefined;
   const round = roundIn(callback);
   if (typeof round === "string") return refuseForm(cx, callback, { what: round, fix: WRITE_LOOP });

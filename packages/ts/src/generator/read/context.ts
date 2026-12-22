@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { SymbolFlags } from "typescript/async";
+import { SymbolFlags, type TypeFlags } from "typescript/async";
 import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
@@ -237,6 +237,13 @@ export const fieldsOfCase = (cx: Context, k: K, tag: string | undefined): Readon
 export const membersAt = async (cx: Context, n: Node): Promise<readonly Type[]> => {
   const type = await cx.checker.getTypeAtLocation(n);
   return type.isUnionType() ? await type.getTypes() : [type];
+};
+
+/** Whether each type `e` can have there, where it is present, has one of `flags`. */
+export const isAll = async (cx: Context, e: Expression, flags: TypeFlags): Promise<boolean> => {
+  const type = await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(e));
+  const members = type.isUnionType() ? await type.getTypes() : [type];
+  return members.every((t) => (t.flags & flags) !== 0);
 };
 
 /** The tags (field `tagKey`) that the object `e` can have there, by TypeScript's narrowing. */

@@ -52,10 +52,10 @@ function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Par
 // --- about a loop --------------------------------------------------------------
 
 /**
- * The defs a function calls to start a loop, and how many of a def's first parameters say which round it is at: the list left, or how
- * many rounds are left and the index. A proof splits the first of them. What the loop carries comes after them.
+ * The defs a function calls to start a loop, and how many of a def's first parameters say which round it is at: the list left, with the
+ * position of its first item where the loop names that, or how many rounds are left and the index. A proof splits the first of them. What the loop carries comes after them.
  */
-const LOOPS = [{ def: helperDef("for"), rounds: 1 }, { def: helperDef("times"), rounds: 2 }] as const;
+const LOOPS = [{ def: helperDef("for"), rounds: 1 }, { def: helperDef("forIndex"), rounds: 2 }, { def: helperDef("times"), rounds: 2 }] as const;
 
 /** A def's parameters and result type. */
 type Signature = { readonly params: readonly Param[]; readonly ret: string };
@@ -87,7 +87,7 @@ type PrintedType = (fn: string) => string | undefined;
 type StuckLoop = { readonly fn: string; readonly signature: Signature; readonly carries: readonly Param[]; readonly values: ReadonlyMap<string, Term> };
 
 /**
- * The loops a refused goal is stuck on. A loop whose body has defs of its own is passed to them as `f.for_x(rest)` or `f.times_x(rest, 1n+x)`,
+ * The loops a refused goal is stuck on. A loop whose body has defs of its own is passed to them as `f.for_x(rest)`, `f.forIndex_x(rest, 1n+i)` or `f.times_x(rest, 1n+x)`,
  * short of what it carries: those values are the arguments beside it, under the same parameter names.
  */
 function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType): Generator<StuckLoop> {

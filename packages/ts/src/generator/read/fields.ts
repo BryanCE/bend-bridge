@@ -10,7 +10,8 @@ import { countOf, overRead, PASS_RESULT } from "./arrays.ts";
 import { refuseCall } from "./calls.ts";
 import { caseWhenTrue, type Context, declOf, heldKind, kindName, type Operand, type Scope, tagIs } from "./context.ts";
 import { mapCall } from "./maps.ts";
-import { casesKnown, openedIn, trialOf, whenPresent } from "./narrowing.ts";
+import { casesKnown, openedIn, tagWritten, trialOf, whenPresent } from "./narrowing.ts";
+import { isOnNumber, numberCall } from "./numbers.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
 import { textTest, textTestOf } from "./strings.ts";
 import { bare, type Link } from "./syntax.ts";
@@ -42,25 +43,28 @@ const lengthOf = (cx: Context, e: PropertyAccessExpression, { value: of, k }: Op
   return fieldRead(cx, e, of, "length", bare(e.expression).getText(), scope);
 };
 
-/** The field `e` reads, of the value `of` before it. A union's boolean tag is the test for the case it is true of. */
-const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, scope: Scope): Promise<Value | undefined> => {
+/** The field `e` reads, of the value `of` before it. A union's boolean tag is the test for the case it is true of, and its string tag is text where its place takes a string. */
+const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const tag = caseWhenTrue(cx, of.k, e.name.text);
   if (tag !== undefined) return tagIs(cx, e.expression, of, tag, cx.where(e), scope);
+  const d = declOf(cx, of.k);
+  if (want?.k === "string" && d?.kind === "union" && d.tagKey === e.name.text) return tagWritten(cx, e, of, want, scope);
   const read = e.name.text === "length" ? lengthOf(cx, e, of, scope) : fieldRead(cx, e, of.value, e.name.text, bare(e.expression).getText(), scope);
   return read && openedIn(scope, read);
 };
 
-/** `of.field`, for any value `of`. */
-export const fieldOf = async (cx: Context, e: PropertyAccessExpression, scope: Scope): Promise<Value | undefined> => {
+/** `of.field`, for any value `of`, in a place of type `want`. */
+export const fieldOf = async (cx: Context, e: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const of = plainOnly(cx, e.expression, await cx.read.operand(cx, e.expression, undefined, scope), scope);
-  return of && fieldOn(cx, e, of, scope);
+  return of && fieldOn(cx, e, of, want, scope);
 };
 
 /** What `link` gives of `of`, the value before it. */
 const linked = async (cx: Context, { access, call }: Link, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  if (!call) return fieldOn(cx, access, of, scope);
+  if (!call) return fieldOn(cx, access, of, want, scope);
   if (of.k.k === "array") return overRead(cx, call, access, of, want, scope);
   if (of.k.k === "map") return mapCall(cx, call, access, of, scope);
+  if (await isOnNumber(cx, access)) return numberCall(cx, call, access, of, scope);
   const test = await textTestOf(cx, access);
   return test ? textTest(cx, call, access, test, of, scope) : refuseCall(cx, call);
 };

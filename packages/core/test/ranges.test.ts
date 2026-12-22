@@ -503,6 +503,21 @@ describe("values computed from every item of a list", () => {
     expect(g(ret(op("nat.sub", orNone("xs"), 1)))).toEqual([{ ...guard("nat.sub", "xs.find((x) => x > 0) ?? 0", "1"), guard: "(xs.find((x) => x > 0) ?? 0) >= 1" }]);
   });
 
+  test("an item's position is from 0 to one below the most items a list has", () => {
+    const LAST = 2n ** 32n - 2n;
+    const times = (by: number) => op("nat.mul", "i", by);
+    const placed = (body: Value): Value => ({ v: "over", how: "map", list: v("xs"), item: "x", index: "i", k: NAT, to: NAT, body, at });
+    const inLoop = (...body: Stmt[]): Stmt => ({ s: "each", item: "x", index: "i", k: NAT, list: v("xs"), body, at });
+    const inFold = (body: Value): Value => ({ v: "over", how: "fold", list: v("xs"), item: "x", index: "i", k: NAT, acc: "sum", init: v(0), to: NAT, body, at });
+    const past = [exceeds("f", "nat.mul", LAST * 2n ** 22n)];
+    expect([g(ret(placed(times(2 ** 21)))), g(inLoop(ret(times(2 ** 21))), ret(0)), g(ret(inFold(times(2 ** 21))))]).toEqual([[], [], []]);
+    expect([g(ret(placed(times(2 ** 22)))), g(inLoop(ret(times(2 ** 22))), ret(0)), g(ret(inFold(times(2 ** 22))))]).toEqual([past, past, past]);
+    expect(g(inLoop(ret(op("nat.sub", "i", 1))), ret(0))).toEqual([guard("nat.sub", "i", "1")]);
+    expect(g(inLoop(iff(op("nat.gt", "i", 0), [ret(op("nat.sub", "i", 1))])), ret(0))).toEqual([]);
+    expect(g(ret(op("nat.sub", count(placed(v("i"))), 1)))).toEqual([guard("nat.sub", "xs.map((x, i) => i).length", "1")]);
+    expect(g(ret(op("nat.sub", inFold(v("i")), 1)))).toEqual([guard("nat.sub", "xs.reduce((sum, x, i) => i, 0)", "1")]);
+  });
+
   test("a position is -1 to 2^32 - 1, and its body is checked like a some's", () => {
     const position = (body: Value): Value => ({ v: "over", how: "findIndex", list: v("xs"), item: "x", k: NAT, body, at });
     expect(g(ret(position(op("nat.gt", op("nat.sub", "a", "x"), 0))))).toEqual([guard("nat.sub", "a", "x")]);

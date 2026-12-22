@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, foldLoop, opened, presentOf, roundVariable, valueFor, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
+import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -93,7 +93,7 @@ function* mapped(value: Extract<Value, { v: "entries" }>, vars: ReadonlyMap<stri
   return value.k.k === "map" && value.k.style === "map" ? entries : Object.fromEntries(entries);
 }
 
-/** What `value` computes from its items, each bound to its name in turn. `some`, `every`, `find` and `findIndex` stop at the first item that settles them. */
+/** What `value` computes from its items, each bound to its name in turn, and its position to the name for that. `some`, `every`, `find` and `findIndex` stop at the first item that settles them. */
 function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
   if (value.how === "fold") return yield* folded(value, vars, decls);
   const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
@@ -102,6 +102,7 @@ function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, u
   const made: unknown[] = [];
   for (const [place, item] of items.entries()) {
     inner.set(value.item, item);
+    if (value.index !== undefined) inner.set(value.index, place);
     const got = yield* evaluate(value.body, inner, decls);
     switch (value.how) {
       case "some":
@@ -199,29 +200,36 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
   }
 }
 
-/** The whole numbers from `from` up to but not including `to`. */
-function* upTo(from: number, to: number): Generator<number, void> {
-  for (let i = from; i < to; i++) yield i;
+/** Each whole number from `from` up to but not including `to`. */
+function* upTo(from: number, to: number): Generator<readonly [number], void> {
+  for (let i = from; i < to; i++) yield [i];
 }
 
-/** What loop `s` gives its variable, one value for each round. */
-function* roundsOf(s: LoopStmt, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<Iterable<unknown>> {
-  if (s.s === "each") return itemsOf(yield* evaluate(s.list, vars, decls), "the loop's list", s.at);
+/** Each of `items`, with its position. */
+function* placed(items: readonly unknown[]): Generator<readonly [unknown, number], void> {
+  for (const [place, item] of items.entries()) yield [item, place];
+}
+
+/** What loop `s` gives the variables it binds ({@link roundVariables}), in their order, for each round. An item's position comes after it, also where it has no name. */
+function* roundsOf(s: LoopStmt, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<Iterable<readonly unknown[]>> {
+  if (s.s === "each") return placed(itemsOf(yield* evaluate(s.list, vars, decls), "the loop's list", s.at));
   const from = yield* evaluate(s.from, vars, decls);
   return upTo(Number(from), Number(yield* evaluate(s.to, vars, decls)));
 }
 
 /** Run a loop: its body once per round, in order, until one returns or breaks. */
 function* loop(s: LoopStmt, frame: Frame, decls: ReadonlyMap<string, Decl>): Running<Flow> {
-  const { name, k } = roundVariable(s);
-  for (const value of yield* roundsOf(s, frame.vars, decls)) {
-    frame.vars.set(name, value);
-    frame.kinds.set(name, k);
+  const own = roundVariables(s);
+  for (const values of yield* roundsOf(s, frame.vars, decls)) {
+    for (const [i, { name, k }] of own.entries()) {
+      frame.vars.set(name, values[i]);
+      frame.kinds.set(name, k);
+    }
     const flow = yield* block(s.body, frame, decls);
     if (flow === "break") break;
     if (typeof flow === "object") return flow;
   }
-  frame.vars.delete(name);
+  for (const { name } of own) frame.vars.delete(name);
   return undefined;
 }
 

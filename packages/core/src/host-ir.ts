@@ -48,16 +48,16 @@ export type Value =
   | { readonly v: "join"; readonly k: K; readonly parts: readonly Value[]; readonly at: Where }
   /**
    * A value computed from every item of `list`, in order. `item` names the current item (of type `k`) inside `body`, and never
-   * shadows a name `body` can see.
+   * shadows a name `body` can see. `index`, where it is given, names that item's position there, a `Nat` counted from 0, under the same rule.
    * `some`: whether `body` (a bool) holds for an item. `every`: whether it holds for all. `filter`: the items it holds for.
    * `find`: the first item it holds for, as an optional value: absent when it holds for none.
    * `findIndex`: the position of the first item it holds for, from 0, as an `Int`: -1 when it holds for none.
    * `map`: `body` of each item, a list of `to`. `count`: how many items; it has no `item`, `body` or `to`.
    * `fold`: the last value of `acc`, of type `to`. `acc` starts as `init`, which can't see it, and each item makes it `body`. It is named as `item` is.
    */
-  | { readonly v: "over"; readonly how: "some" | "every" | "filter" | "find" | "findIndex"; readonly list: Value; readonly item: string; readonly k: K; readonly body: Value; readonly at: Where }
-  | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
-  | { readonly v: "over"; readonly how: "fold"; readonly list: Value; readonly item: string; readonly k: K; readonly acc: string; readonly init: Value; readonly to: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "some" | "every" | "filter" | "find" | "findIndex"; readonly list: Value; readonly item: string; readonly index?: string; readonly k: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly index?: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
+  | { readonly v: "over"; readonly how: "fold"; readonly list: Value; readonly item: string; readonly index?: string; readonly k: K; readonly acc: string; readonly init: Value; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
   /** The items of `list`, last first, as a list of their own: `list` stays as it is. */
   | { readonly v: "reverse"; readonly list: Value; readonly at: Where }
@@ -98,8 +98,8 @@ export type Stmt =
   | { readonly s: "let"; readonly name: string; readonly k: K; readonly value: Value; readonly at: Where }
   /** Give local `name`, bound by an earlier `let`, a new value for the statements after it. */
   | { readonly s: "set"; readonly name: string; readonly value: Value; readonly at: Where }
-  /** Run `body` once for each item of `list`, in order, with the item bound as `item` (of kind `k`). A local the body sets keeps its new value for the next item and after the loop. */
-  | { readonly s: "each"; readonly item: string; readonly k: K; readonly list: Value; readonly body: readonly Stmt[]; readonly at: Where }
+  /** Run `body` once for each item of `list`, in order, with the item bound as `item` (of kind `k`), and its position as `index` (a `Nat`, counted from 0) where that is given. The body can't set `index`. A local the body sets keeps its new value for the next item and after the loop. */
+  | { readonly s: "each"; readonly item: string; readonly index?: string; readonly k: K; readonly list: Value; readonly body: readonly Stmt[]; readonly at: Where }
   /** Runs `body` with `index` at `from`, then `from + 1`, up to but not including `to`; no rounds when `to <= from`. Both are `Nat`, computed once before the loop. Locals the body sets carry over, as in `each`. The body can't set `index`. */
   | { readonly s: "count"; readonly index: string; readonly from: Value; readonly to: Value; readonly body: readonly Stmt[]; readonly at: Where }
   /** Ends this round of the nearest loop and goes on with the next one. */
@@ -138,8 +138,17 @@ export type OverItems = Exclude<Over, { how: "count" }>;
 /** An {@link Over} that builds one value up. */
 export type Fold = Extract<Over, { how: "fold" }>;
 
-/** The variable loop `s` binds anew in each round, and its type. Only the body sees it. */
-export const roundVariable = (s: LoopStmt): { readonly name: string; readonly k: K } => (s.s === "each" ? { name: s.item, k: s.k } : { name: s.index, k: NAT });
+/** A name a body can read, and its type. */
+type Variable = { readonly name: string; readonly k: K };
+
+/** The names a body that is run for each item of a list has for one: for the item, of type `k`, and for its position where that is given. */
+export type ItemNames = { readonly item: string; readonly k: K; readonly index?: string };
+
+/** The variables {@link ItemNames} are for: the item, then its position. */
+const itemVariables = ({ item, k, index }: ItemNames): readonly [Variable, ...Variable[]] => [{ name: item, k }, ...(index === undefined ? [] : [{ name: index, k: NAT }])];
+
+/** The variables loop `s` binds anew in each round, and their types: the item of a list and its position where that has a name, or the index a counted loop is at. Only the body sees them. */
+export const roundVariables = (s: LoopStmt): readonly [Variable, ...Variable[]] => (s.s === "each" ? itemVariables(s) : [{ name: s.index, k: NAT }]);
 
 /** A host function to translate. `id` is the frontend's stable name for it (calls refer to it). */
 export type HostFn = {
@@ -166,13 +175,13 @@ export type HostLaw = {
 };
 
 /** The variables only the body of `v` sees, and their types. */
-export const bodyVariables = (v: OverItems): readonly { readonly name: string; readonly k: K }[] => [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), { name: v.item, k: v.k }];
+export const bodyVariables = (v: OverItems): readonly Variable[] => [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), ...itemVariables(v)];
 
 /** The values directly inside `v` that are computed once, before its first item. */
 export const beforeItems = (v: Over): readonly Value[] => (v.how === "fold" ? [v.list, v.init] : [v.list]);
 
 /** The loop that computes `v`: a local `acc` that holds `init` before it holds the value of `v` after it. */
-export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, k: v.k, list: v.list, body: [{ s: "set", name: v.acc, value: v.body, at: v.at }], at: v.at });
+export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, ...(v.index !== undefined && { index: v.index }), k: v.k, list: v.list, body: [{ s: "set", name: v.acc, value: v.body, at: v.at }], at: v.at });
 
 /** The values directly inside `v`. */
 export const partsOf = (v: Value): readonly Value[] => {
@@ -464,7 +473,7 @@ const reboundInValue = (visible: ReadonlySet<string>, v: Value): readonly Reboun
     return [...again.map((name) => ({ name, at: v.at })), ...reboundInValue(own.length ? new Set([...visible, ...own]) : visible, part)];
   });
 
-/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as the variable of a loop, or for a part of a value ({@link partsNaming}). */
+/** Every place `stmts` bind a name already visible there (one of `visible`, or a `let` before it): by a `let`, as a variable of a loop, or for a part of a value ({@link partsNaming}). */
 export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): readonly Rebound[] => {
   const seen = new Set(visible);
   return stmts.flatMap((s) => {
@@ -475,8 +484,9 @@ export const reboundIn = (visible: readonly string[], stmts: readonly Stmt[]): r
       return inValue;
     }
     if (s.s === "each" || s.s === "count") {
-      const { name } = roundVariable(s);
-      return [...inValue, ...(seen.has(name) ? [{ name, at: s.at }] : []), ...reboundIn([...seen, name], s.body)];
+      const own = roundVariables(s).map((x) => x.name);
+      const again = own.filter((name, i) => seen.has(name) || own.indexOf(name) < i);
+      return [...inValue, ...again.map((name) => ({ name, at: s.at })), ...reboundIn([...seen, ...own], s.body)];
     }
     return [...inValue, ...sidesOf(s).flatMap((side) => reboundIn([...seen], side))];
   });
@@ -517,10 +527,10 @@ export const opened = (fn: HostFn, tagsOf: (k: K) => readonly string[]): HostFn 
       return { stmts: [s, ...after.stmts], goesOn: goesOn && after.goesOn };
     };
     const later = without(visible, setIn([first]));
-    /** The body of loop `s`, whose rounds see its variable and what any round before set. */
+    /** The body of loop `s`, whose rounds see its variables and what any round before set. */
     const rounds = (s: LoopStmt): readonly Stmt[] => {
-      const { name, k } = roundVariable(s);
-      return list(s.body, typed(without(later, [name]), name, k)).stmts;
+      const own = roundVariables(s);
+      return list(s.body, own.reduce((at, { name, k }) => typed(at, name, k), without(later, own.map((x) => x.name)))).stmts;
     };
     switch (first.s) {
       case "return": return then({ ...first, value: value(first.value) }, visible, false);

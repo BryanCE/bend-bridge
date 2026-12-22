@@ -6,7 +6,7 @@
 import { TypeFlags } from "typescript/async";
 import type { CallExpression, Expression, PropertyAccessExpression } from "typescript/ast";
 import type { K, OpName, Value } from "@bend-bridge/core";
-import { type Context, kindName, type Operand, refuseForm, type Scope } from "./context.ts";
+import { type Context, isAll, kindName, type Operand, refuseForm, type Scope } from "./context.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
@@ -21,10 +21,7 @@ const TESTS: ReadonlyMap<string, OpName> = new Map<string, OpName>([
 /** The operation `method` reads as, when it is one of a string's that is translated. The string may be absent. */
 export const textTestOf = async (cx: Context, method: PropertyAccessExpression): Promise<OpName | undefined> => {
   const op = TESTS.get(method.name.text);
-  if (!op) return undefined;
-  const type = await cx.checker.getNonNullableType(await cx.checker.getTypeAtLocation(method.expression));
-  const members = type.isUnionType() ? await type.getTypes() : [type];
-  return members.every((t) => (t.flags & TypeFlags.StringLike) !== 0) ? op : undefined;
+  return op && (await isAll(cx, method.expression, TypeFlags.StringLike)) ? op : undefined;
 };
 
 /** `of`, read from `e`, which `method` takes; undefined when it was refused, or is a set of string literals, which Bend holds as cases and not as text. `fix` says what to write in place of one. */

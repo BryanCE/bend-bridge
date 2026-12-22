@@ -1,5 +1,5 @@
 /**
- * Calls to host values: of a function of the app's, of `Math`'s, or of a method of an array, a string or a `Map`.
+ * Calls to host values: of a function of the app's, of `Math`'s, of `String`, or of a method of an array, a string, a number or a `Map`.
  *
  * @module
  */
@@ -7,9 +7,11 @@ import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression } from "typescript/ast";
 import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
-import { isOnArray } from "./arrays.ts";
-import { type Context, isGlobal, type Param, refuseForm, type Scope, type Signature } from "./context.ts";
+import { isOnArray, onlyArgument } from "./arrays.ts";
+import { type Context, isGlobal, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
 import { isOnMap, LISTINGS, mapCall } from "./maps.ts";
+import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
+import { textRead } from "./operators.ts";
 import { absentIn, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
 import { textTest, textTestOf } from "./strings.ts";
@@ -22,13 +24,22 @@ const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpre
 };
 
 /** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
-const functionOf = async (cx: Context, owner: "Math" | "Object", { expression }: CallExpression): Promise<string | undefined> =>
+const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number", { expression }: CallExpression): Promise<string | undefined> =>
   isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
+
+/** Whether a call calls JavaScript's own function `name`, and not one the app declares. */
+const callsGlobal = async (cx: Context, { expression }: CallExpression, name: string): Promise<boolean> => isIdentifier(expression) && expression.text === name && (await isGlobal(cx, expression, name));
+
+/** The refusal of the call `e`, where it reads text as a number: `parseInt(s)`, or `Number.parseInt(s)`. */
+const parserIn = async (cx: Context, e: CallExpression): Promise<Refusal | undefined> => {
+  for (const [name, refusal] of PARSERS) if (await callsGlobal(cx, e, name)) return refusal;
+  return PARSERS.get((await functionOf(cx, "Number", e)) ?? "");
+};
 
 /** Refuse the call `e`, of what is no function of the app's. */
 export const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
-  const listing = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "");
-  return listing ? refuseForm(cx, e, listing) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+  const known = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "") ?? (await parserIn(cx, e));
+  return known ? refuseForm(cx, e, known) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
 };
 
 /** `Math.abs(x)`: an Int without its sign. A Nat has none, so it is `x` itself. */
@@ -40,6 +51,12 @@ const absolute = async (cx: Context, e: CallExpression, scope: Scope): Promise<V
   const { value, k } = read;
   if (k.k === "num" && k.bend === "Nat") return value;
   return k.k === "num" && k.bend === "Int" ? { v: "op", op: "int.abs", args: [value], at: cx.where(e) } : refuseCall(cx, e);
+};
+
+/** `String(x)`: the text of a number, or a string as it is. */
+const stringOf = async (cx: Context, e: CallExpression, scope: Scope): Promise<Value | undefined> => {
+  const only = onlyArgument(cx, e, "write `String(n)`");
+  return only && textRead(cx, only, scope);
 };
 
 /** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
@@ -64,7 +81,7 @@ const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature
   return args;
 };
 
-/** A call: of an array's, a string's or a `Map`'s method, of `Math`'s, or of a function of the app's. */
+/** A call: of an array's, a string's, a number's or a `Map`'s method, of `Math`'s, of `String`, or of a function of the app's. */
 export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
@@ -73,6 +90,8 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   const test = method && (await textTestOf(cx, method));
   if (test) return textTest(cx, e, method, test, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (method && (await isOnMap(cx, method))) return mapCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  if (method && (await isOnNumber(cx, method))) return numberCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  if (await callsGlobal(cx, e, "String")) return stringOf(cx, e, scope);
   const math = await functionOf(cx, "Math", e);
   const division = math === "floor" ? divisionIn(e) : undefined;
   if (division) return cx.read.calculated(cx, division, "div", want, scope, true);

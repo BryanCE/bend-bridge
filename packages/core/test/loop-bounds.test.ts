@@ -70,6 +70,13 @@ describe("loopBounds of a function", () => {
     expect(boundsIn("f", each, repeat)).toEqual(["ns"]);
   });
 
+  test("through an item's position, which comes from the list", () => {
+    const inLoop = fn("f", ["ns", "b"], { s: "each", item: "n", index: "p", k: NAT, list: v("ns"), body: [rounds(v("p"))], at }, ret(v("b")));
+    expect(boundsIn("f", inLoop)).toEqual(["ns"]);
+    const inMap = fn("f", ["ns", "b"], ret({ v: "over", how: "some", list: v("ns"), item: "n", index: "p", k: NAT, body: call("repeat", v("b"), v("p")), at }));
+    expect(boundsIn("f", inMap, repeat)).toEqual(["ns"]);
+  });
+
   test("through the inner value of an optional, and what stands in when it is absent", () => {
     const opened = fn("f", ["limit", "b", "other"], rounds({ v: "when", of: v("limit"), name: "n", some: v("n"), none: v("other"), at }), ret(v("b")));
     expect(boundsIn("f", opened)).toEqual(["limit", "other"]);

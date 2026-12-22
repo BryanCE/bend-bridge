@@ -9,10 +9,10 @@
  * @module
  */
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariable, sourceName, tagsByArm, type Cases, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { fallsBack, fieldsRead, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, roundVariables, sourceName, tagsByArm, type Cases, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { casesOfType, tagsOf } from "./lower-host.ts";
-import { isShow, OPS } from "./ops.ts";
+import { isShow, NAT, OPS } from "./ops.ts";
 
 /** One deliberate change to a function: the changed function, where the change is, and what it is in plain words. */
 export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change: string };
@@ -412,15 +412,14 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 
   /** A counted loop can leave out its last round. */
   const shortened = (s: LoopStmt): readonly Change<Stmt>[] =>
-    s.s === "count" ? [{ to: { ...s, to: { v: "op", op: "nat.sub", args: [s.to, { v: "lit", k: roundVariable(s).k, value: 1, at: s.at }], at: s.at } }, at: s.at, change: "stops one round early" }] : [];
+    s.s === "count" ? [{ to: { ...s, to: { v: "op", op: "nat.sub", args: [s.to, { v: "lit", k: NAT, value: 1, at: s.at }], at: s.at } }, at: s.at, change: "stops one round early" }] : [];
 
   /** One pass of loop `s` from `path`, and the paths that left it early. */
   const passed = (s: LoopStmt, path: Path): { readonly pass: Walked<readonly Stmt[]>; readonly early: Left } => {
     const outer = left;
     const early: Left = { continue: [], break: [] };
     left = early;
-    const { name, k } = roundVariable(s);
-    const pass = walk(s.body, { ...path, kinds: new Map(path.kinds).set(name, k) });
+    const pass = walk(s.body, { ...path, kinds: new Map([...path.kinds, ...roundVariables(s).map(({ name, k }) => [name, k] as const)]) });
     left = outer;
     return { pass, early };
   };

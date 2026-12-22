@@ -7,7 +7,7 @@
  *
  * @module
  */
-import { ownValues, partsOf, readsOf, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
+import { ownValues, partsOf, readsOf, roundVariables, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
 
 /** The parameters that can reach a loop's `from` or `to`, by name: of each function by its id, and of each law by its name. */
 export type LoopBounds = {
@@ -53,7 +53,7 @@ const factsOfStep = (s: Stmt): Facts => {
   switch (s.s) {
     case "let":
     case "set": return flow(s.name, s.value);
-    case "each": return merged([flow(s.item, s.list), factsOf(s.body)]);
+    case "each": return merged([...roundVariables(s).map(({ name }) => flow(name, s.list)), factsOf(s.body)]);
     case "count": return merged([{ flows: [], calls: [], bounds: [s.from, s.to] }, factsOf(s.body)]);
     case "if": return merged([factsOf(s.yes), factsOf(s.no)]);
     case "branch": return merged([...s.arms.map((arm) => factsOf(arm.body)), factsOf(s.otherwise)]);

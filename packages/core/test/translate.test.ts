@@ -1170,6 +1170,32 @@ describe("host IR -> Bend", () => {
         expect(call("hasBig", found)).toBe(true);
       }, T);
 
+      test("a body that reads the item's position takes it after the list, from 0", async () => {
+        const RANKED: K = { k: "ref", name: "Ranked" };
+        const { module, run } = await agreed(
+          fn("ranked", { items: ITEMS }, listOf(RANKED), ret({ v: "over", how: "map", list: v("items"), item: "x", index: "i", k: ITEM, to: RANKED, body: { v: "tuple", items: [v("i"), v("x")], k: RANKED, at }, at })),
+          fn("fixed", { xs: NATS, by: NAT }, INT, ret({ v: "over", how: "findIndex", list: v("xs"), item: "x", index: "i", k: NAT, body: op("nat.eq", v("x"), op("nat.add", v("i"), v("by"))), at })),
+          fn("evens", { xs: NATS }, NATS, ret({ v: "over", how: "filter", list: v("xs"), item: "x", index: "i", k: NAT, body: pick(op("nat.eq", op("nat.mod", v("i"), nat(2)), nat(0)), op("nat.gt", v("x"), nat(0)), bool(false)), at })),
+          fn("weighed", { xs: NATS }, NAT, ret({ v: "over", how: "fold", list: v("xs"), item: "x", index: "i", k: NAT, acc: "acc", init: nat(0), to: NAT, body: op("nat.add", v("acc"), op("nat.mul", v("x"), v("i"))), at })),
+        );
+        expect(module).toContain([
+          "# ranked, the list it makes from each x.",
+          "def ranked.map_x(items: List<&2, T.Item>, +i: Nat) -> List<&2, T.Ranked>:",
+          "  match items:",
+          "    case Nil{}: Nil{}",
+          "    case Con{x, rest}: Con{T.Ranked{i, x}, ranked.map_x(rest, Succ{i})}",
+          "",
+          "def ranked(items: List<&2, T.Item>) -> List<&2, T.Ranked>:",
+          "  ranked.map_x(items, 0n)",
+        ].join("\n"));
+        expect(module).toContain("def fixed.findIndex_x(xs: List<&2, Nat>, +i: Nat, +by: Nat, unit: Unit) -> BendBridgeInt.Int:");
+        expect(module).toContain("  fixed.findIndex_x(xs, 0n, by, Unit{})");
+        expect([[], [cart[0]], cart].map((items) => run("ranked", items))).toEqual([[], [[0, cart[0]]], cart.map((x, i) => [i, x])]);
+        expect([run("fixed", [], 1), run("fixed", [1], 1), run("fixed", [5, 5, 3], 1), run("fixed", [5, 5, 5], 1)]).toEqual([-1, 0, 2, -1]);
+        expect([[], [4], [4, 5, 6], [4, 5, 0]].map((xs) => run("evens", xs))).toEqual([[], [4], [4, 6], [4]]);
+        expect([[], [4], [4, 5, 6]].map((xs) => run("weighed", xs))).toEqual([0, 0, 17]);
+      }, T);
+
       test("a list reversed is Base's `List.reverse`, of any list and with no helper def", async () => {
         const reversed = (list: Value): Value => ({ v: "reverse", list, at });
         const { module, run } = await agreed(
@@ -1709,6 +1735,27 @@ describe("host IR -> Bend", () => {
           expect([run("first", [], 3), run("first", [1, 7, 9], 3), run("first", [1, 2], 3), run("first", [...LONG, 5], 3)]).toEqual([0, 10, 2, 8]);
         }, T);
 
+        test("the item's position stays right after a `continue`, and up to a `break`", async () => {
+          const placed = (...body: Stmt[]): Stmt => ({ s: "each", item: "x", index: "i", k: NAT, list: v("xs"), body, at });
+          const isZero = op("nat.eq", v("x"), nat(0));
+          const { module, run } = await agreed(
+            fn("lastAt", { xs: NATS }, NAT, local("last", NAT, nat(9)), placed(iff(isZero, [next]), set("last", v("i"))), ret(v("last"))),
+            fn("zeroAt", { xs: NATS }, NAT, local("found", NAT, nat(9)), placed(iff(isZero, [set("found", v("i")), stop])), iff(op("nat.gt", v("found"), nat(5)), [ret(nat(50))]), ret(v("found"))),
+            fn("lastOne", { xs: NATS }, NAT, local("last", NAT, nat(9)), placed(set("last", v("i"))), ret(v("last"))),
+          );
+          expect(module).toContain([
+            "# lastOne, its loop over each x and its position.",
+            "def lastOne.forIndex_x(xs: List<&2, Nat>, +i: Nat, last: Nat) -> Nat:",
+            "  match xs:",
+            "    case Nil{}: last",
+            "    case Con{x, rest}: lastOne.forIndex_x(rest, Succ{i}, i)",
+          ].join("\n"));
+          expect(module).toContain("lastAt.forIndex_x(rest, Succ{i})");
+          expect([[], [4], [0], [4, 0, 6], [4, 6, 0]].map((xs) => run("lastAt", xs))).toEqual([9, 0, 9, 2, 1]);
+          expect([[], [0], [4, 0, 0], [4, 5, 6]].map((xs) => run("zeroAt", xs))).toEqual([50, 0, 1, 50]);
+          expect([[], [4], [4, 5, 6], LONG].map((xs) => run("lastOne", xs))).toEqual([9, 0, 2, 99_999]);
+        }, T);
+
         test("a body that needs no helper stays in the loop's def, and the rest of the list is never read after a `break`", async () => {
           const { module, run } = await compiled(
             fn("firstAmount", { events: EVENTS }, NAT, local("n", NAT, nat(0)), each("e", EVENT, v("events"), { s: "branch", on: "e", at, otherwise: [next], arms: [{ tags: ["pay"], body: [set("n", amount("e")), stop] }] }), ret(v("n"))),
@@ -1880,6 +1927,9 @@ describe("host IR -> Bend", () => {
         const problems = (...body: Stmt[]) => lower(fn("f", { events: EVENTS, limit: NAT }, NAT, ...body)).problems.map((p) => p.problem);
         expect(problems(set("n", nat(1)), ret(nat(1)))).toEqual(["`n` is given a new value where it isn't a local of this function"]);
         expect(problems(each("limit", EVENT, v("events")), ret(nat(1)))).toEqual(["`limit` is bound again where it already has a value"]);
+        const placed = (index: string, ...body: Stmt[]): Stmt => ({ s: "each", item: "e", index, k: EVENT, list: v("events"), body, at });
+        expect(["limit", "e"].map((index) => problems(placed(index), ret(nat(1))))).toEqual([["`limit` is bound again where it already has a value"], ["`e` is bound again where it already has a value"]]);
+        expect(problems(placed("i", set("i", nat(9))), ret(nat(1)))).toEqual(["`i` is given a new value in the loop that counts it"]);
         expect(problems(each("e", EVENT, v("events"), ret(callOf("f", v("events"), v("limit")))), ret(nat(1)))).toEqual(["f calls itself after a loop that Bend needs in a function of its own"]);
       });
     });

@@ -50,6 +50,15 @@ export function number_at(ns: Nat[], wanted: Nat): Int { return ns.indexOf(wante
 export function text_at(names: string[]): Int { return names.indexOf("ada"); }
 export function owner_at(roles: Role[]): Int { return roles.indexOf("owner"); }
 export function nat_among(is: Int[], wanted: Nat): Int { return is.indexOf(wanted); }
+export function all_rows(rows: Nat[][]): Nat[] { return rows.flat(); }
+export function all_rows_by_1(rows: readonly (readonly Nat[])[]): Nat[] { return rows.flat(1); }
+export function all_deep(blocks: Nat[][][]): Nat[] { return blocks.flat().flat(); }
+export function all_roles(teams: Team[]): Role[] { return teams.flatMap((team) => team.roles); }
+export function all_roles_by_map(teams: Team[]): Role[] { return teams.map((team) => team.roles).flat(); }
+export function doubled(ns: Nat[]): Nat[] { return ns.flatMap((n) => { return [n, n]; }); }
+export function kept(ns: Nat[]): Nat[] { return ns.flatMap((n) => (n > 1 ? [n] : [])); }
+export function row_count(rows: Nat[][]): Nat { const all = rows.flatMap((row) => row); return all.length; }
+export function flat_if_there(rows: Nat[][] | undefined): Nat[] | undefined { return rows?.flat(); }
 export function flipped(ns: readonly Nat[]): Nat[] { return ns.toReversed(); }
 export function flipped_skus(lines: LineItem[]): string { return lines.toReversed().map((line) => line.sku).join(" "); }
 export function first_above(ns: Nat[], least: Nat): Nat { return ns.find((n) => { return n > least; }) ?? 0; }
@@ -120,7 +129,7 @@ export function moved(a: Int): Int { let at = a; at++; at -= 2; return at; }
 const LOWEST = -500;
 `,
   `import { eq, implies, law, type Int, type Nat } from "@bend-bridge/ts";
-import { above, after, change, empty, full, last, listed, lower, most } from "./methods.ts";
+import { above, after, all_rows, change, empty, full, last, listed, lower, most } from "./methods.ts";
 export const counts = law((ns: Nat[]) => eq(ns.length, above(ns, 0).length));
 export const bounded = law((ns: Nat[], most: Nat) => implies(ns.every((n) => n > most), () => eq(ns.map((n) => n + 1), ns.map((n) => n + 1))));
 export const lowest = law((a: Nat, b: Nat) => eq(Math.min(a, b), lower(a, b)));
@@ -134,6 +143,7 @@ export const same_last = law((ns: Nat[]) => eq(ns[ns.length - 1], last(ns)));
 export const same_part = law((ns: Nat[], i: Nat) => eq(ns.slice(i), after(ns, i)));
 export const same_most = law((ns: Nat[]) => eq(ns.reduce((acc, n) => Math.max(acc, n), 0), most(ns)));
 export const same_found = law((ns: Nat[]) => eq(ns.find((n) => n > 1), ns.find((n) => n > 1)));
+export const same_rows = law((rows: Nat[][]) => eq(rows.flatMap((row) => row), all_rows(rows)));
 export const same_place = law((ns: Nat[], n: Nat) => eq(ns.indexOf(n), ns.findIndex((x) => x === n)));
 export const below = law((a: Int) => implies(a === -1, () => eq(-1, a)));
 `,
@@ -187,6 +197,28 @@ describe("array methods", () => {
   });
 });
 
+describe("flat and flatMap", () => {
+  const flat = (list: unknown) => ({ v: "flat", list });
+  const NATS = { k: "array", item: NAT };
+  const ROLES = { k: "array", item: ROLE };
+
+  test("flat is the items of each array in order, one level deep", () => {
+    for (const name of ["all_rows", "all_rows_by_1"]) expect(returned(name)).toEqual(flat(v("rows")));
+    expect(returned("all_deep")).toEqual(flat(flat(v("blocks"))));
+    expect(returned("flat_if_there")).toEqual({ v: "when", of: v("rows"), name: "nat[][]", some: { v: "some", value: flat(v("nat[][]")), k: orUndefined(NATS) }, none: { v: "none", k: orUndefined(NATS) } });
+  });
+
+  test("flatMap is flat of the map its callback makes, and gives an array literal in the callback its type", () => {
+    expect(returned("all_roles")).toEqual(flat({ ...over("map", v("teams"), "team", { k: "ref", name: "Team" }, field("team", "roles")), to: ROLES }));
+    expect(returned("all_roles")).toEqual(returned("all_roles_by_map"));
+    const list = (...items: unknown[]) => ({ v: "list", k: NAT, items });
+    expect(returned("doubled")).toEqual(flat({ ...over("map", v("ns"), "n", NAT, list(v("n"), v("n"))), to: NATS }));
+    expect(returned("kept")).toEqual(flat({ ...over("map", v("ns"), "n", NAT, { v: "pick", cond: op("nat.gt", v("n"), nat(1)), yes: list(v("n")), no: list() }), to: NATS }));
+    expect(returned("row_count")).toEqual(count(v("all"), NAT));
+    expect(lawOf("same_rows")).toMatchObject({ lhs: flat({ ...over("map", v("rows"), "row", NATS, v("row")), to: NATS }), k: NATS });
+  });
+});
+
 describe("reverse", () => {
   const reverse = (list: unknown) => ({ v: "reverse", list });
 
@@ -206,6 +238,8 @@ describe("reverse", () => {
       ["const turned = [...ns].reverse(); return turned;", "const turned = ns.toReversed(); return turned;"],
       ["return ([...ns]).reverse().map((n) => n + 1);", "return ns.toReversed().map((n) => n + 1);"],
       ["return ns.filter((n) => n > a).reverse();", "return ns.filter((n) => n > a).toReversed();"],
+      ["return rows.flat().reverse();", "return rows.flat().toReversed();"],
+      ["return rows.flatMap((row) => row).reverse();", "return rows.flatMap((row) => row).toReversed();"],
       ["return ns.slice(1).reverse().reverse();", "return ns.slice(1).toReversed().toReversed();"],
       [`${OWN} out.reverse(); return out;`, `${LET} out = out.toReversed(); return out;`],
       [`${OWN} if (on) out.reverse(); out.push(1); return out;`, `${LET} if (on) out = out.toReversed(); out = [...out, 1]; return out;`],
@@ -241,7 +275,6 @@ describe("reverse", () => {
       ["const out = ns; return out.reverse();", seen("out")],
       ["const out = ns; out.reverse(); return out;", seen("out")],
       ["for (const row of rows) { row.reverse(); } return ns;", seen("row")],
-      ["return rows.flatMap((row) => row).reverse();", ["`flatMap` on an array isn't translated yet", "compute it outside the proven function and pass the result in"]],
       ["const turned = rows.map((row) => row.reverse()); return ns;", seen("row")],
       ["return (on ? ns : [a]).reverse();", seen("on ? ns : [a]")],
       [`${OWN} const held = out; return out.reverse();`, seen("out")],
@@ -462,7 +495,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   const INDEX_ARRAY = "index an array, or compute it outside the proven function and pass the result in";
   const IN_CONST = "hold it in a const, test that in its own if first, e.g. `if (x === undefined) return ...`, and use the const after it";
   const OF_STRINGS = ["join on an array that isn't of strings isn't translated yet", "map each item to a string first"] as const;
+  const DEEPER = ["`flat` with a depth other than 1 isn't translated yet", "flatten one level at a time, e.g. `xs.flat().flat()`"] as const;
   const nested = (form: string) => `write ${form}(a, b) on two Nat values, one inside another for more`;
+  const asText = (value: string, k: string) => `\`${value}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`;
   const units = (value: string) => `\`${value}\` isn't translated: JavaScript counts a string's UTF-16 units, and Bend counts its characters`;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return ns.some((n, i) => n > i);", "a callback with an index parameter isn't translated yet", WRITE],
@@ -492,7 +527,14 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return ns.indexOf(small) === 0;", "`indexOf` compares a Nat with a U32", SAME],
     ["const at: Nat = ns.indexOf(1); return on;", "`ns.indexOf(1)` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
     ["const last = ns.reduceRight((acc, n) => n, 0); return on;", "`reduceRight` on an array isn't translated yet", OUTSIDE],
-    ["const all = rows.flatMap((row) => row); return on;", "`flatMap` on an array isn't translated yet", OUTSIDE],
+    ["const all = rows.flat(2); return on;", ...DEEPER],
+    ["const all = rows.flat(0); return on;", ...DEEPER],
+    ["const all = rows.flat(a); return on;", ...DEEPER],
+    ["const all = ns.flat(); return on;", "`flat` on a Nat[] isn't translated yet", "call it on an array of arrays"],
+    ["const all = ns.flatMap((n) => n); return on;", "a `flatMap` callback that gives a Nat isn't translated yet", "give an array from it, e.g. `(x) => [x]`, or use `map`"],
+    ["const all = rows.flatMap((row, i) => row); return on;", "a callback with an index parameter isn't translated yet", WRITE],
+    ["const all = rows.flatMap((row) => row, on); return on;", "`flatMap` is translated only with one argument, and it is given 2", WRITE],
+    ["ns.forEach((n) => n, on); return on;", "`forEach` is translated only with one argument, and it is given 2", LOOP],
     ["ns.forEach((n) => n); return on;", "a statement with no result (a call or `void`) isn't translated yet", "Bend is pure: compute a value, and return it or assign it to a `let` local"],
     ["const sorted = ns.sort(); return on;", "`sort`, which changes an array in place, isn't translated yet", "sort it outside the proven function and pass the result in"],
     ["ns.push(1); return on;", "`push` changes `ns` here, and the caller would see the change", "copy it first: const out = [...ns]"],
@@ -519,9 +561,9 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["return Math.min(a, b, 1) > 0;", "Math.min is translated only as Math.min(a, b), and it is given 3 argument(s)", nested("Math.min")],
     ["return Math.max(a) > 0;", "Math.max is translated only as Math.max(a, b), and it is given 1 argument(s)", nested("Math.max")],
     ["return Math.max(i, 0) > 0;", "Math.max on Int isn't translated yet (only Math.max(a, b) on two Nat values is)", nested("Math.max")],
-    ["const label = `${name}: ${a}`; return on;", "`a` is a Nat in a template string, and only a string can be joined", CONVERT],
-    ["const label = name + 1; return on;", "+ joins a string and a Nat, and only two strings can be joined", CONVERT],
-    ["const label = a + name; return on;", "+ joins a Nat and a string, and only two strings can be joined", CONVERT],
+    ["const label = `${name}: ${on}`; return on;", asText("on", "boolean"), CONVERT],
+    ["const label = name + on; return on;", asText("on", "boolean"), CONVERT],
+    ["const label = role + name; return on;", asText("role", "Role"), CONVERT],
     ['return name.startsWith("a", 1);', "`startsWith` with a position isn't translated yet", WHOLE],
     ['return name.endsWith("a", 1);', "`endsWith` with a position isn't translated yet", WHOLE],
     ['return name.includes("a", 1);', "`includes` with a position isn't translated yet", WHOLE],

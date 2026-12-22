@@ -149,6 +149,80 @@ test("Math.abs on anything else is refused as any other function of Math's is", 
   ]);
 }, T);
 
+describe("a number in text", () => {
+  const STRING = { k: "string" };
+  const TEXT_OR_NONE = { k: "maybe", inner: STRING, style: "undefined" };
+  const text = (value: string) => ({ v: "lit", k: STRING, value });
+  const joined = (...parts: readonly unknown[]) => parts.reduce((before, part) => op("string.concat", before, part));
+  const [n, small, signed] = [op("nat.show", v("n")), op("u32.show", v("small")), op("int.show", v("signed"))];
+  const PARAMS = "n: Nat, small: U32, signed: Int, name: string, maybe: Nat | undefined, half: F32, on: boolean";
+  const TEXTS: Fixture = { ...SUMS, imports: 'import type { F32, Int, Nat, U32 } from "@bend-bridge/ts";\n' };
+  const functions = (codes: readonly string[]) => `const LIMIT = 5;\n${codes.map((code, i) => `export function f${i}(${PARAMS}): string { ${code} }\n`).join("")}`;
+
+  test("is its digits, in a template, beside a string in a +, and by String and toString", async () => {
+    const cases: readonly (readonly [code: string, value: unknown])[] = [
+      ["return `${n} item(s)`;", joined(n, text(" item(s)"))],
+      ["return `${n}${small}, ${signed}`;", joined(n, small, text(", "), signed)],
+      ["return `${n + 1}`;", op("nat.show", op("nat.add", v("n"), nat(1)))],
+      ["return `${LIMIT}${-1}`;", joined(op("nat.show", nat(5)), op("int.show", { v: "lit", k: { k: "num", bend: "Int" }, value: -1 }))],
+      ['return "at least " + n;', joined(text("at least "), n)],
+      ["return n + name;", joined(n, v("name"))],
+      ["return name + signed + small;", joined(v("name"), signed, small)],
+      ["return n + n + name;", joined(op("nat.show", op("nat.add", v("n"), v("n"))), v("name"))],
+      ["return name + 1;", joined(v("name"), op("nat.show", nat(1)))],
+      ["return String(n);", n],
+      ["return String((signed));", signed],
+      ["return String(name);", v("name")],
+      ["return small.toString();", small],
+      ["return (n + 1).toString();", op("nat.show", op("nat.add", v("n"), nat(1)))],
+      ['return maybe?.toString() ?? "none";', { v: "when", of: { v: "when", of: v("maybe"), name: "nat", some: { v: "some", value: op("nat.show", v("nat")), k: TEXT_OR_NONE }, none: { v: "none", k: TEXT_OR_NONE } }, name: "string", some: v("string"), none: text("none") }],
+    ];
+    const { fns, problems } = await read(TEXTS, "arithmetic-text", functions(cases.map(([code]) => code)));
+    expect(problems).toEqual([]);
+    for (const [i, [code, value]] of cases.entries()) expect([code, plain(fns.find((f) => f.name === `f${i}`)?.body)]).toEqual([code, [ret(value)]]);
+  }, T);
+
+  test("joins a string local by +=, and is a side of a law", async () => {
+    const { fns, laws, problems } = await read(
+      SUMS,
+      "arithmetic-text-law",
+      'export function label(n: Nat): string { let all = "n: "; all += n; return all; }\n',
+      'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { label } from "./sums.ts";\nexport const same = law((n: Nat) => eq(label(n), `n: ${n}`));\n',
+    );
+    expect(problems).toEqual([]);
+    expect(plain(fns.find((f) => f.name === "label")?.body[1])).toEqual({ s: "set", name: "all", value: joined(v("all"), n) });
+    expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ rhs: joined(text("n: "), n), k: STRING });
+  }, T);
+
+  test("is refused in any other form, and so is a number read from text", async () => {
+    const CONVERT = "convert it outside the proven function";
+    const used = (written: string, k: string) => [`\`${written}\` is a ${k} used as text, and only a string, Nat, U32 or Int can be`, CONVERT] as const;
+    const parsed = (name: string) => [`\`${name}\`, which reads a number from text, isn't translated yet`, "read the number in TypeScript, outside the proven function, and pass it in"] as const;
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["return n.toString(16);", "`toString` with a radix isn't translated yet", "write `n.toString()` for the decimal digits, or convert it outside the proven function"],
+      ["return n.toFixed(2);", "`toFixed`, which writes a number with decimals, isn't translated yet", "write the whole number with `String(n)`, or format it outside the proven function"],
+      ["return n.toPrecision(2);", "`toPrecision` on a number isn't translated yet", CONVERT],
+      ["const x = Number(name); return name;", ...parsed("Number")],
+      ["const x = parseInt(name); return name;", ...parsed("parseInt")],
+      ["const x = Number.parseInt(name, 10); return name;", ...parsed("parseInt")],
+      ["const x = parseFloat(name); return name;", ...parsed("parseFloat")],
+      ["return String();", "`String` is translated only with one argument, and it is given 0", "write `String(n)`"],
+      ["return String(on);", ...used("on", "boolean")],
+      ["return `${half}`;", ...used("half", "F32")],
+      ["return half.toString();", ...used("half", "F32")],
+      ["return `${maybe}`;", "`maybe` may be undefined here", "test it in its own if first, e.g. `if (maybe === undefined) return ...`, and use it after that"],
+    ];
+    const { problems } = await read(TEXTS, "arithmetic-text-refused", functions(cases.map(([code]) => code)));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+
+  test("is String's only when String is JavaScript's own", async () => {
+    const { fns, problems } = await read(SUMS, "arithmetic-text-own", "function String(n: Nat): Nat { return n; }\nexport function same(a: Nat): Nat { return String(a); }\n");
+    expect(problems).toEqual([]);
+    expect(plain(fns.find((f) => f.name === "same")?.body)).toEqual([ret({ v: "call", fn: "src/sums.ts#String", args: [v("a")] })]);
+  }, T);
+});
+
 test("Math.floor counts only when Math is JavaScript's own", async () => {
   const { problems } = await read({ ...SUMS, imports: `${SUMS.imports}const Math = { floor: (x: number): number => x };\n` }, "arithmetic-math", "export function half(a: Nat): Nat { return Math.floor(a / 2); }\n");
   expect(problems.map((p) => p.problem)).toEqual(["`Math.floor` isn't a function bend-ts translates"]);

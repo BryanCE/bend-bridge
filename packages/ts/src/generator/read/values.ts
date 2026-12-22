@@ -1,5 +1,5 @@
 /**
- * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, tuples in tuples.ts, maps by key in maps.ts, and string methods in strings.ts.
+ * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, tuples in tuples.ts, maps by key in maps.ts, string methods in strings.ts, and number methods in numbers.ts.
  *
  * @module
  */
@@ -81,7 +81,7 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
   }
   if (isPropertyAccessExpression(e)) {
     const member = await memberIn(cx, e);
-    return member ? memberValue(cx, e, member, want) : fieldOf(cx, e, scope);
+    return member ? memberValue(cx, e, member, want) : fieldOf(cx, e, want, scope);
   }
   if (isElementAccessExpression(e) && !e.questionDotToken) {
     const table = await tableIn(cx, e.expression);
