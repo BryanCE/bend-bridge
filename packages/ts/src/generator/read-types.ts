@@ -8,9 +8,9 @@
  */
 import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
-import type { Expression, Identifier, Node } from "typescript/ast";
-import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral } from "typescript/ast/is";
-import { APP, inPlaceExpr, inPlaceText, RT } from "./names.ts";
+import type { Expression, Identifier, Node, TypeReferenceNode } from "typescript/ast";
+import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral, isTypeReferenceNode } from "typescript/ast/is";
+import { APP, argumentExpr, inPlaceExpr, inPlaceText, RT } from "./names.ts";
 import { textIn } from "./read/syntax.ts";
 import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
 import type { SourceFile, TsProject } from "./ts-project.ts";
@@ -67,17 +67,19 @@ export type Exported = { readonly file: string; readonly name: string };
 /** A module an import or export names, and the name it takes from it; no name when it takes the whole module. */
 type ModuleUse = { readonly module: Expression; readonly name: string | undefined };
 
-/** The names written in `node`, and the modules its `import("...")` types name. */
-const mentionsIn = (node: Node): { readonly names: readonly Identifier[]; readonly modules: readonly ModuleUse[] } => {
+/** The names written in `node`, the types it gives type arguments, and the modules its `import("...")` types name. */
+const mentionsIn = (node: Node): { readonly names: readonly Identifier[]; readonly applied: readonly TypeReferenceNode[]; readonly modules: readonly ModuleUse[] } => {
   const names: Identifier[] = [];
+  const applied: TypeReferenceNode[] = [];
   const modules: ModuleUse[] = [];
   const visit = (n: Node): void => {
     if (isIdentifier(n)) names.push(n);
+    if (isTypeReferenceNode(n) && n.typeArguments?.length) applied.push(n);
     if (isImportTypeNode(n) && isLiteralTypeNode(n.argument) && isStringLiteral(n.argument.literal)) modules.push({ module: n.argument.literal, name: undefined });
     n.forEachChild(visit);
   };
   visit(node);
-  return { names, modules };
+  return { names, applied, modules };
 };
 
 /** The module the import or export that declares an alias takes it from; undefined when it names none. */
@@ -108,8 +110,31 @@ export async function readTypes(project: TsProject, typesFile: string | undefine
 /** How generated code refers to a type (a `Decl`'s `tsExpr` and `declaredIn`). */
 type HostExpr = Pick<Decl, "tsExpr" | "declaredIn">;
 
+/** A generic alias or interface of the app, with the types one use of it gives its type parameters. */
+type Instance = { readonly generic: Symbol; readonly own: Exported; readonly args: readonly Type[] };
+
+/** What a generic type is called by when it is used with `k`: `Nat` in `ResultNat`. */
+const argumentName = (k: K): string => {
+  switch (k.k) {
+    case "bool": return "Boolean";
+    case "string": return "String";
+    case "num": return k.bend;
+    case "date": return "Date";
+    case "array": return `${argumentName(k.item)}Array`;
+    case "maybe": return `Maybe${argumentName(k.inner)}`;
+    case "map": return `${argumentName(k.value)}Map`;
+    case "ref": return k.name;
+  }
+};
+
+/** How many instances of one generic type can be inside each other before its use of itself is taken to have no end, as in `type Nest<T> = { of: Nest<T[]> | null }`. */
+const DEEPEST = 16;
+
 /** `expr` with its type expression rewritten; undefined stays undefined. `write` keeps the expression's first name first. */
 const within = (expr: HostExpr | undefined, write: (tsExpr: string) => string): HostExpr | undefined => expr && { ...expr, tsExpr: write(expr.tsExpr) };
+
+/** The type a refused one is given, so the walk continues and reports everything. */
+const REFUSED: K = { k: "string" };
 
 async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile: string | undefined, baseNames: Set<string>): Promise<TypeReading> {
   let problems: Problem[] = [];
@@ -136,8 +161,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return found.helper;
   };
   const named = new Map<number, string>(); // TS type id -> decl name
-  /** The named types (by id) that were part of a problem `kOf` already gave, and whether the type it is reading now uses one. */
-  const refused = new Set<number>();
+  /** The declaration of each instance of a generic type, by the generic type and its arguments; and the generic types whose instances are being read. */
+  const instances = new Map<string, string>();
+  const reading: number[] = [];
+  /** The declarations (by name) that were part of a problem `kOf` already gave, and whether the type it is reading now uses one. */
+  const refused = new Set<string>();
   let mentionsRefused = false;
   const exportNames = new Map<number, string>(); // TS type id -> the name the types file exports it by
   /** The named types that are read, or will be, by id; and the names they keep, which no type written in place takes. */
@@ -188,7 +216,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   };
   const problem = (where: string, p: string, fix: string): K => {
     problems.push({ where, problem: p, fix });
-    return { k: "string" }; // placeholder so the walk continues and reports everything
+    return REFUSED;
   };
 
   const mapOf = (value: K, style: MapStyle): K => ({ k: "map", value, style, helper: mapHelper(value, style) });
@@ -290,28 +318,54 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const refusedEnum = (where: string): K => problem(where, "only enums whose members are string literals are translated", "give each member a string value, or use a union of string literals");
 
   const appFileNames = new Set<string>(appFiles.map((f) => f.fileName));
-  /** The alias, interface or enum that names `t`, and the app file it is in; undefined for a type written in place, a generic one's instance, or one from outside the app. */
-  const declarationOf = async (t: Type): Promise<{ readonly name: string; readonly file: string } | undefined> => {
-    const alias = await t.getAliasSymbol();
-    if (alias && (await t.getAliasTypeArguments()).length) return undefined;
-    const own = alias ?? (await t.getSymbol());
+  /** The name `symbol` is declared by and the app file it is in; undefined for one from outside the app. */
+  const inApp = async (symbol: Symbol): Promise<Exported | undefined> => {
+    const file = (await symbol.declarations[0]?.resolve())?.getSourceFile().fileName;
+    return file !== undefined && appFileNames.has(file) ? { name: symbol.name, file } : undefined;
+  };
+  /** The app's generic alias or interface that `t` is a use of, also under another name (`type Count = Box<Nat>`); undefined for any other type. */
+  const useOf = async (t: Type): Promise<Instance | undefined> => {
+    const given = await t.getAliasTypeArguments();
+    const args = given.length || !t.isTypeReference() ? given : await checker.getTypeArguments(t);
+    const generic = args.length ? await (given.length ? t.getAliasSymbol() : t.getSymbol()) : undefined;
+    const own = generic && generic.flags & NAMES_A_TYPE ? await inApp(generic) : undefined;
+    return generic && own && { generic, own, args };
+  };
+  /** Whether `t` names a type parameter. What an alias names is all in its arguments. */
+  const isOpen = async (t: Type): Promise<boolean> => {
+    if (!(await t.getAliasSymbol())) return namesParameter(checker, t);
+    for (const argument of await t.getAliasTypeArguments()) if (await isOpen(argument)) return true;
+    return false;
+  };
+  /** Whether `t` is the same type in every read: it names no type parameter that stands for something in this one. */
+  const isSettled = async (t: Type): Promise<boolean> => !standing.size || !(await isOpen(t));
+  /** The use of a generic type that `t` is, where each of its arguments is a type this read knows; undefined for one with a type parameter that stands for nothing. */
+  const instanceOf = async (t: Type): Promise<Instance | undefined> => {
+    const use = await useOf(t);
+    if (!standing.size) for (const argument of use?.args ?? []) if (await isOpen(argument)) return undefined;
+    return use;
+  };
+
+  /** The alias, interface or enum that names `t`, and the app file it is in; undefined for a type written in place, a generic one or its instance, or one from outside the app. */
+  const declarationOf = async (t: Type): Promise<Exported | undefined> => {
+    if (await useOf(t)) return undefined;
+    const own = (await t.getAliasSymbol()) ?? (await t.getSymbol());
     // The type of an enum with one member is that member's.
     const parent = own && own.flags & SymbolFlags.EnumMember ? await own.getParent() : undefined;
     const symbol = parent && (await checker.getDeclaredTypeOfSymbol(parent)).id === t.id ? parent : own;
-    if (!symbol || !(symbol.flags & NAMES_A_TYPE)) return undefined;
-    const file = (await symbol.declarations[0]?.resolve())?.getSourceFile().fileName;
-    return file !== undefined && appFileNames.has(file) ? { name: symbol.name, file } : undefined;
+    return symbol && symbol.flags & NAMES_A_TYPE ? inApp(symbol) : undefined;
   };
 
   /** Whether the developer keeps `file` in the app: not TypeScript's own, nor an installed package's. */
   const ownedByApp = async (file: SourceFile): Promise<boolean> =>
     appFileNames.has(file.fileName) || !(/[\\/]node_modules[\\/]/.test(file.fileName) || (await isLib(file)) || (await program.isSourceFileFromExternalLibrary(file)));
 
-  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; and the app's named types. */
+  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; the app's named types; and the types given type arguments. */
   const seen = new Set<number>();
   const passed = new Set<string>();
   const files = new Set<string>();
   const typesReached: Symbol[] = [];
+  const appliedReached: TypeReferenceNode[] = [];
   /** Follow every name that these exports and symbols use, at any depth. */
   const follow = async (exports: readonly Exported[], symbols: readonly Symbol[]): Promise<void> => {
     const queue: Symbol[] = [...symbols];
@@ -348,7 +402,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
         // A module's own declaration is its whole file; the names taken from it are followed one by one.
         if (isSourceFile(declared)) continue;
         const source = isAlias ? moduleUsedBy(declared) : undefined;
-        const { names, modules } = mentionsIn(declared);
+        const { names, applied, modules } = mentionsIn(declared);
+        appliedReached.push(...applied);
         for (const used of source ? [source, ...modules] : modules) await passThrough(used);
         // In `{ amount }` the name is the property's own; what it reads is a symbol of its own.
         const read = names.flatMap(({ parent }) => (isShorthandPropertyAssignment(parent) ? [checker.getShorthandAssignmentValueSymbol(parent)] : []));
@@ -369,6 +424,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       if (!own || own.name === "default" || own.name.startsWith("$") || !(await importNamesOf(own.file)).has(t.id)) continue;
       expected.set(t.id, t);
       expectedNames.add(own.name);
+    }
+    for (const node of appliedReached) {
+      const t = await checker.getTypeFromTypeNode(node);
+      const instance = await instanceOf(t);
+      if (instance && (await importNamesOf(instance.own.file)).has((await checker.getDeclaredTypeOfSymbol(instance.generic)).id)) expected.set(t.id, t);
     }
   };
 
@@ -483,35 +543,99 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   /** What a new declaration is called: its name in the IR, the name its Bend type is made from, and how generated code refers to it. */
   type Naming = { readonly name: string; readonly bendFrom: string; readonly expr: HostExpr };
 
-  /** A type a function or law mentions, by the name the app declares it under. */
-  const namingFrom = async (t: Type, own: Exported, where: string): Promise<Naming | { readonly refused: K }> => {
+  /** How generated code imports `t`, which the app declares as `own`. */
+  const importOf = async (t: Type, own: Exported, where: string): Promise<HostExpr | { readonly refused: K }> => {
     if (own.name === "default") return { refused: unnamedDefault(where) };
     if (own.name.startsWith("$")) return { refused: reserved(own.name) };
     const importName = (await importNamesOf(own.file)).get(t.id);
     if (importName === undefined) return { refused: problem(where, `type ${own.name} is used by ${mentionedBy} and isn't exported`, "export it, so the generated code can name it") };
-    return { name: uniqueDeclName(own.name), bendFrom: own.name, expr: { tsExpr: `${APP}.${importName}`, declaredIn: own.file } };
+    return { tsExpr: `${APP}.${importName}`, declaredIn: own.file };
+  };
+  /** A type the types file exports. */
+  const namingExported = (name: string): Naming => ({ name, bendFrom: name, expr: { tsExpr: `${APP}.${name}` } });
+  /** A type a function or law mentions, by the name the app declares it under. */
+  const namingFrom = async (t: Type, own: Exported, where: string): Promise<Naming | { readonly refused: K }> => {
+    const expr = await importOf(t, own, where);
+    return "refused" in expr ? expr : { name: uniqueDeclName(own.name), bendFrom: own.name, expr };
+  };
+  /** An instance of a generic type, by that type's name and its arguments'. One that can't be imported is reached through the type it is written in (`through`). */
+  const namingInstance = async ({ generic, own }: Instance, ks: readonly K[], through: HostExpr | undefined, where: string): Promise<Naming | { readonly refused: K }> => {
+    if (own.name.startsWith("$")) return { refused: reserved(own.name) };
+    const declared = await checker.getDeclaredTypeOfSymbol(generic);
+    const inside = (await importNamesOf(own.file)).has(declared.id) ? undefined : through;
+    const from = inside ?? (await importOf(declared, own, where));
+    if ("refused" in from) return from;
+    const expr = inside ?? { ...from, tsExpr: `${from.tsExpr}<${ks.map(argumentExpr).join(", ")}>` };
+    const name = uniqueDeclName(own.name + ks.map(argumentName).join(""), expectedNames);
+    return { name, bendFrom: name, expr };
   };
   /** A type with no name to import, by `hint`. Generated code reaches it through the type it is written in (`expr`), or writes it out. */
   const namingAt = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<Naming | { readonly refused: K }> => {
     if (!expr && !(site && (await readableInPlace(t)) && !(await namesParameter(checker, t)))) return { refused: problem(where, `type ${await checker.typeToString(t)} has no name in your source, so the generated code can't refer to it`, "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here") };
     const name = uniqueDeclName(hint, expectedNames);
-    unnamed.push(t);
+    if (await isSettled(t)) unnamed.push(t);
     return { name, bendFrom: name, expr: expr ?? { tsExpr: inPlaceExpr(await checker.typeToString(t)) } };
   };
 
-  // Give `t` its own Bend type. One the types file exports keeps its own name and App.<name>, whichever field reaches it first.
-  const declare = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
-    const exported = exportNames.get(t.id);
-    const own = exported || mentionedBy === undefined ? undefined : await declarationOf(t);
-    const twin = exported || own ? undefined : await twinOf(t);
-    if (twin) return convert(twin, undefined, where, hint);
-    const naming: Naming | { readonly refused: K } = exported ? { name: exported, bendFrom: exported, expr: { tsExpr: `${APP}.${exported}` } } : own ? await namingFrom(t, own, where) : await namingAt(t, expr, where, hint);
-    if ("refused" in naming) return naming.refused;
-    named.set(t.id, naming.name);
+  const refTo = (name: string): K => {
+    if (refused.has(name)) mentionsRefused = true;
+    return { k: "ref", name };
+  };
+  /** Read `t` into a declaration called `naming`. */
+  const declareAs = async (naming: Naming, t: Type, where: string): Promise<K> => {
+    if (await isSettled(t)) named.set(t.id, naming.name);
     const outer = [...inlineActive]; inlineActive.clear();
     try { await define(naming, t, where); }
     finally { inlineActive.clear(); for (const id of outer) inlineActive.add(id); }
     return { k: "ref", name: naming.name };
+  };
+
+  /** The types `t`, a use of a generic type, gives its type parameters; undefined when one is refused. */
+  const readArguments = async (t: Type, { own, args }: Instance, expr: HostExpr | undefined, where: string, hint: string): Promise<readonly K[] | undefined> => {
+    const before = problems.length;
+    const outer = { site, mentionedBy };
+    const written = await checker.typeToString(t);
+    // Nothing reaches an argument through the type it is in, so one is named as a signature's types are.
+    if (expr) site ??= { owner: own.name, part: "value" };
+    mentionedBy ??= written;
+    const ks: K[] = [];
+    for (const argument of args) ks.push(await convert(argument, undefined, `${where} ${await checker.typeToString(argument)} in ${written}`, `${hint}Value`));
+    ({ site, mentionedBy } = outer);
+    return problems.length === before ? ks : undefined;
+  };
+  /** Give `t`, a use of a generic type, the one declaration that type has for its arguments. */
+  const declareInstance = async (t: Type, instance: Instance, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
+    const { generic, own } = instance;
+    if (reading.filter((id) => id === generic.id).length === DEEPEST)
+      return problem(where, `${own.name} uses itself with a type made from its own type arguments, so there is no end to the types it needs`, "use it inside itself with the type arguments it was given");
+    const ks = await readArguments(t, instance, expr, where, hint);
+    if (!ks) return REFUSED;
+    const key = `${generic.id}<${JSON.stringify(ks)}>`;
+    const known = instances.get(key);
+    const exported = exportNames.get(t.id);
+    if (known !== undefined) {
+      if (exported) aliases.push({ name: exported, of: known });
+      if (await isSettled(t)) named.set(t.id, known);
+      return refTo(known);
+    }
+    const naming = exported ? namingExported(exported) : await namingInstance(instance, ks, expr, where);
+    if ("refused" in naming) return naming.refused;
+    instances.set(key, naming.name);
+    if (await isSettled(t)) expected.set(t.id, t);
+    reading.push(generic.id);
+    try { return await declareAs(naming, t, where); } finally { reading.pop(); }
+  };
+
+  // Give `t` its own Bend type. One the types file exports keeps its own name and App.<name>, whichever field reaches it first.
+  const declare = async (t: Type, expr: HostExpr | undefined, where: string, hint: string): Promise<K> => {
+    const instance = await instanceOf(t);
+    if (instance) return declareInstance(t, instance, expr, where, hint);
+    const exported = exportNames.get(t.id);
+    const own = exported || mentionedBy === undefined ? undefined : await declarationOf(t);
+    const twin = exported || own ? undefined : await twinOf(t);
+    if (twin) return convert(twin, undefined, where, hint);
+    const naming: Naming | { readonly refused: K } = exported ? namingExported(exported) : own ? await namingFrom(t, own, where) : await namingAt(t, expr, where, hint);
+    return "refused" in naming ? naming.refused : declareAs(naming, t, where);
   };
 
   // Convert a type. `expr` is a TS type expression equal to `t` in the app's terms; undefined for the whole type of a parameter or result, and inside a type written in place.
@@ -526,10 +650,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (has(t, TypeFlags.BigInt | TypeFlags.BigIntLiteral)) return problem(where, "bigint has no Bend type yet", "use Nat if the value stays below 2^48 (281474976710655)");
     if (has(t, TypeFlags.ESSymbol | TypeFlags.UniqueESSymbol)) return problem(where, "symbols can't cross into Bend", "use a string");
     const already = named.get(t.id);
-    if (already) {
-      if (refused.has(t.id)) mentionsRefused = true;
-      return { k: "ref", name: already };
-    }
+    if (already) return refTo(already);
     if (inlineActive.has(t.id)) return problem(where, "this type contains itself only through arrays, maps or null, so it has no Bend type", "wrap it in an object, e.g. `type Nest = { items: Nest[] }`");
     inlineActive.add(t.id);
     try { return await convertShape(t, expr, where, hint); } finally { inlineActive.delete(t.id); }
@@ -595,7 +716,7 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       }
       if ((await checker.getSignaturesOfType(t, SignatureKind.Call)).length > 0) return problem(where, "functions can't cross into Bend", "pass data; write the logic in Bend");
       if (sym && sym.flags & SymbolFlags.Class) return problem(where, `class ${sym.name} instances can't cross yet`, "use a plain object type with the same fields");
-      if ((t as Type & { objectFlags: number }).objectFlags & ObjectFlags.Reference && (await checker.getTypeArguments(t as never)).length)
+      if (t.isTypeReference() && (await checker.getTypeArguments(t)).length && !(await instanceOf(t)))
         return problem(where, `generic type ${await checker.typeToString(t)} isn't supported yet`, "export a concrete type with the fields spelled out");
       return declare(t, expr, where, hint);
     }
@@ -678,14 +799,14 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const typesFileProblems = problems;
   const read: KindReader["read"] = async (t, where, by, at, given) => {
     const own: Problem[] = [];
-    const namedBefore = named.size;
+    const declaredBefore = usedDeclNames.size;
     problems = own;
     mentionedBy = by;
     site = at;
     standing = given;
     mentionsRefused = false;
     const k = await convert(t, undefined, where, at ? pascal(at.owner) + pascal(at.part) : "");
-    if (own.length) for (const id of [...named.keys()].slice(namedBefore)) refused.add(id);
+    if (own.length) for (const name of [...usedDeclNames].slice(declaredBefore)) refused.add(name);
     if (own.length || mentionsRefused) return { problems: own };
     if (k.k !== "ref") inline.push(k);
     return { k };

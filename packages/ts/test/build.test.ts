@@ -262,6 +262,25 @@ describe("a generic function with laws at two types", () => {
   }, 240_000);
 });
 
+describe("a function that returns a generic result", () => {
+  test("is proven, compared and bound for the type it is used with", () => {
+    const dir = workCopy("generic-result", "access");
+    edit(join(dir, "bend-ts.json"), '"prove": [', '"prove": ["src/seats.ts", ');
+    writeFileSync(join(dir, "src", "result.ts"), "export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };\n");
+    writeFileSync(join(dir, "src", "seats.ts"), 'import type { Nat } from "@bend-bridge/ts";\nimport type { Result } from "./result.ts";\n\nexport function seats(asked: Nat): Result<Nat> {\n  if (asked === 0) return { ok: false, reason: "none asked" };\n  return { ok: true, value: asked };\n}\n');
+    writeFileSync(join(dir, "src", "seats.laws.ts"), 'import { eq, law } from "@bend-bridge/ts";\nimport { seats } from "./seats.ts";\nexport const none_refused = law(() => eq(seats(0), { ok: false, reason: "none asked" }));\n');
+    const b = build(dir);
+    expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
+    expect(b.code).toBe(0);
+    const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
+    const own = functions.find((f) => f.name === "seats");
+    expect([own?.laws, own?.compared.agreed]).toEqual([["none_refused"], own?.compared.cases]);
+    expect(readFileSync(join(dir, "bend-ts", "proven.gen.ts"), "utf8")).toContain("(asked: Nat) => Result<Nat>");
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    expect(cli(["check"], dir)).toEqual({ code: 0, out: "bend-ts: the build is current.\n" });
+  }, 240_000);
+});
+
 describe("exported aliases and self-referencing types", () => {
   const dir = workCopy("aliases");
   appendFileSync(

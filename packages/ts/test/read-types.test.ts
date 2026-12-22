@@ -2,8 +2,9 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { usesInt, type Decl, type HostFn, type K, type Problem, type TypeSet } from "@bend-bridge/core";
-import { emitCodecs } from "../src/generator/emit.ts";
+import { declsByName, usesInt, type Decl, type HostFn, type K, type Problem, type TypeSet } from "@bend-bridge/core";
+import type { Codec } from "@bend-bridge/ts";
+import { emitCodecs, tsTypeOf } from "../src/generator/emit.ts";
 import { readFunctions } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { withProject } from "../src/generator/ts-project.ts";
@@ -131,7 +132,7 @@ test("a type a signature uses must be exported, and one with no reading must get
   });
   expect(problems).toEqual([
     { where: "src/app.ts:3 parameter t", problem: "type Tier is used by tier's signature and isn't exported", fix: "export it, so the generated code can name it" },
-    { where: "src/app.ts:5 parameter at", problem: "type Box<string> has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
+    { where: "src/app.ts:5 parameter at", problem: "type Box is used by boxed's signature and isn't exported", fix: "export it, so the generated code can name it" },
     { where: "src/app.ts:7 parameter at", problem: "type { city: string; } | { zip: string; } has no name in your source, so the generated code can't refer to it", fix: "declare it as a type of its own, e.g. `export type Receipt = ...`, and use that name here" },
   ]);
 }, 30_000);
@@ -228,6 +229,134 @@ describe("a type written in place", () => {
     );
     expect(tsc(dir)).toEqual({ code: 0, out: "" });
   }, 60_000);
+});
+
+describe("a generic type used at concrete types", () => {
+  const NAT = 'import type { Nat } from "@bend-bridge/ts";\n';
+  const RESULT = "export type Result<T> = { ok: true; value: T } | { ok: false; reason: string };\n";
+  const tagged = (declared: string): string => `/** @bend-ts */\nexport function ${declared}\n`;
+  const paramsOf = (fns: readonly HostFn[], name: string): readonly K[] | undefined => fns.find((f) => f.name === name)?.params.map((p) => p.k);
+  const ref = (name: string): K => ({ k: "ref", name });
+  const names = (types: TypeSet): string[] => types.decls.map((d) => d.name).sort();
+  /** Each declaration as people read it. */
+  const shown = (types: TypeSet): string[] => types.decls.map((d) => tsTypeOf(ref(d.name), declsByName(types))).sort();
+  /** The generated codecs of `types`, written beside the app in `dir`. */
+  const codecs = async (types: TypeSet, dir: string): Promise<Readonly<Record<string, Codec<unknown, unknown>>>> => {
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, undefined, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    return (await import(out)) as Readonly<Record<string, Codec<unknown, unknown>>>;
+  };
+
+  test("is one declaration for each list of arguments, and its codecs round-trip", async () => {
+    const { types, fns, problems, dir } = await reached("instances", {
+      "src/result.ts": RESULT,
+      "src/app.ts": `${NAT}import type { Result } from "./result.ts";\nexport type Cents = Nat;\n${tagged("priced(a: Result<Nat>, b: Result<string>): Result<Nat> { return a; }")}${tagged("again(a: Result<Cents>, b?: Result<Nat> | null): boolean { return true; }")}`,
+    });
+    expect([problems, types.problems]).toEqual([[], []]);
+    expect(names(types)).toEqual(["ResultNat", "ResultString"]);
+    expect(shown(types)).toEqual(["Result<Nat>", "Result<string>"]);
+    expect(paramsOf(fns, "priced")).toEqual([ref("ResultNat"), ref("ResultString")]);
+    expect(fns.find((f) => f.name === "priced")?.ret).toEqual(ref("ResultNat"));
+    expect(paramsOf(fns, "again")).toEqual([ref("ResultNat"), { k: "maybe", inner: ref("ResultNat"), style: "nullish" }]);
+    const fieldsAt = (name: string, tag: boolean): unknown => {
+      const d = types.decls.find((x) => x.name === name);
+      return d?.kind === "union" ? d.cases.find((c) => c.tag === tag)?.fields.map((f) => [f.ts, f.type]) : undefined;
+    };
+    expect([fieldsAt("ResultNat", true), fieldsAt("ResultNat", false)]).toEqual([[["value", { k: "num", bend: "Nat" }]], [["reason", { k: "string" }]]]);
+    expect([fieldsAt("ResultString", true), fieldsAt("ResultString", false)]).toEqual([[["value", { k: "string" }]], [["reason", { k: "string" }]]]);
+    const generated = await codecs(types, dir);
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    for (const [name, value] of [["ResultNat", 7], ["ResultString", "seven"]] as const)
+      for (const result of [{ ok: true, value }, { ok: false, reason: "none" }]) expect(generated[name]?.fromBend(generated[name].toBend(result))).toEqual(result);
+    expect(() => generated.ResultNat?.toBend({ ok: true, value: "seven" })).toThrow();
+  }, 60_000);
+
+  test("takes app types, lists, other instances and types written in place, in an interface or an alias, at any depth", async () => {
+    const { types, problems, dir } = await reached("instances-nested", {
+      "src/order.ts": `${NAT}export interface Order { id: string; total: Nat }\n`,
+      "src/page.ts": "export interface Page<T> { items: T[]; next: Page<T> | null; meta: { first: T | null } }\nexport type Pair<A, B> = { left: A; right: B };\n",
+      "src/app.ts": `${NAT}import type { Order } from "./order.ts";\nimport type { Page, Pair } from "./page.ts";\nexport interface Shelf { page: Page<Order>; hidden: Hidden<Nat> }\ntype Hidden<T> = { held: T };\n${tagged('page(a: Page<Order>, b: Pair<Page<Order>, string[]>, c: Pair<"x" | "y", Nat | null>, d: Shelf): Page<Order> { return a; }')}`,
+    });
+    expect([problems, types.problems]).toEqual([[], []]);
+    expect(shown(types)).toEqual(['"x" | "y"', "Order", 'Page<Order>', 'Page<Order>["meta"]', 'Pair<"x" | "y", Nat | null>', "Pair<Page<Order>, string[]>", "Shelf", 'Shelf["hidden"]']);
+    expect(names(types)).toEqual(["HiddenNat", "Order", "PageCValue", "PageOrder", "PageOrderMeta", "PairPageCValueMaybeNat", "PairPageOrderStringArray", "Shelf"]);
+    const generated = await codecs(types, dir);
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+    const page = { items: [{ id: "a", total: 3 }], next: null, meta: { first: null } };
+    const pair = { left: { ...page, next: page }, right: ["r"] };
+    expect(generated.PairPageOrderStringArray?.fromBend(generated.PairPageOrderStringArray.toBend(pair))).toEqual(pair);
+  }, 60_000);
+
+  test("is the same declaration where a type of its structure is written in place, and in the body of a generic function", async () => {
+    const { types, fns, problems } = await reached("instances-shared", {
+      "src/app.ts": `${NAT}${tagged("early(r: { ok: true; value: Nat } | { ok: false; reason: string }): boolean { return true; }")}${RESULT}function wrap<T>(value: T): Result<T> { const made: Result<T> = { ok: true, value }; return made; }\n${tagged("whole(n: Nat): Result<Nat> { return wrap(n); }")}${tagged("text(s: string): Result<string> { return wrap(s); }")}`,
+    });
+    expect(problems).toEqual([]);
+    expect(names(types)).toEqual(["ResultNat", "ResultString"]);
+    expect(paramsOf(fns, "early")).toEqual([ref("ResultNat")]);
+    expect(fns.filter((f) => f.name.startsWith("wrap<")).map((f) => f.ret)).toEqual([ref("ResultNat"), ref("ResultString")]);
+  }, 30_000);
+
+  test("leaves a name the app declares to it", async () => {
+    const { types, problems } = await reached("instances-collision", {
+      "src/app.ts": `${NAT}${RESULT}${tagged("same(a: Result<Nat>, b: ResultNat): boolean { return true; }")}export type ResultNat = { n: Nat };\n`,
+    });
+    expect(problems).toEqual([]);
+    expect(names(types)).toEqual(["ResultNat", "ResultNat2"]);
+  }, 30_000);
+
+  test("is read from a types file too, where an export that names one keeps its name", async () => {
+    const { dir } = await reached("instances-types-file", {
+      "src/box.ts": "export interface Box<T> { held: T }\n",
+      "src/types.ts": `${NAT}import type { Box } from "./box.ts";\nexport type Count = Box<Nat>;\nexport interface Shelf { a: Box<Nat>; b: Box<string>; c: Box<string> | null; d: Box<{ city: string }> }\nexport type Label = Box<string>;\n`,
+    });
+    const types = await typesOf(join(dir, "src", "types.ts"), new Set());
+    expect(types.problems).toEqual([]);
+    expect(types.aliases).toEqual([{ name: "Label", of: "BoxString" }]);
+    const shelf = types.decls.find((d) => d.name === "Shelf");
+    expect(shelf?.kind === "record" ? shelf.fields.map((f) => f.type) : []).toEqual([ref("Count"), ref("BoxString"), { k: "maybe", inner: ref("BoxString"), style: "null" }, ref("BoxShelfDValue")]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, join(dir, "src", "types.ts"), undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
+  }, 60_000);
+
+  test("is refused where it is used when an argument has no Bend type, a type parameter is open, it is a class, or it has no end", async () => {
+    const { problems } = await reached("instances-refused", {
+      "src/app.ts": [
+        NAT.trim(),
+        RESULT.trim(),
+        "export interface Open<T> { result: Result<T> }",
+        "export interface Nest<T> { held: T; next: Nest<T[]> | null }",
+        "export class Cell<T> { constructor(readonly held: T) {} }",
+        "/** @bend-ts */ export function a(r: Result<number>): boolean { return true; }",
+        "/** @bend-ts */ export function b(r: Result<Set<string>>): boolean { return true; }",
+        "/** @bend-ts */ export function c(r: Cell<string>): boolean { return true; }",
+        "/** @bend-ts */ export function d(r: Nest<Nat>): boolean { return true; }",
+        "/** @bend-ts */ export function e(r: Result<Missing>): boolean { return true; }",
+        "interface Missing { n: Nat }",
+        "",
+      ].join("\n"),
+    });
+    const [endless, ...others] = [...problems].sort((x, y) => Number(y.problem.startsWith("Nest")) - Number(x.problem.startsWith("Nest")));
+    expect(others.map((p) => [p.where, p.problem])).toEqual([
+      ["src/app.ts:6 parameter r number in Result<number>", "plain `number` doesn't say which Bend number it is"],
+      ["src/app.ts:7 parameter r Set<string> in Result<Set<string>>", "a Set has no Bend type yet"],
+      ["src/app.ts:8 parameter r", "class Cell instances can't cross yet"],
+      ["src/app.ts:10 parameter r Missing in Result<Missing>", "type Missing is used by e's signature and isn't exported"],
+    ]);
+    expect(endless?.where.startsWith("src/app.ts:9 parameter r.next")).toBe(true);
+    expect(endless?.problem).toBe("Nest uses itself with a type made from its own type arguments, so there is no end to the types it needs");
+  }, 30_000);
+
+  test("with a type parameter that stands for nothing is refused as before", async () => {
+    const { dir } = await reached("instances-open", { "src/types.ts": `${RESULT}export type Open<T> = { result: Result<T> };\nexport interface Held<T> { held: T }\n` });
+    const types = await typesOf(join(dir, "src", "types.ts"), new Set());
+    expect(types.problems.map((p) => [p.where, p.problem])).toEqual([
+      ["Result(true).value", "a generic type parameter can't cross into Bend"],
+      ["Open.result(true).value", "a generic type parameter can't cross into Bend"],
+      ["Held", "generic type Held<T> isn't supported yet"],
+    ]);
+  }, 30_000);
 });
 
 describe("an enum", () => {

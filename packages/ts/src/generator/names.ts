@@ -5,6 +5,7 @@
  *
  * @module
  */
+import type { K } from "@bend-bridge/core";
 
 /** The runtime (`@bend-bridge/ts`), in every generated file. */
 export const RT = "$rt";
@@ -15,6 +16,14 @@ const IN_PLACE = "$inPlace ";
 export const inPlaceExpr = (text: string): string => IN_PLACE + text;
 /** The text of a type written in place; undefined when `tsExpr` starts from a named type. */
 export const inPlaceText = (tsExpr: string): string | undefined => (tsExpr.startsWith(IN_PLACE) ? tsExpr.slice(IN_PLACE.length) : undefined);
+/**
+ * A type argument in the `tsExpr` of a generic type's instance (`$App.Page<$Arg("...")>`). It is kept as a type of the IR, as each
+ * generated file has its own way to write one. {@link withArguments} writes them out.
+ */
+export const argumentExpr = (k: K): string => `$Arg(${JSON.stringify(JSON.stringify(k))})`;
+/** `tsExpr` with each type argument as `write` gives it. The text of a tag or a field name is left alone. */
+export const withArguments = (tsExpr: string, write: (k: K) => string): string =>
+  tsExpr.replace(/\$Arg\(("(?:[^"\\]|\\.)*")\)|"(?:[^"\\]|\\.)*"/g, (text, written: string | undefined) => (written === undefined ? text : write(JSON.parse(String(JSON.parse(written))) as K)));
 /** The codecs file, in a bindings file. */
 export const CODECS = "$T";
 /** The compiled Bend types module (its Map builders), in the codecs file. */

@@ -5,7 +5,7 @@
  * @module
  */
 import { declsByName, tagName, type Binding, type Decl, type Field, type K, type TypeSet } from "@bend-bridge/core";
-import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, inPlaceText, MAP_BUILDERS, RT } from "./names.ts";
+import { APP, BUILDERS_MODULE, CODECS, CORE, CORE_MODULE, inPlaceText, MAP_BUILDERS, RT, withArguments } from "./names.ts";
 import { docComment, identifier, importsUsed, lineComment, relativeSpecifier } from "./ts-text.ts";
 
 /** How generated files import things. */
@@ -59,7 +59,7 @@ export const tsTypeOf = (k: K, decls: ReadonlyMap<string, Decl>): string => {
     case "map": return k.style === "map" ? `Map<string, ${tsTypeOf(k.value, decls)}>` : `Record<string, ${tsTypeOf(k.value, decls)}>`;
     case "ref": {
       const expr = decls.get(k.name)?.tsExpr ?? k.name;
-      return inPlaceText(expr) ?? (expr.startsWith(`${APP}.`) ? expr.slice(APP.length + 1) : expr);
+      return inPlaceText(expr) ?? withArguments(expr.startsWith(`${APP}.`) ? expr.slice(APP.length + 1) : expr, (argument) => tsTypeOf(argument, decls));
     }
   }
 };
@@ -119,7 +119,7 @@ export function emitCodecs(t: TypeSet, outFile: string, typesFile: string | unde
   // The module is the expression's first name, so only that one is replaced: a tag or field name after it may spell the same.
   const hostType = (d: Decl): string => (inPlaceText(d.tsExpr) === undefined ? importedType(d) : inPlaceName(d));
   const importedType = ({ tsExpr, declaredIn }: Decl): string =>
-    declaredIn === undefined ? tsExpr : tsExpr.replace(APP, () => `import(${JSON.stringify(rel(outFile, declaredIn, o.importExtension))})`);
+    withArguments(declaredIn === undefined ? tsExpr : tsExpr.replace(APP, () => `import(${JSON.stringify(rel(outFile, declaredIn, o.importExtension))})`), (argument) => hostTypeOf(argument, hostNamed));
   if (builders) imports.push([BUILDERS_MODULE, `import ${BUILDERS_MODULE} from ${JSON.stringify(rel(outFile, builders))};`]);
   const bodyLines: string[] = [];
   const out = bodyLines;
