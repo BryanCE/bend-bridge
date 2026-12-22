@@ -903,6 +903,23 @@ describe("host IR -> Bend", () => {
           );
           expect([run("again", undefined, 3), run("again", "home", 3), run("again", 7, 3)]).toEqual(["none", "#3", "#7"]);
         }, T);
+
+        test("another local that holds the same value is still the whole of it, in a loop too", async () => {
+          const kept = (...rest: Stmt[]): Stmt[] => [
+            { s: "let", name: "y", k: orUndefined(LABEL), value: v("value"), at },
+            branch("value", { none: [ret(none(orUndefined(LABEL)))] }),
+            branch("value", { string: [ret(v("y"))] }),
+            ...rest,
+            { s: "if", cond: op("nat.gt", v("value"), nat(5)), yes: [set("y", none(orUndefined(LABEL)))], no: [], at },
+            ret(v("y")),
+          ];
+          const { run } = await agreed(
+            fn("other", { value: orUndefined(LABEL) }, orUndefined(LABEL), ...kept()),
+            fn("looped", { value: orUndefined(LABEL), ns: { k: "array", item: NAT } }, orUndefined(LABEL), ...kept({ s: "each", item: "n", k: NAT, list: v("ns"), at, body: [{ s: "if", cond: op("nat.gt", v("n"), v("value")), yes: [ret(v("y"))], no: [], at }] })),
+          );
+          expect([undefined, "home", 3, 7].map((x) => run("other", x))).toEqual([undefined, "home", 3, undefined]);
+          expect([undefined, "home", 3, 7, 12].map((x) => run("looped", x, [1, 9]))).toEqual([undefined, "home", 3, 7, undefined]);
+        }, T);
       });
 
       test("a fallback that is a literal or a variable is Base's own; another is computed only where it is needed", async () => {

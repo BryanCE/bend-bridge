@@ -7,12 +7,13 @@ const T = { timeout: 60_000 };
 
 const OPTIONAL: Fixture = {
   file: "optional",
-  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, Loose, PaymentEvent, Receipt } from "./types.ts";\n',
+  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Basket, Coupon, Grant, Loose, PaymentEvent, Receipt } from "./types.ts";\n',
   types: `
 export interface Coupon { percent: Nat; label?: string }
 export interface Receipt { totalCents: Nat; note?: string; memo: string | null }
 export interface Basket { coupon?: Coupon; receipt: Receipt; memo: string | null; codes?: Nat[] }
 export interface Loose { either?: string | null }
+export type Grant = { kind: "none" } | { kind: "flat"; amount: Nat } | { kind: "rate"; percent: Nat; cap: Nat };
 `,
 };
 
@@ -53,6 +54,12 @@ export function loose(note: string | null | undefined): boolean { return note !=
 export function call_tested(total: Nat): boolean { return found(total) === undefined; }
 export function filled(start: Nat | undefined): Nat | undefined { let best = start; if (best === undefined) { best = 1; } return best; }
 export function picked(on: boolean, total: Nat): Nat | undefined { return on ? total : undefined; }
+export function told(value?: string | Nat): string { if (value === undefined) return "none"; if (typeof value === "string") return value; return \`#\${value}\`; }
+export function told_inside(value?: string | Nat): string { if (value !== undefined && typeof value === "string") return value; return "other"; }
+export function told_as_value(value: string | Nat | boolean | undefined): boolean { if (value === undefined) return false; if (typeof value === "string") return value === "yes"; return typeof value === "number" ? value > 0 : value; }
+export function told_by_switch(value?: string | Nat): string { if (value === undefined) return "none"; switch (typeof value) { case "string": return value; default: return \`#\${value}\`; } }
+export function told_again(value: string | Nat | undefined, n: Nat): Nat { let x = value; if (x === undefined) return 0; if (typeof x === "string") { x = n; } if (x === undefined) return 1; if (typeof x === "string") return 2; return x; }
+export function granted(grant?: Grant): Nat { if (grant === undefined) return 0; if (grant.kind === "none") return 1; if (grant.kind === "flat") return grant.amount; return grant.cap; }
 export function mapped(ns: Nat[]): (Nat | undefined)[] { return ns.map((n) => n); }
 `,
   `import { eq, implies, law, type Nat } from "@bend-bridge/ts";
@@ -94,6 +101,34 @@ describe("a test for absence", () => {
       branch("best", "none", [{ s: "set", name: "best", value: some(nat(1), NAT) }]),
       ret(v("best")),
     ]);
+  });
+});
+
+describe("a variable that is tested for `undefined`, and then for what it is", () => {
+  const shown = op("string.concat", text("#"), op("nat.show", v("value")));
+  const absent = branch("value", "none", [ret(text("none"))]);
+
+  test("one of several plain values is the one left after each test", () => {
+    expect(body("told")).toEqual([absent, branch("value", "string", [ret(v("value"))]), ret(shown)]);
+    expect(body("told_by_switch")).toEqual([absent, branch("value", "string", [ret(v("value"))], [ret(shown)])]);
+    expect(body("told_inside")).toEqual([branch("value", "some", [branch("value", "string", [ret(v("value"))])]), ret(text("other"))]);
+  });
+
+  test("the last test can be in a value", () => {
+    expect(body("told_as_value")).toMatchObject([
+      branch("value", "none", [ret({ v: "lit", value: false })]),
+      branch("value", "string", [ret(op("string.eq", v("value"), text("yes")))]),
+      ret({ v: "cases", on: v("value"), arms: [{ tags: ["number"], value: { v: "op", op: "nat.gt" } }], otherwise: { v: "var" } }),
+    ]);
+  });
+
+  test("a new value for it is tested from the start", () => {
+    const read = body("told_again");
+    expect(read).toMatchObject([{ s: "let", name: "x" }, { s: "branch", on: "x" }, branch("x", "string", [{ s: "set", name: "x", value: { v: "some", value: { v: "wrap", is: "number", value: v("n") } } }] as unknown[]), branch("x", "none", [ret(nat(1))]), branch("x", "string", [ret(nat(2))]), ret(v("x"))]);
+  });
+
+  test("a union has the fields of the case left", () => {
+    expect(body("granted")).toEqual([branch("grant", "none", [ret(nat(0))]), branch("grant", "none", [ret(nat(1))]), branch("grant", "flat", [ret(field("grant", "amount"))]), ret(field("grant", "cap"))]);
   });
 });
 

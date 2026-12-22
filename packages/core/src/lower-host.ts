@@ -89,7 +89,7 @@ import { answersHint, childCalls, isAnswerFor, type Answer, type ChildCalls } fr
 import { hypothesesOf, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
 import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
 import { TRANSLATION_ALIASES } from "./emit-translation.ts";
-import { armOf, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, around, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { NAT, OPS } from "./ops.ts";
 
@@ -677,19 +677,13 @@ const takes = (x: Tail, name: string): boolean => usesOf(x, name) > 0 || resultC
 /** The Bend type of a function from `params`, in order, to `ret`. */
 const functionType = (params: readonly Carried[], ret: string): string => [...params.map((p) => (p.from === "next" ? `(${p.type})` : p.type)), ret].join(" -> ");
 
-/** The variables that hold `name` inside them, from the nearest out. */
-const holdersOf = (name: string): readonly string[] => {
-  const [, holder] = /^(.*) present$/.exec(name) ?? [];
-  return holder === undefined ? [] : [holder, ...holdersOf(holder)];
-};
-
 /** Whether a loop must carry `p` for a path on this route: its statements read it, or what the path goes on to takes it. */
 const needed = (p: Carried, { stmts, onward }: Route): boolean => {
   const helper = onward.go === "helper" ? onward.helper : undefined;
   const params = helper?.params ?? [];
   const passed = params.some((q) => q.name === p.name && q.from === p.from);
   // A variable read whole is built from what it holds.
-  if ((p.from === "host" || p.from === "field") && holdersOf(p.host).some((host) => uses(host, stmts))) return true;
+  if ((p.from === "host" || p.from === "field") && around(p.host).some((host) => uses(host, stmts))) return true;
   switch (p.from) {
     case "host": return uses(p.host, stmts) || params.some((q) => q.from === "host" && q.host === p.host);
     case "field": return uses(p.host, stmts, p.field) || passed || params.some((q) => q.from === "host" && q.host === p.host);

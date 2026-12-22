@@ -6,9 +6,10 @@
 import { SyntaxKind } from "typescript/ast";
 import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier } from "typescript/ast/is";
-import { armOf, casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
+import { casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
 import type { HeldCase, K, PlainType, Stmt, Value } from "@bend-bridge/core";
 import { type Advice, type Context, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
+import { plainsLeft } from "./narrowing.ts";
 import { bare } from "./syntax.ts";
 
 /** An absent value, as TypeScript writes it. */
@@ -117,12 +118,10 @@ export const refuseOptional = (cx: Context, e: Expression, k: Optional, scope: S
 export const refuseSeveral = (cx: Context, e: Expression, { value, k }: Operand, scope: Scope): undefined => {
   const read = bare(e);
   const text = read.getText();
-  const left = value.v === "var" ? scope.left.get(value.name)?.tags : undefined;
-  const tags = tagsOf(k, cx.decls).filter((tag) => !left?.has("some") && (left?.has(tag) ?? true));
+  const left = value.v === "var" ? plainsLeft(scope, value.name) : undefined;
+  const tags = tagsOf(k, cx.decls).filter((tag) => left?.has(tag) ?? true);
   const test = (name: string): string => `e.g. \`if (typeof ${name} === ${JSON.stringify(tags[0] ?? tagsOf(k, cx.decls)[0])}) return ...\``;
-  // Core opens a variable once, so one that was optional is opened again only by another name.
-  const isWhole = isIdentifier(read) && !left?.has("some");
-  const fix = scope.law !== undefined ? "take a plain value as the law's parameter" : isWhole ? `test it in its own if first, ${test(text)}, and use it after that` : `hold it in a const, test that in its own if first, ${test("x")}, and use the const after it`;
+  const fix = scope.law !== undefined ? "take a plain value as the law's parameter" : isIdentifier(read) ? `test it in its own if first, ${test(text)}, and use it after that` : `hold it in a const, test that in its own if first, ${test("x")}, and use the const after it`;
   return cx.refuse(e, `\`${text}\` may be ${severalOf(cx, k, tags.length ? tags : undefined)} here`, fix);
 };
 
@@ -211,12 +210,6 @@ export const presenceTest = async (cx: Context, e: Expression, scope: Scope): Pr
   return isIdentifier(read) && on !== undefined && k?.k === "maybe" && !misses(test, k) ? { on, written: read.text, tag: tagSought(test) } : undefined;
 };
 
-/** What follows `stmts` in the form core opens them to: it goes into the arm for `tag` of a branch that only that arm goes on from. */
-const lastOf = (stmts: readonly Stmt[], tag: string): Stmt | undefined => {
-  const last = stmts.at(-1);
-  return last?.s === "branch" ? lastOf(armOf(last, tag), tag) : last;
-};
-
 /** What is known of a variable `on`: that it is one of `tags`, or with `not` that it is none of them. */
 type Known = { readonly on: string; readonly tags: readonly string[]; readonly not?: true };
 
@@ -229,33 +222,77 @@ const goesOnWhere = ({ on, tags, not }: Known): Stmt => {
 /** Whether a variable of type `k` is another type's value where one case is left: an optional one, and one of several plain values. */
 const opensInside = (cx: Context, k: K): boolean => casesOfType(k, cx.decls).some((c) => c.holds);
 
-/** The name a variable's value goes by where {@link leftAfter} asks about it. No host variable has a space in its name. */
+/** A type a variable can be, the name core has for it as that, and the tag of the case that holds it, in the type before it; the variable's own type is in none. */
+type Layer = { readonly k: K; readonly name: string; readonly tag?: string | undefined };
+
+/** The types variable `name`, of type `k`, can be in turn as tests open it, as far as the last that has cases to test. */
+const layersOf = (cx: Context, name: string, k: K, tag?: string): readonly [Layer, ...Layer[]] => {
+  const inner = casesOfType(k, cx.decls).find((c) => tagsOf(c.holds, cx.decls).length);
+  return [{ k, name, tag }, ...(inner?.holds ? layersOf(cx, presentOf(name), inner.holds, inner.tag) : [])];
+};
+
+/** What is known of `on`, the first of `layers`, where it can only be one of `tags`: those can be of a type inside its own, and then each case around that is known too. */
+const knownOf = (cx: Context, on: string, [{ k }, ...inner]: readonly [Layer, ...Layer[]], tags: ReadonlySet<string>): readonly Known[] => {
+  const [next, ...others] = inner;
+  const own = tagsOf(k, cx.decls);
+  if (next?.tag === undefined || [...tags].every((tag) => own.includes(tag))) return [{ on, tags: [...tags] }];
+  return [{ on, tags: [next.tag] }, ...knownOf(cx, on, [next, ...others], tags)];
+};
+
+/** The name a value goes by where {@link leftAfter} asks about it, and where it asks. No host variable has a space in its name. */
 const ASKED = "what it is";
+
+/** The items of the list `v`. */
+const itemsIn = (v: Value | undefined): readonly Value[] => (v?.v === "list" ? v.items : []);
+
+/** What core makes of the question {@link leftAfter} asks after `stmts`, in the form it opens them to: that moves into the arm of a branch that only that arm goes on from. */
+const answersIn = (stmts: readonly Stmt[]): readonly Value[] | undefined => {
+  const last = stmts.at(-1);
+  if (last?.s === "branch") return [...last.arms.map((arm) => arm.body), last.otherwise].map(answersIn).find(Boolean);
+  return last?.s === "return" && last.at === ASKED ? itemsIn(last.value) : undefined;
+};
 
 /**
  * What each variable of `after` that {@link opensInside} can still be once `stmts` have run from `before`. Core has the rule: `opened` gives a
- * name another one wherever it is known to be a case that holds a value bare. So this asks about one tag at a time, as the only case that does:
- * the value read in the arm for that tag has another name wherever the variable can still be that case.
+ * name another one wherever it is known to be a case that holds a value bare. So this asks by which name each variable goes there, which says the
+ * one of its {@link layersOf} that is left, and by which name its value goes in an arm for each tag of that, as a type whose every case holds one:
+ * another wherever the variable can still be that case. A case that holds a type with no tags doesn't open the variable here, so its tag is asked about as the others are.
  */
 export const leftAfter = (cx: Context, stmts: readonly Stmt[], before: Scope, after: Scope = before): ReadonlyMap<string, Left> => {
-  const asked = [...after.locals].flatMap(([name, { k }]) => (opensInside(cx, k) ? [{ name, k, tags: new Set<string>() }] : []));
-  const params = [...before.locals].map(([name, { k }]) => ({ name, k }));
-  const known = [...before.left].map(([on, { tags }]) => goesOnWhere({ on, tags: [...tags] }));
   const ret: K = { k: "bool" };
   const answer: Value = { v: "lit", k: ret, value: true, at: "" };
-  for (const tag of new Set(asked.flatMap(({ k }) => tagsOf(k, cx.decls)))) {
-    const items = asked.map(({ name, k }): Value => ({ v: "cases", on: { v: "var", name, at: "" }, name: ASKED, type: k, arms: [{ tags: [tag], value: { v: "var", name: ASKED, at: "" } }], otherwise: answer, at: "" }));
-    const reads: Stmt = { s: "return", value: { v: "list", k: ret, items, at: "" }, at: "" };
-    const casesOf = (k: K): readonly HeldCase[] => casesOfType(k, cx.decls).map((c) => (c.tag === tag && opensInside(cx, k) ? { tag, holds: c.holds ?? ret } : { tag: c.tag }));
-    const { body } = opened({ id: "", name: "", doc: [], params, ret, body: [...known, ...stmts, reads], at: "" }, casesOf);
-    const last = lastOf(body, tag);
-    const answers = last?.s === "return" && last.value.v === "list" ? last.value.items : [];
-    for (const [i, { tags }] of asked.entries()) {
-      const read = answers[i];
-      if (read?.v === "cases" && read.arms.some(({ value }) => value.v === "var" && value.name === presentOf(ASKED))) tags.add(tag);
-    }
-  }
-  return new Map(asked.flatMap(({ name, k, tags }) => (tags.size < tagsOf(k, cx.decls).length ? [[name, { tags, k: heldAs(cx, k, tags) }] as const] : [])));
+  const listed = (items: readonly Value[]): Value => ({ v: "list", k: ret, items, at: "" });
+  const asking = new Map<K, readonly HeldCase[]>();
+  /** One question for each tag of `k`: whether variable `name` can be that. */
+  const askedOf = (name: string, k: K): Value => {
+    const type = { ...k };
+    const tags = tagsOf(k, cx.decls);
+    asking.set(type, tags.map((tag) => ({ tag, holds: ret })));
+    return listed(tags.map((tag) => ({ v: "cases", on: { v: "var", name, at: "" }, name: ASKED, type, arms: [{ tags: [tag], value: { v: "var", name: ASKED, at: "" } }], otherwise: answer, at: "" })));
+  };
+  const asked = [...after.locals].flatMap(([name, { k }]) => (opensInside(cx, k) ? [{ name, layers: layersOf(cx, name, k) }] : []));
+  const items = asked.map(({ name, layers }) => listed([{ v: "var", name, at: "" }, ...layers.map(({ k }) => askedOf(name, k))]));
+  const params = [...before.locals].map(([name, { k }]) => ({ name, k }));
+  const known = [...before.left].flatMap(([on, { tags }]) => {
+    const local = before.locals.get(on);
+    return local ? knownOf(cx, on, layersOf(cx, on, local.k), tags).map(goesOnWhere) : [];
+  });
+  const casesOf = (k: K): readonly HeldCase[] => asking.get(k) ?? casesOfType(k, cx.decls).map((c) => (tagsOf(c.holds, cx.decls).length ? c : { tag: c.tag }));
+  const { body } = opened({ id: "", name: "", doc: [], params, ret, body: [...known, ...stmts, { s: "return", value: listed(items), at: ASKED }], at: "" }, casesOf);
+  const answers = answersIn(body) ?? [];
+  return new Map(asked.flatMap(({ name, layers }, i): readonly (readonly [string, Left])[] => {
+    const [named, ...byLayer] = itemsIn(answers[i]);
+    const depth = Math.max(0, layers.findIndex((layer) => named?.v === "var" && named.name === layer.name));
+    const { k, tag } = layers[depth] ?? layers[0];
+    // A type that holds no other bare is all that is said of the variable here: that it is that one.
+    if (tag !== undefined && !opensInside(cx, k)) return [[name, { tags: new Set([tag]), k }]];
+    const all = tagsOf(k, cx.decls);
+    const tags = new Set(all.filter((_, place) => {
+      const read = itemsIn(byLayer[depth])[place];
+      return read?.v === "cases" && read.arms.some(({ value }) => value.v === "var" && value.name === presentOf(ASKED));
+    }));
+    return depth > 0 || tags.size < all.length ? [[name, { tags, k: heldAs(cx, k, tags) }]] : [];
+  }));
 };
 
 /** `scope` where that is `known` of a variable. */

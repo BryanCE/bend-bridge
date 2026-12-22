@@ -73,7 +73,7 @@ const tagReadBy = async (cx: Context, read: Expression, scope: Scope): Promise<s
   const asked = typeofIn(read);
   if (asked) {
     const name = isIdentifier(asked) ? await nameIn(cx, asked, scope) : undefined;
-    return name !== undefined && eitherIn(cx, heldKind(scope, name)) && scope.locals.get(name)?.k.k !== "maybe" ? name : undefined;
+    return name !== undefined && eitherIn(cx, heldKind(scope, name)) ? name : undefined;
   }
   const subject = isPropertyAccessExpression(read) && !read.questionDotToken ? read.expression : read;
   const on = isIdentifier(subject) ? await nameIn(cx, subject, scope) : undefined;
@@ -216,7 +216,7 @@ const switchOf = async (cx: Context, st: SwitchStatement, ret: K, scope: Scope):
   const subj = st.expression;
   const on = await tagReadBy(cx, subj, scope);
   const asked = typeofIn(subj);
-  if (!on && asked) return (await askedPlain(cx, asked, scope)) && cx.refuse(subj, `\`${subj.getText()}\` is switched on, and only the \`typeof\` of a variable that was never optional can be`, "hold the value in a const first, and switch on the `typeof` of that");
+  if (!on && asked) return (await askedPlain(cx, asked, scope)) && cx.refuse(subj, `\`${subj.getText()}\` is switched on, and only the \`typeof\` of a variable can be`, "hold the value in a const first, and switch on the `typeof` of that");
   if (!on) return cx.refuse(subj, "only a switch on a union's tag (or on a set of string literals) is translated", "switch on the tag field, e.g. `switch (state.status)`");
   scope.tested.delete(on);
   const clauses = st.caseBlock.clauses;

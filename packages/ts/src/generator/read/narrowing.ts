@@ -28,13 +28,17 @@ export const openedIn = (scope: Scope, read: Value): Value => {
 /** The first test around `scope` of the value `of` that is read as if it said nothing. */
 export const trialOf = (scope: Scope, of: Value): Trial | undefined => scope.trials.find((trial) => sameRead(trial.of, of));
 
+/** Which of several plain values variable `name` can still be; undefined where nothing says, or only whether it is present. */
+export const plainsLeft = (scope: Scope, name: string): ReadonlySet<string> | undefined => {
+  const left = scope.left.get(name)?.tags;
+  return left?.has("some") || left?.has("none") ? undefined : left;
+};
+
 /** The cases that value `of`, a union's or one of several plain ones, could be where it was tested, or can be where that test opened it or a branch on it leaves them; undefined where no test says. */
 export const casesKnown = (scope: Scope, of: Value): ReadonlySet<string> | undefined => {
   if (of.v !== "var") return undefined;
   const { name } = of;
-  // What is left of an optional variable is whether it is present, and says nothing of its inner value.
-  const left = scope.locals.get(name)?.k.k === "maybe" ? undefined : scope.left.get(name)?.tags;
-  return scope.opened.find((known) => known.name === name)?.cases ?? scope.tested.get(name) ?? left;
+  return scope.opened.find((known) => known.name === name)?.cases ?? scope.tested.get(name) ?? plainsLeft(scope, name);
 };
 
 /** `read` where its place uses it ({@link openedIn}). One of several plain values that a test around it tells apart stops the read, and the test is read again. */

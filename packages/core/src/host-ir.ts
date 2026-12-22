@@ -539,11 +539,18 @@ const PRESENT = " present";
 /** The name {@link opened} gives the value variable `name` holds where its case is known: the inner value of an optional that is present, or the plain value of an `either`. That value can hold one in turn, so `name` can be such a name too. No host variable has a space in its name, so it can't clash with one. */
 export const presentOf = (name: string): string => `${name}${PRESENT}`;
 
-/** Variable `name` as the developer wrote it: the one that holds it, however many times {@link presentOf} named what is inside. */
-export const sourceName = (name: string): string => (name.endsWith(PRESENT) ? sourceName(name.slice(0, -PRESENT.length)) : name);
+/** Each variable that holds `name` inside it ({@link presentOf}), from the nearest out. */
+export const around = (name: string): readonly string[] => {
+  if (!name.endsWith(PRESENT)) return [];
+  const holder = name.slice(0, -PRESENT.length);
+  return [holder, ...around(holder)];
+};
+
+/** Variable `name` as the developer wrote it: the outermost that holds it. */
+export const sourceName = (name: string): string => around(name).at(-1) ?? name;
 
 /** Whether `name` is what variable `of` holds inside it, at any depth ({@link presentOf}). */
-export const isInside = (of: string, name: string): boolean => name.startsWith(presentOf(of));
+export const isInside = (of: string, name: string): boolean => around(name).includes(of);
 
 /** A case of a type, by its tag. `holds` is the type of the value inside it, for a case the host holds as that value with nothing around it: a present optional, and each case of an `either`. */
 export type HeldCase = { readonly tag: string | undefined; readonly holds?: K };

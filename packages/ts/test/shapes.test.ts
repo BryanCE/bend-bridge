@@ -660,7 +660,6 @@ export interface Row { label: Label; note?: Label; size: Size }
       ["string", 'if (on && typeof x === "string") return x; return "";', ...LOOSE],
       ["Three", "return x;", ...LOOSE],
       ["boolean", 'if (typeof t === "string") return on; return t === 1;', "`t` may be a Nat or a boolean here", 'test it in its own if first, e.g. `if (typeof t === "number") return ...`, and use it after that'],
-      ["string", 'if (o === undefined) return ""; if (typeof o === "string") return o; return "";', "`o` may be a string or a Nat here", 'hold it in a const, test that in its own if first, e.g. `if (typeof x === "string") return ...`, and use the const after it'],
       ["Label", "return i;", "`i` is an Int where a Nat is expected, and an Int can be negative", "test that it is 0 or more and build the Nat in TypeScript, outside the proven function"],
       ["Label", "return row.size;", "`row.size` is a Size where a Label is expected", "give it a string or a Nat"],
       ["boolean", 'return typeof name === "string";', ...ALWAYS],
@@ -669,7 +668,7 @@ export interface Row { label: Label; note?: Label; size: Size }
       ["boolean", 'return typeof x === "boolean";', ...only('"boolean"')],
       ["boolean", "return typeof x === name;", ...only("name")],
       ["string", 'switch (typeof x) { case "object": return ""; default: return name; }', ...only('"object"')],
-      ["string", 'switch (typeof row.label) { case "string": return ""; default: return name; }', "`typeof row.label` is switched on, and only the `typeof` of a variable that was never optional can be", "hold the value in a const first, and switch on the `typeof` of that"],
+      ["string", 'switch (typeof row.label) { case "string": return ""; default: return name; }', "`typeof row.label` is switched on, and only the `typeof` of a variable can be", "hold the value in a const first, and switch on the `typeof` of that"],
       ["string", "return typeof x;", "`typeof` used as a value isn't translated yet", 'compare it with the name of a type, e.g. `typeof value === "string"`'],
     ];
     const { problems } = await readAll("shapes-plain-refused", refusals);
