@@ -154,7 +154,7 @@ You trust these parts, and nothing proves them:
 | a counted loop | `for (let i = 0; i < n; i++) on = !on;` |
 | `break` and `continue` in a loop | `if (x.done) break;` |
 | `some`, `every`, `filter`, `map`, `includes`, `length` | `xs.some((x) => x > 5)` |
-| optional values | `user.nickname ?? user.name`, `if (x === undefined) return 0;` |
+| optional values | `user.nickname ?? user.name`, `order.coupon?.percent`, `x === undefined ? 0 : x.total` |
 | `Nat` arithmetic | `a + b`, `a - b`, `a * b`, `a % b`, `Math.floor(a / b)` |
 | `Int` arithmetic and literals | `a + b`, `a - b`, `a * b`, `-a`, `a + 1` |
 | `Math.min` and `Math.max` on two `Nat` values | `paid - Math.min(paid, max)` |
@@ -179,7 +179,7 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | `async`, `await` | Bend can't wait for anything. | Await outside, and pass the value in. |
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | `.length` or `<` on a string | JavaScript counts UTF-16 units, and Bend counts characters. | Compute it outside, and pass the result in. |
-| `while`, a `for` that doesn't count up by one, `xs[0]`, `reduce`, `find`, `?.`, `as`, changing a field in place, generics, optional parameters | Not translated yet. | The message gives a fix for each. |
+| `while`, a `for` that doesn't count up by one, `xs[0]`, `reduce`, `find`, `as`, changing a field in place, generics, optional parameters | Not translated yet. | The message gives a fix for each. |
 
 ## When bend-ts can't find a proof
 

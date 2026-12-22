@@ -172,7 +172,9 @@ export const upgrades = law((u: User) => implies(u.level !== ${pro}, () => eq(${
   expect([members.problems, literals.problems]).toEqual([[], []]);
   expect(members.fns.length).toBe(16);
   expect(plain(members.fns)).toEqual(plain(literals.fns));
-  expect(plain(members.laws.map(({ file: _, ...law }) => law))).toEqual(plain(literals.laws.map(({ file: _, ...law }) => law)));
+  const claims = ({ laws }: typeof members): unknown => plain(laws.map(({ name, params, given, lhs, rhs, k }) => ({ name, params, given, lhs, rhs, k })));
+  expect(members.laws.map((l) => l.name)).toEqual(["picks", "upgrades"]);
+  expect(claims(members)).toEqual(claims(literals));
   // With nothing to say its type, a member has its enum's, where a plain literal is a string.
   const local = await read(
     { file: "values", imports: 'import { Level } from "./types.ts";\n', types: '\nexport enum Level { Free = "free", Pro = "pro" }\n' },

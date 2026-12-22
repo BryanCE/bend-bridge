@@ -2,15 +2,13 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { Value } from "../../src/index.ts";
-import { BOOL, gate, law, lawWithDefs, lit, lower, NAT, of, op, PROVEN, search, STRING, T, v } from "./fixtures.ts";
+import { BOOL, flip, gate, law, NAT, of, op, PROVEN, search, STRING, T, v } from "./fixtures.ts";
 
 const texts = { x: STRING, y: STRING, z: STRING };
 /** Three calls Bend can't compute, with no parameter a proof could split. */
 const [a, b, c] = [op("string.eq", v("x"), v("y")), op("string.eq", v("y"), v("z")), op("string.eq", v("x"), v("z"))];
 const or = (l: Value, r: Value): Value => op("bool.or", l, r);
 const and = (l: Value, r: Value): Value => op("bool.and", l, r);
-/** A number that waits on `cond`, with `cond` inside a call. */
-const picked = (cond: Value): Value => of(lower, { v: "pick", cond, yes: lit(NAT, 1), no: lit(NAT, 2), at: "payments.ts" }, lit(NAT, 5));
 
 test.each([
   { name: "`||` swapped", l: law("or_swaps", texts, or(a, b), or(b, a), [], BOOL), lhs: "Bool.or(p, q)", rhs: "Bool.or(q, p)", variables: 2 },
@@ -30,12 +28,12 @@ test.each([
 }, T);
 
 test("the place that differs may be inside a call", () => {
-  const { l, module } = lawWithDefs("picks_the_same", texts, picked(or(a, b)), picked(or(b, a)), [], NAT);
-  const { found, open } = search([l], undefined, module);
+  const l = law("flips_the_same", { n: NAT, ...texts }, of(flip, v("n"), or(a, b)), of(flip, v("n"), or(b, a)), [], BOOL);
+  const { found, open } = search([l]);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.law).toEqual(l);
   expect(printExpr(found[0]!.law.lhs)).toBe("Bool.or(p, q)");
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.each([

@@ -454,7 +454,7 @@ describe("values computed from every item of a list", () => {
     const orNone = (list: Operand): Value => ({ v: "when", of: find(list, op("nat.gt", "x", 0)), name: "got", some: v("got"), none: v(0), at });
     expect(g(ret(op("nat.mul", orNone("xs"), 2)))).toEqual([]);
     expect(g(ret(op("nat.mul", orNone(mapped("xs", "x", NAT, op("nat.mul", "x", 32))), 2)))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
-    expect(g(ret(op("nat.sub", orNone("xs"), 1)))).toEqual([guard("nat.sub", "(xs.find((x) => x > 0) ?? 0)", "1")]);
+    expect(g(ret(op("nat.sub", orNone("xs"), 1)))).toEqual([{ ...guard("nat.sub", "xs.find((x) => x > 0) ?? 0", "1"), guard: "(xs.find((x) => x > 0) ?? 0) >= 1" }]);
   });
 
   test("a count is 0 to 2^32 - 1", () => {
