@@ -77,7 +77,7 @@ const claimOf = async (cx: Context, claim: ClaimNodes, scope: Scope): Promise<Pi
 const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement, { file, name }: Exported): Promise<DeclaredLaw | undefined> => {
   const besideItsSource = isLawsFile(file) && cx.isAppFile(file.replace(/\.laws\.ts$/, ".ts"));
   const stem = stemOf(file);
-  if (!besideItsSource) cx.refuse(st, `law ${name} is declared in ${cx.show(file)}; laws live in ${stem}.laws.ts beside ${stem}.ts`, "move it to a .laws.ts file beside the function it is about");
+  if (!besideItsSource) cx.refuse(init.parent, `law ${name} is declared in ${cx.show(file)}; laws live in ${stem}.laws.ts beside ${stem}.ts`, "move it to a .laws.ts file beside the function it is about");
   const arrow = init.arguments[0];
   if (!arrow || !isArrowFunction(arrow)) return cx.refuse(init, `law ${name} doesn't take an arrow function`, "write `law((a: Nat) => eq(lhs, rhs))`");
   const nodes = await claimIn(cx, returnedBy(arrow));
