@@ -1,17 +1,17 @@
 /**
- * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, array methods and positions in arrays.ts, and string methods in strings.ts.
+ * Expressions to host values: names, literals, constants, fields, objects, arrays, calls and `?:`. Operators are in operators.ts, array methods and positions in arrays.ts, maps by key in maps.ts, and string methods in strings.ts.
  *
  * @module
  */
-import { SymbolFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
-import type { ArrayLiteralExpression, BinaryExpression, CallExpression, ConditionalExpression, Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
-import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isConditionalExpression, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
+import type { ArrayLiteralExpression, BinaryExpression, CallExpression, ConditionalExpression, Expression, Identifier, Node, ObjectLiteralElementLike, ObjectLiteralExpression, PropertyAccessExpression } from "typescript/ast";
+import { isArrayLiteralExpression, isBinaryExpression, isCallExpression, isComputedPropertyName, isConditionalExpression, isElementAccessExpression, isIdentifier, isNewExpression, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isShorthandPropertyAssignment, isSpreadAssignment, isSpreadElement, isStringLiteral, isTemplateExpression } from "typescript/ast/is";
 import { bendTypeOf, innerOf, OPS, optionalOf, overKind } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { indexed, isOnArray, overRead, PASS_RESULT } from "./arrays.ts";
 import { constantIn, memberIn, memberValue, sidesOf, textOf } from "./constants.ts";
-import { type Context, declOf, fieldsOfCase, heldKind, kindName, nameIn, NAT, type Operand, type Param, refuseForm, type Refusal, type Scope, type Sides, type Signature, tagsOf } from "./context.ts";
+import { type Context, declOf, fieldsOfCase, heldKind, isGlobal, kindName, nameIn, NAT, type Operand, type Param, refuseForm, type Refusal, type Scope, type Sides, type Signature, tagsOf } from "./context.ts";
+import { isOnMap, keyIn, LISTINGS, mapCall, type MapKind, newMap } from "./maps.ts";
 import { REFUSED_OPERATORS, STRING, unlikeSides } from "./operators.ts";
 import { absenceTest, absentIn, alike, belowNat, eitherKind, forPlace, isOpenable, lifted, NON_NULL, noneOf, openedIn, OPTIONAL_CALL, OPTIONAL_INDEX, plainOnly, refuseOptional, refuseTruthiness, testedBy, whenPresent, widened } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
@@ -28,6 +28,7 @@ const REFUSED: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.FunctionExpression, { what: "a function value", fix: "write a named function and call it" }],
   [SyntaxKind.AsExpression, { what: "a cast (`as`)", fix: "remove the cast: the translation keeps only what the types prove" }],
   [SyntaxKind.NonNullExpression, NON_NULL],
+  [SyntaxKind.DeleteExpression, { what: "`delete`, which changes an object in place,", fix: "build the object without the key in TypeScript, and pass it in" }],
   [SyntaxKind.AwaitExpression, { what: "`await`", fix: "await in TypeScript and pass the resolved value in" }],
 ]);
 
@@ -100,6 +101,7 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
   if (isObjectLiteralExpression(e)) return made(cx, e, want, scope);
   if (isArrayLiteralExpression(e)) return listOf(cx, e, want, scope);
   if (isCallExpression(e)) return called(cx, e, want, scope);
+  if (isNewExpression(e)) return newMap(cx, e, want);
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
   if (isNumericLiteral(e)) return { v: "lit", k: want?.k === "num" ? want : NAT, value: Number(e.text), at };
   const text = textIn(e);
@@ -110,16 +112,15 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
   return refuseForm(cx, e, refusalOf(e) ?? { what: "this expression", fix: "use parameters, locals, their fields, object and array literals, literals and calls of translated functions" });
 };
 
-/** The function of JavaScript's own `Math` that a call calls; undefined for any other call. */
-const mathIn = async (cx: Context, { expression }: CallExpression): Promise<string | undefined> => {
-  if (!isPropertyAccessExpression(expression) || !isIdentifier(expression.expression)) return undefined;
-  const named = await cx.checker.getSymbolAtLocation(expression.expression);
-  const global = await cx.checker.resolveName("Math", SymbolFlags.Value);
-  return named && named.id === global?.id ? expression.name.text : undefined;
-};
+/** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
+const functionOf = async (cx: Context, owner: "Math" | "Object", { expression }: CallExpression): Promise<string | undefined> =>
+  isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
 
 /** Refuse the call `e`, of what is no function of the app's. */
-const refuseCall = (cx: Context, e: CallExpression): undefined => cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+const refuseCall = async (cx: Context, e: CallExpression): Promise<undefined> => {
+  const listing = LISTINGS.get((await functionOf(cx, "Object", e)) ?? "");
+  return listing ? refuseForm(cx, e, listing) : cx.refuse(e, `\`${e.expression.getText()}\` isn't a function bend-ts translates`, "call a named function declared at the top level of one of your files, or compute the value outside the proven function and pass it in");
+};
 
 /** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
 const argumentIn = async (cx: Context, a: Expression, { name, k, leftOut }: Param, scope: Scope): Promise<Value | undefined> => {
@@ -143,7 +144,7 @@ const argumentsOf = async (cx: Context, e: CallExpression, { params }: Signature
   return args;
 };
 
-/** A call: of an array's or a string's method, of `Math`'s, or of a function of the app's. */
+/** A call: of an array's, a string's or a `Map`'s method, of `Math`'s, or of a function of the app's. */
 const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
@@ -151,7 +152,8 @@ const called = async (cx: Context, e: CallExpression, want: K | undefined, scope
   if (method && (await isOnArray(cx, method))) return cx.read.overArray(cx, e, method, want, scope);
   const test = method && (await textTestOf(cx, method));
   if (test) return textTest(cx, e, method, test, await operand(cx, method.expression, undefined, scope), scope);
-  const math = await mathIn(cx, e);
+  if (method && (await isOnMap(cx, method))) return mapCall(cx, e, method, await operand(cx, method.expression, undefined, scope), scope);
+  const math = await functionOf(cx, "Math", e);
   const division = math === "floor" ? divisionIn(e) : undefined;
   if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
   if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
@@ -208,6 +210,7 @@ const fieldOf = async (cx: Context, e: PropertyAccessExpression, scope: Scope): 
 const linked = async (cx: Context, { access, call }: Link, of: Operand, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (!call) return fieldOn(cx, access, of, scope);
   if (of.k.k === "array") return overRead(cx, call, access, of, want, scope);
+  if (of.k.k === "map") return mapCall(cx, call, access, of, scope);
   const test = await textTestOf(cx, access);
   return test ? textTest(cx, call, access, test, of, scope) : refuseCall(cx, call);
 };
@@ -238,21 +241,71 @@ const chained = async (cx: Context, e: Expression, [link, ...rest]: readonly Lin
   });
 };
 
+/** An object literal's parts: the value it spreads, which comes first, and each property it writes after that. */
+type LiteralParts = { readonly spread: Expression | undefined; readonly properties: readonly ObjectLiteralElementLike[] };
+
+const partsIn = (cx: Context, e: ObjectLiteralExpression): LiteralParts | undefined => {
+  const [first, ...rest] = e.properties;
+  const spread = first && isSpreadAssignment(first) ? first.expression : undefined;
+  const properties = spread ? rest : [...e.properties];
+  const late = properties.find(isSpreadAssignment);
+  return late ? cx.refuse(late, `a spread ${late === rest[0] && spread ? "after another spread" : "after a field"} isn't translated yet`, "put the one spread first") : { spread, properties };
+};
+
 /** What an object literal is written from: the value it spreads, and each field it writes. */
 type Entries = { readonly spread: Expression | undefined; readonly written: ReadonlyMap<string, Expression> };
 
 const entriesOf = (cx: Context, e: ObjectLiteralExpression): Entries | undefined => {
-  let spread: Expression | undefined;
+  const parts = partsIn(cx, e);
+  if (!parts) return undefined;
   const written = new Map<string, Expression>();
-  for (const [i, p] of e.properties.entries()) {
-    if (isSpreadAssignment(p)) {
-      if (i > 0) return cx.refuse(p, `a spread ${spread ? "after another spread" : "after a field"} isn't translated yet`, "put the one spread first");
-      spread = p.expression;
-    } else if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) written.set(p.name.text, p.name);
+  for (const p of parts.properties) {
+    if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) written.set(p.name.text, p.name);
     else if (isPropertyAssignment(p) && (isIdentifier(p.name) || isStringLiteral(p.name))) written.set(p.name.text, p.initializer);
     else return cx.refuse(p, "only `field: value` entries and one spread are translated (no methods or computed keys)", "write each field as `name: value`");
   }
-  return { spread, written };
+  return { spread: parts.spread, written };
+};
+
+/** The key property `p` of a map's literal sets, and the expression its value comes from. */
+const keyedBy = async (cx: Context, p: ObjectLiteralElementLike, scope: Scope): Promise<{ readonly key: Value; readonly from: Expression } | undefined> => {
+  const text = (value: string): Value => ({ v: "lit", k: STRING, value, at: cx.where(p) });
+  if (isShorthandPropertyAssignment(p) && isIdentifier(p.name)) return { key: text(p.name.text), from: p.name };
+  if (isPropertyAssignment(p)) {
+    const { name, initializer: from } = p;
+    if (isComputedPropertyName(name)) {
+      const key = await keyIn(cx, name.expression, scope);
+      return key && { key, from };
+    }
+    if (isIdentifier(name) || isStringLiteral(name))
+      return name.text === "__proto__" ? cx.refuse(p, "`__proto__: value` sets the object's prototype in JavaScript, and adds no key", 'write it as `["__proto__"]: value`') : { key: text(name.text), from };
+  }
+  return cx.refuse(p, "only `key: value` and `[key]: value` entries and one spread are translated in a map", "write each entry as `[key]: value`");
+};
+
+/** The map that `...e` puts the entries of into an object literal of type `want`. JavaScript spreads a `Map` as an object with no entries. */
+const baseIn = async (cx: Context, e: Expression, want: MapKind, scope: Scope): Promise<Value | undefined> => {
+  const read = plainOnly(cx, e, await operand(cx, e, want, scope), scope);
+  if (!read) return undefined;
+  const { value: base, k } = read;
+  const text = e.getText();
+  if (k.k !== "map" || k.style !== "record") return cx.refuse(e, `\`${text}\` is a ${k.k === "map" ? "Map" : kindName(k)}, and only a Record can be spread into a Record`, "write each entry as `[key]: value`");
+  return sameKind(cx, k, want) ? base : cx.refuse(e, `\`${text}\` holds ${kindName(k.value)} values, and it is spread into a Record of ${kindName(want.value)} values`, "give both the same type of value");
+};
+
+/** An object literal where a map is expected: the map it spreads, or an empty one, with each entry it writes set in order. */
+const mapOf = async (cx: Context, e: ObjectLiteralExpression, want: MapKind, scope: Scope): Promise<Value | undefined> => {
+  const parts = partsIn(cx, e);
+  const base = parts?.spread && (await baseIn(cx, parts.spread, want, scope));
+  if (!parts || (parts.spread && !base)) return undefined;
+  const entries: { readonly key: Value; readonly value: Value }[] = [];
+  for (const p of parts.properties) {
+    const keyed = await keyedBy(cx, p, scope);
+    const set = keyed && (await value(cx, keyed.from, want.value, scope));
+    if (!set) return undefined;
+    entries.push({ key: keyed.key, value: set });
+  }
+  return { v: "entries", entries, ...(base && { base }), k: want, at: cx.where(e) };
 };
 
 /** The case of union `type` an object literal makes: the tag it writes, or the one case the value it spreads can be there. */
@@ -289,6 +342,7 @@ const supplied = async (cx: Context, spread: Expression, from: Operand, name: st
 /** An object literal: each field its type declares, as written there, or else read from the value it spreads. With no spread, an optional field it leaves out is absent. Where its place expects no type, it is of the declared type its structure equals. */
 const made = async (cx: Context, e: ObjectLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const type = want ?? (await cx.kindLike(e));
+  if (type?.k === "map") return mapOf(cx, e, type, scope);
   if (type?.k !== "ref") return cx.refuse(e, "this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)");
   const entries = entriesOf(cx, e);
   const d = cx.decls.get(type.name);
@@ -436,9 +490,14 @@ export const kindOf = async (cx: Context, v: Value, e: Expression, scope: Scope)
       return list?.k === "array" ? optionalOf(list.item) : undefined;
     }
     case "slice": return kindOf(cx, v.list, objectIn(e), scope);
+    case "lookup": {
+      const map = await kindOf(cx, v.map, objectIn(e), scope);
+      return map?.k === "map" ? optionalOf(map.value) : undefined;
+    }
     case "call": return cx.signatures.get(v.fn)?.ret;
     case "op": return OPS[v.op].ret;
     case "when": return kindOfWhen(cx, v, bare(e), scope);
+    case "entries":
     case "none":
     case "some":
     case "lit": return v.k;

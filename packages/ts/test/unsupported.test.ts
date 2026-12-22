@@ -70,7 +70,7 @@ test("a type TS itself can't resolve is reported, not guessed", async () => {
   ]);
 });
 
-test("an item by position is refused where TypeScript hides that it can be absent", async () => {
+test("an item by position, and a value by key, is refused where TypeScript hides that it can be absent", async () => {
   const dir = workCopy("unchecked-index");
   edit(join(dir, "tsconfig.json"), '"noEmit": true,', '"noEmit": true, "noUncheckedIndexedAccess": false,');
   const functions = [
@@ -80,12 +80,15 @@ test("an item by position is refused where TypeScript hides that it can be absen
     // The rest is always there, and \`at\` always says it may give undefined.
     "the_rest(ns: Nat[]): Nat[] { const [...rest] = ns; return rest; }",
     "by_method(ns: Nat[]): Nat | undefined { return ns.at(0); }",
+    "by_key(stock: Record<string, Nat>, sku: string): Nat { return stock[sku]; }",
+    // `get` always says it may give undefined.
+    "by_get(limits: Map<string, Nat>, sku: string): Nat | undefined { return limits.get(sku); }",
   ];
   writeFileSync(join(dir, "src", "indexed.ts"), `import type { Nat } from "@bend-bridge/ts";\n${functions.map((f) => `/** @bend-ts */\nexport function ${f}\n`).join("")}`);
   const { fns, problems } = await readProject(dir);
   const hidden = (read: string, line: number) => ({ where: `src/indexed.ts:${line}`, problem: `\`${read}\` can be undefined, and TypeScript doesn't say so here`, fix: "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of" });
-  expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7)]);
-  expect(fns.map((f) => f.name)).toEqual(["the_rest", "by_method", "step"]);
+  expect(problems).toEqual([hidden("ns[0]", 3), hidden("ns[0]", 5), hidden("first", 7), hidden("stock[sku]", 13)]);
+  expect(fns.map((f) => f.name)).toEqual(["the_rest", "by_method", "by_get", "step"]);
 }, 60_000);
 
 test("arithmetic that can pass what JavaScript holds exactly is refused", () => {

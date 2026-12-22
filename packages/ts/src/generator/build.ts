@@ -1,7 +1,7 @@
 /**
  * The `bend-ts build` pipeline, usable from code as well as from the CLI.
  *
- *   1. read your TS types (TS 7 native API) -> types.bend (+ int.bend if used)
+ *   1. read your TS types (TS 7 native API) -> types.bend (+ int.bend and map.bend if used)
  *   2. run the TS laws against your own functions
  *   3. translate the selected functions and their laws to Bend
  *   4. prove the laws file (each law with its proof under it), then find a proof of each TS law
@@ -33,6 +33,7 @@ import {
   intBendFile,
   lemmasOf,
   loopBounds,
+  mapBendFile,
   natBendFile,
   printDef,
   printLaw,
@@ -253,11 +254,16 @@ type LemmaSource = { readonly library: { readonly text: string } | undefined; re
 /** The lemmas the search may rewrite with: those of every library the build ships, in order. */
 const lemmaPool = (sources: readonly LemmaSource[]): readonly Lemma[] => sources.flatMap(({ library, alias }) => (library ? lemmasOf(library.text, alias) : []));
 
+/** Whether a def or a law of the translation uses the library it imports as `alias`. */
+const usesLibrary = ({ defs, laws }: Translation, alias: string): boolean => {
+  const used = new RegExp(`(?<![\\w.])${alias}\\.`);
+  return [...defs.map((d) => printDef({ ...d, doc: [] })), ...laws.map((l) => printLaw({ ...l, doc: [] }))].flat().some((line) => used.test(line));
+};
+
 /** Why a build needs int.bend: a type of the app's uses Int, or the translation computes with one: an untyped `const floor = -50` is one. Undefined when neither does. */
 const needsInt = (types: TypeSet, translation: Translation | undefined): string | undefined => {
   if (usesInt(types)) return "your types use Int";
-  const lines = translation ? [...translation.defs.flatMap(printDef), ...translation.laws.flatMap(printLaw)] : [];
-  return lines.some((l) => l.includes(`${INT_ALIAS}.`)) ? "your functions or laws use Int" : undefined;
+  return translation && usesLibrary(translation, INT_ALIAS) ? "your functions or laws use Int" : undefined;
 };
 
 /** The most candidate proofs tried for one law. */
@@ -351,7 +357,7 @@ function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, front
 
 /**
  * Run the whole pipeline for one config. Progress lines go to `log`.
- * The Bend side (types.bend, int.bend, the translation) is written first, because Bend proves and
+ * The Bend side (types.bend, int.bend, map.bend, the translation) is written first, because Bend proves and
  * compiles against it; every TS-side file is written only after every proof and compile
  * succeeded, and taken back if anything then stops the comparison with the original, so a failed
  * build leaves the app's side as it was. Throws {@link BuildError} when the build stops.
@@ -417,11 +423,13 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
   const intBecause = needsInt(types, translation);
   const intBend = intBecause === undefined ? undefined : libraryFile(intBendFile(files, bendTypes), intBecause, show);
+  const mapBend = translation && usesLibrary(translation, TRANSLATION_ALIASES.maps) ? libraryFile(mapBendFile(files, bendTypes), "your functions or laws read a map by key", show) : undefined;
   const natBend = translation ? libraryFile(natBendFile(files, bendTypes), "proofs of your laws may use lemmas about Nat", show) : undefined;
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [
     [bendTypes, "the Bend types (bendTypes)"],
     ...(intBend ? [[intBend.path, "int.bend, beside the Bend types"] as const] : []),
+    ...(mapBend ? [[mapBend.path, "map.bend, beside the Bend types"] as const] : []),
     ...(natBend ? [[natBend.path, "nat.bend, beside the Bend types"] as const] : []),
     ...generatedBend,
     ...(builders ? [[builders, "the Map builders (beside codecs)"] as const, [builders.replace(/\.mjs$/, ".d.mts"), "the Map builders' declarations"] as const] : []),
@@ -453,11 +461,15 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     write(intBend.path, intBend.text);
     log(`    Int -> ${show(intBend.path)}`);
   }
+  if (mapBend) {
+    write(mapBend.path, mapBend.text);
+    log(`    maps by key -> ${show(mapBend.path)}`);
+  }
   if (natBend) {
     write(natBend.path, natBend.text);
     log(`    lemmas about Nat -> ${show(natBend.path)}`);
   }
-  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path) });
+  const importsFrom = (f: string): TranslationImports => ({ types: relativeSpecifier(f, bendTypes), int: intBend && relativeSpecifier(f, intBend.path), maps: mapBend && relativeSpecifier(f, mapBend.path), lemmas: natBend && relativeSpecifier(f, natBend.path) });
   const imports = importsFrom(paths.module);
   /** The statements file with `laws` in it. */
   const statementsOf = (laws: readonly BendLaw[]): string => {
@@ -511,6 +523,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
     const lemmas = lemmaPool([
       { library: natBend, alias: TRANSLATION_ALIASES.lemmas },
       { library: intBend, alias: INT_ALIAS },
+      { library: mapBend, alias: TRANSLATION_ALIASES.maps },
     ]);
     const { search, owned, own } = searchProofs(files, bend, paths, translation.laws, types, lemmas, imports);
     const helpers = search.found.flatMap(({ law, helps }) => (helps ? [law] : []));

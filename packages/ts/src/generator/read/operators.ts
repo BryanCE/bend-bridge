@@ -90,6 +90,7 @@ export const REFUSED_OPERATORS: ReadonlyMap<SyntaxKind, Refusal> = new Map([
   [SyntaxKind.AmpersandAmpersandEqualsToken, conditionalAssignment("&&=")],
   [SyntaxKind.BarBarEqualsToken, conditionalAssignment("||=")],
   [SyntaxKind.QuestionQuestionEqualsToken, conditionalAssignment("??=")],
+  [SyntaxKind.InKeyword, { what: "this operator (`in`)", fix: "read the value and test it, e.g. `stock[key] !== undefined`" }],
 ]);
 
 export const STRING: K = { k: "string" };

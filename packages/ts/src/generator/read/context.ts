@@ -197,6 +197,12 @@ export const final = async (cx: Context, s: TsSymbol | undefined): Promise<TsSym
 // In `{ amount }` the name is the property's own; what it reads is a symbol of its own.
 export const symbolRead = (cx: Context, id: Identifier): Promise<TsSymbol | undefined> => (isShorthandPropertyAssignment(id.parent) ? cx.checker.getShorthandAssignmentValueSymbol(id.parent) : cx.checker.getSymbolAtLocation(id));
 
+/** Whether `id` is JavaScript's own value `name`, such as `Math`, and not one the app declares. */
+export const isGlobal = async (cx: Context, id: Identifier, name: string): Promise<boolean> => {
+  const named = await cx.checker.getSymbolAtLocation(id);
+  return named !== undefined && named.id === (await cx.checker.resolveName(name, SymbolFlags.Value))?.id;
+};
+
 export const nameIn = async (cx: Context, id: Identifier, scope: Scope): Promise<string | undefined> => {
   const s = await symbolRead(cx, id);
   return s && scope.names.get(s.id);

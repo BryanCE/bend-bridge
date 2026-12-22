@@ -11,6 +11,7 @@ import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, hold, kindName, membersAt, nameFor, type Operand, refuseForm, type Scope } from "./context.ts";
+import { valueAt } from "./maps.ts";
 import { comparing, noComparison, noLiteral, unlike } from "./operators.ts";
 import { forPlace, lifted, natIn, openedIn, plainOnly, widened } from "./optional.ts";
 import { bare, negativeIn, returnedBy } from "./syntax.ts";
@@ -103,7 +104,7 @@ const sameReads = (read: Node): readonly Node[] => {
   return found;
 };
 
-/** Refuse `read`, an `xs[i]` or a name a pattern gives an item, unless TypeScript says it can be undefined: there, or at the test that narrows it there. */
+/** Refuse `read`, an `xs[i]`, a `stock[key]` or a name a pattern gives an item, unless TypeScript says it can be undefined: there, or at the test that narrows it there. */
 const saidAbsent = async (cx: Context, read: Node, of: Operand): Promise<Operand | undefined> => {
   for (const n of sameReads(read)) if ((await membersAt(cx, n)).some((t) => (t.flags & TypeFlags.Undefined) !== 0)) return of;
   return cx.refuse(read, `\`${read.getText()}\` can be undefined, and TypeScript doesn't say so here`, "turn on noUncheckedIndexedAccess in your tsconfig, or loop over the array with for...of");
@@ -115,13 +116,18 @@ export const itemNamed = async (cx: Context, name: Identifier, items: Items, ind
   return read && saidAbsent(cx, name, read);
 };
 
-/** `xs[i]`. */
+/** What `e` reads of `of`, the value before its brackets: an array's item by position, or a `Record`'s value by key. */
+const partAt = async (cx: Context, e: ElementAccessExpression, { value: of, k }: Operand, scope: Scope): Promise<Operand | undefined> => {
+  if (k.k === "map" && k.style === "record") return valueAt(cx, e, of, k, e.argumentExpression, scope);
+  if (k.k !== "array") return refuseForm(cx, e, { what: `indexing a ${kindName(k)} (\`${e.getText()}\`)`, fix: `index an array, or ${PASS_RESULT}` });
+  const index = await positionIn(cx, e.argumentExpression, scope);
+  return index && itemAt(cx, e, { list: of, item: k.item }, index);
+};
+
+/** `xs[i]`, or `stock[key]`. */
 export const indexed = async (cx: Context, e: ElementAccessExpression, scope: Scope): Promise<Value | undefined> => {
   const of = plainOnly(cx, e.expression, await cx.read.operand(cx, e.expression, undefined, scope), scope);
-  if (!of) return undefined;
-  if (of.k.k !== "array") return refuseForm(cx, e, { what: `indexing a ${kindName(of.k)} (\`${e.getText()}\`)`, fix: `index an array, or ${PASS_RESULT}` });
-  const index = await positionIn(cx, e.argumentExpression, scope);
-  const read = index && itemAt(cx, e, { list: of.value, item: of.k.item }, index);
+  const read = of && (await partAt(cx, e, of, scope));
   if (!read) return undefined;
   const known = openedIn(scope, read.value);
   return known === read.value ? (await saidAbsent(cx, e, read))?.value : known;

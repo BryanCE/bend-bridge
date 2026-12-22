@@ -11,6 +11,7 @@ import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, itemNamed, itemsOf, noMethod } from "./arrays.ts";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, emptyScope, fieldsOfCase, type Found, heldKind, hold, kindName, type Local, nameFor, nameIn, NAT, type Operand, refuseForm, type Refusal, type Scope, type Signature, symbolRead } from "./context.ts";
+import { mapMethodRefusal } from "./maps.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic, tagReadBy, tagTest } from "./operators.ts";
 import { belowNat, forPlace, leavesWhenAbsent, lifted, natIn, presenceTest, presentAfter, refuseOptional } from "./optional.ts";
 import { signatureOf } from "./select.ts";
@@ -239,7 +240,8 @@ const setOf = async (cx: Context, st: ExpressionStatement, scope: Scope): Promis
   if (!assignment) {
     const method = methodIn(e);
     const why = method && noMethod(method.name.text);
-    return why && (await isOnArray(cx, method)) ? cx.refuse(st, ...why) : refuseForm(cx, st, refusalOf(e) ?? refusalFor(st));
+    if (why && (await isOnArray(cx, method))) return cx.refuse(st, ...why);
+    return refuseForm(cx, st, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(st));
   }
   const target = bare(assignment.to);
   if (!isIdentifier(target)) return unassignable(cx, target, assignment.from, scope);

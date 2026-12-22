@@ -186,29 +186,29 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 
 ## When bend-ts can't find a proof
 
-The search doesn't reorder the terms of a sum yet. This law about a payment's `step` function needs
-`b` and `c` swapped inside one, so the build stops:
+The search doesn't find every induction yet. This law is about a `replay` function, which runs `step` on
+each event of a list. Its proof uses the law on the rest of the first list, from the state after the
+first event, and the search only tries it from the state it started with. So the build stops:
 
 ```ts
-/** A refund gives back the same amount however the sum is grouped. */
-export const refund_regroups_a_sum = law((a: Nat, b: Nat, c: Nat, d: Nat) =>
-  eq(step({ status: "paid", amountCents: a + b + (c + d) }, { type: "refund" }), { status: "refunded", amountCents: a + c + (b + d) }),
+/** Replaying two lists of events at once is replaying one, then the other. */
+export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>
+  eq(replay([...first, ...second], start), replay(second, replay(first, start))),
 );
 ```
 
 It prints the law in Bend, Bend's last output, which is cut here, and a stub:
 
 ```
-    # law refund_regroups_a_sum:
-    #   for +a: Nat
-    #   for +b: Nat
-    #   for +c: Nat
-    #   for +d: Nat
-    #   {P.step(T.Paid{Nat.add(Nat.add(a, b), Nat.add(c, d))}, T.Refund{}) == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}
+    # law replay_in_two_parts:
+    #   for +first: List<&2, T.PaymentEvent>
+    #   for +second: List<&2, T.PaymentEvent>
+    #   for +start: T.PaymentState
+    #   {P.replay(List.append(&2, T.PaymentEvent, first, second), start) == P.replay(second, P.replay(first, start)) : T.PaymentState}
   Bend's output for the last attempt:
     ...
   prove it by hand: add it to bend/proofs.bend
-    def L.refund_regroups_a_sum(a, b, c, d):
+    def L.replay_in_two_parts(first, second, start):
       {==}
 
   bend/proofs.bend doesn't exist yet; start it with:
@@ -219,22 +219,22 @@ It prints the law in Bend, Bend's last output, which is cut here, and a stub:
     import ../bend-ts/nat.bend as N
     import ../bend-ts/laws-ts.bend as L
 
-bend-ts: bend-ts couldn't find a proof for: refund_regroups_a_sum
+bend-ts: bend-ts couldn't find a proof for: replay_in_two_parts
 ```
 
 1. Check that the law is true. The search also stops here when a law is false on an input that the 200
    samples missed.
 2. Try a smaller law that says part of it. bend-ts uses laws it has proved to prove others.
 3. Otherwise write the proof. Put the import lines and the stub in `bend/proofs.bend`, and replace
-   `{==}` with the steps. Each `%` line rewrites the goal with a proven fact from `nat.bend`. Here two
-   lines group both sums to the right, and one swaps `b` and `c`:
+   `{==}` with the steps. Here the proof matches on the first list. With no events, both sides compute to
+   the same state. With an event `e`, the law on the rest of the list, from the state after `e`, is the
+   proof:
 
 ```
-def L.refund_regroups_a_sum(a, b, c, d):
-  %Equal.sym(Nat, Nat.add(Nat.add(a, b), Nat.add(c, d)), Nat.add(a, Nat.add(b, Nat.add(c, d))), N.Nat.lemma.add_assoc(a, b, Nat.add(c, d))) : {T.Refunded{_} == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}
-  %Equal.sym(Nat, Nat.add(Nat.add(a, c), Nat.add(b, d)), Nat.add(a, Nat.add(c, Nat.add(b, d))), N.Nat.lemma.add_assoc(a, c, Nat.add(b, d))) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{_} : T.PaymentState}
-  %N.Nat.fact.add_left_comm(b, c, d) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{Nat.add(a, _)} : T.PaymentState}
-  {==}
+def L.replay_in_two_parts(first, second, start):
+  match first:
+    case Nil{}: {==}
+    case Con{e, rest}: L.replay_in_two_parts(rest, second, P.step(start, e))
 ```
 
 The next build reports `proven by your proof in bend/proofs.bend`. bend-ts never writes that file.

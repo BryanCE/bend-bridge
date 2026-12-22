@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { OpName } from "../../src/ops.ts";
 import type { Value } from "../../src/index.ts";
-import { after, gate, INT, INT_MODULE, intLemmas, law, LIMIT, lit, NAT, natLemmas, op, paid, PROVEN, refund, refunded, search, T, v } from "./fixtures.ts";
+import { after, gate, INT, INT_MODULE, intLemmas, law, LIMIT, lit, NAT, natLemmas, NO_EARLIER, op, paid, PROVEN, refund, refunded, search, T, v } from "./fixtures.ts";
 
 const nats = { a: NAT, b: NAT, c: NAT, d: NAT };
 const [a, b, c, d] = [v("a"), v("b"), v("c"), v("d")];
@@ -46,8 +46,10 @@ test("a sum of Ints is found by sorting the terms", () => {
 
 test("a goal whose terms differ is left open, with no attempt at sorting it", () => {
   const l = law("adds_one_twice", nats, add(add(a, b), add(c, d)), add(add(a, c), add(b, b)), [], NAT);
-  const { found, open, bodies } = search([l], LIMIT, undefined, natLemmas);
+  const tried: string[] = [];
+  const { found, open } = search([l], LIMIT, undefined, natLemmas, NO_EARLIER, tried);
   expect(found).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
-  expect(bodies.filter((body) => body.includes(".fact."))).toEqual([]);
+  expect(tried).not.toEqual([]);
+  expect(tried.filter((body) => body.includes(".fact."))).toEqual([]);
 }, T);

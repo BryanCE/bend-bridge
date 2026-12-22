@@ -1,7 +1,10 @@
 // How property chains, `?:` and tag tests read into the host IR as values, in functions and in laws,
 // and which of them are refused.
 import { describe, expect, test } from "bun:test";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Stmt } from "@bend-bridge/core";
+import { build, edit, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 60_000 };
@@ -266,3 +269,113 @@ test("every form Bend can't keep is refused, with its fix", async () => {
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
 }, T);
+
+const MAPS: Fixture = {
+  file: "values",
+  imports: 'import type { Int, Nat } from "@bend-bridge/ts";\nimport type { Shop, Size, Stock } from "./types.ts";\n',
+  types: `
+export type Size = "large" | "small";
+export type Stock = Record<string, Nat>;
+export interface Shop { stock: Stock; limits: Map<string, Nat>; spare?: Map<string, Nat> }
+`,
+};
+
+describe("a map from strings", () => {
+  test("is read by key as a lookup, and written as its entries", async () => {
+    const { fns, laws, problems } = await read(
+      MAPS,
+      "values-maps",
+      `
+export function held(stock: Stock, sku: string): Nat { return stock[sku] ?? 0; }
+export function apples(shop: Shop): Nat | undefined { return shop.stock["apple"]; }
+export function chosen(stock: Stock, sku: string): Nat { return stock[sku] !== undefined ? stock[sku] : 1; }
+export function limit(shop: Shop, sku: string): Nat | undefined { return shop.limits.get(sku); }
+export function spare(shop: Shop, sku: string): Nat | undefined { return shop.spare?.get(sku); }
+export function none(): Stock { return {}; }
+export function no_limits(): Map<string, Nat> { return new Map(); }
+export function typed(): Map<string, Nat> { const limits: Map<string, Nat> = new Map<string, Nat>(); return limits; }
+export function some(sku: string, pear: Nat): Stock { return { apple: 1, "red plum": 2, pear, [sku]: 3, ["fig"]: 4 }; }
+export function put(stock: Stock, sku: string, n: Nat): Stock { return { ...stock, [sku]: n }; }
+export function restocked(shop: Shop, sku: string): Shop { return { ...shop, stock: { ...shop.stock, [sku]: 9 } }; }
+`,
+      `import { eq, law, type Nat } from "@bend-bridge/ts";
+import type { Stock } from "./types.ts";
+import { put } from "./values.ts";
+export const puts = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku, n)[sku], n));
+export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku, n), { ...stock, [sku]: n }));
+`,
+    );
+    expect(problems).toEqual([]);
+    const fn = (name: string) => fns.find((f) => f.name === name);
+    const body = (name: string): unknown => plain(fn(name)?.body);
+    const text = (value: string) => ({ v: "lit", k: { k: "string" }, value });
+    const lookup = (map: unknown, key: unknown) => ({ v: "lookup", map, key });
+    const STOCK = plain(fn("none")?.ret);
+    const LIMITS = plain(fn("no_limits")?.ret);
+    expect([STOCK, LIMITS]).toMatchObject([{ k: "map", value: NAT, style: "record" }, { k: "map", value: NAT, style: "map" }]);
+    const entries = (k: unknown, set: readonly (readonly [key: unknown, value: unknown])[], base?: unknown) => ({ v: "entries", entries: set.map(([key, value]) => ({ key, value })), ...(base !== undefined && { base }), k });
+    const when = (of: unknown, some: unknown, none: unknown) => ({ v: "when", of, name: "nat", some, none });
+    const [stock, shop, sku] = [v("stock"), v("shop"), v("sku")];
+
+    expect(body("held")).toEqual([ret(when(lookup(stock, sku), v("nat"), nat(0)))]);
+    expect(body("apples")).toEqual([ret(lookup(field(shop, "stock"), text("apple")))]);
+    expect(body("chosen")).toEqual([ret(when(lookup(stock, sku), v("nat"), nat(1)))]);
+    expect(body("limit")).toEqual([ret(lookup(field(shop, "limits"), sku))]);
+    expect(body("spare")).toMatchObject([ret({ v: "when", of: field(shop, "spare"), name: "map", some: lookup(v("map"), sku), none: { v: "none" } })]);
+    expect(body("none")).toEqual([ret(entries(STOCK, []))]);
+    expect(body("no_limits")).toEqual([ret(entries(LIMITS, []))]);
+    expect(body("typed")).toEqual([{ s: "let", name: "limits", k: LIMITS, value: entries(LIMITS, []) }, ret(v("limits"))]);
+    expect(body("some")).toEqual([ret(entries(STOCK, [[text("apple"), nat(1)], [text("red plum"), nat(2)], [text("pear"), v("pear")], [sku, nat(3)], [text("fig"), nat(4)]]))]);
+    expect(body("put")).toEqual([ret(entries(STOCK, [[sku, v("n")]], stock))]);
+    expect(body("restocked")).toMatchObject([ret({ v: "make", fields: { stock: entries(STOCK, [[sku, nat(9)]], field(shop, "stock")) } })]);
+
+    const lawOf = (name: string): unknown => { const found = laws.find((l) => l.name === name); return plain(found && [found.lhs, found.rhs]); };
+    const put = call("put", stock, sku, v("n"));
+    expect(lawOf("puts")).toMatchObject([lookup(put, sku), { v: "some", value: v("n") }]);
+    expect(lawOf("same")).toEqual([put, entries(STOCK, [[sku, v("n")]], stock)]);
+  }, T);
+
+  test("every other form of one is refused, with its fix", async () => {
+    const OUTSIDE = "work on the Map in TypeScript, outside the proven function, and pass the result in";
+    const listed = (what: string, as: string): string => `list the ${what} in TypeScript, and pass them in as an array${as}`;
+    const AS_KEY = "use a string as the key";
+    const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
+      ["return sku in stock;", "this operator (`in`) isn't translated yet", "read the value and test it, e.g. `stock[key] !== undefined`"],
+      ["return limits.has(sku);", "`has` on a Map isn't translated yet", "read the value and test it, e.g. `stock.get(key) !== undefined`"],
+      ["delete stock[sku]; return on;", "`delete`, which changes an object in place, isn't translated yet", "build the object without the key in TypeScript, and pass it in"],
+      ["const keys = Object.keys(stock); return on;", "`Object.keys` isn't translated yet", listed("keys", "")],
+      ["const values = Object.values(stock); return on;", "`Object.values` isn't translated yet", listed("values", "")],
+      ["for (const [k, n] of Object.entries(stock)) { if (n > 1) return on; } return on;", "`Object.entries` isn't translated yet", listed("entries", " of records")],
+      ["limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
+      ["const more = limits.set(sku, 1); return on;", "`set`, which changes a Map in place, isn't translated yet", "hold the values in a Record, and build a new one: `{ ...stock, [key]: value }`"],
+      ["return limits.delete(sku);", "`delete`, which changes a Map in place, isn't translated yet", OUTSIDE],
+      ["limits.clear(); return on;", "`clear`, which changes a Map in place, isn't translated yet", "use a new one: `new Map()`"],
+      ["const keys = limits.keys(); return on;", "`keys` on a Map isn't translated yet", OUTSIDE],
+      ['const next: Map<string, Nat> = new Map([["a", 1]]); return on;', "`new Map` with entries isn't translated yet", "build the Map in TypeScript and pass it in, or hold the values in a Record: `{ [key]: value }`"],
+      ["const next = new Map<string, Nat>(); return on;", "this `new Map()` isn't where a Map type is expected", "give it a type, e.g. a typed local: `const stock: Map<string, Nat> = new Map()`"],
+      ["const n = stock[size]; return on;", "`size` is a Size, and a map's key is a string", AS_KEY],
+      ["const next: Stock = { [size]: 1 }; return on;", "`size` is a Size, and a map's key is a string", AS_KEY],
+      ["const n = maybes[sku]; return on;", "`maybes[sku]` reads a value that may itself be absent, so an absent value and a missing key look the same", "put the optional value in a record, and make a map of those"],
+      ["const next: Stock = { apple: 1, ...stock }; return on;", "a spread after a field isn't translated yet", "put the one spread first"],
+      ["const next: Stock = { ...stock, ...stock }; return on;", "a spread after another spread isn't translated yet", "put the one spread first"],
+      ["const next: Record<string, Int> = { ...stock }; return on;", "`stock` holds Nat values, and it is spread into a Record of Int values", "give both the same type of value"],
+      ["const next: Stock = { __proto__: 1 }; return on;", "`__proto__: value` sets the object's prototype in JavaScript, and adds no key", 'write it as `["__proto__"]: value`'],
+      ["const next: Stock = { 1: 2 }; return on;", "only `key: value` and `[key]: value` entries and one spread are translated in a map", "write each entry as `[key]: value`"],
+    ];
+    const params = "on: boolean, sku: string, size: Size, stock: Stock, limits: Map<string, Nat>, maybes: Record<string, Nat | null>";
+    const { problems } = await read(MAPS, "values-maps-refused", cases.map(([code], i) => `export function f${i}(${params}): boolean { ${code} }\n`).join(""));
+    expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
+  }, T);
+
+  test("a build ships map.bend when a function or a law reads one by key", () => {
+    const dir = workCopy("values-maps-build", "access");
+    edit(join(dir, "bend-ts.json"), '"prove": [', '"prove": ["src/stock.ts", ');
+    writeFileSync(join(dir, "src", "stock.ts"), 'import type { Nat } from "@bend-bridge/ts";\nexport function put(stock: Record<string, Nat>, sku: string, n: Nat): Record<string, Nat> { return { ...stock, [sku]: n }; }\n');
+    writeFileSync(join(dir, "src", "stock.laws.ts"), 'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { put } from "./stock.ts";\nexport const puts = law((stock: Record<string, Nat>, sku: string, n: Nat) => eq(put(stock, sku, n)[sku], n));\n');
+    const b = build(dir);
+    expect(b.out).toContain("maps by key -> bend-ts/map.bend");
+    expect(b.code).toBe(0);
+    expect(existsSync(join(dir, "bend-ts", "map.bend"))).toBe(true);
+    expect(readFileSync(join(dir, "bend-ts", "proofs-ts.bend"), "utf8")).toContain("M.Map.lemma.lookup_set");
+  }, 240_000);
+});

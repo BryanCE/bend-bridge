@@ -107,6 +107,17 @@ describe("a helper the selected function calls", () => {
   }, T);
 });
 
+/** A function to append to payments.ts: what a list of events does to a payment. */
+const REPLAY = [
+  "/** @bend-ts */",
+  "export function replay(events: PaymentEvent[], start: PaymentState): PaymentState {",
+  "  let state = start;",
+  "  for (const e of events) state = step(state, e);",
+  "  return state;",
+  "}",
+  "",
+];
+
 describe("a law that needs a helper law", () => {
   test("the helper bend-ts stated is proven with the laws, and only the report of the law it helps mentions it", () => {
     const dir = workCopy("helper-law");
@@ -114,13 +125,7 @@ describe("a law that needs a helper law", () => {
     edit(file, 'import type { PaymentEvent, PaymentState } from "./types.ts";', 'import type { Nat } from "@bend-bridge/ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";');
     appendFileSync(file, [
       "",
-      "/** @bend-ts */",
-      "export function replay(events: PaymentEvent[], start: PaymentState): PaymentState {",
-      "  let state = start;",
-      "  for (const e of events) state = step(state, e);",
-      "  return state;",
-      "}",
-      "",
+      ...REPLAY,
       "/** @bend-ts */",
       "export function amountKept(state: PaymentState): Nat {",
       '  if (state.status === "paid") return state.amountCents;',
@@ -152,22 +157,25 @@ const IMPORTS = importsFrom(".");
 /** The generated files under src/. */
 const srcSide = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([k]) => k.startsWith("src/")));
 
-/** Add a law that is true and that the proof search leaves open: it takes five rewrites with the Nat lemmas, and one arm gets at most three. */
-const addOpenLaw = (dir: string): void =>
-  appendFileSync(join(dir, "src/payments.laws.ts"), [
+/** Add replay and a law about it that is true and that the proof search leaves open: it takes the law on the rest of the first list, from the state after its first event. */
+const addOpenLaw = (dir: string): void => {
+  appendFileSync(join(dir, "src/payments.ts"), ["", ...REPLAY].join("\n"));
+  const laws = join(dir, "src/payments.laws.ts");
+  edit(laws, 'import { step } from "./payments.ts";\n', 'import { replay, step } from "./payments.ts";\nimport type { PaymentEvent, PaymentState } from "./types.ts";\n');
+  appendFileSync(laws, [
     "",
-    "export const refund_regroups_a_sum = law((a: Nat, b: Nat, c: Nat, d: Nat) =>",
-    '  eq(step({ status: "paid", amountCents: a + b + (c + d) }, { type: "refund" }), { status: "refunded", amountCents: a + c + (b + d) }),',
+    "export const replay_in_two_parts = law((first: PaymentEvent[], second: PaymentEvent[], start: PaymentState) =>",
+    "  eq(replay([...first, ...second], start), replay(second, replay(first, start))),",
     ");",
     "",
   ].join("\n"));
-/** The hand proof of that law: group both sums to the right, then swap b and c. */
+};
+/** The hand proof of that law, by induction on the first list. */
 const HAND_PROOF = [
-  "def L.refund_regroups_a_sum(a, b, c, d):",
-  "  %Equal.sym(Nat, Nat.add(Nat.add(a, b), Nat.add(c, d)), Nat.add(a, Nat.add(b, Nat.add(c, d))), N.Nat.lemma.add_assoc(a, b, Nat.add(c, d))) : {T.Refunded{_} == T.Refunded{Nat.add(Nat.add(a, c), Nat.add(b, d))} : T.PaymentState}",
-  "  %Equal.sym(Nat, Nat.add(Nat.add(a, c), Nat.add(b, d)), Nat.add(a, Nat.add(c, Nat.add(b, d))), N.Nat.lemma.add_assoc(a, c, Nat.add(b, d))) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{_} : T.PaymentState}",
-  "  %N.Nat.fact.add_left_comm(b, c, d) : {T.Refunded{Nat.add(a, Nat.add(b, Nat.add(c, d)))} == T.Refunded{Nat.add(a, _)} : T.PaymentState}",
-  "  {==}",
+  "def L.replay_in_two_parts(first, second, start):",
+  "  match first:",
+  "    case Nil{}: {==}",
+  "    case Con{e, rest}: L.replay_in_two_parts(rest, second, P.step(start, e))",
 ];
 
 describe("the default folders", () => {
@@ -240,9 +248,9 @@ describe("the bridge stops", () => {
     const open = build(dir);
     expect(open.out).toContain("[4] proving 3 law(s) with Bend");
     expect(open.out).toContain(": 2 found by bend-ts (2 from the last build), 0 from bend/proofs.bend");
-    expect(open.out).toContain("bend-ts couldn't find a proof for: refund_regroups_a_sum");
-    expect(open.out).toContain("    # law refund_regroups_a_sum:\n    #   for +a: Nat\n");
-    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.refund_regroups_a_sum(a, b, c, d):\n      {==}");
+    expect(open.out).toContain("bend-ts couldn't find a proof for: replay_in_two_parts");
+    expect(open.out).toContain("    # law replay_in_two_parts:\n    #   for +first: List<&2, T.PaymentEvent>\n");
+    expect(open.out).toContain("  prove it by hand: add it to bend/proofs.bend\n    def L.replay_in_two_parts(first, second, start):\n      {==}");
     expect(open.out).toContain(`  bend/proofs.bend doesn't exist yet; start it with:\n${IMPORTS.map((l) => `    ${l}`).join("\n")}`);
     expect(open.code).toBe(1);
     expect(srcSide(generated(dir))).toEqual(srcSide(before));
@@ -250,7 +258,7 @@ describe("the bridge stops", () => {
     writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", ...HAND_PROOF, ""].join("\n"));
     const proven = build(dir);
     expect(proven.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
-    expect(proven.out).toMatch(/ {4}refund_regroups_a_sum \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
+    expect(proven.out).toMatch(/ {4}replay_in_two_parts \(src\/payments\.laws\.ts:\d+\): proven by your proof in bend\/proofs\.bend; held on 200 sampled inputs/);
     expect(proven.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
     expect(proven.code).toBe(0);
   }, T);
@@ -318,7 +326,7 @@ describe("the bridge stops", () => {
   test("a wrong hand proof stops the build at the gate, before any TS is written", () => {
     const { dir, before } = built("bad-proof");
     addOpenLaw(dir);
-    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.refund_regroups_a_sum(a, b, c, d):", "  L.first_pay_wins(a, b)", ""].join("\n"));
+    writeFileSync(join(dir, "bend/proofs.bend"), [...IMPORTS, "", "def L.replay_in_two_parts(first, second, start):", "  L.first_pay_wins(0n, 0n)", ""].join("\n"));
     const r = build(dir);
     expect(r.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
     expect(r.out).toContain("some laws in bend/check-ts.bend are not proven; the build stops here");

@@ -268,20 +268,19 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
   return write;
 };
 
-/** Search for proofs of `laws` with the real Bend, with the body of each attempt and how many there were, and naming the facts and defs Bend is asked to print. */
-export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER) => {
+/** Search for proofs of `laws` with the real Bend, counting the attempts, adding the body of each to `tried`, and naming the facts and defs Bend is asked to print. */
+export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => {
   const write = workspace(module);
   const imports = importsOf(module);
-  const bodies: string[] = [];
   const printed: string[] = [];
   const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
     const asked = body.join("\n").trim();
-    if (/^[NLP]\.[\w.]+$/.test(asked)) printed.push(asked);
-    else bodies.push(asked);
+    if (/^\w+(?:\.\w+)+$/.test(asked)) printed.push(asked);
+    else tried.push(asked);
     const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
     return r.ok ? undefined : r.output;
   };
-  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts: bodies.length, bodies, printed };
+  return { ...findProofs({ laws, decls, lemmas, earlier, accepts, limit }), attempts: tried.length, printed };
 };
 
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
