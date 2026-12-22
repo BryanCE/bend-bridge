@@ -408,7 +408,7 @@ Read directly:
 - Installed files: `~/.bend/guide/GUIDE.md`, `~/.bend/bend2/base.bend`, `~/.bend/bend2/bendtt.lean`
 - Bend issues linked above
 - READMEs of toph, bend2lean, bend2rattle, RustyBends, bend-falsify, bendlib, bend-lemmas and awesome-bend
-- This repo: `docs/PROVE-TS.md`, `docs/DESIGN.md`, `docs/slices/S1-step.md`, `docs/research/ts-to-bend-translation.md`, `packages/core/src/`, `examples/payments/bend/`
+- This repo: `docs/PROVE-TS.md`, `docs/DESIGN.md`, `docs/research/ts-to-bend-translation.md`, `packages/core/src/`, `examples/payments/bend/`
 
 Read in part, for the comparison only:
 - Lean `grind` reference: https://lean-lang.org/doc/reference/latest/The--grind--tactic/

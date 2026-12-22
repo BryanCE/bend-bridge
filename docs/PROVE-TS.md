@@ -217,4 +217,4 @@ operations and regexes count or depend on UTF-16 units or locale, so they are re
    law holds for any answer.
 8. Any other `while`, with a developer-written decreasing measure, `// @decreases expr`.
 9. Go and Python frontends, each reading into the same host IR. Go reads with `go/packages` and `go/types`,
-    Python with `ast` and mypy. Each language's tool and tag have their own name: `bend-ts`, `bend-go`.
+   Python with `ast` and mypy. Each language's tool and tag have their own name: `bend-ts`, `bend-go`.

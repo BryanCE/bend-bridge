@@ -495,7 +495,6 @@ In order:
 
 ## Where this disagrees with the current docs
 
-- `docs/slices/S1-step.md` says the developer writes "the proof, in `bend/payments-proofs.bend`". For that slice's own law, no proof text is needed. The owner's "no double writing" rule also argues against it as the normal path.
 - `docs/PROVE-TS.md` describes "owned proofs" kept beside regenerated statements. Owned proofs still copy the shape of generated code, and a harmless refactor breaks them. Owned laws with generated proofs avoid that.
 - `docs/PROVE-TS.md` expects the loop slice to need "an induction proof with a recipe". That holds for `replay`. A running total also needs a helper law, which the docs do not mention.
 - `examples/payments/bend/LAWS.bend` suggests `line_adds_price_times_qty` is trivial. Under the documented loop translation it is not.
@@ -513,7 +512,7 @@ In order:
 
 ## Sources
 
-Local: `docs/PROVE-TS.md`, `docs/slices/S1-step.md`, `examples/payments/`, `packages/core/bend/int.bend`, `packages/core/src/host-ir.ts`, `packages/ts/src/runtime/check.ts`, `packages/ts/src/generator/build.ts`, and the `bend guide` text for 2.0.41.
+Local: `docs/PROVE-TS.md`, `examples/payments/`, `packages/core/bend/int.bend`, `packages/core/src/host-ir.ts`, `packages/ts/src/runtime/check.ts`, `packages/ts/src/generator/build.ts`, and the `bend guide` text for 2.0.41.
 
 Bend: [repository and README](https://github.com/bendlang/bend), [changelog](https://github.com/bendlang/bend/blob/main/CHANGELOG.md), [Digg item (secondhand)](https://digg.com/ai/ldkabmfy).
 

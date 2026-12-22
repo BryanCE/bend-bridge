@@ -2,7 +2,7 @@
 
 How existing tools tie a specification to a function, file, module or library, and which design bend-bridge should use. Checked 2026-12-21 against Bend 2.0.41.
 
-This is research. The current plan is [docs/slices/S1-step.md](../docs/slices/S1-step.md).
+This is research. The current plan is [docs/PROVE-TS.md](../docs/PROVE-TS.md).
 
 **The requirement every design is judged against.** The developer writes the function once, in the host language, and never a Bend copy of it, its types or its signature. The law names the real function. Changing the function so it breaks the law fails the build, with no manual sync step. Writing a proof may be needed, but must be extremely easy.
 
