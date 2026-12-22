@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { childrenOf, printedLemma, rewriteWith, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, replaceTerm, rewriteWith, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
 import { isEquation } from "./candidate.ts";
 import { fitTogether, NO_USES, together, usesOf, type Known, type Uses } from "./in-hand.ts";
 import { NAT_LAWS, readSignature, termsIn, type PrintedType } from "./terms.ts";
@@ -101,12 +101,12 @@ const takes = <Item>(items: readonly Item[], n: number): readonly (readonly Item
 /** Several terms as one, so that they are matched together. */
 const all = (args: readonly Term[]): Term => ({ t: "ctor", ctor: "All", args });
 
-/** The calls of `lemma` that prove `says`, from as many of `given` as it needs facts, where `statement` is the lemma's as Bend prints it. */
-function* callsOf(lemma: string, statement: string, says: Term, given: readonly Given[]): Generator<Proof> {
+/** The calls of `lemma` that prove `says` is `holds`, from as many of `given` as it needs facts, where `statement` is the lemma's as Bend prints it. */
+function* callsOf(lemma: string, statement: string, says: Term, holds: boolean, given: readonly Given[]): Generator<Proof> {
   const { params, ret } = readSignature(statement) ?? { params: [], ret: "" };
   const claim = printedLemma(lemma, ret);
   const needs = params.filter(isEquation).flatMap((p) => printedLemma(p.name, p.type) ?? []);
-  if (!claim || [claim, ...needs].some(({ rhs }) => boolOf(rhs) !== true)) return;
+  if (!claim || boolOf(claim.rhs) !== holds || needs.some(({ rhs }) => boolOf(rhs) !== true)) return;
   const values = params.filter((p) => !isEquation(p)).map((p) => p.name);
   // Read as a rewrite, the lemma takes what it claims and needs to the values it is about there.
   const about: Lemma = { name: lemma, params: values, lhs: all([claim, ...needs].map((x) => x.lhs)), rhs: all(values.map((name) => ({ t: "var", name }))), type: "Bool" };
@@ -118,10 +118,43 @@ function* callsOf(lemma: string, statement: string, says: Term, given: readonly 
   }
 }
 
-/** Whether `lemma` says that something holds, as every lemma an order step uses does. */
-export const saysHolds = ({ rhs }: Lemma): boolean => boolOf(rhs) === true;
+/** Whether `lemma` says that something holds, or doesn't, as every lemma an order step uses does. */
+export const saysWhether = ({ rhs }: Lemma): boolean => boolOf(rhs) !== undefined;
 
-/** What an order step may use: the facts in hand, those of them the goal isn't rewritten with already, and the lemmas that say something holds, by name. */
+/** The lemma that takes a bound to a larger one, by the comparison it is about. */
+const LARGER_BOUND: ReadonlyMap<string, string> = new Map([["Cmp.is_le", `${NAT_LAWS}.lemma.le_trans`], ["Cmp.is_lt", `${NAT_LAWS}.lemma.lt_of_lt_of_le`]]);
+
+/** A comparison that gives another, `a <= n+c` for `a <= n+b` where `c <= b` is a fact: what each says, the proof of the other from one of it, the rewrite that says a goal as the lemmas do, where it isn't, and what the fact takes. */
+export type Tighter = Uses & { readonly says: Term; readonly gives: Term; readonly proofFrom: (proof: string) => string; readonly spelling: Known | undefined };
+
+/** The two numbers a goal's comparison is of; undefined for any other goal. */
+export function comparedIn(goal: Goal): readonly [Term, Term] | undefined {
+  const comparison = comparisonIn(goal);
+  return comparison && [comparison.a, comparison.b];
+}
+
+/** The comparisons that give the one `goal` is, by a fact in hand about its larger number: that number less what the fact has it over. */
+export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Tighter> {
+  const comparison = comparisonIn(goal);
+  const plain = comparison && plainOf(comparison);
+  const compared = plain && comparedIn({ ...goal, lhs: plain.says, rhs: TRUE });
+  const def = plain?.says.t === "call" ? plain.says.fn : "";
+  const lemma = LARGER_BOUND.get(def);
+  if (!plain || !compared || lemma === undefined) return;
+  const [a, b] = compared;
+  const larger = b.t === "succ" ? b.rest : b;
+  for (const fact of inHand.flatMap((known) => givenBy(known) ?? [])) {
+    const [least, most] = comparedIn({ ...goal, lhs: fact.says, rhs: TRUE }) ?? [];
+    if (!least || !most || fact.says.t !== "call" || fact.says.fn !== "Cmp.is_le" || showTerm(most) !== showTerm(larger)) continue;
+    const nearer = replaceTerm(b, most, least);
+    yield {
+      says: compare(def, a, nearer), gives: plain.says, proofFrom: (proof) => `${lemma}(${[a, nearer, b].map(showTerm).join(", ")}, ${proof}, ${fact.proof})`,
+      spelling: plain.spelling && { ...plain.spelling, ...NO_USES }, hypotheses: fact.hypotheses, smaller: fact.smaller,
+    };
+  }
+}
+
+/** What an order step may use: the facts in hand, those of them the goal isn't rewritten with already, and the lemmas that say something holds, or doesn't, by name. */
 export type Order = { readonly inHand: readonly Known[]; readonly unreached: readonly Known[]; readonly lemmas: readonly string[] };
 
 /** The ways to prove `says`, first the one to prefer, up to one Bend can't refuse: what the law says of a smaller value may need a condition that isn't known to hold there. */
@@ -130,7 +163,7 @@ function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType:
   const given = givenIn(inHand);
   const ways = function* (): Generator<Proof> {
     yield* givenIn(unreached).filter((fact) => showTerm(fact.says) === showTerm(says));
-    for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, given);
+    for (const lemma of lemmas) yield* callsOf(lemma, printedType(lemma) ?? "", says, true, given);
   };
   const proofs: Proof[] = [];
   for (const proof of ways()) {
@@ -140,37 +173,52 @@ function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType:
   return proofs;
 }
 
-/** What each comparison in `goal` may be, the outermost first: that it holds, then that it doesn't, but only what the goal says of one that is all of a side. */
-function claimsIn(goal: Goal): readonly Plain[] {
+/** The comparisons of two Nats in `goal`, each once, the outermost first. */
+const comparisonsIn = ({ lhs, rhs }: Goal): readonly Term[] =>
+  [...new Map([lhs, rhs].flatMap((side) => [...termsIn(side)]).map((x) => [showTerm(x), x])).values()].filter((x) => x.t === "call" && x.fn !== "Bool.not" && readComparison(x, true));
+
+/** What `x`, a comparison in `goal`, computes to by a lemma that says so of it as it is, from no fact; undefined where none does. */
+function saidOf(x: Term, lemmas: readonly string[], printedType: PrintedType): Rewrite | undefined {
+  for (const lemma of lemmas) {
+    for (const holds of [true, false]) {
+      for (const { proof, ...by } of callsOf(lemma, printedType(lemma) ?? "", x, holds, [])) return { name: proof, params: [], lhs: x, rhs: bool(holds), type: "Bool", ...by };
+    }
+  }
+  return undefined;
+}
+
+/** What `x`, a comparison in `goal`, may be, as the lemmas say it: that it holds, then that it doesn't, but only what the goal says of one that is all of a side. */
+function claimsOf(x: Term, goal: Goal): readonly Plain[] {
   const whole = comparisonIn(goal);
-  const comparisons = new Map([goal.lhs, goal.rhs].flatMap((side) => [...termsIn(side)]).map((x) => [showTerm(x), x]));
-  return [...comparisons].flatMap(([text, x]) => [true, false].flatMap((holds): Plain[] => {
-    const comparison = x.t === "call" && x.fn !== "Bool.not" ? readComparison(x, holds) : undefined;
-    const isDenied = whole !== undefined && whole.holds !== holds && showTerm(compare(whole.def, whole.a, whole.b)) === text;
-    const plain = comparison && !isDenied ? plainOf(comparison) : undefined;
+  const isWhole = whole !== undefined && showTerm(compare(whole.def, whole.a, whole.b)) === showTerm(x);
+  return [true, false].flatMap((holds): Plain[] => {
+    const comparison = isWhole && whole.holds !== holds ? undefined : readComparison(x, holds);
+    const plain = comparison && plainOf(comparison);
     return plain ? [plain] : [];
-  }));
+  });
 }
 
 /**
- * The ways to compute the comparisons of two Nats in `goal`, whether one is all of a side or a part of it: each that a fact in hand or a lemma settles is said as the lemmas say it,
- * then put as true, all in one way. `a > b` is false where `a <= b` is a fact, and `min(a, b) <= a` is true whatever they are. What several of them say is proven once, as Bend lets a proof use a hypothesis once.
+ * The ways to compute the comparisons of two Nats in `goal`, whether one is all of a side or a part of it: each is put as a lemma says of it as it is, else, where a fact in hand or a lemma settles it in another spelling, is said as
+ * the lemmas say it and put as true, all in one way. `a > b` is false where `a <= b` is a fact, and `min(a, b) <= a` is true whatever they are. What several of them say is proven once, as Bend lets a proof use a hypothesis once.
  */
 export function* settlingsOf(goal: Goal, order: Order, printedType: PrintedType): Generator<readonly Rewrite[]> {
-  const claims = claimsIn(goal);
+  const comparisons = comparisonsIn(goal).map((x) => ({ x, said: saidOf(x, order.lemmas, printedType) }));
+  const said = comparisons.flatMap((at) => at.said ?? []);
+  const claims = comparisons.flatMap((at) => (at.said ? [] : claimsOf(at.x, goal)));
   const settled = [...new Map(claims.map(({ says }) => [showTerm(says), says]))].flatMap(([text, says]) => {
     const proofs = proofsOf(says, order, printedType);
     return proofs.length > 0 ? [{ says, spellings: claims.flatMap((claim) => (showTerm(claim.says) === text ? claim.spelling ?? [] : [])), proofs }] : [];
   });
-  const most = Math.max(0, ...settled.map(({ proofs }) => proofs.length));
+  const most = Math.max(said.length > 0 ? 1 : 0, ...settled.map(({ proofs }) => proofs.length));
   for (let nth = 0; nth < most; nth++) {
     const ways = settled.flatMap(({ proofs, ...claim }) => {
       const proof = proofs[nth] ?? proofs[0];
       return proof ? [{ ...claim, ...proof }] : [];
     });
-    yield together(ways).flatMap(({ says, spellings, proof, ...by }): Rewrite[] => [
+    yield [...said, ...together(ways).flatMap(({ says, spellings, proof, ...by }): Rewrite[] => [
       ...spellings.map(({ law, ...known }) => ({ ...known, fact: law, ...NO_USES })),
       { name: proof, params: [], lhs: says, rhs: TRUE, type: "Bool", ...by },
-    ]);
+    ])];
   }
 }

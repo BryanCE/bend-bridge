@@ -4,12 +4,13 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Goal, type Term } from "../bend-read.ts";
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
-import { COMPUTE, isEquation } from "./candidate.ts";
+import { COMPUTE, isAboutCondition, isEquation } from "./candidate.ts";
 import { flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
 import { awaited, getsFurther, isTranslated, listsGoneOver } from "./openings.ts";
+import { comparedIn, tighterThan } from "./order.ts";
 import type { Pattern, PatternsOf } from "./shapes.ts";
 import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
@@ -20,14 +21,16 @@ import { BOOL_DEFS, differencesBetween, helperDef, namesIn, readSignature, resul
 export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every"; readonly general?: true };
 
 /**
- * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, and
- * `around` is the goal's left side with a hole, `_`, where `from` is. `uses` has what the facts in hand it is told take. The goal is rewritten with
- * `first`, a fact in hand, before that, where there is one.
+ * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, or gives that by `proofFrom`, and
+ * `around` is the goal's left side with a hole, `_`, where `from` is. `uses` has what the facts in hand it is told, or that `proofFrom` has, take. The goal is rewritten with
+ * `first`, a fact in hand or another spelling of it, before that, where there is one. `early` is there for one to try before any split on a condition: a split would say less.
  */
-export type GoalHelper = Helper & { readonly first?: Known; readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly uses: Uses };
+export type GoalHelper = Helper & { readonly first?: Known; readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly uses: Uses; readonly proofFrom?: (call: string) => string; readonly early?: true };
 
 /** The mark for the rewritten place. */
 const HOLE: Term = { t: "var", name: "_" };
+
+const TRUE: Term = { t: "ctor", ctor: "True", args: [] };
 
 /** What a helper law claims, as text, whatever its parameters are called: two with the same claim are the same helper. */
 export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
@@ -124,7 +127,7 @@ export function* loopHelpers(refused: Refusal, printedType: PrintedType): Genera
 }
 
 /** Whether `x` is one value: a literal, or a constructor value with no variable or call in it. */
-export const isConstant = (x: Term): boolean => [...termsIn(x)].every((at) => at.t !== "var" && at.t !== "call");
+const isConstant = (x: Term): boolean => [...termsIn(x)].every((at) => at.t !== "var" && at.t !== "call");
 
 /**
  * The helper laws about loops that keep every constant: for each loop a refused goal is stuck on that carries two or more, "the loop
@@ -212,15 +215,27 @@ export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper
   }
 }
 
-/** Every call inside `x`, but for `&&`, `||` and `!`, each after those inside it. */
+/** The condition `x` is but for each `!` around it: a split of either is one of the other. */
+const unnegated = (x: Term): Term => (x.t === "call" && x.fn === "Bool.not" ? unnegated(x.args[0] ?? x) : x);
+
+/**
+ * Every call inside `x` a goal may be split on, each after those inside it, but for a condition put together with `&&` or `||` that is the whole of what a call is given: that comes before its parts.
+ * Either value of the whole lets that call compute, where a part leaves it waiting on the others.
+ */
 const callsInside = (x: Term): readonly Call[] =>
-  childrenOf(x).flatMap((at) => [...callsInside(at), ...(at.t === "call" && !BOOL_DEFS.has(at.fn) ? [at] : [])]);
+  childrenOf(x).flatMap((at) => {
+    const inside = callsInside(at);
+    if (at.t !== "call") return inside;
+    if (!BOOL_DEFS.has(at.fn)) return [...inside, at];
+    const whole = unnegated(at);
+    return whole.t === "call" && BOOL_DEFS.has(whole.fn) && !(x.t === "call" && BOOL_DEFS.has(x.fn)) ? [whole, ...inside] : inside;
+  });
 
 /** The Bend type of what a call gives, and its constructors, where a proof can split that into two cases or more; undefined for any other call. */
 export type SplitResult = (at: Call) => { readonly gives: string; readonly patterns: readonly Pattern[] } | undefined;
 
 /**
- * The helper laws about what a refused goal of Bend type `type` is stuck on, wherever it is in the goal, the innermost first: one for each call in it whose result
+ * The helper laws about what a refused goal of Bend type `type` is stuck on, wherever it is in the goal, in the order of {@link callsInside}: one for each call in it whose result
  * `splitResult` says is split, told the facts in hand. A condition is one, and so is a translated def's result that another def waits on, as `f(find_x(xs))` waits on the optional
  * that `find_x` gives. A side that is itself a condition, or
  * puts conditions together with `&&`, `||` and `!`, isn't split on those: the goal says what they are, and {@link tableHelpers} is about them.
@@ -243,36 +258,71 @@ export function* resultHelpers(stuck: Stuck, type: string, splitResult: SplitRes
 const givenCalls = (sides: readonly Term[]): ReadonlyMap<string, Call> =>
   new Map(sides.flatMap((side) => [...termsIn(side)]).flatMap((at) => (at.t === "call" && isTranslated(at) ? at.args : [])).flatMap((x) => (x.t === "call" ? [[showTerm(x), x] as const] : [])));
 
+/** The names in both sides of `goal`. */
+const namesOf = ({ lhs, rhs }: Goal): ReadonlySet<string> => new Set([lhs, rhs].flatMap((x) => [...namesIn(x)]));
+
 /** Whether `c` is in `x`. */
 const holdsTerm = (x: Term, c: string): boolean => [...termsIn(x)].some((at) => showTerm(at) === c);
 
+/** A goal to say for every value of a call in it, and how that settles the one Bend refused. */
+type Restated = { readonly goal: Goal; readonly settles: Pick<GoalHelper, "from" | "to" | "around" | "uses" | "first" | "proofFrom" | "early"> };
+
 /**
- * The helper laws that say the goal of an induction arm, of Bend type `type`, for every value of a call `c` in it: for each call that a translated def is given, the goal with a variable
+ * `goal` as it is, then as each fact of `facts` makes it: rewritten with an equality, read either way, or, for a comparison, with the smaller of two numbers in place of the larger, which says more.
+ * One where a fact is put in place of a constant such as `True{}` says the least, and is last.
+ */
+function* restated(goal: Goal, facts: readonly Known[]): Generator<Restated> {
+  const { lhs, rhs, type } = goal;
+  const rewritten = (first: Known): Restated => {
+    const [from, to] = [replaceTerm(lhs, first.lhs, first.rhs), replaceTerm(rhs, first.lhs, first.rhs)];
+    return { goal: { lhs: from, rhs: to, type }, settles: { from, to, around: HOLE, uses: NO_USES, first, ...(!isConstant(first.lhs) && { early: true }) } };
+  };
+  const equalities = facts.flatMap((known) => [known, flipped(known)]);
+  yield { goal, settles: { from: lhs, to: rhs, around: HOLE, uses: NO_USES } };
+  yield* equalities.filter((known) => !isConstant(known.lhs)).map(rewritten);
+  for (const { says, gives, proofFrom, spelling, ...uses } of tighterThan(goal, facts)) {
+    const spelled = spelling ? replaceTerm(lhs, spelling.lhs, spelling.rhs) : lhs;
+    yield { goal: { lhs: says, rhs: TRUE, type }, settles: { from: gives, to: TRUE, around: replaceTerm(spelled, gives, HOLE), uses: usesOf([uses]), proofFrom, early: true, ...(spelling && { first: spelling }) } };
+  }
+  yield* equalities.filter((known) => isConstant(known.lhs)).map(rewritten);
+}
+
+/** What a proof of `law` knows of its smaller values, or a helper law about a condition is told: the facts that link the two sides of a goal. */
+const linksIn = ({ inHand }: Stuck, law: BendLaw): readonly Known[] => (isAboutCondition(law) ? inHand : inHand.filter((known) => known.smaller.length > 0));
+
+/**
+ * The helper laws that say a refused goal of `law` for every value of a call `c` in it: for each call that a translated def is given, the goal with a variable
  * in place of `c`, for every value of that and of the goal's other variables. `insert(x, sort(rest)).length` is `1 + sort(rest).length` for any list in place of `sort(rest)`.
  *
- * That says something only where `c` is on both sides: as the goal is, else after it is rewritten with one fact in hand, read either way.
+ * That says something only where `c` is on both sides, those of the comparison where the goal is one: as the goal of an arm with a fact in hand is, else as {@link restated} with one. A goal
+ * with no variable of `c` outside it, there or in a fact in hand, says nothing of what `c` is made of either, so it is stated too: `loop(sort(xs), from) >= from`.
  */
-export function* generalHelpers(stuck: Stuck, type: string, printedType: PrintedType): Generator<GoalHelper> {
-  const sides = stuck.inHand.some((known) => known.smaller.length > 0) ? sidesOf(stuck) : undefined;
+export function* generalHelpers(stuck: Stuck, law: BendLaw, printedType: PrintedType): Generator<GoalHelper> {
+  const sides = sidesOf(stuck);
   if (!sides) return;
+  const links = linksIn(stuck, law);
+  const whole: Goal = { lhs: sides[0], rhs: sides[1], type: law.type };
+  const ways = [...restated(whole, links)];
   for (const [text, c] of givenCalls(sides)) {
     const gives = resultOf(c, printedType);
     if (gives === undefined) continue;
-    for (const first of [undefined, ...stuck.inHand.flatMap((known) => [known, flipped(known)])]) {
-      const [from, to] = first ? [replaceTerm(sides[0], first.lhs, first.rhs), replaceTerm(sides[1], first.lhs, first.rhs)] : sides;
-      if (!holdsTerm(from, text) || !holdsTerm(to, text)) continue;
-      const names = new Set([from, to].flatMap((x) => [...namesIn(x)]));
-      const on = freshName("v", names);
-      const over = (side: Term): Term => replaceTerm(side, c, { t: "var", name: on });
-      const [lhs, rhs] = [over(from), over(to)];
-      const free = typedIn(stuck, new Set([lhs, rhs].flatMap((x) => [...namesIn(x)])));
-      const written = (side: Term): Expr => ({ t: "lit", text: showTerm(side) });
-      yield {
-        law: { doc: [], params: [{ name: on, type: gives }, ...free], given: [], lhs: written(lhs), rhs: written(rhs), type }, splits: { on }, general: true,
-        args: [text, ...free.map((p) => p.name)], from, to, around: HOLE, uses: NO_USES, ...(first && { first }),
-      };
-      break;
-    }
+    const isLinked = ({ goal }: Restated): boolean => (comparedIn(goal) ?? [goal.lhs, goal.rhs]).every((side) => holdsTerm(side, text));
+    const isApart = ({ goal }: Restated): boolean => {
+      const outside = [replaceTerm(goal.lhs, c, HOLE), replaceTerm(goal.rhs, c, HOLE), ...stuck.inHand.flatMap(({ lhs, rhs }) => [lhs, rhs])].map(namesIn);
+      return typedIn(stuck, namesIn(c)).every(({ name }) => outside.every((names) => !names.has(name)));
+    };
+    const linked = links.length > 0 ? ways.find(isLinked) : undefined;
+    const apart = linked?.settles.early ? undefined : ways.slice(0, 1).find(isApart);
+    const way = apart ?? linked;
+    if (!way) continue;
+    const { goal } = way;
+    const settles = apart ? { ...apart.settles, early: true as const } : way.settles;
+    const on = freshName("v", namesOf(goal));
+    const over = (side: Term): Term => replaceTerm(side, c, { t: "var", name: on });
+    const said: Goal = { ...goal, lhs: over(goal.lhs), rhs: over(goal.rhs) };
+    const free = typedIn(stuck, namesOf(said));
+    const written = (side: Term): Expr => ({ t: "lit", text: showTerm(side) });
+    yield { law: { doc: [], params: [{ name: on, type: gives }, ...free], given: [], lhs: written(said.lhs), rhs: written(said.rhs), type: law.type }, splits: { on }, general: true, args: [text, ...free.map((p) => p.name)], ...settles };
   }
 }
 
@@ -338,9 +388,10 @@ export function tableHelpers(refused: Refusal): readonly GoalHelper[] {
 }
 
 /**
- * Every helper law that a refused goal of Bend type `type` may have been stated for, each once: a found one rewrites the goal where it is among them.
+ * Every helper law that a refused goal of `law` may have been stated for, each once: a found one rewrites the goal where it is among them.
  */
-export function helpersAbout(stuck: Stuck, type: string, printedType: PrintedType, splitResult: SplitResult): Iterable<GoalHelper> {
-  const about = [...choiceHelpers(stuck, type), ...tableHelpers(stuck), ...resultHelpers(stuck, type, splitResult), ...generalHelpers(stuck, type, printedType)];
+export function helpersAbout(stuck: Stuck, law: BendLaw, printedType: PrintedType, splitResult: SplitResult): Iterable<GoalHelper> {
+  const { type } = law;
+  const about = [...choiceHelpers(stuck, type), ...tableHelpers(stuck), ...resultHelpers(stuck, type, splitResult), ...generalHelpers(stuck, law, printedType)];
   return new Map(about.map((helper) => [`${claimOf(helper.law)}(${helper.args.join(", ")})`, helper])).values();
 }

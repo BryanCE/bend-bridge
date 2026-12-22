@@ -88,9 +88,9 @@ export type SearchInput = {
  * Where several lemmas or laws apply to a goal, each is tried on it before a rewrite is added after the first.
  *
  * In steps 5 and 6, after those, a goal is brought to normal form in one attempt: each lemma or law that only simplifies, leaving less to compute (`search/simplify.ts`), is used
- * wherever it applies on the sides that step rewrites, until none does. Then, where its sides are the same but for the order and the grouping of the terms of some sums or products
- * (`Nat` sums and products, `Int` sums), those are all sorted, in that same attempt. Where Bend computes further after it and still refuses, the goal it then has is brought there too.
- * A goal that this neither closes nor leaves with a sum or a product has no such attempt.
+ * wherever it applies on the sides that step rewrites, until none does. Then, where its sides are the same but for the order and the grouping of the terms of some sums or their like
+ * (`Nat` sums, products, minimums and maximums, `Int` sums), those are all sorted, in that same attempt. Where Bend computes further after it and still refuses, the goal it then has is brought there too.
+ * A goal that this neither closes nor leaves with one of those has no such attempt.
  *
  * An induction arm calls the law on its first smaller value, passing the law's hypotheses on. When Bend refuses that, its goal is rewritten
  * with the law on each smaller value, a list's tail or every field of a declared type that is of that type, and what is left is an arm
@@ -101,9 +101,10 @@ export type SearchInput = {
  * compute a condition, the arm's goal is rewritten with what the hypothesis says of it, at every place the goal has that condition; in
  * steps 5 and 6, also after up to two lemmas that bring the goal to have it.
  *
- * An arm whose goal is a comparison of two `Nat`s is also closed from the facts it has in hand (an induction hypothesis, a condition a
- * split kept, one of the law's conditions) by an order lemma that takes those facts, as `a <= b` gives `a <= 1n+b` (`search/order.ts`).
- * A fact also settles the same comparison in another spelling: `low <= high` makes `low > high` false.
+ * Every comparison of two `Nat`s in an arm's goal, whether it is all of a side or a part of it, as in `a < b && c < d`, is settled where it can be (`search/order.ts`): by a fact in hand (an induction hypothesis,
+ * a condition a split kept, one of the law's conditions), however either is spelled, as `low <= high` makes `low > high` false, else in steps 5 and 6 by a lemma, from as many facts as it takes, as `a <= b` gives
+ * `a <= 1n+b` and nothing need be known for `min(a, b) <= a`. The goal is rewritten with what all of them compute to, in one attempt, and computed again. Each fact is read as Bend computes it in that arm: a condition
+ * `!isEmpty(slot)` says `start < end` once `slot` is split.
  *
  * An arm whose `{==}` is refused with two sides that can never be equal, where every condition is true, shows the law is false:
  * the law is refuted, and has no more candidates or turns.
@@ -115,7 +116,7 @@ export type SearchInput = {
  * on a condition an `if` or a `pick` asks for and Bend can't compute: the goal for either value of the condition, given that the condition has that value, proven by a split on it. It is told the law's
  * conditions too, then what the law says of smaller values where that takes none of them, each with the value in place of the condition: one that waited on it computes, and refutes the side where it is false. A condition that holds another `if` whose condition the goal also asks for outside it, and an arm that is already
  * closed, get no helper law. A law gets at most three helper
- * laws, those of its helper laws among them, and each has a turn of its own. One about a condition, or about what another call gives, gets helper laws in turn, of the same kind first, then, for its goals simplest shape first,
+ * laws, those of its helper laws among them, and each has a turn of its own. One about a condition, or about what another call gives, gets helper laws in turn, of the same kind first, then, for one about a condition, those of 2 below, then, for its goals simplest shape first,
  * the goal for each value of a call it is stuck on (3 below), and that goal alone, told nothing, for every value of its variables, by induction on a list a def goes over: what the helper law is told is about the whole list, so it
  * can't do that induction itself. One still not found has a turn that splits further, as below, with the attempts it has left. One that is found is a law like the others, and the open laws have their turns again; one that
  * isn't is dropped.
@@ -127,11 +128,13 @@ export type SearchInput = {
  *
  * When none of that finds a law, one still open gets the last kinds of helper law, out of its three, in this order:
  * 1. for a goal stuck on a loop that carries two or more constants, "the loop from `c` gives `c`" with all of them kept
- * 2. for an induction arm's goal where a translated def is given a call, such as `insert(x, sort(rest))`, that goal for any value in place of the call, proven by
- *    induction on it or a split of it. The call must be on both sides, which a rewrite with one fact in hand, read either way, may bring about. What it says is
- *    `insert(x, ys).length == 1 + ys.length` for every list `ys`. A condition its own proof is stuck on gets a helper law too
+ * 2. for a goal where a translated def is given a call, such as `insert(x, sort(rest))` in an induction arm, that goal for any value in place of the call, proven by
+ *    induction on it or a split of it. The call must be on both sides, those of the comparison where the goal is one, which one fact in hand may bring about: a rewrite with it, read either way, or, where the
+ *    goal is an inequality, the smaller of two numbers in place of the larger. What it says is `insert(x, ys).length == 1 + ys.length` for every list `ys`, or `insert(x, ys).length <= 1 + ys.length`,
+ *    and an order lemma then takes that to the goal's own bound. A goal with no variable of the call outside it, where no fact in hand has one either, is stated too, as `loop(sort(xs), from) >= from` is for any list. A condition its own proof is stuck on gets a helper law too
  * 3. for a goal stuck on a call Bend can't compute, innermost first, the goal for each value of that call, given that the call has that value: a comparison or another
- *    condition, a union or an optional that a translated def gives and another def waits on, or a list it gives that is read by position
+ *    condition, a union or an optional that a translated def gives and another def waits on, or a list it gives that is read by position. A condition put together with `&&` or `||` that is the whole of what a
+ *    call is given is split as one, before the comparisons in it one by one: either value of it lets the call compute
  * 4. those of 2 where the goal has the call on both sides as it is, or where the fact is put in place of a constant such as `True{}`
  * What a call gives is read from its def's type, computed by Bend where that type is itself a call, as the type of a def that walks a declared type is.
  * None of 2 to 4 is stated while the goal has a truth table, below, not tried yet. One that is found gives the open laws all their turns again.

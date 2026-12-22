@@ -1,7 +1,7 @@
 // Laws about order: a comparison proven from the facts in hand, by a lemma that needs them.
 import { expect, test } from "bun:test";
 import type { BendLaw, K, Value } from "../../src/index.ts";
-import { at, BOOL, cardCount, CARDS, clamp, field, gate, law, lawWithDefs, LIMIT, lit, NAT, natLemmas, of, op, pointedCards, PROVEN, search, SQUAD, T, usedAfterAdding, v } from "./fixtures.ts";
+import { at, BOOL, cardCount, CARDS, clamp, contains, field, gate, isEmpty, law, lawWithDefs, LIMIT, lit, NAT, natLemmas, of, op, overlaps, pointedCards, PROVEN, removeCard, search, SLOT, spanOf, SQUAD, STRING, T, usedAfterAdding, v } from "./fixtures.ts";
 
 const [a, b, c] = [v("a"), v("b"), v("c")];
 const [x, lo, hi] = [v("x"), v("lo"), v("hi")];
@@ -23,6 +23,14 @@ const proofsOf = (l: BendLaw, module?: string) => {
 test("a filtered list is no longer than the list: the kept side closes by what the law says of the rest, and the dropped side by a lemma from that", () => {
   const found = proofsOf(holds("filtered_is_no_longer", { cards: CARDS }, op("nat.le", cardCount(of(pointedCards, v("cards"))), cardCount(v("cards")))));
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["b"], uses: ["N.Nat.lemma.le_succ"] }, { method: "induction", on: ["cards"], uses: ["L.filtered_is_no_longer.helper1"] }]);
+}, T);
+
+test("an inequality that says nothing of what a list is made of is proven for any list in its place", () => {
+  const removed = of(removeCard, v("cards"), v("id"));
+  const l = holds("filtered_again_is_no_longer", { cards: CARDS, id: STRING }, op("nat.le", cardCount(of(pointedCards, removed)), cardCount(removed)));
+  const found = proofsOf(l);
+  expect(found.find((f) => f.law.name === `${l.name}.helper1`)?.law.params).toEqual([{ name: "v", type: "List<&2, T.Card>" }]);
+  expect(found.at(-1)?.how).toEqual({ method: "computation", on: [], uses: [`L.${l.name}.helper1`] });
 }, T);
 
 test.each([
@@ -65,6 +73,15 @@ test.each([
   expect(found.map((f) => f.how.method)).toEqual(["cases", "cases", "computation"]);
   expect(found[0]!.how.uses).toEqual(inner);
   expect(found[0]!.law.params.find((p) => p.name === "e")?.type).toBe("{Cmp.is_gt(Nat.cmp(x, hi)) == b : Bool}");
+}, T);
+
+const twoSlots = { a: SLOT, b: SLOT };
+
+test.each([
+  { name: "by a condition of the law that is a call, as Bend computes it once the slot is split", l: holds("a_real_slot_overlaps_itself", { a: SLOT }, of(overlaps, a, a), [op("bool.not", of(isEmpty, a))]), on: ["a"], uses: ["N.Nat.fact.le_not_lt"] },
+  { name: "by a lemma each, that needs no fact", l: holds("a_span_contains_its_first", twoSlots, of(contains, of(spanOf, a, b), a)), on: ["a", "b"], uses: ["N.Nat.lemma.min_le_left", "N.Nat.lemma.le_max_left"] },
+])("two comparisons put together with `&&` are settled in one attempt: $name", ({ l, on, uses }) => {
+  expect(proofsOf(l).map((f) => f.how)).toEqual([{ method: "cases", on, uses }]);
 }, T);
 
 const inSeats = op("nat.le", field("squad", "used"), field("squad", "seats"));

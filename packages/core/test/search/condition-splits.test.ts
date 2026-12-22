@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { BendLaw, HostFn, Value } from "../../src/index.ts";
-import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, NAT, natLemmas, of, oneInOrder, op, PROVEN, removeCard, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
+import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, cardCount, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, NAT, natLemmas, of, oneInOrder, op, PROVEN, removeCard, removeTitled, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const flat = make(COUPON, "flat", { amountCents: v("amount") });
@@ -36,10 +36,10 @@ test.each([
 const atMostThree = (name: string, fn: HostFn) => law(name, seats, op("nat.le", of(fn, v("seats")), lit(NAT, 3)), yes, [], BOOL);
 
 test.each([
-  { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.lemma.le_not_gt"] },
-  { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
+  { name: "a cap, whose condition is the claim's opposite", l: atMostThree("at_most_three", capped), uses: ["N.Nat.fact.gt_not_le"] },
+  { name: "a cap, whose condition is that with its numbers swapped", l: atMostThree("at_most_three_flipped", cappedFlipped), uses: ["N.Nat.fact.lt_not_le"] },
   { name: "the lower of two is at most the first", l: law("lower_is_at_most_x", { x: NAT, y: NAT }, op("nat.le", of(lower, v("x"), v("y")), v("x")), yes, [], BOOL), uses: ["N.Nat.lemma.le_self", "N.Nat.lemma.le_not_gt", "N.Nat.lemma.gt_flip"] },
-  { name: "the higher of two is at least the second, as `x > y` gives `x >= y`", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL), uses: ["N.Nat.lemma.le_of_lt", "N.Nat.lemma.ge_self"] },
+  { name: "the higher of two is at least the second, as `x > y` gives `x >= y`", l: law("higher_is_no_less", { x: NAT, y: NAT }, op("nat.ge", of(higher, v("x"), v("y")), v("y")), yes, [], BOOL), uses: ["N.Nat.lemma.ge_flip", "N.Nat.lemma.le_of_lt", "N.Nat.lemma.ge_self"] },
 ])("a law true on one side only because of what the condition says is found: $name", ({ l, uses }) => {
   const { found, open } = searchWith(l);
   expect(open).toEqual([]);
@@ -102,6 +102,20 @@ test.each([
   expect(s!.type).toContain("cards_tail");
   expect(proof!.how).toMatchObject({ method: "induction", on });
   expect(proof!.body.join("\n")).toContain(`, {==}, L.${l.name}(cards_tail, `);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+const titled = of(removeTitled, v("cards"), v("id"), v("title"));
+const cardsAndTexts = { cards: CARDS, id: STRING, title: STRING };
+
+test.each([
+  { name: "the list is no longer", ...lawWithDefs("removing_never_adds", cardsAndTexts, op("nat.le", cardCount(titled), cardCount(v("cards"))), yes, [], BOOL) },
+  { name: "filtering twice is filtering once", ...lawWithDefs("removing_twice", cardsAndTexts, of(removeTitled, titled, v("id"), v("title")), titled, [], CARDS) },
+])("a filter's condition of two comparisons is split as one: $name", ({ l, module }) => {
+  const { found, open } = search([l], LIMIT, module, natLemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.law.name)).toEqual([`${l.name}.helper1`, l.name]);
+  expect(found[0]!.law.params.find((p) => p.name === "e")?.type).toMatch(/^\{Bool\.and\(String\.eq\(.*\), String\.eq\(.*\)\) == b : Bool\}$/);
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 

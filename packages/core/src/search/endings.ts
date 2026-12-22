@@ -10,7 +10,7 @@ import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } fr
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
 import { flipped, NO_USES, stuckOf, type Known, type Stuck } from "./in-hand.ts";
-import { saysHolds, settlingsOf, type Rewrite } from "./order.ts";
+import { saysWhether, settlingsOf, type Rewrite } from "./order.ts";
 import { simplifying } from "./simplify.ts";
 import { hasSum, nextSorting } from "./sums.ts";
 
@@ -173,10 +173,11 @@ function assume({ name, lhs, rhs, type }: Lemma, goal: Goal): { readonly line: s
 }
 
 /** The steps that rewrite the left side of `goal` with the found helper law `name`, which `helper` states for it, once the goal is as it says. */
-function settleWith(name: string, { law, args, from, to, around, uses, first }: GoalHelper, goal: Goal): readonly Step[] {
+function settleWith(name: string, { law, args, from, to, around, uses, first, proofFrom }: GoalHelper, goal: Goal): readonly Step[] {
   const made = first && assume(first, goal);
   const stated = made?.goal ?? goal;
-  return [...(first && made ? [{ line: made.line, hypotheses: first.hypotheses, smaller: first.smaller }] : []), { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${name}(${args.join(", ")})) : {${showTerm(around)} == ${showTerm(stated.rhs)} : ${goal.type}}`, fact: name, ...uses }];
+  const call = `${name}(${args.join(", ")})`;
+  return [...(first && made ? [{ line: made.line, hypotheses: first.hypotheses, smaller: first.smaller }] : []), { line: `%Equal.sym(${law.type}, ${showTerm(from)}, ${showTerm(to)}, ${proofFrom?.(call) ?? call}) : {${showTerm(around)} == ${showTerm(stated.rhs)} : ${goal.type}}`, fact: name, ...uses }];
 }
 
 /** The steps that sort the terms of every sum the two sides of `goal` differ in, with the lemmas in `facts`; none where they differ in any other way. */
@@ -268,7 +269,7 @@ function* bridges(goal: Goal, hypotheses: readonly Known[], onward: (goal: Goal)
 function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
   const printedType = (name: string): string | undefined => context.typeOf(name, law);
   const splitResult = splitResultFor(context, law);
-  const lemmas = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : fact.kind === "lemma" && saysHolds(fact.lemma) ? [fact.lemma.name] : []));
+  const lemmas = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : fact.kind === "lemma" && saysWhether(fact.lemma) ? [fact.lemma.name] : []));
   const printed = ({ name }: Lemma): Lemma | undefined => {
     const statement = printedType(name);
     return statement === undefined ? undefined : printedLemma(name, statement);
@@ -291,7 +292,7 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
     for (const settling of settlingsOf(goal, { inHand: stuck.inHand, unreached, lemmas }, printedType)) yield settlingSteps(goal, settling);
     for (const fact of facts) {
       if (fact.kind === "lemma") for (const { step } of withLemma(fact.lemma, goal)) yield [step];
-      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law.type, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
+      else if (fact.kind === "stated") for (const helper of helpersAbout(stuck, law, printedType, splitResult)) if (claimOf(helper.law) === fact.claim) yield settleWith(fact.name, helper, goal);
     }
     yield* normalSteps(goal, facts.flatMap((fact) => (fact.kind === "lemma" ? printed(fact.lemma) ?? [] : [])), { facts, sides });
   };

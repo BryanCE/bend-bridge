@@ -88,6 +88,7 @@ export const JOBS: K = { k: "array", item: JOB };
 const MAYBE_JOB: K = { k: "maybe", inner: JOB, style: "undefined" };
 export const QUEUE = ref("Queue");
 export const OUTCOME = ref("Outcome");
+export const SLOT = ref("Slot");
 const cents = [{ ts: "amountCents", bend: "amountCents", type: NAT }];
 const types: TypeSet = {
   decls: [
@@ -121,6 +122,7 @@ const types: TypeSet = {
     { kind: "record", name: "Job", bendName: "Job", tsExpr: "App.Job", ctor: "Job", fields: [{ ts: "id", bend: "id", type: STRING }, { ts: "priority", bend: "priority", type: ref("Priority") }, { ts: "attempts", bend: "attempts", type: NAT }, { ts: "payload", bend: "payload", type: STRING }] },
     { kind: "record", name: "Queue", bendName: "Queue", tsExpr: "App.Queue", ctor: "Queue", fields: [...["waiting", "running", "failed"].map((name) => ({ ts: name, bend: name, type: JOBS })), ...["maxRunning", "maxAttempts"].map((name) => ({ ts: name, bend: name, type: NAT }))] },
     { kind: "union", name: "Outcome", bendName: "Outcome", tsExpr: "App.Outcome", tagKey: "ok", cases: [{ tag: "true", ctor: "Succeeded", fields: [] }, { tag: "false", ctor: "Broke", fields: [{ ts: "retry", bend: "retry", type: BOOL }] }] },
+    { kind: "record", name: "Slot", bendName: "Slot", tsExpr: "App.Slot", ctor: "Slot", fields: [{ ts: "start", bend: "start", type: NAT }, { ts: "end", bend: "end", type: NAT }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -283,6 +285,8 @@ const withItem = (k: K, list: Value, item: Value): Value => ({ v: "join", k, par
 export const addCard = fnOf("addCard", { cards: CARDS, card: CARD }, CARDS, ret(withItem(CARD, v("cards"), v("card"))));
 // `return cards.filter((card) => card.id !== id);`
 export const removeCard = fnOf("removeCard", { cards: CARDS, id: STRING }, CARDS, ret(overCards("filter", op("bool.not", hasThatId))));
+// `return cards.filter((card) => !(card.id === id && card.title === title));`
+export const removeTitled = fnOf("removeTitled", { cards: CARDS, id: STRING, title: STRING }, CARDS, ret(overCards("filter", op("bool.not", op("bool.and", hasThatId, op("string.eq", field("card", "title"), v("title")))))));
 // `return cards.some((card) => card.id === id);`
 export const hasCard = fnOf("hasCard", { cards: CARDS, id: STRING }, BOOL, ret(overCards("some", hasThatId)));
 // `return cards.filter((card) => card.points > 0);`
@@ -290,9 +294,9 @@ export const pointedCards = fnOf("pointedCards", { cards: CARDS }, CARDS, ret(ov
 /** `<list>.length`. */
 export const cardCount = (list: Value): Value => ({ v: "over", how: "count", list, k: CARD, at });
 const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
-// `if (card.id === id) return false; if (card.title === id) return false; if (card.points > 0) return true; return false;`
+// `if (card.id === id) return false; if (card.title === id) return false; if (card.points > 1) return true; return false;`
 const isPicked = fnOf("isPicked", { card: CARD, id: STRING }, BOOL,
-  ifReturns(hasThatId, lit(BOOL, false)), ifReturns(op("string.eq", field("card", "title"), v("id")), lit(BOOL, false)), ifReturns(op("nat.gt", field("card", "points"), lit(NAT, 0)), lit(BOOL, true)), ret(lit(BOOL, false)));
+  ifReturns(hasThatId, lit(BOOL, false)), ifReturns(op("string.eq", field("card", "title"), v("id")), lit(BOOL, false)), ifReturns(op("nat.gt", field("card", "points"), lit(NAT, 1)), lit(BOOL, true)), ret(lit(BOOL, false)));
 // `return cards.filter((card) => isPicked(card, id));`
 export const pickedCards = fnOf("pickedCards", { cards: CARDS, id: STRING }, CARDS, ret(overCards("filter", of(isPicked, v("card"), v("id")))));
 // `if (!hasCard(cards, by)) return cards; return removeCard(cards, id);`
@@ -368,7 +372,18 @@ const sorts = (name: string, param: string, k: K, item: K, inOrder: Value): Host
 export const freshestFirst = sorts("freshestFirst", "jobs", JOBS, JOB, op("nat.le", field("a", "attempts"), field("b", "attempts")));
 // `return xs.toSorted((a, b) => a - b);`
 export const rising = sorts("rising", "xs", NATS, NAT, op("nat.le", v("a"), v("b")));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising];
+// `return slot.end <= slot.start;`
+export const isEmpty = fnOf("isEmpty", { slot: SLOT }, BOOL, ret(op("nat.le", field("slot", "end"), field("slot", "start"))));
+const twoSlots = { a: SLOT, b: SLOT };
+// `return a.start < b.end && b.start < a.end;`
+export const overlaps = fnOf("overlaps", twoSlots, BOOL, ret(op("bool.and", op("nat.lt", field("a", "start"), field("b", "end")), op("nat.lt", field("b", "start"), field("a", "end")))));
+// `return outer.start <= inner.start && inner.end <= outer.end;`
+export const contains = fnOf("contains", { outer: SLOT, inner: SLOT }, BOOL, ret(op("bool.and", op("nat.le", field("outer", "start"), field("inner", "start")), op("nat.le", field("inner", "end"), field("outer", "end")))));
+// `return { start: Math.min(a.start, b.start), end: Math.max(a.end, b.end) };`
+export const spanOf = fnOf("spanOf", twoSlots, SLOT, ret(record(SLOT, { start: op("nat.min", field("a", "start"), field("b", "start")), end: op("nat.max", field("a", "end"), field("b", "end")) })));
+// `return freshestFirst(jobs.filter((job) => job.id === id));`
+export const freshestOf = fnOf("freshestOf", { jobs: JOBS, id: STRING }, JOBS, ret(of(freshestFirst, { v: "over", how: "filter", list: v("jobs"), item: "job", k: JOB, body: op("string.eq", field("job", "id"), v("id")), at })));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);

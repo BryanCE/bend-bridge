@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { HostFn, K, Value } from "../../src/index.ts";
-import { at, freshestFirst, gate, JOB, JOBS, lawWithDefs, LIMIT, listLemmas, NAT, natLemmas, NATS, of, PROVEN, rising, search, T, v } from "./fixtures.ts";
+import { at, BOOL, freshestFirst, freshestOf, gate, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, NAT, natLemmas, NATS, of, op, PROVEN, rising, search, STRING, T, v } from "./fixtures.ts";
 
 const lemmas = [...natLemmas, ...listLemmas];
 /** The law that `sort` of a list of `item` is as long as the list. */
@@ -23,6 +23,16 @@ test.each([
   const { law } = found[1]!;
   expect(law.params).toEqual([{ name: "v", type: `List<&2, ${item}>` }, { name: "xs_head", type: item }]);
   expect([printExpr(law.lhs), printExpr(law.rhs)]).toEqual([`List.length(&2, ${item}, ${insert})`, `1n+List.length(&2, ${item}, v)`]);
+  expect(gate([l], found, module)).toBe(PROVEN);
+}, T);
+
+test("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", () => {
+  const { l, module } = lawWithDefs("freshest_of", { jobs: JOBS, id: STRING }, op("nat.le", jobCount(of(freshestOf, v("jobs"), v("id"))), jobCount(v("jobs"))), lit(BOOL, true), [], BOOL);
+  const { found, open } = search([l], LIMIT, module, lemmas);
+  expect(open.map((o) => o.output)).toEqual([]);
+  expect(found.map((f) => f.law.name)).toEqual([".helper1.helper1.helper1", ".helper1.helper1", ".helper1", ""].map((helper) => l.name + helper));
+  const { law } = found[1]!;
+  expect(printExpr(law.lhs)).toMatch(/^Cmp\.is_le\(Nat\.cmp\(List\.length\(&2, T\.Job, P\.freshestFirst\.insert_a\(.*, v\)\), 1n\+List\.length\(&2, T\.Job, v\)\)\)$/);
   expect(gate([l], found, module)).toBe(PROVEN);
 }, T);
 
