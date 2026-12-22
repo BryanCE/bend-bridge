@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Stmt, type Value } from "./host-ir.ts";
+import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Sort, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
 import { tagsOf } from "./lower-host.ts";
 import { OPS } from "./ops.ts";
@@ -135,6 +135,23 @@ function* over(value: Extract<Value, { v: "over" }>, vars: ReadonlyMap<string, u
   }
 }
 
+/** The list of `value` in the order its body gives. Each item, the last one first, is put before the first item there that it goes no later than, so those the body doesn't tell apart keep their order. */
+function* sorted(value: Sort, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<readonly unknown[]> {
+  const items = itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at);
+  const inner = new Map(vars);
+  const ordered: unknown[] = [];
+  for (const item of items.toReversed()) {
+    inner.set(value.first, item);
+    let place = 0;
+    for (; place < ordered.length; place++) {
+      inner.set(value.second, ordered[place]);
+      if ((yield* evaluate(value.body, inner, decls)) === true) break;
+    }
+    ordered.splice(place, 0, item);
+  }
+  return ordered;
+}
+
 function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: ReadonlyMap<string, Decl>): Running<unknown> {
   switch (value.v) {
     case "var":
@@ -162,6 +179,8 @@ function* evaluate(value: Value, vars: ReadonlyMap<string, unknown>, decls: Read
       return (yield* evaluateAll(value.parts, vars, decls)).flatMap((part) => itemsOf(part, "a list joined to others", value.at));
     case "over":
       return yield* over(value, vars, decls);
+    case "sort":
+      return yield* sorted(value, vars, decls);
     case "reverse":
       return itemsOf(yield* evaluate(value.list, vars, decls), "the list", value.at).toReversed();
     case "flat":

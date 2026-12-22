@@ -1,5 +1,5 @@
 /**
- * Loops to host statements: `for...of` and `forEach` over an array, and `for` and `while` with a count.
+ * Loops to host statements: `for...of` over an array or a local `Set`, `forEach` over an array, and `for` and `while` with a count.
  *
  * @module
  */
@@ -12,6 +12,7 @@ import { changedBy } from "./assignments.ts";
 import { received } from "./bindings.ts";
 import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
 import { belowNat, natIn, presentAfter } from "./optional.ts";
+import { setNamed } from "./sets.ts";
 import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, methodIn } from "./syntax.ts";
 
 /** How to write a `for` or `while` loop bend-ts refuses. */
@@ -49,12 +50,12 @@ const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: 
 /** Reads a loop's body in the scope each round of it has. */
 type BodyReader = (inside: Scope) => Promise<Run | undefined>;
 
-/** A loop over an array, which `loop` writes: the array it goes `over`, what it names each `item` or takes it apart as, what it names the item's position, and the part of it that it `runs` for each. It may name only one of the two. */
+/** A loop over an array or a local `Set`, which `loop` writes: what it goes `over`, what it names each `item` or takes it apart as, what it names the item's position, and the part of it that it `runs` for each. It may name only one of the two. */
 type Rounds = { readonly loop: Node; readonly over: Expression; readonly item: BindingName | undefined; readonly index: Identifier | undefined; readonly by: Local["by"]; readonly runs: Node };
 
-/** The loop over an array that `loop` writes, as a host statement. */
+/** The loop over an array or a local `Set` that `loop` writes, as a host statement. */
 const eachRound = async (cx: Context, { loop, over, item: to, index, by, runs }: Rounds, scope: Scope, readBody: BodyReader): Promise<Run | undefined> => {
-  const items = await itemsOf(cx, over, scope);
+  const items = (await setNamed(cx, over, scope)) ?? (await itemsOf(cx, over, scope));
   if (!items) return undefined;
   const { list, item: k } = items;
   const inside = inRound(cx, await assignedIn(cx, [runs], scope), scope);

@@ -43,12 +43,17 @@ const importLines = (from: Importable, needs: (alias: string) => boolean): strin
   ...IMPORTED.flatMap(({ as, alias, library }) => (from[as] && (!library || needs(alias)) ? [`import ${from[as]} as ${alias}`] : [])),
 ];
 
-/** The import lines of a file whose defs or laws are `lines`: a library is imported when a line that isn't a comment uses its alias. */
-const importsUsedBy = (lines: readonly string[], from: Importable): string[] =>
-  importLines(from, (alias) => {
-    const used = new RegExp(`(?<![\\w.])${alias}\\.`);
-    return lines.some((line) => !line.startsWith("#") && used.test(line));
-  });
+/** Generated defs and laws, before they are written to their files. */
+type Generated = { readonly defs: readonly BendDef[]; readonly laws: readonly BendLaw[] };
+
+/** Whether a def or a law uses the library that generated Bend imports as `alias`. The one rule for what a generated file imports and which libraries a build ships; a comment uses none. */
+export function usesAlias({ defs, laws }: Generated, alias: string): boolean {
+  const used = new RegExp(`(?<![\\w.])${alias}\\.`);
+  return [...defs.map((d) => printDef({ ...d, doc: [] })), ...laws.map((l) => printLaw({ ...l, doc: [] }))].flat().some((line) => used.test(line));
+}
+
+/** The import lines of a file that holds `generated`: each library its text uses. */
+const importsUsedBy = (generated: Generated, from: Importable): string[] => importLines(from, (alias) => usesAlias(generated, alias));
 
 /** What a file of proofs about the translated module at `module` imports: every library given, since a proof may use a lemma of any. */
 const importsToProve = (module: string, o: TranslationImports): string[] => importLines({ ...o, module }, () => true);
@@ -56,13 +61,13 @@ const importsToProve = (module: string, o: TranslationImports): string[] => impo
 /** The translated module: every def lowered from the host, over the generated types. `source` names the host file. */
 export function emitTranslatedModule(defs: readonly BendDef[], source: string, o: TranslationImports): string {
   const body = defs.flatMap((d) => [...printDef(d), ""]);
-  return [`${TRANSLATED_MARK} ${source}. Do not edit: change the source and rebuild.`, ...importsUsedBy(body, o), "", ...body].join("\n");
+  return [`${TRANSLATED_MARK} ${source}. Do not edit: change the source and rebuild.`, ...importsUsedBy({ defs, laws: [] }, o), "", ...body].join("\n");
 }
 
 /** The statements file: every law, open. `source` names the host laws file, `module` is the translated module's path from this file. */
 export function emitLawStatements(laws: readonly BendLaw[], source: string, module: string, o: TranslationImports): string {
   const body = laws.flatMap((l) => [...printLaw(l), ""]);
-  return [`${TRANSLATED_MARK} ${source}. Do not edit: change the laws there and rebuild.`, ...importsUsedBy(body, { ...o, module }), "", ...body].join("\n");
+  return [`${TRANSLATED_MARK} ${source}. Do not edit: change the laws there and rebuild.`, ...importsUsedBy({ defs: [], laws }, { ...o, module }), "", ...body].join("\n");
 }
 
 /** How the comment line above a found proof starts. JSON follows: the law, how the proof goes, and the name of the law it helps when it is a helper law. */

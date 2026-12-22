@@ -257,6 +257,17 @@ describe("host IR, run in TypeScript", () => {
     expect([-3, 0, 3].map(abs)).toEqual([3, 0, 3].map((value) => ({ kind: "value", value })));
   });
 
+  test("a sorted list is a new one, items its rule doesn't tell apart keep their order, and the two names are seen only in the rule", () => {
+    const xs = [31, 12, 30, 11, 20];
+    const read = (value: Value) => evalHost(fns(), decls, value, new Map<string, unknown>([["xs", xs], ["one", [4]], ["none", []], ["x", 3]]));
+    const tens = (name: string): Value => ({ v: "op", op: "nat.div", args: [v(name), lit(NAT, 10)], at });
+    const sorted = (list: string, op: OpName): Value => ({ v: "sort", list: v(list), first: "a", second: "b", k: NAT, body: { v: "op", op, args: [tens("a"), tens("b")], at }, at });
+    expect([read(sorted("xs", "nat.le")), read(sorted("xs", "nat.ge")), read(sorted("one", "nat.le")), read(sorted("none", "nat.le"))]).toEqual([[12, 11, 20, 31, 30], [31, 30, 20, 12, 11], [4], []].map((value) => ({ kind: "value", value })));
+    expect(xs).toEqual([31, 12, 30, 11, 20]);
+    expect(read(sorted("x", "nat.le"))).toEqual({ kind: "stuck", why: "the list isn't an array (payments.ts)" });
+    expect(read({ v: "tuple", items: [sorted("xs", "nat.le"), v("a")], k: NAT, at })).toEqual({ kind: "stuck", why: "`a` isn't bound (payments.ts)" });
+  });
+
   test("a list of lists flattened is one list of their items, and a number as text is its digits", () => {
     const read = (value: Value) => evalHost(fns(), decls, value, new Map<string, unknown>([["none", []], ["empty", [[], []]], ["two", [[1, 2], [3, 4]]], ["deep", [[[1], [2]], [[3]]]], ["xs", [1]], ["x", 3]]));
     const flat = (list: string) => read({ v: "flat", list: v(list), at });

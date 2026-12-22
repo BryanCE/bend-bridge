@@ -15,6 +15,7 @@ import { fieldRead } from "./fields.ts";
 import { keyIn, type MapKind } from "./maps.ts";
 import { STRING } from "./operators.ts";
 import { lifted, plainOnly } from "./optional.ts";
+import { setNamed } from "./sets.ts";
 import { propertyIn } from "./syntax.ts";
 
 /** The key property `p` of a map's literal sets, and the expression its value comes from. */
@@ -135,8 +136,10 @@ export const withField = async (cx: Context, access: PropertyAccessExpression, f
   return value && lifted({ value, k: type }, want).value;
 };
 
-/** The array that `...e` spreads, with its type. `hint` is the type of the array it goes into, where that is known. */
+/** The array that `...e` spreads, or the items of the local `Set` it does, with its type. `hint` is the type of the array it goes into, where that is known. */
 const arrayIn = async (cx: Context, e: Expression, hint: ArrayKind | undefined, scope: Scope): Promise<{ readonly value: Value; readonly k: ArrayKind } | undefined> => {
+  const set = await setNamed(cx, e, scope);
+  if (set) return { value: set.list, k: { k: "array", item: set.item } };
   const read = plainOnly(cx, e, await cx.read.operand(cx, e, hint, scope), scope);
   if (!read) return undefined;
   const { value, k } = read;

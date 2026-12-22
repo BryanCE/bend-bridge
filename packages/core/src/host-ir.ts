@@ -59,6 +59,11 @@ export type Value =
   | { readonly v: "over"; readonly how: "map"; readonly list: Value; readonly item: string; readonly index?: string; readonly k: K; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "fold"; readonly list: Value; readonly item: string; readonly index?: string; readonly k: K; readonly acc: string; readonly init: Value; readonly to: K; readonly body: Value; readonly at: Where }
   | { readonly v: "over"; readonly how: "count"; readonly list: Value; readonly k: K; readonly at: Where }
+  /**
+   * The items of `list`, each of type `k`, in the order `body` gives, as a list of their own: `list` stays as it is. `body`, a bool, says that
+   * `first` goes no later than `second`, two items it names as an `over` names its item. Items it holds for both ways round keep their order.
+   */
+  | { readonly v: "sort"; readonly list: Value; readonly first: string; readonly second: string; readonly k: K; readonly body: Value; readonly at: Where }
   /** The items of `list`, last first, as a list of their own: `list` stays as it is. */
   | { readonly v: "reverse"; readonly list: Value; readonly at: Where }
   /** The items of each list in `list`, a list of lists, in order, as one list. */
@@ -135,6 +140,14 @@ type Over = Extract<Value, { v: "over" }>;
 /** An {@link Over} with a body, which it computes for an item at a time. */
 export type OverItems = Exclude<Over, { how: "count" }>;
 
+/** A list put in order. */
+export type Sort = Extract<Value, { v: "sort" }>;
+
+/** A value with a body, which is computed for the items of a list and sees names of its own ({@link bodyVariables}). */
+export type WithBody = OverItems | Sort;
+
+export const hasBody = (v: Value): v is WithBody => v.v === "sort" || (v.v === "over" && v.how !== "count");
+
 /** An {@link Over} that builds one value up. */
 export type Fold = Extract<Over, { how: "fold" }>;
 
@@ -175,10 +188,13 @@ export type HostLaw = {
 };
 
 /** The variables only the body of `v` sees, and their types. */
-export const bodyVariables = (v: OverItems): readonly Variable[] => [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), ...itemVariables(v)];
+export const bodyVariables = (v: WithBody): readonly Variable[] => {
+  if (v.v === "sort") return [{ name: v.first, k: v.k }, { name: v.second, k: v.k }];
+  return [...(v.how === "fold" ? [{ name: v.acc, k: v.to }] : []), ...itemVariables(v)];
+};
 
 /** The values directly inside `v` that are computed once, before its first item. */
-export const beforeItems = (v: Over): readonly Value[] => (v.how === "fold" ? [v.list, v.init] : [v.list]);
+export const beforeItems = (v: Over | Sort): readonly Value[] => (v.v === "over" && v.how === "fold" ? [v.list, v.init] : [v.list]);
 
 /** The loop that computes `v`: a local `acc` that holds `init` before it holds the value of `v` after it. */
 export const foldLoop = (v: Fold): LoopStmt => ({ s: "each", item: v.item, ...(v.index !== undefined && { index: v.index }), k: v.k, list: v.list, body: [{ s: "set", name: v.acc, value: v.body, at: v.at }], at: v.at });
@@ -199,7 +215,8 @@ export const partsOf = (v: Value): readonly Value[] => {
     case "list":
     case "tuple": return v.items;
     case "join": return v.parts;
-    case "over": return v.how === "count" ? beforeItems(v) : [...beforeItems(v), v.body];
+    case "sort":
+    case "over": return hasBody(v) ? [...beforeItems(v), v.body] : beforeItems(v);
     case "reverse":
     case "flat": return [v.list];
     case "at": return [v.list, v.index];
@@ -242,6 +259,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
     case "tuple": return { ...v, items: v.items.map(to) };
     case "join": return { ...v, parts: v.parts.map(to) };
     case "over": return mapOver(v, to);
+    case "sort": return { ...v, list: to(v.list, 0), body: to(v.body, 1) };
     case "reverse":
     case "flat": return { ...v, list: to(v.list, 0) };
     case "at": return { ...v, list: to(v.list, 0), index: to(v.index, 1) };
@@ -303,7 +321,8 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "call": return kinds.result(v.fn);
     case "op": return OPS[v.op].ret;
     case "list":
-    case "join": return { k: "array", item: v.k };
+    case "join":
+    case "sort": return { k: "array", item: v.k };
     case "over": return overKind(v);
     case "at": {
       const list = kindOf(v.list, kinds);
@@ -409,10 +428,10 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
 /** The value each statement in `stmts` computes, on any path. */
 const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
 
-/** The values directly inside `v`, as {@link partsOf} gives them, each with the names `v` binds for it alone: the {@link bodyVariables} of an `over`, the inner value of a `when` and the known value of a `cases`. */
+/** The values directly inside `v`, as {@link partsOf} gives them, each with the names `v` binds for it alone: the {@link bodyVariables} of an `over` or a `sort`, the inner value of a `when` and the known value of a `cases`. */
 const partsNaming = (v: Value): readonly { readonly part: Value; readonly own: readonly string[] }[] => {
   const naming = (part: Value, ...own: readonly string[]) => ({ part, own });
-  if (v.v === "over" && v.how !== "count") return [...beforeItems(v).map((part) => naming(part)), naming(v.body, ...bodyVariables(v).map((x) => x.name))];
+  if (hasBody(v)) return [...beforeItems(v).map((part) => naming(part)), naming(v.body, ...bodyVariables(v).map((x) => x.name))];
   if (v.v === "when") return [naming(v.of), naming(v.some, v.name), naming(v.none)];
   if (v.v === "cases") return [naming(v.on), ...v.arms.map((arm) => naming(arm.value, v.name)), naming(v.otherwise, v.name)];
   return partsOf(v).map((part) => naming(part));
@@ -434,10 +453,10 @@ export const callsIn = (...values: readonly Value[]): readonly string[] => value
 /** The ids of the functions `stmts` call, on any path. */
 export const callsOf = (stmts: readonly Stmt[]): readonly string[] => callsIn(...valuesOf(stmts));
 
-/** The ids of the functions `stmts` call for an item or a round: in the body of a loop, or of a value computed from every item of a list. */
+/** The ids of the functions `stmts` call for an item or a round: in the body of a loop, or of a value computed from the items of a list. */
 export const callsInLoops = (stmts: readonly Stmt[]): readonly string[] => [
   ...statementsIn(stmts).flatMap((s) => (s.s === "each" || s.s === "count" ? callsOf(s.body) : [])),
-  ...valuesOf(stmts).flatMap(within).flatMap((v) => (v.v === "over" && v.how !== "count" ? callsIn(v.body) : [])),
+  ...valuesOf(stmts).flatMap(within).flatMap((v) => (hasBody(v) ? callsIn(v.body) : [])),
 ];
 
 /** The locals `stmts` give a new value, on any path. */

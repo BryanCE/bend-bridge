@@ -1,5 +1,5 @@
 /**
- * Calls to host values: of a function of the app's, of `Math`'s, of `String`, or of a method of an array, a string, a number or a `Map`.
+ * Calls to host values: of a function of the app's, of `Math`'s, of `String`, or of a method of an array, a string, a number, a `Map` or a local `Set`.
  *
  * @module
  */
@@ -15,6 +15,7 @@ import { isOnNumber, numberCall, PARSERS } from "./numbers.ts";
 import { textRead } from "./operators.ts";
 import { absentIn, OPTIONAL_CALL, plainOnly, refuseOptional } from "./optional.ts";
 import { calleeOf, signatureOf } from "./select.ts";
+import { isOnSet, newSetIn, setCall, setNamed, setUnheld } from "./sets.ts";
 import { textTest, textTestOf } from "./strings.ts";
 import { bare, methodIn } from "./syntax.ts";
 
@@ -25,7 +26,7 @@ const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpre
 };
 
 /** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
-const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number", { expression }: CallExpression): Promise<string | undefined> =>
+const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
   isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
 
 /** Whether a call calls JavaScript's own function `name`, and not one the app declares. */
@@ -60,6 +61,15 @@ const stringOf = async (cx: Context, e: CallExpression, scope: Scope): Promise<V
   return only && textRead(cx, only, scope);
 };
 
+/** `Array.from(seen)`: the items of a local `Set`, as `[...seen]` gives them. */
+const arrayFrom = async (cx: Context, e: CallExpression, scope: Scope): Promise<Value | undefined> => {
+  const [from, ...more] = e.arguments;
+  const set = from && (await setNamed(cx, from, scope));
+  if (set && !more.length) return set.list;
+  if (set) return refuseForm(cx, e, { what: "`Array.from` with a callback", fix: `write \`[...${from.getText()}].map((x) => ...)\`` });
+  return from && (await newSetIn(cx, from)) ? cx.refuse(from, ...setUnheld(from)) : refuseCall(cx, e);
+};
+
 /** Argument `a`, for parameter `param`. JavaScript puts a default in the place of `undefined`, and Bend doesn't, so one that may be `undefined` is refused there. */
 const argumentIn = async (cx: Context, a: Expression, { name, k, leftOut }: Param, scope: Scope): Promise<Value | undefined> => {
   if (leftOut?.by !== "default") return cx.read.value(cx, a, k, scope);
@@ -90,7 +100,7 @@ const functionCalled = async (cx: Context, e: CallExpression, callee: Found & { 
   return callee;
 };
 
-/** A call: of an array's, a string's, a number's or a `Map`'s method, of `Math`'s, of `String`, or of a function of the app's. */
+/** A call: of an array's, a string's, a number's, a `Map`'s or a local `Set`'s method, of `Math`'s, of `String`, or of a function of the app's. */
 export const called = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   if (e.questionDotToken) return refuseForm(cx, e, OPTIONAL_CALL);
@@ -99,6 +109,7 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   const test = method && (await textTestOf(cx, method));
   if (test) return textTest(cx, e, method, test, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (method && (await isOnMap(cx, method))) return mapCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
+  if (method && (await isOnSet(cx, method))) return setCall(cx, e, method, scope);
   if (method && (await isOnNumber(cx, method))) return numberCall(cx, e, method, await cx.read.operand(cx, method.expression, undefined, scope), scope);
   if (await callsGlobal(cx, e, "String")) return stringOf(cx, e, scope);
   const math = await functionOf(cx, "Math", e);
@@ -106,6 +117,7 @@ export const called = async (cx: Context, e: CallExpression, want: K | undefined
   if (division) return cx.read.calculated(cx, division, "div", want, scope, true);
   if (math === "min" || math === "max") return cx.read.extreme(cx, e, math, scope);
   if (math === "abs") return absolute(cx, e, scope);
+  if ((await functionOf(cx, "Array", e)) === "from") return arrayFrom(cx, e, scope);
   const callee = await calleeOf(cx, e);
   if (!callee) return refuseCall(cx, e);
   if (callee.is === "package") return cx.refuse(e, `${e.expression.getText()} comes from ${callee.name}, which bend-ts doesn't read`, "call it outside the proven function and pass its result in");

@@ -375,6 +375,20 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(runHost(new Map([[back.id, mutantsOf(back, decls)[0]!.fn]]), decls, back.id, [[{ type: "refund" }, { type: "pay", amountCents: 1 }, { type: "decline" }]])).toEqual({ kind: "value", value: [{ type: "decline" }, { type: "refund" }] });
   });
 
+  test("a sort goes the other way, once even when its rule is one tag test, is changed inside, and is named in what is returned in its place", () => {
+    const sorted = (list: Value, body: Value): Value => ({ v: "sort", list, first: "e", second: "f", k: EVENT, body, at });
+    const inOrder = (list: Value, body: Value) => fn("inOrder", { events, limit: NAT }, events, ret(sorted(list, body)));
+    const back = "returns events where it returned a list sorted";
+    expect(mutantsOf(inOrder(v("events"), isPay), decls)).toEqual([
+      { fn: inOrder(v("events"), not(isPay)), at, change: "sorts the other way" },
+      { fn: { ...inOrder(v("events"), isPay), body: [ret(v("events"))] }, at, change: back },
+    ]);
+    const rule: Value = { v: "pick", cond: isPay, yes: same, no: { v: "lit", k: BOOL, value: false, at }, at };
+    const filtered = inOrder(over("filter", isPay), rule);
+    expect(changes(filtered)).toEqual(["sorts the other way", "keeps the other items", "picks the other side of the condition", "tests for the other tags", back]);
+    expect(refused([inOrder(v("events"), isPay), filtered].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  }, T);
+
   test("a number as text and a list of lists flattened are changed inside, and named in what is returned in their place", () => {
     const TEXT: K = { k: "string" };
     const label = fn("label", { n: NAT, m: NAT, other: TEXT }, TEXT, ret({ v: "op", op: "nat.show", args: [{ v: "pick", cond: same, yes: v("n"), no: v("m"), at }], at }));

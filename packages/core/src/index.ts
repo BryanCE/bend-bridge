@@ -30,7 +30,7 @@ export { loopBounds, type LoopBounds } from "./loop-bounds.ts";
 export { OPS, type Op, type OpName } from "./ops.ts";
 export { checkLawRanges, checkRanges, SAFE_MAX, type Range, type RangeFinding } from "./ranges.ts";
 export { isBendName, lowerFunctions, lowerLaws, tagsOf, type DefName, type Signature } from "./lower-host.ts";
-export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, TRANSLATION_ALIASES, type TranslationImports } from "./emit-translation.ts";
+export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, TRANSLATION_ALIASES, usesAlias, type TranslationImports } from "./emit-translation.ts";
 export { findProofs, type Disproof, type FoundProof, type How, type Search, type SearchInput } from "./find-proof.ts";
 export { lemmasOf, type Lemma } from "./bend-read.ts";
 export { evalHost, runHost, type HostRun } from "./run-host.ts";

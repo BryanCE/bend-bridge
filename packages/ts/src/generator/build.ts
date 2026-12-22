@@ -36,7 +36,6 @@ import {
   loopBounds,
   mapBendFile,
   natBendFile,
-  printDef,
   printLaw,
   proofStub,
   proveLaws,
@@ -46,6 +45,7 @@ import {
   stringBendFile,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
+  usesAlias,
   usesInt,
   type Bend,
   type BendLaw,
@@ -263,16 +263,10 @@ type LemmaSource = { readonly library: { readonly text: string } | undefined; re
 /** The lemmas the search may rewrite with: those of every library the build ships, in order. */
 const lemmaPool = (sources: readonly LemmaSource[]): readonly Lemma[] => sources.flatMap(({ library, alias }) => (library ? lemmasOf(library.text, alias) : []));
 
-/** Whether a def or a law of the translation uses the library it imports as `alias`. */
-const usesLibrary = ({ defs, laws }: Translation, alias: string): boolean => {
-  const used = new RegExp(`(?<![\\w.])${alias}\\.`);
-  return [...defs.map((d) => printDef({ ...d, doc: [] })), ...laws.map((l) => printLaw({ ...l, doc: [] }))].flat().some((line) => used.test(line));
-};
-
 /** Why a build needs int.bend: a type of the app's uses Int, or the translation computes with one: an untyped `const floor = -50` is one. Undefined when neither does. */
 const needsInt = (types: TypeSet, translation: Translation | undefined): string | undefined => {
   if (usesInt(types)) return "your types use Int";
-  return translation && usesLibrary(translation, INT_ALIAS) ? "your functions or laws use Int" : undefined;
+  return translation && usesAlias(translation, INT_ALIAS) ? "your functions or laws use Int" : undefined;
 };
 
 /** The most candidate proofs tried for one law. */
@@ -432,7 +426,7 @@ export async function build({ config: cfg, configPath, files, bend, tsc, runTs, 
   const builders = types.maps.length ? join(dirname(p(cfg.codecs)), basename(bendTypes).replace(/\.bend$/, ".mjs")) : undefined;
   const intBecause = needsInt(types, translation);
   const intBend = intBecause === undefined ? undefined : libraryFile(intBendFile(files, bendTypes), intBecause, show);
-  const mapBend = translation && usesLibrary(translation, TRANSLATION_ALIASES.maps) ? libraryFile(mapBendFile(files, bendTypes), "your functions or laws read a map by key", show) : undefined;
+  const mapBend = translation && usesAlias(translation, TRANSLATION_ALIASES.maps) ? libraryFile(mapBendFile(files, bendTypes), "your functions or laws read a map by key", show) : undefined;
   const lemmaBends = translation ? LEMMA_LIBRARIES.map(({ as, about, fileOf }) => ({ as, about, ...libraryFile(fileOf(files, bendTypes), `proofs of your laws may use lemmas about ${about}`, show) })) : [];
   const generatedBend = translation ? [[paths.module, "the translated Bend module"], [paths.laws, "the translated laws"], [paths.found, "the proofs bend-ts found"], [paths.entry, "the entry that checks every proof"]] as const : [];
   const outputPaths: readonly (readonly [string, string])[] = [

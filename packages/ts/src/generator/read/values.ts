@@ -1,5 +1,5 @@
 /**
- * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, tuples in tuples.ts, maps by key in maps.ts, string methods in strings.ts, and number methods in numbers.ts.
+ * Expressions to host values: the dispatcher, names, single literals and `?:`, and the type of any value read. Constants are in constants.ts, tables read by a key in tables.ts, object and array literals are in literals.ts, calls in calls.ts, fields and `?.` chains in fields.ts, operators in operators.ts, array methods and positions in arrays.ts, tuples in tuples.ts, maps by key in maps.ts, a local `Set` in sets.ts, string methods in strings.ts, and number methods in numbers.ts.
  *
  * @module
  */
@@ -18,6 +18,7 @@ import { newMap } from "./maps.ts";
 import { openedIn, toldBy } from "./narrowing.ts";
 import { BOOL, oneKind, pickedBy, REFUSED_OPERATORS, STRING } from "./operators.ts";
 import { absentIn, belowNat, forPlace, lifted, NON_NULL, noneOf, OPTIONAL_INDEX, refuseTruthiness } from "./optional.ts";
+import { newSetIn, setLeaves, setUnheld } from "./sets.ts";
 import { bare, booleanIn, chainIn, stepIn, textIn } from "./syntax.ts";
 import { chosenFrom } from "./tables.ts";
 import { tupleIn, tupleMade } from "./tuples.ts";
@@ -77,7 +78,8 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
   if (constant) return constantValue(cx, e, constant, want, scope);
   if (isIdentifier(e)) {
     const name = await nameIn(cx, e, scope);
-    return name ? openedIn(scope, { v: "var", name, at }) : unknownName(cx, e);
+    if (!name) return unknownName(cx, e);
+    return scope.locals.get(name)?.setOf ? cx.refuse(e, ...setLeaves(e.text)) : openedIn(scope, { v: "var", name, at });
   }
   if (isPropertyAccessExpression(e)) {
     const member = await memberIn(cx, e);
@@ -93,7 +95,7 @@ const presentAsWritten = async (cx: Context, e: Expression, want: K | undefined,
     return want && tuple ? tupleMade(cx, e, want, tuple, scope) : listOf(cx, e, want, scope);
   }
   if (isCallExpression(e)) return called(cx, e, want, scope);
-  if (isNewExpression(e)) return newMap(cx, e, want);
+  if (isNewExpression(e)) return (await newSetIn(cx, e)) ? cx.refuse(e, ...setUnheld(e)) : newMap(cx, e, want);
   if (isTemplateExpression(e)) return cx.read.joinedText(cx, e, scope);
   if (isNumericLiteral(e)) return { v: "lit", k: want?.k === "num" ? want : NAT, value: Number(e.text), at };
   const text = textIn(e);

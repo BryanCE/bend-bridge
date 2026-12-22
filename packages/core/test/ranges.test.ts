@@ -557,6 +557,23 @@ describe("values computed from every item of a list", () => {
     expect(g(ret(reversed(mapped("xs", "x", NAT, op("nat.sub", "a", "x")))))).toEqual([guard("nat.sub", "a", "x")]);
   });
 
+  test("a sorted list holds what the list does, and its rule is checked with both names over the items", () => {
+    const sorted = (list: Operand, body: Value): Value => ({ v: "sort", list: v(list), first: "p", second: "q", k: NAT, body, at });
+    const rising = op("nat.le", "p", "q");
+    const wide = mapped("xs", "x", NAT, op("nat.mul", "x", 32));
+    const twice = (list: Operand) => mapped(list, "x", NAT, op("nat.mul", "x", 2));
+    expect(g(ret(twice(sorted("xs", rising))))).toEqual([]);
+    expect(g(ret(twice(sorted(wide, rising))))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    for (const name of ["p", "q"]) expect(g(ret(sorted(wide, op("nat.le", op("nat.mul", name, 2), "a"))))).toEqual([exceeds("f", "nat.mul", 64n * NAT_TOP)]);
+    expect(g(ret(sorted("xs", op("nat.le", op("nat.sub", "p", "q"), "a"))))).toEqual([guard("nat.sub", "p", "q")]);
+    expect(g(ret(sorted(mapped("xs", "x", NAT, op("nat.sub", "a", "x")), rising)))).toEqual([guard("nat.sub", "a", "x")]);
+    // It is one value only for the same list and rule.
+    const less = op("nat.sub", count(sorted("xs", rising)), 1);
+    expect(g(ret(less))).toEqual([guard("nat.sub", "[...xs].sort(...).length", "1")]);
+    expect(g(iff(op("nat.ge", count(sorted("xs", rising)), 1), [ret(less)]), ret(0))).toEqual([]);
+    expect(g(iff(op("nat.ge", count(sorted("xs", op("nat.ge", "p", "q"))), 1), [ret(less)]), ret(0))).toEqual([guard("nat.sub", "[...xs].sort(...).length", "1")]);
+  });
+
   test("a list of lists flattened holds what its lists do", () => {
     const flat = (...lists: Operand[]): Value => ({ v: "flat", list: { v: "list", k: NATS, items: lists.map(v), at }, at });
     const twice = (list: Operand) => mapped(list, "x", NAT, op("nat.mul", "x", 2));

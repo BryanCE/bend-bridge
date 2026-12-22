@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { armOf, callsIn, direct, fieldsRead, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { armOf, callsIn, direct, fieldsRead, hasBody, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
 import type { Field, K, Problem } from "./ir.ts";
 
 /** What the function's answers are asked for: `field` of the parameter, or with `each` every item of the list it is; and the arguments it is called with, in order. The one for the parameter itself has no use. */
@@ -44,8 +44,8 @@ const keyOf = (asked: Asked): string => JSON.stringify(asked, (name, x: unknown)
 /** A loop over list `field` of the parameter, and the answers its body reads so far, by key. */
 type Round = { readonly field: string; readonly answers: Map<string, string> };
 
-/** What is known at one point of a path: the value of each local that never changes, by the function's parameters where it can be, and the loops around it by item. */
-type Known = { readonly lets: ReadonlyMap<string, Value>; readonly rounds: ReadonlyMap<string, Round> };
+/** What is known at one point of a path: the value of each local that never changes, by the function's parameters where it can be, the loops around it by item, and the items a `sort` around it compares. */
+type Known = { readonly lets: ReadonlyMap<string, Value>; readonly rounds: ReadonlyMap<string, Round>; readonly compared: ReadonlySet<string> };
 
 /** Why a call can't be read as an answer. */
 type Refused = Problem & { readonly why: "not a part" | "changes" };
@@ -55,13 +55,19 @@ const notAPart = (fn: HostFn, where: Where): Refused => ({
   fix: "call it on a field of the parameter it branches on, or on an item of a list that parameter holds",
 });
 
+/** Sorting moves the items, so a list of answers beside them would no longer be in their order. */
+const comparesByItself = (fn: HostFn, where: Where): Refused => ({
+  why: "changes", where, problem: `${fn.name} calls itself to compare the items of a list it sorts, and Bend needs those answers before it sorts`,
+  fix: "make a list of the items with what the call returns for each first, by a `map`, and sort that list",
+});
+
 /** `fn` where parameter number `place` is case `c`. */
 function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"][number], c: C, sets: ReadonlySet<string>): ChildCase<C> & { readonly refused: readonly Refused[] } {
   const answers: Answer[] = [];
   const refused: Refused[] = [];
   const given = new Set(fn.params.map((p) => p.name).filter((name) => name !== on.name && !sets.has(name)));
 
-  const resolved = (v: Value, { lets }: Known): Value => (v.v === "var" ? (lets.get(v.name) ?? v) : mapParts(v, (part) => resolved(part, { lets, rounds: new Map() })));
+  const resolved = (v: Value, known: Known): Value => (v.v === "var" ? (known.lets.get(v.name) ?? v) : mapParts(v, (part) => resolved(part, known)));
   const isOn = (v: Value): boolean => v.v === "var" && v.name === on.name;
   /** The field of the parameter `v` is, where that has the type `is` accepts. */
   const fieldOf = (v: Value, is: (k: K) => boolean): string | undefined => {
@@ -84,7 +90,7 @@ function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"]
     const round = part.v === "var" ? known.rounds.get(part.name) : undefined;
     const field = round?.field ?? fieldOf(part, isOwn);
     if (field === undefined) {
-      refused.push(notAPart(fn, v.at));
+      refused.push(part.v === "var" && known.compared.has(part.name) ? comparesByItself(fn, v.at) : notAPart(fn, v.at));
       return v;
     }
     if (!args.every((arg, i) => i === place || isGiven(arg))) {
@@ -129,7 +135,11 @@ function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"]
   const value = (v: Value, known: Known): Value => {
     if (v.v === "call" && v.fn === fn.id) return answer(v, known);
     if (v.v === "cases" && isOn(resolved(v.on, known))) return value(renamed(valueFor(v, c.tag), v.name, on.name), known);
-    if (v.v === "over" && v.how !== "count") return over(v, known);
+    if (v.v === "sort") {
+      const inside: Known = { ...known, compared: new Set([...known.compared, v.first, v.second]) };
+      return { ...v, list: value(v.list, known), body: value(v.body, inside) };
+    }
+    if (hasBody(v)) return over(v, known);
     return mapParts(v, (part) => value(part, known));
   };
 
@@ -166,7 +176,7 @@ function inCase<C extends Shape>(fn: HostFn, place: number, on: HostFn["params"]
     return [s, ...list(rest, after)];
   };
 
-  const stmts = direct(list(fn.body, { lets: new Map(), rounds: new Map() }), sets);
+  const stmts = direct(list(fn.body, { lets: new Map(), rounds: new Map(), compared: new Set() }), sets);
   // What is left of a list differs from item to item, so no argument can be computed from one.
   const lists = new Set(answers.flatMap((a) => (a.each ? [a.field] : [])));
   for (const { args } of answers) {

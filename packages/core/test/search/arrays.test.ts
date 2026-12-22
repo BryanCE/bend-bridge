@@ -44,10 +44,13 @@ const STRING: K = { k: "string" };
 const PRIORITY: K = { k: "ref", name: "Priority" };
 const TASK: K = { k: "ref", name: "Task" };
 const TASKS: K = { k: "array", item: TASK };
+const CHORE: K = { k: "ref", name: "Chore" };
+const CHORES: K = { k: "array", item: CHORE };
 const types: TypeSet = {
   decls: [
     { kind: "enum", name: "Priority", bendName: "Priority", tsExpr: "App.Priority", values: [{ value: "low", ctor: "Low" }, { value: "normal", ctor: "Normal" }, { value: "urgent", ctor: "Urgent" }] },
     { kind: "record", name: "Task", bendName: "Task", tsExpr: "App.Task", ctor: "Task", fields: [{ ts: "title", bend: "title", type: STRING }, { ts: "priority", bend: "priority", type: PRIORITY }, { ts: "done", bend: "done", type: BOOL }] },
+    { kind: "record", name: "Chore", bendName: "Chore", tsExpr: "App.Chore", ctor: "Chore", fields: [{ ts: "name", bend: "name", type: STRING }, { ts: "effort", bend: "effort", type: NAT }] },
   ],
   problems: [], renames: [], maps: [], inline: [], aliases: [],
 };
@@ -89,7 +92,10 @@ const seenDone: HostFn = {
 };
 // `return [...tasks].reverse();`
 const newestFirst = fn("newestFirst", "tasks", TASKS, TASKS, { v: "reverse", list: v("tasks"), at });
-const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, startsDone, seenDone, newestFirst];
+// `return [...chores].sort((a, b) => a.effort - b.effort);`
+const effort = (of: string): Value => ({ v: "field", of: v(of), field: "effort", at });
+const easiestFirst = fn("easiestFirst", "chores", CHORES, CHORES, { v: "sort", list: v("chores"), first: "a", second: "b", k: CHORE, body: op("nat.le", effort("a"), effort("b")), at });
+const fns = [complete, completeAll, openTasks, allDone, hasUrgent, nextTask, anyDone, startsDone, seenDone, newestFirst, easiestFirst];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 
 /** The law `lhs`, a call of `f`, is `rhs` for every value of `params`. */
@@ -168,6 +174,18 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.uses)).toEqual([["E.List.lemma.reverse_reverse"]]);
+    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+  }, T);
+
+  const chores = (...items: Value[]): Value => ({ v: "list", k: CHORE, items, at });
+  test.each([
+    ["sorting no chores gives none", lawOf("sorts_none", easiestFirst, [], call(easiestFirst, chores()), chores())],
+    ["sorting one chore gives that chore", lawOf("sorts_one", easiestFirst, [{ name: "chore", k: CHORE }], call(easiestFirst, chores(v("chore"))), chores(v("chore")))],
+  ])("%s: found", (_, law) => {
+    const { found, open, refuted } = search(law);
+    expect(open.map((o) => o.output)).toEqual([]);
+    expect(refuted).toEqual([]);
+    expect(found.map((f) => f.law.name)).toEqual([law.name]);
     expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 

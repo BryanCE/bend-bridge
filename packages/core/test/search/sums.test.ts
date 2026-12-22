@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { OpName } from "../../src/ops.ts";
 import type { Value } from "../../src/index.ts";
-import { after, gate, INT, INT_MODULE, intLemmas, law, LIMIT, lit, NAT, natLemmas, NO_EARLIER, op, paid, PROVEN, refund, refunded, search, T, v } from "./fixtures.ts";
+import { after, gate, INT, intLemmas, law, LIMIT, lit, NAT, natLemmas, NO_EARLIER, op, paid, PROVEN, refund, refunded, search, T, v } from "./fixtures.ts";
 
 const nats = { a: NAT, b: NAT, c: NAT, d: NAT };
 const [a, b, c, d] = [v("a"), v("b"), v("c"), v("d")];
@@ -37,11 +37,11 @@ test("a sum of three is found", () => {
 
 test("a sum of Ints is found by sorting the terms", () => {
   const l = law("swaps_ints", { a: INT, b: INT, c: INT, d: INT }, addInt(addInt(a, b), addInt(c, d)), addInt(addInt(a, c), addInt(b, d)), [], INT);
-  const { found, open } = search([l], LIMIT, INT_MODULE, lemmas);
+  const { found, open } = search([l], LIMIT, undefined, lemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found[0]!.how).toMatchObject({ method: "computation", on: [] });
   expect(found[0]!.how.uses).toContain(`${I}.fact.add_left_comm`);
-  expect(gate([l], found, INT_MODULE)).toBe(PROVEN);
+  expect(gate([l], found)).toBe(PROVEN);
 }, T);
 
 test("a goal whose terms differ is left open, with no attempt at sorting it", () => {

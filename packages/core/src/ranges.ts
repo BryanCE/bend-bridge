@@ -16,7 +16,7 @@
  *
  * @module
  */
-import { beforeItems, bodyVariables, fallsBack, foldLoop, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { beforeItems, bodyVariables, fallsBack, foldLoop, hasBody, innerOf, kindOf, opened, overKind, ownValues, partName, partsOf, presentOf, roundVariables, setIn, sourceName, tagsByArm, type Cases, type Fold, type HostFn, type HostLaw, type ItemNames, type Kinds, type LoopStmt, type Stmt, type Value, type Where, type WithBody } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K, type NumKind } from "./ir.ts";
 import { casesOf, tagsOf } from "./lower-host.ts";
 import { isShow, NAT, type OpName, type ShowOp } from "./ops.ts";
@@ -344,13 +344,14 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       case "list":
       case "tuple":
       case "join": return keyFor(`${v.v} ${JSON.stringify(v.k)} ${inner()}`);
+      case "sort":
       case "over": {
-        if (v.how === "count") return keyFor(`count ${inner()}`);
+        if (!hasBody(v)) return keyFor(`count ${inner()}`);
         // What only its body sees has a key of its own, so that it is no variable of that name.
         const own = bodyVariables(v);
         const names = new Map(path.names);
         for (const { name, k } of own) names.set(name, { key: keyFor(`item ${name}`), k, from: undefined, over: NOTHING_OVER });
-        return keyFor(`${v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
+        return keyFor(`${v.v === "sort" ? v.v : v.how} ${own.map((x) => x.name).join(" ")} ${JSON.stringify(v.v === "sort" ? v.k : overKind(v))} ${beforeItems(v).map((x) => keyOf(path, x)).join(",")},${keyOf({ ...path, names }, v.body)}`);
       }
       case "reverse":
       case "flat":
@@ -424,6 +425,7 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         const k = typeOf(path, v);
         return k ? itemReach(reachOf(path, v.list), innerOf(k)) : UNKNOWN;
       }
+      case "sort":
       case "reverse":
       case "flat":
       case "slice": return reachOf(path, v.list);
@@ -438,8 +440,11 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
     }
   };
 
-  /** `path` inside the body of `v`, where its item is any the list can hold, at any position. */
-  const withItem = (path: Path, v: Exclude<OverItems, Fold>): Path => atItem(path, v, itemReach(reachOf(path, v.list), v.k));
+  /** `path` inside the body of `v`, where its item, or each of the two a `sort` compares, is any the list can hold, at any position. */
+  const withItem = (path: Path, v: Exclude<WithBody, Fold>): Path => {
+    const item = itemReach(reachOf(path, v.list), v.k);
+    return v.v === "sort" ? bodyVariables(v).reduce((inside, { name, k }) => holding(inside, name, k, item), path) : atItem(path, v, item);
+  };
 
   /** `path` inside the `some` side of `v`, where its inner value is any the optional can hold. */
   const whenPresent = (path: Path, v: When): Path => {
@@ -600,6 +605,8 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
         if (v.how === "fold") return `${operand(v.list)}.reduce((${given}) => ${spelled(path, v.body)}, ${spelled(path, v.init)})`;
         return `${operand(v.list)}.${v.how}((${given}) => ${spelled(path, v.body)})`;
       }
+      // The host compares by a number, and `body` is what that says.
+      case "sort": return `[...${spelled(path, v.list)}].sort(...)`;
       case "reverse": return `[...${spelled(path, v.list)}].reverse()`;
       case "flat": return `${operand(v.list)}.flat()`;
       case "at": return `${operand(v.list)}[${spelled(path, v.index)}]`;
@@ -665,9 +672,9 @@ function walkFunction(fn: HostFn, params: readonly Reach[], { decls, nameOf, res
       for (const side of sidesOf(path, v)) check(side.path, side.value);
       return;
     }
-    if (v.v === "over" && v.how !== "count") {
+    if (hasBody(v)) {
       for (const x of beforeItems(v)) check(path, x);
-      if (v.how === "fold") folded(path, v);
+      if (v.v === "over" && v.how === "fold") folded(path, v);
       else check(withItem(path, v), v.body);
       return;
     }

@@ -13,6 +13,7 @@ import { mapCall } from "./maps.ts";
 import { casesKnown, openedIn, tagWritten, trialOf, whenPresent } from "./narrowing.ts";
 import { isOnNumber, numberCall } from "./numbers.ts";
 import { isOpenable, lifted, plainOnly, widened } from "./optional.ts";
+import { setNamed } from "./sets.ts";
 import { textTest, textTestOf } from "./strings.ts";
 import { bare, type Link } from "./syntax.ts";
 
@@ -53,8 +54,10 @@ const fieldOn = async (cx: Context, e: PropertyAccessExpression, of: Operand, wa
   return read && openedIn(scope, read);
 };
 
-/** `of.field`, for any value `of`, in a place of type `want`. */
+/** `of.field`, for any value `of`, in a place of type `want`. The `size` of a local `Set` is how many items it has. */
 export const fieldOf = async (cx: Context, e: PropertyAccessExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
+  const set = e.name.text === "size" ? await setNamed(cx, e.expression, scope) : undefined;
+  if (set) return countOf(cx, e, set);
   const of = plainOnly(cx, e.expression, await cx.read.operand(cx, e.expression, undefined, scope), scope);
   return of && fieldOn(cx, e, of, want, scope);
 };

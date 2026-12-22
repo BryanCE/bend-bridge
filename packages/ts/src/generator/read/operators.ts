@@ -7,7 +7,7 @@ import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
 import { isBinaryExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
-import { innerOf } from "@bend-bridge/core";
+import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { type Advice, type Arithmetic, type Context, declOf, isAll, kindName, type Operand, refuseForm, type Refusal, type Scope, tagIs } from "./context.ts";
@@ -32,10 +32,13 @@ type Connective = { readonly op: OpName; readonly right: "yes" | "no" };
 /** `&&`, as a list of conditions that all have to hold is joined. */
 const AND: Connective = { op: "bool.and", right: "yes" };
 
+/** `||`. */
+const OR: Connective = { op: "bool.or", right: "no" };
+
 /** Each operator between two conditions, by its token. */
 const CONNECTIVES: ReadonlyMap<SyntaxKind, Connective> = new Map([
   [SyntaxKind.AmpersandAmpersandToken, AND],
-  [SyntaxKind.BarBarToken, { op: "bool.or", right: "no" }],
+  [SyntaxKind.BarBarToken, OR],
 ]);
 
 type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
@@ -165,6 +168,31 @@ type Conditions = readonly [Value, ...Value[]];
 
 /** `conditions` as one, joined from left to right. */
 const joinedAs = (by: Connective, [first, ...rest]: Conditions): Value => rest.reduce<Value>((before, next) => ({ v: "op", op: by.op, args: [before, next], at: before.at }), first);
+
+/** Whether two values are equal, at the place `at`. */
+type Equality = (left: Value, right: Value, at: Where) => Value;
+
+/** Two booleans, equal where the second is what the first is. */
+const sameAnswer: Equality = (left, right, at) => ({ v: "pick", cond: left, yes: right, no: { v: "op", op: "bool.not", args: [right], at }, at });
+
+/** Two values of `type`, a set of string literals: equal where both are one of its `tags`. One that is written out names its own. */
+const sameTag = (type: K, tags: readonly [string, ...string[]]): Equality => (left, right, at) => {
+  const is = (of: Value, tag: string): Value => ({ v: "is", of, type, tags: [tag], at });
+  if (right.v === "make" && right.tag !== undefined) return is(left, right.tag);
+  const both = (tag: string): Value => joinedAs(AND, [is(left, tag), is(right, tag)]);
+  const [first, ...rest] = tags;
+  return joinedAs(OR, [both(first), ...rest.map(both)]);
+};
+
+/** How two plain values of type `k` are told equal as `===` tells it, whatever writes them; undefined when bend-ts can't. */
+export const equality = (cx: Context, k: K): Equality | undefined => {
+  if (k.k === "bool") return sameAnswer;
+  const how = comparing(k, "eq");
+  if (how) return (left, right, at) => ({ v: "op", op: how.op, args: [left, right], at });
+  if (declOf(cx, k)?.kind !== "enum") return undefined;
+  const [first, ...rest] = tagsOf(k, cx.decls);
+  return first === undefined ? undefined : sameTag(k, [first, ...rest]);
+};
 
 /** The conditions that `first` and `rest` are, joined by `&&` or `||`. What one tests is known in those after it, which are one condition with it when that opens the value. `whenOptional` is the fix for an optional value as the first. */
 const conditionsIn = async (cx: Context, by: Connective, [first, second, ...more]: readonly [Expression, ...Expression[]], scope: Scope, whenOptional?: string): Promise<Conditions | undefined> => {

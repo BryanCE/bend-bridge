@@ -4,7 +4,7 @@
  * @module
  */
 import { SignatureKind, SymbolFlags } from "typescript/async";
-import type { Signature as TsSignature, Symbol as TsSymbol } from "typescript/async";
+import type { Signature as TsSignature, Symbol as TsSymbol, Type } from "typescript/async";
 import { ModifierFlags, getCombinedModifierFlags, getJSDocTags } from "typescript/ast";
 import type { CallExpression, Expression, Identifier, Node, ParameterDeclaration, Statement } from "typescript/ast";
 import { isArrowFunction, isExportDeclaration, isFunctionDeclaration, isIdentifier, isNamedExports, isPropertyAccessExpression, isSourceFile, isVariableDeclaration, isVariableDeclarationList, isVariableStatement } from "typescript/ast/is";
@@ -15,6 +15,7 @@ import { NONE_STANDING } from "../type-parameters.ts";
 import { constantIn, fixedIn } from "./constants.ts";
 import { type Context, emptyScope, final, type Found, type Param, type Signature, type Written } from "./context.ts";
 import { absentIn, neverUndefined, noneOf } from "./optional.ts";
+import { isSetType, SET_PARAMETER, SET_RESULT } from "./sets.ts";
 import { isConst, isExported, moduleNamedAt } from "./syntax.ts";
 
 const hasTag = (n: Node, tag: string): boolean => getJSDocTags(n).some((t) => t.tagName.text === tag);
@@ -147,6 +148,9 @@ const paramOf = async (cx: Context, { name, questionToken, initializer }: Parame
 /** The signature of a function with no type parameters, as it declares it. */
 const declaredSignature = async (cx: Context, { target: { symbol } }: Found): Promise<TsSignature | undefined> => (await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call))[0];
 
+/** Whether `type`, where it is present, is a `Set`. */
+const isSet = async (cx: Context, type: Type): Promise<boolean> => isSetType(cx, await cx.checker.getNonNullableType(type));
+
 /** The parameters and result of a function, with the types `signature` gives them. */
 const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name, symbol } }: Found, signature: TsSignature | undefined): Promise<Signature | undefined> => {
   if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
@@ -155,11 +159,14 @@ const readSignature = async (cx: Context, { written: { fn, st }, target: { decla
   for (const [i, p] of fn.parameters.entries()) {
     if (p.dotDotDotToken) { cx.refuse(p, "a rest parameter isn't translated yet", "take an array as a plain parameter"); continue; }
     const type = signature && (await cx.checker.getParameterType(signature, i));
+    if (type && (await isSet(cx, type))) { cx.refuse(p, ...SET_PARAMETER); continue; }
     const k = type && (await cx.kindOfType(type, `${cx.where(p.name)} parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() }));
     const param = k && (await paramOf(cx, p, k));
     if (param) params.push(param);
   }
-  const ret = signature && (await cx.kindOfType(await cx.checker.getReturnTypeOfSignature(signature), `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
+  const result = signature && (await cx.checker.getReturnTypeOfSignature(signature));
+  if (result && (await isSet(cx, result))) return cx.refuse(st, ...SET_RESULT);
+  const ret = result && (await cx.kindOfType(result, `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
   return ret && params.length === fn.parameters.length ? { params, ret } : undefined;
 };
 

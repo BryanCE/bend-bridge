@@ -8,7 +8,7 @@ import type { ArrowFunction, BindingName, CallExpression, Expression, IfStatemen
 import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCaseClause, isContinueStatement, isDefaultClause, isExpressionStatement, isForOfStatement, isForStatement, isIdentifier, isIfStatement, isPrefixUnaryExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isVariableStatement, isWhileStatement } from "typescript/ast/is";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { isOnArray, noMethod } from "./arrays.ts";
-import { assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
+import { addToSet, assignmentIn, rearrange, rearrangementIn, setBy } from "./assignments.ts";
 import { lets, received } from "./bindings.ts";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, emptyScope, type Found, heldKind, nameIn, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
@@ -18,6 +18,7 @@ import { readUntold } from "./narrowing.ts";
 import { allOf } from "./operators.ts";
 import { leavesWhenAbsent, presenceTest, presentAfter } from "./optional.ts";
 import { signatureOf } from "./select.ts";
+import { setMethodRefusal, setNamed } from "./sets.ts";
 import { bare, docOf, joinedBy, leftAt, mentions, methodIn } from "./syntax.ts";
 import { refusalOf } from "./values.ts";
 
@@ -53,14 +54,16 @@ const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccess
   return why ? cx.refuse(e, ...why) : refuseForm(cx, e, refusalFor(SyntaxKind.ExpressionStatement));
 };
 
-/** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array or loops over one. */
+/** An expression run for what it does, as a statement or as the whole body of a `forEach` callback: an assignment, or a call that changes a local's own array or `Set`, or loops over an array. */
 const ranFor = async (cx: Context, written: Expression, ret: K, scope: Scope): Promise<Run | undefined> => {
   const e = bare(written);
   const assignment = assignmentIn(cx, e, scope);
   if (assignment) return setBy(cx, e, assignment, scope);
   const method = methodIn(e);
   if (method && isCallExpression(e) && (await isOnArray(cx, method))) return ranOnArray(cx, e, method, ret, scope);
-  return refuseForm(cx, e, (method && (await mapMethodRefusal(cx, method))) ?? refusalOf(e) ?? refusalFor(SyntaxKind.ExpressionStatement));
+  const set = method?.name.text === "add" ? await setNamed(cx, method.expression, scope) : undefined;
+  if (method && set && isCallExpression(e)) return addToSet(cx, e, method.expression, set, scope);
+  return refuseForm(cx, e, (method && ((await mapMethodRefusal(cx, method)) ?? (await setMethodRefusal(cx, method)))) ?? refusalOf(e) ?? refusalFor(SyntaxKind.ExpressionStatement));
 };
 
 /** The variable whose tag `read` reads: `x.tag` of a union, or `x` itself when it is a set of string literals. */

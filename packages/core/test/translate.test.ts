@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import {
   declsByName,
   emitAttempt,
@@ -14,12 +14,14 @@ import {
   emitTranslatedModule,
   INT_ALIAS,
   INT_BEND_PATH,
+  LIST_BEND_PATH,
   lowerFunctions,
   lowerLaws,
   MAP_BEND_PATH,
   NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
+  OPS,
   printLaw,
   proofStub,
   proveLaws,
@@ -33,11 +35,14 @@ import {
   type K,
   type OpName,
   type Stmt,
+  type TranslationImports,
   type TypeSet,
   type Value,
 } from "../src/index.ts";
 
 const T = { timeout: 120_000 };
+/** What a build that ships every library gives a generated file to import from. */
+const LIBRARIES: TranslationImports = { types: "./types.bend", int: "./int.bend", maps: "./map.bend", lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
 const NAT: K = { k: "num", bend: "Nat" };
 const INT: K = { k: "num", bend: "Int" };
 const STATE: K = { k: "ref", name: "PaymentState" };
@@ -166,6 +171,33 @@ describe("host IR -> Bend", () => {
     expect(code(emitProofsEntry("./payments-found.bend", undefined))).toEqual(["import Base", "import ./payments-found.bend as Found", ""]);
     expect(code(attempt)).toEqual([...imports, "", "# A second pay never overwrites the first amount.", "law L.first_pay_wins:", ...statement.slice(1), "", "def L.first_pay_wins(a, b):", "  {==}", ""]);
     expect(proofStub(law!, TRANSLATION_ALIASES.laws)).toEqual(["def L.first_pay_wins(a, b):", "  {==}"]);
+  });
+
+  describe("a module and its laws import a library when their text uses its alias", () => {
+    const imported = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("import ")).slice(2);
+    const calling = (fn: string, doc: string[] = []) => ({ name: "f", doc, params: [], ret: "Nat", body: { t: "lit", text: `${fn}()` } }) as const;
+    const stating = (fn: string, doc: string[] = []) => ({ name: "l", doc, params: [], given: [], lhs: { t: "lit", text: `${fn}()` }, rhs: { t: "lit", text: "0n" }, type: "Nat" }) as const;
+    const lines = { [INT_ALIAS]: "int", M: "map", N: "nat", S: "string", E: "list" };
+
+    test.each(Object.entries(lines))("%s", (alias, file) => {
+      const line = `import ./${file}.bend as ${alias}`;
+      expect(imported(emitTranslatedModule([calling(`${alias}.g`)], "x.ts", LIBRARIES))).toEqual([line]);
+      const inLaw = imported(emitLawStatements([stating(`${alias}.g`)], "x.laws.ts", "./m.bend", LIBRARIES));
+      expect(inLaw.toSorted()).toEqual([line, "import ./m.bend as P"].toSorted());
+    });
+
+    test("a comment, a longer name that ends in the alias, and a def of Base's use none", () => {
+      const names = Object.keys(lines);
+      const defs = [calling("Nat.add", names.map((alias) => `${alias}.g`)), ...names.map((alias) => calling(`T.${alias}.g`)), ...names.map((alias) => calling(`X${alias}.g`))];
+      expect(imported(emitTranslatedModule(defs, "x.ts", LIBRARIES))).toEqual([]);
+      expect(imported(emitLawStatements([stating("Nat.add", names.map((alias) => `${alias}.g`))], "x.laws.ts", "./m.bend", LIBRARIES))).toEqual(["import ./m.bend as P"]);
+    });
+
+    test("every op whose def is a library's brings the import in", () => {
+      const ofLibraries = Object.values(OPS).flatMap(({ bend }) => (Object.keys(lines).some((alias) => bend.startsWith(`${alias}.`)) ? [bend] : []));
+      expect(ofLibraries).toContain("S.String.split_by");
+      for (const def of ofLibraries) expect(imported(emitTranslatedModule([calling(def)], "x.ts", LIBRARIES)).map((line) => `${line.split(" ").at(-1)}.`)).toEqual([def.slice(0, def.indexOf(".") + 1)]);
+    });
   });
 
   describe("with the bend binary", () => {
@@ -320,14 +352,8 @@ describe("host IR -> Bend", () => {
       const { defs, problems } = lower(...fns);
       expect(problems).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-shape-"));
-      const int = JSON.stringify(defs).includes(INT_ALIAS) ? "./int.bend" : undefined;
-      const maps = JSON.stringify(defs).includes(`"${TRANSLATION_ALIASES.maps}.`) ? "./map.bend" : undefined;
-      const module = emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int, maps, lemmas: undefined });
-      if (int) copyFileSync(INT_BEND_PATH, join(dir, int));
-      if (maps) {
-        copyFileSync(MAP_BEND_PATH, join(dir, maps));
-        copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
-      }
+      const module = emitTranslatedModule(defs, "x.ts", LIBRARIES);
+      for (const path of [INT_BEND_PATH, MAP_BEND_PATH, NAT_BEND_PATH, STRING_BEND_PATH, LIST_BEND_PATH]) copyFileSync(path, join(dir, basename(path)));
       writeFileSync(join(dir, "types.bend"), emitBend(ways, "types.ts"));
       writeFileSync(join(dir, "m.bend"), module);
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
@@ -406,6 +432,15 @@ describe("host IR -> Bend", () => {
       };
       return { module, call, run };
     };
+
+    test("a division rounded up is nat.bend's, which the module imports only where it uses it", async () => {
+      const divided = (name: string, by: OpName) => fn(name, { total: NAT, size: NAT }, NAT, ret(op(by, v("total"), v("size"))));
+      const { module, run } = await agreed(divided("pages", "nat.div_ceil"));
+      expect(module).toContain("import ./nat.bend as N\n");
+      expect(module).toContain("  N.Nat.div_ceil(total, size)");
+      expect([[0, 3], [1, 3], [3, 3], [4, 3], [7, 2]].map(([a, b]) => run("pages", a, b))).toEqual([0, 1, 1, 2, 4]);
+      expect(proven([divided("full", "nat.div")], [])).not.toContain("nat.bend");
+    }, T);
 
     test("early returns in a row share one `_` arm each, so the output grows by the line", () => {
       const params = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, WAY]));
@@ -1210,6 +1245,75 @@ describe("host IR -> Bend", () => {
         expect([problems(v("n")), problems(v("ys"))]).toEqual([["the value reversed here isn't a list"], ["`ys` isn't a parameter or local of this function"]]);
       }, T);
 
+      describe("sorted by a rule", () => {
+        const sorted = (list: Value, k: K, body: Value): Value => ({ v: "sort", list, first: "a", second: "b", k, body, at });
+        const by = (name: string, test: OpName): Value => op(test, field(v("a"), name), field(v("b"), name));
+
+        test("records by a field, up and down: items the rule doesn't tell apart keep their order", async () => {
+          const { module, run } = await agreed(
+            fn("rising", { items: ITEMS }, ITEMS, ret(sorted(v("items"), ITEM, by("qty", "nat.le")))),
+            fn("falling", { items: ITEMS }, ITEMS, ret(sorted(v("items"), ITEM, by("qty", "nat.ge")))),
+          );
+          expect(module).toContain([
+            "# rising, one a put in its place in a sorted list.",
+            "def rising.insert_a(a: T.Item, sorted: List<&2, T.Item>) -> List<&2, T.Item>:",
+            "  match a:",
+            "    case T.Item{+a_sku, +a_qty, +a_priceCents}:",
+            "      match sorted:",
+            "        case Nil{}: Con{T.Item{a_sku, a_qty, a_priceCents}, Nil{}}",
+            "        case Con{b, +rest}:",
+            "          match b:",
+            "            case T.Item{+b_sku, +b_qty, +b_priceCents}: Bool.pick(List<&2, T.Item>, Nat.is_le(a_qty, b_qty), Con{T.Item{a_sku, a_qty, a_priceCents}, Con{T.Item{b_sku, b_qty, b_priceCents}, rest}}, Con{T.Item{b_sku, b_qty, b_priceCents}, rising.insert_a(T.Item{a_sku, a_qty, a_priceCents}, rest)})",
+            "",
+            "# rising, its list with each a in order.",
+            "def rising.sort_a(items: List<&2, T.Item>) -> List<&2, T.Item>:",
+            "  match items:",
+            "    case Nil{}: Nil{}",
+            "    case Con{a, rest}: rising.insert_a(a, rising.sort_a(rest))",
+            "",
+            "def rising(items: List<&2, T.Item>) -> List<&2, T.Item>:",
+            "  rising.sort_a(items)",
+          ].join("\n"));
+          // Two ties: b and d, and a and e.
+          const [a, b, c, d, e] = [item("a", 5), item("b", 2), item("c", 9), item("d", 2), item("e", 5)];
+          expect([run("rising", []), run("falling", [])]).toEqual([[], []]);
+          expect([run("rising", [a]), run("falling", [a])]).toEqual([[a], [a]]);
+          expect(run("rising", [a, b, c, d, e])).toEqual([b, d, a, e, c]);
+          expect(run("falling", [a, b, c, d, e])).toEqual([c, a, e, b, d]);
+        }, T);
+
+        test("plain items, a rule that reads parameters, one that reads the second item first, and ones that need defs of their own", async () => {
+          const total = field(field(v("o"), "customer"), "points");
+          const points = (name: string): Value => field(field(v(name), "customer"), "points");
+          const near = (name: string): Value => pick(op("nat.ge", v(name), v("to")), op("nat.sub", v(name), v("to")), op("nat.sub", v("to"), v(name)));
+          const twoKeys = op("bool.or", by("qty", "nat.lt"), op("bool.and", by("qty", "nat.eq"), by("priceCents", "nat.ge")));
+          const { module, run } = await agreed(
+            fn("plain", { xs: NATS }, NATS, ret(sorted(v("xs"), NAT, op("nat.le", v("a"), v("b"))))),
+            fn("nearest", { xs: NATS, to: NAT }, NATS, ret(sorted(v("xs"), NAT, op("nat.le", near("a"), near("b"))))),
+            fn("late", { items: ITEMS, o: ORDER }, ITEMS, ret(sorted(v("items"), ITEM, op("nat.ge", op("nat.add", field(v("b"), "qty"), field(v("o"), "total")), op("nat.add", field(v("a"), "qty"), field(v("o"), "total")))))),
+            fn("deep", { orders: listOf(ORDER), o: ORDER }, listOf(ORDER), ret(sorted(v("orders"), ORDER, op("nat.le", op("nat.mul", points("a"), total), op("nat.mul", points("b"), total))))),
+            fn("two", { items: ITEMS }, listOf(STRING), ret(mapped(sorted(inStock, ITEM, twoKeys), "i", ITEM, STRING, field(v("i"), "sku")))),
+          );
+          expect(module).toContain("    case Con{+b, +rest}: Bool.pick(List<&2, Nat>, Nat.is_le(a, b), Con{a, Con{b, rest}}, Con{b, plain.insert_a(a, rest)})");
+          expect(module).toContain("def deep.each_a(");
+          expect([[], [7], [3, 1, 2, 1]].map((xs) => run("plain", xs))).toEqual([[], [7], [1, 1, 2, 3]]);
+          expect([[], [7], [9, 1, 6, 4, 5]].map((xs) => run("nearest", xs, 5))).toEqual([[], [7], [5, 6, 4, 9, 1]]);
+          const order = (count: number, sum: number) => ({ customer: { points: count }, total: sum });
+          expect(run("late", cart, order(1, 1))).toEqual([cart[1], cart[0], cart[2]]);
+          expect(run("deep", [order(3, 1), order(1, 2), order(3, 3), order(2, 4)], order(2, 0))).toEqual([order(1, 2), order(2, 4), order(3, 1), order(3, 3)]);
+          expect(run("two", [item("a", 2, 1), item("b", 0), item("c", 1), item("d", 2, 8)])).toEqual(["c", "d", "a"]);
+        }, T);
+
+        test("a value that isn't a list, a name already there, and a rule that calls the function itself on an item are refused", () => {
+          const PART: K = { k: "ref", name: "Part" };
+          const problems = (f: HostFn) => lower(f).problems.map((p) => p.problem);
+          expect(problems(fn("f", { xs: NATS, a: NAT }, NATS, ret(sorted(v("xs"), NAT, op("nat.le", v("a"), v("b"))))))).toEqual(["`a` is bound again where it already has a value"]);
+          expect(problems(fn("f", { a1: NAT }, NATS, ret(sorted(v("xs"), NAT, op("nat.le", v("a"), v("b"))))))).toEqual(["`xs` isn't a parameter or local of this function"]);
+          const own = (name: string): Value => ({ v: "call", fn: "f", args: [v(name)], at });
+          expect(problems(fn("f", { part: PART }, NAT, ret(count(sorted(field(v("part"), "needs"), PART, op("nat.le", own("a"), own("b"))), PART))))).toEqual(["f calls itself to compare the items of a list it sorts, and Bend needs those answers before it sorts"]);
+        });
+      });
+
       test("an absolute value is int.bend's", async () => {
         const { module, run } = await agreed(
           fn("size", { a: INT }, INT, ret(op("int.abs", v("a")))),
@@ -1441,6 +1545,18 @@ describe("host IR -> Bend", () => {
         const { module, run } = await agreed(fn("skus", { items: ITEMS }, STRING, ret(op("string.join", skus, { v: "lit", k: STRING, value: ", ", at }))));
         expect(module).toContain('  String.join(skus.map_x(items), ", ")');
         expect([[], [few], [few, many, few]].map((items) => run("skus", items))).toEqual(["", "a", "a, b, a"]);
+      }, T);
+
+      test("a string is trimmed and split", async () => {
+        const text = (value: string): Value => ({ v: "lit", k: STRING, value, at });
+        const { module, run } = await agreed(
+          fn("tidy", { s: STRING }, STRING, ret(op("string.trim", v("s")))),
+          fn("ends", { s: STRING }, STRING, ret(op("string.concat", op("string.trim_start", v("s")), op("string.trim_end", v("s"))))),
+          fn("words", { s: STRING }, { k: "array", item: STRING }, ret(op("string.split", op("string.trim", v("s")), text(", ")))));
+        expect(module).toContain("\nimport ./string.bend as S\n");
+        expect([" a b\u3000", "", "  "].map((s) => run("tidy", s))).toEqual(["a b", "", ""]);
+        expect(run("ends", " a ")).toBe("a  a");
+        expect(["a, b", "", " a, , b ", "a,b"].map((s) => run("words", s))).toEqual([["a", "b"], [""], ["a", "", "b"], ["a,b"]]);
       }, T);
 
       test("a type that isn't a tuple, a wrong count, an element that isn't there and a tuple built by field names are refused", () => {

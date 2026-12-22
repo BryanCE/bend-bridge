@@ -68,6 +68,9 @@ const opposed = (v: Extract<Value, { v: "over" }>): readonly Change<Value>[] => 
   }
 };
 
+/** `v` in the order its rule gives where it answers the other way. */
+const otherWay = (v: Extract<Value, { v: "sort" }>): Change<Value> => ({ to: { ...v, body: { v: "op", op: "bool.not", args: [v.body], at: v.at } }, at: v.at, change: "sorts the other way" });
+
 /** `v` always computed as where its optional value is absent, when that differs from what it is where it is present. */
 const alwaysAbsent = (v: Extract<Value, { v: "when" }>): readonly Change<Value>[] =>
   codeOf(v.some) === codeOf(v.none) ? [] : [{ to: v.none, at: v.at, change: fallsBack(v) ? "always uses the fallback" : "always takes the value as absent" }];
@@ -106,6 +109,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "list": return value.items.length ? "[ ... ]" : "[]";
     case "join": return "[ ... ]";
     case "over": return GIVEN[value.how];
+    case "sort": return "a list sorted";
     case "reverse": return "a list reversed";
     case "flat": return "a list of lists flattened";
     case "at": return "an item read by position";
@@ -152,6 +156,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "pick": return swapped(v);
       case "is": return [negated(v)];
       case "over": return opposed(v);
+      case "sort": return [otherWay(v)];
       case "when": return alwaysAbsent(v);
       case "cases": return v.arms.flatMap((_, i) => asOtherwise(v, i));
       case "var":
@@ -175,14 +180,14 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     }
   };
 
-  /** The changes to the parts of `v`, as the whole of `v` with each. A `filter` that is one tag test keeps the other items when the test is negated, so that isn't a second change. */
+  /** The changes to the parts of `v`, as the whole of `v` with each. A `filter` that is one tag test keeps the other items when the test is negated, and a `sort` by one sorts the other way, so that isn't a second change. */
   const changesInside = (v: Value): readonly Change<Value>[] =>
     partsOf(v).flatMap((part, i) => {
-      const sameAsOpposed = v.v === "over" && v.how === "filter" && part === v.body && part.v === "is";
+      const sameAsOpposed = ((v.v === "over" && v.how === "filter") || v.v === "sort") && part === v.body && part.v === "is";
       return around(sameAsOpposed ? changesInside(part) : changesIn(part), (to) => mapParts(v, (x, place) => (place === i ? to : x)));
     });
 
-  /** Each `pick` in `v` swapped, each `is` negated, each `over` opposed, each `when` only its `none` side and each arm of a `cases` its `otherwise`, at any depth, as the whole of `v` with that change. */
+  /** Each `pick` in `v` swapped, each `is` negated, each `over` opposed, each `sort` the other way, each `when` only its `none` side and each arm of a `cases` its `otherwise`, at any depth, as the whole of `v` with that change. */
   const changesIn = (v: Value): readonly Change<Value>[] => [...ownChanges(v), ...changesInside(v)];
 
   /** The cases variable `name` can still be at `path`. */
@@ -215,6 +220,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
       case "list":
       case "join":
       case "over":
+      case "sort":
       case "reverse":
       case "flat":
       case "at":
@@ -497,7 +503,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
 /**
  * Every single change to `source` that keeps its types, in source order: each `return` given another
  * value of the return type, each `if` and `pick` with its sides swapped, each `is` negated, each `some`
- * and `every` in place of the other, each `filter` keeping the other items, each `when` only its `none` side,
+ * and `every` in place of the other, each `filter` keeping the other items, each `sort` the other way, each `when` only its `none` side,
  * each arm of a `cases` its `otherwise`, each `set` of a computed value left out, each `break` going on with its loop and each counted loop one round
  * shorter. None gives what `source` already gave.
  */

@@ -26,6 +26,7 @@ import {
   proveLaws,
   STRING_BEND_PATH,
   TRANSLATION_ALIASES,
+  usesAlias,
   type BendLaw,
   type FoundProof,
   type HostFn,
@@ -273,10 +274,8 @@ export const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), p
 export const files = nodeFiles(process.platform);
 export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend" };
 
-/** The translated module in a build whose laws use Int. */
-export const INT_MODULE = emitTranslatedModule(lowered.defs, "payments.ts", { ...o, int: "./int.bend" });
-/** What the files about `module` import: int.bend too when it does. */
-const importsOf = (module: string | undefined): TranslationImports => (module?.includes(` as ${INT_ALIAS}\n`) ? { ...o, int: "./int.bend" } : o);
+/** What the files about `laws` can import: int.bend too when a law uses Int, as the build ships it. */
+const importsOf = (laws: readonly BendLaw[]): TranslationImports => (usesAlias({ defs: [], laws }, INT_ALIAS) ? { ...o, int: "./int.bend" } : o);
 
 /** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
 export const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
@@ -303,7 +302,7 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
 /** Search for proofs of `laws` with the real Bend, counting the attempts, adding the body of each to `tried`, and naming the facts and defs Bend is asked to print. */
 export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => {
   const write = workspace(module);
-  const imports = importsOf(module);
+  const imports = importsOf(laws);
   const printed: string[] = [];
   const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): string | undefined => {
     const asked = body.join("\n").trim();
@@ -318,7 +317,7 @@ export const search = (laws: readonly BendLaw[], limit = LIMIT, module?: string,
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
 export const gate = (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): string => {
   const write = workspace(module);
-  const imports = importsOf(module);
+  const imports = importsOf(laws);
   write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", imports));
   write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", imports));
   const r = proveLaws(files, bend, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });

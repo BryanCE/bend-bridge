@@ -14,8 +14,8 @@ import { tagOfType, type KindReader, type Site } from "../read-types.ts";
 import type { SourceFile, TsProject } from "../ts-project.ts";
 import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-parameters.ts";
 
-/** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. */
-export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index" };
+/** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. */
+export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K };
 
 /**
  * What is in scope: host variable names by symbol id, each name's type and how it was declared, and the law they are in (undefined in a function).

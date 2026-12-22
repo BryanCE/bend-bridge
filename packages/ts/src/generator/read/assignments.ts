@@ -1,10 +1,10 @@
 /**
- * What gives a local a new value: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)` and `xs.reverse()` on a local's own array. Any other target is refused, with why.
+ * What gives a local a new value: `x = value`, `x.f = value`, `x += value`, `x++` and their like, and `xs.push(value)`, `xs.unshift(value)` and `xs.reverse()` on a local's own array, and `seen.add(value)` on a local `Set`. Any other target is refused, with why.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { Expression, Identifier, PropertyAccessExpression } from "typescript/ast";
+import type { CallExpression, Expression, Identifier, PropertyAccessExpression } from "typescript/ast";
 import { isBinaryExpression, isCallExpression, isElementAccessExpression, isIdentifier, isPropertyAccessExpression, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
@@ -14,6 +14,7 @@ import { arrayChanged, arrayReversed, type Change, fieldSet, refused, seenElsewh
 import { withField, withItems } from "./literals.ts";
 import { ARITHMETIC, calculating, COMPOUND, noArithmetic } from "./operators.ts";
 import { belowNat, forPlace, lifted, refuseOptional } from "./optional.ts";
+import { setAfterAdd, type SetLocal } from "./sets.ts";
 import { bare, fieldPathIn, methodIn, stepIn } from "./syntax.ts";
 import { unknownName } from "./values.ts";
 
@@ -82,8 +83,14 @@ export const rearrangementIn = (e: Expression): Rearrangement | undefined => {
   return how && isCallExpression(e) ? { array: bare(access.expression), how, given: [...e.arguments] } : undefined;
 };
 
-/** What `e` gives a new value, by an assignment or by changing an array in place; undefined when it does neither. */
-export const changedBy = (cx: Context, e: Expression, scope: Scope): Expression | undefined => assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.array;
+/** What the call `e` of `add` adds to; undefined for any other expression. */
+const addedTo = (e: Expression): Expression | undefined => {
+  const method = methodIn(e);
+  return method?.name.text === "add" ? bare(method.expression) : undefined;
+};
+
+/** What `e` gives a new value, by an assignment, by changing an array in place or by adding to a `Set`; undefined when it does none of those. */
+export const changedBy = (cx: Context, e: Expression, scope: Scope): Expression | undefined => assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.array ?? addedTo(e);
 
 /** What `assignment`, which `e` makes, gives a target of type `held`. TypeScript takes any number for any other, so `misfit` says why one of another type `k` is refused. */
 const given = async (cx: Context, e: Expression, assignment: Assignment, held: K, misfit: (k: K) => Advice | Promise<Advice>, scope: Scope): Promise<Value | undefined> => {
@@ -106,6 +113,12 @@ const localMisfit = async (cx: Context, target: Identifier, held: K, k: K): Prom
 const setTo = (cx: Context, e: Expression, name: string, value: Value, scope: Scope): Run => {
   scope.tested.delete(name);
   return { stmts: [{ s: "set", name, value, at: cx.where(e) }], scope };
+};
+
+/** What `e` does, a `seen.add(x)` on a line of its own. Nothing but its local holds the `Set`, so the local is given the items it has after that, `const` or not. */
+export const addToSet = async (cx: Context, e: CallExpression, on: Expression, set: SetLocal, scope: Scope): Promise<Run | undefined> => {
+  const value = await setAfterAdd(cx, e, on, set, scope);
+  return value && setTo(cx, e, set.name, value, scope);
 };
 
 /** What the call `e` does, which changes an array in place. Nothing but its local holds the array, so the local is given the array it is after that, `const` or not. */

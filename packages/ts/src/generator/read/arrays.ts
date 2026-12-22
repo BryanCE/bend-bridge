@@ -8,7 +8,7 @@ import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, ElementAccessExpression,Expression, Identifier, Node, PropertyAccessExpression } from "typescript/ast";
 import { isArrayLiteralExpression, isArrowFunction, isElementAccessExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPropertyAccessExpression, isSourceFile } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
-import type { K, Stmt, Value } from "@bend-bridge/core";
+import type { K, Stmt, Value, Where } from "@bend-bridge/core";
 import { textOf } from "./constants.ts";
 import { type Advice, bind, type Context, declOf, hold, kindName, type Local, membersAt, nameFor, nameIn, NAT, type Operand, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { reversalSeen } from "./fresh.ts";
@@ -333,6 +333,13 @@ const isListed = async (cx: Context, e: CallExpression, sought: Expression, k: K
 /** What each array method that looks for an item equal to its argument gives: whether there is one, or the position of the first. */
 const SEEKING = { includes: "some", indexOf: "findIndex" } as const;
 
+/** Whether an array has an item that `test` is true of (`some`), or the position of the first (`findIndex`). */
+export const itemWhere = (how: (typeof SEEKING)[keyof typeof SEEKING], { list, item: k }: Items, test: (item: Value) => Value | undefined, at: Where, scope: Scope): Value | undefined => {
+  const { name: item } = hold(scope, nameFor(k), { k, by: "const" });
+  const body = test({ v: "var", name: item, at });
+  return body && { v: "over", how, list, item, k, body, at };
+};
+
 /** `xs.includes(sought)` or `xs.indexOf(sought)`. */
 const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of: from, scope }) => {
   const token = `\`${name}\``;
@@ -341,21 +348,17 @@ const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of
   if (!items) return undefined;
   const { list, item: k } = items;
   const at = cx.where(e);
-  const itemWhere = (test: (item: Value) => Value | undefined): Value | undefined => {
-    const { name: item } = hold(scope, nameFor(k), { k, by: "const" });
-    const body = test({ v: "var", name: item, at });
-    return body && { v: "over", how: SEEKING[name], list, item, k, body, at };
-  };
+  const where = (test: (item: Value) => Value | undefined): Value | undefined => itemWhere(SEEKING[name], items, test, at, scope);
   if (declOf(cx, k)?.kind === "enum") {
     const tag = await textOf(cx, sought);
-    if (tag !== undefined) return itemWhere((of) => ({ v: "is", of, type: k, tags: [tag], at }));
+    if (tag !== undefined) return where((of) => ({ v: "is", of, type: k, tags: [tag], at }));
     const tags = name === "includes" ? tagsListed(list) : undefined;
     return tags ? isListed(cx, e, sought, k, tags, scope) : cx.refuse(e, ...noLiteral(token, k));
   }
   const read = await cx.read.operand(cx, sought, k, scope);
   if (!read) return undefined;
   const wanted = widened(read, k);
-  return itemWhere((value) => {
+  return where((value) => {
     const item = widened({ value, k }, wanted.k);
     const how = comparing(item.k, "eq");
     if (!how) return cx.refuse(e, ...noComparison(token, k));
