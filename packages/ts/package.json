@@ -71,7 +71,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "bun ../../node_modules/typescript/bin/tsc -b",
     "test": "bun test --parallel=5 --timeout=600000 test"
   }
 }

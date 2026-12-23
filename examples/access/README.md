@@ -12,7 +12,7 @@ bend-ts finds the proof of every law here.
 From the repository root:
 
 ```sh
-bun install
+bun install --os='*' --cpu='*'   # on Windows, run this from PowerShell, not WSL
 bun run build
 bun run --cwd examples/access build
 ```

@@ -22,4 +22,4 @@ for (const f of walk(ROOT).filter((f) => /\.(ts|json|md|bend)$/.test(f))) {
     n++;
   }
 }
-console.log(`renamed @bend-bridge -> @${to} in ${n} files; now run: bun install && bun run build && bun run test`);
+console.log(`renamed @bend-bridge -> @${to} in ${n} files; now run the install in CONTRIBUTING.md, then: bun run build && bun run test`);

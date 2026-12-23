@@ -29,7 +29,8 @@ in [docs/DESIGN.md](docs/DESIGN.md).
 ## Develop
 
 ```sh
-bun install && bun run test    # needs Bun 1.5+ and the bend binary (Linux/macOS, or WSL from Windows)
+bun install --os='*' --cpu='*'   # on Windows, run this from PowerShell, not WSL
+bun run test                     # needs Bun 1.5+ and the bend binary (Linux/macOS, or WSL from Windows)
 ```
 
 [CONTRIBUTING.md](CONTRIBUTING.md) · MIT License

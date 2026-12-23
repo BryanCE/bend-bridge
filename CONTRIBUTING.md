@@ -8,7 +8,7 @@ install it in WSL, and bend-bridge runs it through `wsl.exe`, so every command w
 PowerShell or WSL.
 
 ```sh
-bun install --os='*' --cpu='*'   # from Windows: one node_modules for Windows and WSL
+bun install --os='*' --cpu='*'   # on Windows, run this from PowerShell, not WSL: one node_modules serves both. If WSL installed last, delete every node_modules folder first
 bun run build      # tsc -b (TypeScript 7) -> packages/*/dist
 bun run test       # build, then every package's tests (about half an hour)
 bun check          # types (Bun's checker: packages, tests, scripts), then lint (.oxlintrc.json, with types)

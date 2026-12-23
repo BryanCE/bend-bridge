@@ -6,7 +6,7 @@
   "type": "module",
   "workspaces": ["packages/*", "examples/*"],
   "scripts": {
-    "build": "tsc -b",
+    "build": "bun node_modules/typescript/bin/tsc -b",
     "check": "bun scripts/check.ts",
     "clean": "bun scripts/clean.ts",
     "check:lf": "bun scripts/check-lf.ts",
