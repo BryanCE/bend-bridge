@@ -2,7 +2,7 @@
 
 bend-bridge's purpose: a developer with an existing TypeScript project points it at the functions
 that must be right and writes laws that name them. The function is written once, in TypeScript, and the
-app keeps running it. A change that breaks a law fails the build.
+app keeps running it. If a function breaks its law, the build fails: on the first build and on every one after.
 
 ## Where it stands
 
