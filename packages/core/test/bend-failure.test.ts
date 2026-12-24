@@ -1,10 +1,10 @@
 // Reading Bend's output: every shape comes from the real binary, so a new Bend that words one differently fails here.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { nodeBend } from "../src/bend.ts";
 import { neverEqual, readBendOutcome } from "../src/bend-failure.ts";
+import { bend } from "./real-bend.ts";
 
 const T = { timeout: 600_000 };
 
@@ -124,7 +124,6 @@ describe("two sides that can never be equal", () => {
 });
 
 describe("with the bend binary", () => {
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-failure-"));
   const write = (name: string, lines: readonly string[]) => writeFileSync(join(dir, name), [...lines, ""].join("\n"));
   const imports = ["import Base", "import ./types.bend as T", ""];

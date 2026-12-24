@@ -21,7 +21,7 @@ const TSC = join(REPO, "node_modules", "typescript", "bin", "tsc");
 if (!existsSync(CLI)) throw new Error("run `bun run build` first: the tests use the built dist/");
 
 /** The real bend, built once from the environment (these tests are a composition root). */
-export const BEND = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+export const BEND = nodeBend({ bendBin: process.env.BEND_BIN, path: process.env.PATH, home: homedir(), platform: process.platform });
 
 const walk = (dir: string): string[] =>
   readdirSync(dir).flatMap((n) => {

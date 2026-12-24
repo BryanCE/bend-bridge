@@ -48,5 +48,5 @@ export { mutantCode, mutantsOf, type Mutant } from "./mutate.ts";
 export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";
 export type { CheckAnswer, CheckerInput, GoalsAnswer, OpenGoal, ProofChecker, Refused } from "./proof-checker.ts";
 export { openBendChecker } from "./checker/bend-checker.ts";
-export { openLoadedChecker } from "./checker/loaded-checker.ts";
+export { openLoadedChecker, type CheckerThread } from "./checker/loaded-checker.ts";
 export { VENDORED_BEND_VERSION } from "./checker/version.ts";

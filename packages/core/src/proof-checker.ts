@@ -49,4 +49,6 @@ export type CheckerInput = {
   readonly imports: TranslationImports;
   /** The longest one check may take, in milliseconds. */
   readonly limit: number;
+  /** How many checks of the installed bend may run at once. */
+  readonly atOnce: number;
 };

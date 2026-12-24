@@ -4,16 +4,17 @@
  * @module
  */
 import { freshName } from "../bend-names.ts";
-import { type Expr, stringInBend } from "../bend-term.ts";
+import { literalOf } from "../bend-literals.ts";
+import type { Expr } from "../bend-term.ts";
 import { type Case, casesOf, casesOfType, ctorOf, MAYBE, tagsOf } from "../cases.ts";
 import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { type Cases, innerOf, kindOf, type Kinds, optionalOf, type OverItems, partName, presentOf, type Series, type Sort, sourceName, type Value, type Where } from "../host-ir.ts";
-import { type Decl, declOf, type K, NAT, NAT_MAX, type NumKind, type Problem, STRING, U32_MAX } from "../ir.ts";
+import { type Decl, declOf, type K, NAT, type Problem, STRING } from "../ir.ts";
 import { OPS } from "../ops.ts";
 import { type Bind, casesHere, type Is, isInBase, type Pick, type When } from "./reads.ts";
 import { after, type Bound, heldBy, partKnown, type Scope } from "./scope.ts";
-import { ABSENT, calling, integer, itemBefore, natural, NO_ITEMS, text, UNIT } from "./terms.ts";
+import { ABSENT, calling, itemBefore, NO_ITEMS, text, UNIT } from "./terms.ts";
 
 /** The Bend def name of a translated function, from its id; undefined when it isn't translated. */
 export type DefName = (id: string) => string | undefined;
@@ -53,13 +54,6 @@ export type ModuleCx = {
 export type ValueCx = ModuleCx & {
   readonly problems: Problem[];
   readonly lifted: LiftedValues | undefined;
-};
-
-/** For each number type whose literals are translated: its smallest and largest value, what it holds for messages, and a literal of it in Bend. */
-const WHOLE: Readonly<Partial<Record<NumKind, { readonly min: number; readonly max: number; readonly holds: string; readonly write: (n: number) => Expr }>>> = {
-  Nat: { min: 0, max: NAT_MAX, holds: "a Nat Bend can hold (a whole number from 0 to 2^48-1)", write: natural },
-  U32: { min: 0, max: U32_MAX, holds: "a U32 Bend can hold (a whole number from 0 to 2^32-1)", write: (n) => text(`${n}`) },
-  Int: { min: -NAT_MAX, max: NAT_MAX, holds: "an Int Bend can hold (a whole number from -(2^48-1) to 2^48-1)", write: integer },
 };
 
 /** What stands where a value has a problem. */
@@ -289,18 +283,8 @@ export const value = (cx: ValueCx, v: Value, want: K, scope: Scope): Expr => {
 };
 
 const literal = (cx: ValueCx, v: Extract<Value, { v: "lit" }>, want: K): Expr => {
-  const k = want.k === v.k.k ? want : v.k;
-  if (k.k === "bool" && typeof v.value === "boolean") return { t: "lit", text: v.value ? "True{}" : "False{}" };
-  const whole = k.k === "num" ? WHOLE[k.bend] : undefined;
-  if (k.k === "num" && whole && typeof v.value === "number") {
-    if (!Number.isSafeInteger(v.value) || v.value < whole.min || v.value > whole.max) return problem(cx, v.at, `${v.value} isn't ${whole.holds}`, "use a whole number in that range");
-    return whole.write(v.value);
-  }
-  if (k.k === "string" && typeof v.value === "string") {
-    const written = stringInBend(v.value);
-    return "literal" in written ? text(written.literal) : problem(cx, v.at, `this string literal has ${JSON.stringify(written.lone).slice(1, -1)}, half of a surrogate pair, and a Bend string holds whole characters`, "write the whole character, e.g. \"\\u{1F600}\"");
-  }
-  return problem(cx, v.at, `a ${k.k === "num" ? k.bend : k.k} literal isn't translated yet`, "pass the value in as a parameter");
+  const written = literalOf(want.k === v.k.k ? want : v.k, v.value);
+  return written.ok ? written.expr : problem(cx, v.at, written.problem, written.fix);
 };
 
 /** A value of type `k`, the smallest there is, to stand where no path gets but Bend asks for one. Undefined for a type with none that can be written: one of the types `around` it, or an F32. */

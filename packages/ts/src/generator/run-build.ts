@@ -91,7 +91,7 @@ export type Start = { readonly plan: Plan; readonly tools: Tools; readonly last:
  * comparison with the original, so a failed build leaves the app's side as it was. Throws {@link BuildError} when the build stops.
  */
 export async function runBuild(input: BuildInput, { plan, tools, last }: Start, { readApp, readingLine, selectedLines, stopAtProblems }: typeof ReadApp): Promise<BuildResult> {
-  const { config, configPath, configText, files, disk, hashes, bend, tsc, runTs, pkg, seed, isForced, log } = input;
+  const { config, configPath, configText, files, disk, hashes, bend, tsc, runTs, pkg, seed, startThread, checksAtOnce, isForced, log } = input;
   const { show } = plan;
   log(readingLine(plan));
   const { since, hashes: hashesOfRead } = await hashes.beforeReading();
@@ -133,7 +133,7 @@ export async function runBuild(input: BuildInput, { plan, tools, last }: Start, 
   stopAtMissing(files, plan);
 
   const steps = stepRecord(files, plan, [tools.bend, tools.build, config.verdict], isForced ? {} : (last?.steps ?? {}));
-  const proving: ProveTools = { files, bend, write, log, steps };
+  const proving: ProveTools = { files, bend, startThread, checksAtOnce, write, log, steps };
   const prove = async (): Promise<Proven> => {
     const own = plan.laws === undefined ? [] : [await proveOwnLaws(proving, plan, plan.laws)];
     const { found, status } = translation ? await proveTranslation(proving, plan, app, translation, libraries) : { found: [], status: undefined };

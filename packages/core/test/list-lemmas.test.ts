@@ -1,10 +1,10 @@
 // The List lemma library: Bend proves every law in list.bend, and every law the proof search rewrites with is there.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 import { bendLibrary, lemmasOf, libraryFile, shippedPath } from "../src/index.ts";
-import { nodeBend, type Files } from "../src/host.ts";
+import type { Files } from "../src/host.ts";
+import { bend } from "./real-bend.ts";
 
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
 
@@ -52,7 +52,6 @@ describe("list.bend", () => {
     expect(placed({ "/app/bend/list.bend": "type MyList:\n" })).toEqual({ path: "/app/bend/list.bend", taken: "a file of your own is there (bend-bridge's list.bend starts with `# bend-bridge List:`)" });
   });
 
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
     const { ok, out } = await bend.run([basename(LIST_BEND_PATH), flag], dirname(LIST_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");

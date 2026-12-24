@@ -2,7 +2,7 @@
 // (TypeScript today) reads `step` into; the output must be the Bend Bend itself proves and compiles.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
   bendLibrary,
@@ -37,8 +37,9 @@ import {
   type TypeSet,
   type Value,
 } from "../src/index.ts";
-import { nodeBend, nodeFiles, TRANSLATED_MARK } from "../src/host.ts";
+import { nodeFiles, TRANSLATED_MARK } from "../src/host.ts";
 import { COPIES } from "../src/lower/branches.ts";
+import { bend } from "./real-bend.ts";
 
 const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
@@ -207,7 +208,6 @@ describe("host IR -> Bend", () => {
   });
 
   describe("with the bend binary", () => {
-    const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
     const files = nodeFiles(process.platform);
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-translate-"));
     const write = (name: string, text: string) => writeFileSync(join(dir, name), text);
@@ -270,7 +270,6 @@ describe("host IR -> Bend", () => {
       ]);
       expect(proofStub(law, TRANSLATION_ALIASES.laws)).toEqual(["def L.refund_returns(state, h1):", "  {==}"]);
 
-      const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-given-"));
       const o = { types: "./types.bend", int: undefined, lemmas: undefined };
       writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
@@ -333,7 +332,6 @@ describe("host IR -> Bend", () => {
       };
       expect(printLaw(law).slice(1, -1)).toEqual(["  for +n: Nat", "  for +e: {n == 2n : Nat}", "  for s: @+at:Nat -> {Nat.is_le(at, n) == True{} : Bool}"]);
 
-      const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
       const file = join(mkdtempSync(join(tmpdir(), "bend-bridge-function-")), "law.bend");
       const prove = (statement: readonly string[]) => {
         writeFileSync(file, ["import Base", "", ...statement, "", "def holds_at_two(n, e, s):", "  s(2n)", ""].join("\n"));
@@ -357,7 +355,6 @@ describe("host IR -> Bend", () => {
   });
 
   describe("the shape of a function, checked by Bend", () => {
-    const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
     const files = nodeFiles(process.platform);
     const BOOL: K = { k: "bool" };
     const WAY: K = { k: "ref", name: "Way" };
@@ -2600,7 +2597,6 @@ describe("what the defs of a function need", () => {
   };
 
   const files = nodeFiles(process.platform);
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const o = { types: "./types.bend", int: undefined, lemmas: undefined };
   /** A folder that holds the module with `defs`, and the types it imports. */
   const written = (defs: readonly BendDef[], set: TypeSet = types): string => {

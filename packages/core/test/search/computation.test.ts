@@ -2,7 +2,8 @@
 // alone and through the three files the gate checks. The searches here ask the installed Bend, not the loaded checker.
 import { describe, expect, test } from "bun:test";
 import { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, findProofs, openBendChecker, proveLaws, type BendLaw, type K } from "../../src/index.ts";
-import { after, amountIsKept, bend, BOOL, computed, decls, EVENT, files, firstPayWins, inputFor, isPaid, law, LIMIT, lowered, madeUp, NAT, natLemmas, NO_EARLIER, o, of, paid, pending, ref, refund, refunded, refundOf, refundReturns, search, searchInstalled, STATE, T, v, workspace } from "./fixtures.ts";
+import { after, amountIsKept, BOOL, computed, decls, EVENT, files, firstPayWins, inputFor, isPaid, law, LIMIT, lowered, madeUp, NAT, natLemmas, NO_EARLIER, o, of, paid, pending, ref, refund, refunded, refundOf, refundReturns, search, searchInstalled, STATE, T, v, workspace } from "./fixtures.ts";
+import { bend } from "../real-bend.ts";
 
 /** Every body the search asks about for `l`, when Bend accepts none: a proof with one arm whole, and any other with its arms left open. */
 const tried = async (l: BendLaw, limit = LIMIT): Promise<string[]> => {

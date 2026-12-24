@@ -1,10 +1,10 @@
 // The Map library: Bend proves every law in map.bend, and every law the proof search rewrites with is there.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 import { bendLibrary, lemmasOf, libraryFile, shippedPath } from "../src/index.ts";
-import { nodeBend, type Files } from "../src/host.ts";
+import type { Files } from "../src/host.ts";
+import { bend } from "./real-bend.ts";
 
 const MAP_BEND_PATH = shippedPath(bendLibrary("maps"));
 
@@ -33,7 +33,6 @@ describe("map.bend", () => {
     expect(placed({ "/app/bend/map.bend": "type MyMap:\n" })).toEqual({ path: "/app/bend/map.bend", taken: "a file of your own is there (bend-bridge's map.bend starts with `# bend-bridge Map:`)" });
   });
 
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
     const { ok, out } = await bend.run([basename(MAP_BEND_PATH), flag], dirname(MAP_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");

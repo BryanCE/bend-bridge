@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "composite": false,
+    "declaration": false,
+    "rewriteRelativeImportExtensions": false,
+    "types": ["node"],
+    "paths": { "@bend-bridge/ts": ["../packages/ts/dist/runtime/index.d.ts"] }
+  },
+  "include": ["ts"]
+}

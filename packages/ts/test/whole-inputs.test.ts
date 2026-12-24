@@ -74,8 +74,8 @@ const INPUT = { bend: { version: () => Promise.resolve("2.0.41") }, pkg: { name:
 const placeOf = (files: ReadonlyMap<string, string>): Pick<Files, "read" | "real"> => ({ read: (f) => files.get(f), real: (f) => f });
 
 /** The whole key of a build of {@link APP} that started reading at 100, or why there is none. */
-const keyOfApp = async (look = lookOf(APP, LINKS), since: number | undefined = 100): Promise<Whole | string> =>
-  wholeOf(look, plan, await toolsOf(INPUT), { program: PROGRAM }, { bend: bendInputs(placeOf(APP), plan), outputs: [], since });
+const keyOfApp = async (look = lookOf(APP, LINKS)): Promise<Whole | string> =>
+  wholeOf(look, plan, await toolsOf(INPUT), { program: PROGRAM }, { bend: bendInputs(placeOf(APP), plan), outputs: [], since: 100 });
 const isKey = (whole: Whole | string): Whole => {
   if (typeof whole === "string") throw new Error(whole);
   return whole;
@@ -162,7 +162,7 @@ describe("the key of a whole build", () => {
   });
 
   test("there is none when the disk has no time, or TypeScript says nothing of what it asks", async () => {
-    expect(await keyOfApp(lookOf(APP, LINKS), undefined)).toBeString();
+    expect(await wholeOf(lookOf(APP, LINKS), plan, await toolsOf(INPUT), { program: PROGRAM }, { bend: [], outputs: [], since: undefined })).toBeString();
     const silent = { files: PROGRAM.files, asked: { read: [], listed: [], looked: [] }, texts: PROGRAM.texts };
     expect(await wholeOf(lookOf(APP, LINKS), plan, await toolsOf(INPUT), { program: silent }, { bend: [], outputs: [], since: 100 })).toBeString();
   });
@@ -235,6 +235,8 @@ test("a tag, and a use of the runtime's `law`, from the package or from a file o
     "/app/lib/passed-on.ts": ['export { law } from "@bend-bridge/ts";', 1, LAW],
     "/app/lib/later.ts": ['const load = async () => {\n  const { law: rule } = await import("@bend-bridge/ts");\n};', 2, LAW],
     "/app/lib/all-of-it.ts": ['export * from "@bend-bridge/ts";', 1, LAW],
+    "/app/lib/all-by-name.ts": ['export * as bend from "@bend-bridge/ts";', 1, LAW],
+    "/app/lib/all-of-kit.ts": ['export * from "../src/kit.ts";', 1, LAW],
     // The app's own file gives `law` by another name, as its default, whole, or by a name tsconfig.json gives the file.
     "/app/lib/kit.ts": ['import { eq } from "x";\nimport { claim } from "../src/kit.ts";', 2, LAW],
     "/app/lib/kit-by-default.ts": ['import told from "../src/rule";', 1, LAW],

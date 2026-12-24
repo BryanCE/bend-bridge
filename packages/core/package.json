@@ -35,6 +35,7 @@
     "./list.bend": "./bend/list.bend",
     "./map.bend": "./bend/map.bend",
     "./nat.bend": "./bend/nat.bend",
+    "./sized.bend": "./bend/sized.bend",
     "./string.bend": "./bend/string.bend",
     "./package.json": "./package.json"
   },

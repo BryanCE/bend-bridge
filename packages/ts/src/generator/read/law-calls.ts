@@ -156,6 +156,12 @@ const takes = (st: ImportDeclaration | ExportDeclaration, name: string): boolean
   return names !== undefined && (isNamedImports(names) || isNamedExports(names)) && names.elements.some((one) => taken(one) === name);
 };
 
+/** An `export *`, which gives a module's names without saying them. */
+const EXPORTS_ALL = /\bexport\b[^;'"]*\*/;
+
+/** Whether {@link lawTakenIn} could find something in a file with this `text`. Most hold nothing, and only one that could is parsed. */
+export const couldTakeLaw = (text: string, { mark, name }: LawSource): boolean => text.includes(mark) && (name === "default" || text.includes(name) || EXPORTS_ALL.test(text));
+
 /**
  * Where `file` first takes `law` from `source`, told without the checker: by its name, under any other, or from the whole module.
  * Which of its values is the module isn't followed, so in a file that has all of it, `law` read from anything counts.

@@ -1,12 +1,12 @@
 // Reading Bend's terms and rewriting with a lemma: the steps written here are accepted by the real Bend.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeBend } from "../src/bend.ts";
 import { readBendOutcome } from "../src/bend-failure.ts";
 import { lemmasOf, natOf, printedLemma, readTerm, rewriteWith, showTerm, type Goal, type Lemma, type Side, type Term } from "../src/bend-read.ts";
+import { bend } from "./real-bend.ts";
 
 const T = { timeout: 600_000 };
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
@@ -166,7 +166,6 @@ describe("one rewrite", () => {
 });
 
 describe("with the bend binary", () => {
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-read-"));
   copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
   writeFileSync(join(dir, "module.bend"), [

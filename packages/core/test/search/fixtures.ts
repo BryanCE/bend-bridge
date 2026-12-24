@@ -1,7 +1,7 @@
 // What the proof search's tests share: a payments module as host IR, laws about it, a search over Bend's own checker or a made-up one, and a gate that runs the installed Bend.
 import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { presentOf } from "../../src/host-ir.ts";
@@ -44,7 +44,8 @@ import {
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
-import { checksAtOnce, nodeBend, nodeFiles } from "../../src/host.ts";
+import { checksAtOnce, nodeFiles, startThread } from "../../src/host.ts";
+import { bend } from "../real-bend.ts";
 
 const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
 const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
@@ -465,8 +466,6 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 // --- the real Bend -------------------------------------------------------------
 
-const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
-export const bend = nodeBend(place);
 /** Lets as many searches run at once as a build runs checks: each has a checker of its own. */
 const inTurn = atMost(checksAtOnce());
 export const files = nodeFiles(process.platform);
@@ -506,7 +505,7 @@ const CHECK_LIMIT = 120_000;
 /** What a checker of `module` is opened on, for proofs of `laws`, in a folder of its own. */
 export const inputFor = (laws: readonly BendLaw[], module?: Module): CheckerInput => {
   const folder = dirname(workspace(module)("payments.txt", ""));
-  return { files, bend: bend.run, folder, module: "./payments-ts.bend", imports: importsOf(laws), limit: CHECK_LIMIT };
+  return { files, bend: bend.run, folder, module: "./payments-ts.bend", imports: importsOf(laws), limit: CHECK_LIMIT, atOnce: checksAtOnce() };
 };
 
 /** A search for proofs of `laws` over the checker `open` gives, counting the proofs it asks about, adding the body of each to `tried`, and naming the facts and defs it asks the type of. */
@@ -536,7 +535,7 @@ const searchOver = (open: (input: CheckerInput) => ProofChecker) =>
   });
 
 /** A search over Bend's checker as a build has it, loaded once. */
-export const search = searchOver(openLoadedChecker);
+export const search = searchOver((input) => openLoadedChecker(input, startThread));
 /** The same search over the installed Bend. */
 export const searchInstalled = searchOver(openBendChecker);
 

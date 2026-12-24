@@ -14,6 +14,7 @@
  */
 export { filesBehind, isOurs, TRANSLATED_MARK } from "./bend-files.ts";
 export { BendNotFoundError, checksAtOnce, nodeBend, type BendPlace, type InstalledBend } from "./bend.ts";
+export { startThread } from "./bend-thread.ts";
 export { nodeDisk, nodeFiles, textOf } from "./node-files.ts";
 export { PASSING, writerOf } from "./passing-files.ts";
 export { bendStepKey, digestOf, digestOfText } from "./step-key.ts";

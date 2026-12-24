@@ -18,6 +18,7 @@
  * @module
  */
 import { basename, resolve } from "node:path";
+import type { CheckerThread } from "@bend-bridge/core";
 import type { Disk, Files, InstalledBend } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import type { RunTs } from "./checks.ts";
@@ -64,6 +65,10 @@ export type BuildInput = CheckInput & {
   readonly turn: (onWait: (id: number) => void) => Promise<Turn>;
   /** Whether the process `id` is there: what one that isn't left behind is removed. */
   readonly isRunning: (id: number) => boolean;
+  /** Starts a thread that holds Bend's checker. */
+  readonly startThread: () => CheckerThread;
+  /** How many checks of the installed bend may run at once on this machine. */
+  readonly checksAtOnce: number;
   /** Run every step, whatever the last build left. */
   readonly isForced: boolean;
   readonly log: (line: string) => void;

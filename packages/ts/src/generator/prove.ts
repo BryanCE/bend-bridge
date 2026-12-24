@@ -28,6 +28,7 @@ import {
 } from "@bend-bridge/core";
 import type { Files, InstalledBend } from "@bend-bridge/core/host";
 import { importsFrom, lemmaPool, statementsOf, type PlacedLibrary, type Write } from "./bend-side.ts";
+import type { BuildInput } from "./build.ts";
 import { BuildError, listed } from "./build-error.ts";
 import type { Plan } from "./plan.ts";
 import type { AppReading } from "./read-app.ts";
@@ -40,7 +41,7 @@ import { relativeSpecifier } from "./ts-text.ts";
 const CHECK_LIMIT = 60_000;
 
 /** What proving uses. */
-export type ProveTools = { readonly files: Files; readonly bend: InstalledBend; readonly write: Write; readonly log: (line: string) => void; readonly steps: StepRecord };
+export type ProveTools = Pick<BuildInput, "startThread" | "checksAtOnce"> & { readonly files: Files; readonly bend: InstalledBend; readonly write: Write; readonly log: (line: string) => void; readonly steps: StepRecord };
 
 /** The headline of each way the proof gate stops a build. */
 const PROOF_STOP: Record<"bare-constructor" | "failed" | "verdict-failed" | "timed-out", (lawsFile: string) => string> = {
@@ -137,13 +138,13 @@ export async function proveTranslation(tools: ProveTools, plan: Plan, { types, f
  * Give `use` the checker the search asks, and the installed Bend that confirms what it calls false, and close them after. The checker
  * bend-ts holds is one version of Bend's: where another is installed, the search asks that one, as the gate will.
  */
-async function withCheckers<R>({ files, bend, log }: ProveTools, { translation: { module } }: Plan, imports: ReturnType<typeof importsFrom>, use: (checkers: { readonly checker: ProofChecker; readonly installed: ProofChecker }) => Promise<R>): Promise<R> {
-  const input = { files, bend: bend.run, folder: dirname(module), module: `./${basename(module)}`, imports, limit: CHECK_LIMIT };
+async function withCheckers<R>({ files, bend, startThread, checksAtOnce, log }: ProveTools, { translation: { module } }: Plan, imports: ReturnType<typeof importsFrom>, use: (checkers: { readonly checker: ProofChecker; readonly installed: ProofChecker }) => Promise<R>): Promise<R> {
+  const input = { files, bend: bend.run, folder: dirname(module), module: `./${basename(module)}`, imports, limit: CHECK_LIMIT, atOnce: checksAtOnce };
   const version = await bend.version();
   const isSame = version === VENDORED_BEND_VERSION;
   if (!isSame) log(`    Bend ${version} is installed and bend-ts holds the checker of Bend ${VENDORED_BEND_VERSION}, so the search asks the installed one, which is slower`);
   const installed = openBendChecker(input);
-  const checker = isSame ? openLoadedChecker(input) : installed;
+  const checker = isSame ? openLoadedChecker(input, startThread) : installed;
   try {
     return await use({ checker, installed });
   } finally {

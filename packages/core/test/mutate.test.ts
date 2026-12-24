@@ -2,13 +2,14 @@
 // every one is still a function Bend accepts.
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { declsByName, emitBend, emitTranslatedModule, lowerFunctions, compileModule, type HostFn, type K, type Stmt, type TypeSet, type Value } from "../src/index.ts";
-import { nodeBend, nodeFiles } from "../src/host.ts";
+import { nodeFiles } from "../src/host.ts";
 import { mutantsOf, type Mutant } from "../src/mutate.ts";
 import type { OpName } from "../src/ops.ts";
 import { runHost } from "../src/run-host.ts";
+import { bend } from "./real-bend.ts";
 
 const T = { timeout: 600_000 };
 const NAT: K = { k: "num", bend: "Nat" };
@@ -80,7 +81,7 @@ async function refused(mutants: readonly Mutant[], called: readonly HostFn[] = [
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-mutate-"));
   writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
   writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int: undefined, lemmas: undefined }));
-  const compiled = await compileModule(nodeFiles(process.platform), nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }).run, join(dir, "m.bend"));
+  const compiled = await compileModule(nodeFiles(process.platform), bend.run, join(dir, "m.bend"));
   return compiled.ok ? [] : [compiled.output];
 }
 

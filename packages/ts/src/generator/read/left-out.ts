@@ -12,7 +12,7 @@ import { sourcesOf } from "../files-under.ts";
 import type { Plan } from "../plan.ts";
 import { isLawsFile, listed } from "../select.ts";
 import type { AppFile, SourceFile, TsProject } from "../ts-project.ts";
-import { type LawSource, lawTakenIn } from "./law-calls.ts";
+import { couldTakeLaw, type LawSource, lawTakenIn } from "./law-calls.ts";
 import { isTagged, placeAt, strayTags } from "./syntax.ts";
 
 /** Where the files are: what a folder and a file hold, and which paths are one file. */
@@ -39,7 +39,7 @@ const taggedIn = (file: SourceFile, tag: string): number | undefined => {
 };
 
 /** Whether the text of a file could hold one of the marks. Most hold none, and only one that could is parsed. */
-const couldHold = ({ text }: AppFile, { tag, laws }: Marks): boolean => text.includes(`@${tag}`) || laws.some(({ mark, name }) => text.includes(mark) && (name === "default" || text.includes(name)));
+const couldHold = ({ text }: AppFile, { tag, laws }: Marks): boolean => text.includes(`@${tag}`) || laws.some((source) => couldTakeLaw(text, source));
 
 const problemAt = (where: string, lost: string, fix: string): Problem => ({ where, problem: `your tsconfig.json leaves this file out, ${lost}`, fix });
 

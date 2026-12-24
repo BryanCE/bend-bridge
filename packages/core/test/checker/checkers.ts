@@ -1,12 +1,13 @@
 // The two checkers over one translated module, and what the tests ask both of.
 import { cpSync, mkdtempSync, readdirSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bendLibrary, shippedPath, type CheckerInput } from "../../src/index.ts";
-import { nodeBend, nodeFiles } from "../../src/host.ts";
+import { checksAtOnce, nodeFiles } from "../../src/host.ts";
+import { bend } from "../real-bend.ts";
 
 export const files = nodeFiles(process.platform);
-export const installed = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }).run;
+export const installed = bend.run;
 
 /** A new folder with the Bend files of `folders`, each in this folder, and the libraries they import. */
 export function moduleFolder(...folders: readonly string[]): string {
@@ -24,4 +25,5 @@ export const inputFor = (folder: string, bend = installed, limit = 120_000): Che
   module: "./proven-ts.bend",
   imports: { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" },
   limit,
+  atOnce: checksAtOnce(),
 });

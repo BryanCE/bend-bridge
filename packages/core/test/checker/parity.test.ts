@@ -6,6 +6,7 @@ import { ATTEMPT_FILE } from "../../src/checker/attempt.ts";
 import { loadBook } from "../../src/checker/loaded-book.ts";
 import { sourcesOf } from "../../src/checker/sources.ts";
 import { openBendChecker, openLoadedChecker, type BendLaw, type FoundProof, type ProofChecker } from "../../src/index.ts";
+import { startThread } from "../../src/host.ts";
 import { files, inputFor, installed, moduleFolder } from "./checkers.ts";
 import recorded from "./recorded.json" with { type: "json" };
 import { askedBy, lawOf, readLaw, type Asked } from "./recorded.ts";
@@ -16,7 +17,7 @@ const TIMEOUT = 600_000;
 const appOf = (app: keyof typeof recorded.checks) => {
   const input = inputFor(moduleFolder(app));
   const checks = recorded.checks[app].map((ids): Asked => askedBy(ids.map((id) => recorded.laws[id] ?? "")));
-  const loaded = openLoadedChecker({ ...input, bend: () => Promise.reject(new Error("the loaded checker asked the installed Bend")) });
+  const loaded = openLoadedChecker({ ...input, bend: () => Promise.reject(new Error("the loaded checker asked the installed Bend")) }, startThread);
   return { app, checks, loaded, real: openBendChecker(input) };
 };
 const APPS = [appOf("flags"), appOf("history")];

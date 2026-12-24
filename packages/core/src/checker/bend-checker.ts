@@ -7,7 +7,6 @@ import { basename, dirname, join } from "node:path";
 import { atMost } from "../at-most.ts";
 import { readBendOutcome } from "../bend-failure.ts";
 import { freshName } from "../bend-names.ts";
-import { checksAtOnce } from "../bend.ts";
 import type { BendLaw } from "../bend-term.ts";
 import type { FoundProof } from "../proof.ts";
 import type { CheckAnswer, CheckerInput, GoalsAnswer, OpenGoal, ProofChecker, Refused } from "../proof-checker.ts";
@@ -56,11 +55,11 @@ export const typesBy = (check: ProofChecker["check"]): ProofChecker["typeOf"] =>
   return answer.kind === "refused" && answer.outcome.kind === "mismatch" ? answer.outcome.context.find(({ name }) => name === local)?.type : undefined;
 };
 
-/** Checks each attempt with the installed Bend, as many at once as the machine takes. */
+/** Checks each attempt with the installed Bend, `atOnce` of them at once. */
 export function openBendChecker(input: CheckerInput): ProofChecker {
-  const { files, bend, folder, limit } = input;
+  const { files, bend, folder, limit, atOnce } = input;
   const layout = layoutOf(input);
-  const inTurn = atMost(checksAtOnce());
+  const inTurn = atMost(atOnce);
   const check: ProofChecker["check"] = (law, body, proven) => inTurn(async (): Promise<CheckAnswer> => {
     const attempt = layout.attempt(law, body, proven);
     const at = files.passing(join(folder, ATTEMPT_FILE));

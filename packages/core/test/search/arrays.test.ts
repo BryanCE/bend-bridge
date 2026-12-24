@@ -2,7 +2,7 @@
 // their list, and the laws a developer would write about them, found with the lemmas the build uses.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
@@ -33,7 +33,8 @@ import {
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
-import { checksAtOnce, nodeBend, nodeFiles } from "../../src/host.ts";
+import { checksAtOnce, nodeFiles, startThread } from "../../src/host.ts";
+import { bend } from "../real-bend.ts";
 
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
 const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
@@ -123,8 +124,6 @@ const onceCompleted = (name: string, f: HostFn, rhs: Value): BendLaw => lawOf(na
 const noTasks: Value = { v: "list", k: TASK, items: [], at };
 
 describe("laws about array methods", () => {
-  const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
-  const bend = nodeBend(place);
   /** Lets as many searches run at once as a build runs checks: each has a checker of its own. */
   const inTurn = atMost(checksAtOnce());
   const files = nodeFiles(process.platform);
@@ -149,7 +148,7 @@ describe("laws about array methods", () => {
   };
 
   const search = (law: BendLaw) => inTurn(async () => {
-    const checker = openLoadedChecker({ files, bend: bend.run, folder: dirname(workspace()("tasks.txt", "")), module: "./tasks-ts.bend", imports, limit: 120_000 });
+    const checker = openLoadedChecker({ files, bend: bend.run, folder: dirname(workspace()("tasks.txt", "")), module: "./tasks-ts.bend", imports, limit: 120_000, atOnce: checksAtOnce() }, startThread);
     try {
       return await findProofs({ laws: [law], decls, lemmas, earlier: new Map(), checker, roles: rolesOf(lowered.defs), limit: LIMIT });
     } finally {

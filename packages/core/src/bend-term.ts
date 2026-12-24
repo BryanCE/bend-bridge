@@ -39,8 +39,14 @@ export type LiftedRole =
 /** What a def is for: a host function itself, a side or condition of a law, the recursive def `walk` of a function that calls itself in a loop and the type `out` of what that returns, or one lifted out of any of them. */
 export type DefRole = "function" | "side" | "walk" | "out" | LiftedRole;
 
-/** A def: its doc lines (printed as `#` comments), what it is for, name, parameters, result type and body. */
-export type BendDef = { readonly doc: readonly string[]; readonly role: DefRole; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail };
+/**
+ * A def: its doc lines (printed as `#` comments), what it is for, name, parameters, result type and body. The compiler also says which parameter it matches first, `matches`, where
+ * it starts with a `match` on one, and for a def that runs itself which parameters are different from one round to the next, `changes`, in order.
+ */
+export type BendDef = {
+  readonly doc: readonly string[]; readonly role: DefRole; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail;
+  readonly matches?: string; readonly changes?: readonly string[];
+};
 
 /** A law: `lhs == rhs` of Bend type `type`, for every value of its parameters that makes each `Bool` in `given` true. No parameter has a name in {@link hypothesesOf}. */
 export type BendLaw = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly given: readonly Expr[]; readonly lhs: Expr; readonly rhs: Expr; readonly type: string };

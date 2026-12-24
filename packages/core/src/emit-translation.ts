@@ -26,8 +26,8 @@ const IMPORTED: readonly { readonly as: LibraryKey | "types" | "module"; readonl
   ...librariesShipped("translated"),
 ];
 
-/** Where the types file and the libraries this build ships are, relative to the file that imports them: int.bend as `int`, map.bend as `maps`, nat.bend as `lemmas`, string.bend as `strings`, list.bend as `lists`. */
-export type TranslationImports = { readonly types: string; readonly int: string | undefined; readonly maps?: string | undefined; readonly lemmas: string | undefined; readonly strings?: string | undefined; readonly lists?: string | undefined };
+/** Where the types file and the libraries this build ships are, relative to the file that imports them: int.bend as `int`, map.bend as `maps`, sized.bend as `sized`, nat.bend as `lemmas`, string.bend as `strings`, list.bend as `lists`. */
+export type TranslationImports = { readonly types: string; readonly int: string | undefined; readonly maps?: string | undefined; readonly sized?: string | undefined; readonly lemmas: string | undefined; readonly strings?: string | undefined; readonly lists?: string | undefined };
 
 /** The files one generated file can import: `module` is the translated module it is about, when it is about one. */
 type Importable = TranslationImports & { readonly module?: string };

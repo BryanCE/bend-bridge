@@ -4,13 +4,13 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bendLibrary, INT_ALIAS, shippedPath, TRANSLATION_ALIASES } from "../src/bend-libraries.ts";
-import { nodeBend } from "../src/bend.ts";
 import { stringInBend } from "../src/bend-term.ts";
 import type { K } from "../src/ir.ts";
 import { OPS, type OpName } from "../src/ops.ts";
+import { bend } from "./real-bend.ts";
 
 const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
@@ -130,7 +130,6 @@ test("the Int rows give JavaScript's answers, below zero and at zero too", () =>
 });
 
 describe("the ops table agrees with Bend", () => {
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
 
   /** What the compiled program printing `[calls]` as a `List<type>` prints. */
   const printed = async (type: string, calls: readonly string[]): Promise<string> => {

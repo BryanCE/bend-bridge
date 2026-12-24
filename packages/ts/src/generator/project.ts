@@ -12,7 +12,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { digestOf, nodeBend, nodeDisk, nodeFiles, type Disk, type Files } from "@bend-bridge/core/host";
+import { checksAtOnce, digestOf, nodeBend, nodeDisk, nodeFiles, startThread, type Disk, type Files } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import { build, checkBuild, type BuildInput, type BuildResult, type CheckInput } from "./build.ts";
 import type { RunTs } from "./checks.ts";
@@ -152,7 +152,7 @@ async function inProject<Result>(named: string | undefined, { isForced, isOnlyLo
       files,
       disk,
       hashes,
-      bend: nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }),
+      bend: nodeBend({ bendBin: process.env.BEND_BIN, path: process.env.PATH, home: homedir(), platform: process.platform }),
       tsc: found.tsc,
       typescript: fieldsOf(join(dirname(found.tsc), "..", "package.json")).version ?? found.tsc,
       pkg: { ...ownPackage(), digest: () => codeDigest(disk.list, hashes.now()) },
@@ -188,7 +188,7 @@ export const buildProject = (configPath?: string, { log = () => undefined, isFor
       await sweep(disk.list, files, [dirname(notes)], isRunning);
       return takeTurn({ path: `${notes}.lock`, id: process.pid, create, files, isRunning, sleep }, onWait);
     };
-    return build({ ...project, runTs: tsRunner(), turn, isRunning, isForced, log });
+    return build({ ...project, runTs: tsRunner(), turn, isRunning, startThread, checksAtOnce: checksAtOnce(), isForced, log });
   });
 
 /** One run of `exe` on `file`; undefined when there is no such program on PATH. */

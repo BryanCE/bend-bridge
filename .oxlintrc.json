@@ -166,7 +166,11 @@
             "paths": [
               { "name": "node:fs", "message": "Take a Files (from @bend-bridge/core/host) as a parameter; only the adapters and composition roots touch the disk." },
               { "name": "node:child_process", "message": "Take a Bend (from @bend-bridge/core/host) as a parameter; only the adapters start programs." },
-              { "name": "node:os", "message": "Read the machine at the composition root and pass what you need." }
+              { "name": "node:os", "message": "Read the machine at the composition root and pass what you need." },
+              { "name": "node:worker_threads", "message": "Take what starts the thread as a parameter; only bend-thread.ts starts one." }
+            ],
+            "patterns": [
+              { "regex": "^\\.{1,2}/(.*/)?(bend|bend-thread|node-files|host)\\.ts$", "message": "This touches the machine: take what you need of it as a parameter, built at the composition root (generator/project.ts)." }
             ]
           }
         ],
@@ -187,6 +191,9 @@
     {
       "files": [
         "packages/core/src/bend.ts",
+        "packages/core/src/bend-thread.ts",
+        "packages/core/src/checker/worker.ts",
+        "packages/core/src/host.ts",
         "packages/core/src/node-files.ts",
         "packages/ts/src/bin.ts",
         "packages/ts/src/cli.ts",
@@ -196,6 +203,15 @@
       "rules": {
         "no-restricted-imports": "off",
         "no-restricted-globals": "off"
+      }
+    },
+    {
+      "files": [
+        "cases/ts/**"
+      ],
+      "rules": {
+        "typescript/no-inferrable-types": "off",
+        "import/no-default-export": "off"
       }
     },
     {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { tmpdir } from "node:os";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import {
   bendLibrary,
   emitBend,
@@ -21,6 +21,7 @@ import {
 } from "../src/index.ts";
 import { bendFilesFrom } from "../src/bend-files.ts";
 import { BendNotFoundError, bendStepKey, filesBehind, nodeBend, nodeDisk, nodeFiles, writerOf, type StartBend, type Files } from "../src/host.ts";
+import { bend } from "./real-bend.ts";
 
 const [INT_BEND_PATH, NAT_BEND_PATH] = [shippedPath(bendLibrary("int")), shippedPath(bendLibrary("lemmas"))];
 
@@ -361,7 +362,6 @@ describe("scanBend", () => {
 
 describe("with the bend binary", () => {
   // This test file is a composition root: the real bend and disk, built once from the environment.
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const files = nodeFiles(process.platform);
 
   test("bend is found and reports a version", async () => {
@@ -473,7 +473,6 @@ describe("the build steps, on the Files and Bend they are given", () => {
   test("the gate never runs a laws file's main, whose output could pass for a verdict", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-gate-"));
     writeFileSync(join(dir, "LAWS.bend"), 'import Base\nlaw bad:\n  {1n == 2n : Nat}\n@unsafe\ndef bad():\n  bad()\ndef main() -> String:\n  "ALL PROOFS CHECK"\n');
-    const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
     expect(await proveLaws(nodeFiles(process.platform), bend.run, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
   }, 600_000);
 
@@ -630,27 +629,22 @@ describe("nodeBend: a bend that never answers", () => {
     return file;
   };
   const hung = program("hung/bend", "exec /bin/sleep 60");
-  /** What `ask` gives with nothing but `folder` on PATH. */
-  const onPath = async <Got>(folder: string, ask: () => Promise<Got>): Promise<Got> => {
-    const before = process.env.PATH;
-    process.env.PATH = folder;
-    try {
-      return await ask();
-    } finally {
-      process.env.PATH = before;
-    }
-  };
-
   test("the next one is asked", async () => {
     program("home/.bend/bin/bend", 'echo "bend 9.8.7"');
-    const bend = nodeBend({ bendBin: hung, home: join(dir, "home"), platform: "linux" }, 300);
-    expect(await onPath(dir, bend.version)).toBe("9.8.7");
+    const bend = nodeBend({ bendBin: hung, path: dir, home: join(dir, "home"), platform: "linux" }, 300);
+    expect(await bend.version()).toBe("9.8.7");
   }, 20_000);
 
   test("with no other, the error names it, also when it was found on PATH", async () => {
-    const bend = nodeBend({ bendBin: undefined, home: dir, platform: "linux" }, 300);
-    const stopped = await onPath(dirname(hung), () => bend.version().catch((error: unknown) => error));
+    const bend = nodeBend({ bendBin: undefined, path: dirname(hung), home: dir, platform: "linux" }, 300);
+    const stopped = await bend.version().catch((error: unknown) => error);
     expect(stopped).toBeInstanceOf(BendNotFoundError);
     expect(String(stopped)).toContain(`gave no answer in 0.3 s from ${hung}.`);
+  }, 20_000);
+
+  test("a later one on PATH is asked where the first gives no version", async () => {
+    program("second/bend", 'echo "bend 1.2.3"');
+    const path = ["", join(dir, "missing"), dirname(hung), join(dir, "second")].join(delimiter);
+    expect(await nodeBend({ bendBin: undefined, path, home: dir, platform: "linux" }, 300).version()).toBe("1.2.3");
   }, 20_000);
 });

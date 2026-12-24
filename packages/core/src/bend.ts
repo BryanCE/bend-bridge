@@ -10,7 +10,7 @@
 import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve as absolute } from "node:path";
 import type { Readable } from "node:stream";
 import type { BendRun, StartBend } from "./workspace.ts";
 
@@ -19,8 +19,8 @@ export class BendNotFoundError extends Error {
   override readonly name = "BendNotFoundError";
 }
 
-/** Where to look for bend: the environment variable and home folder it is found by, and the platform. */
-export type BendPlace = { readonly bendBin: string | undefined; readonly home: string; readonly platform: NodeJS.Platform };
+/** Where to look for bend: the environment variables BEND_BIN and PATH, the home folder, and the platform. */
+export type BendPlace = { readonly bendBin: string | undefined; readonly path: string | undefined; readonly home: string; readonly platform: NodeJS.Platform };
 
 /** How to start bend: the program to spawn, and the arguments that go before bend's own. */
 type BendCommand = { readonly exe: string; readonly prefix: readonly string[] };
@@ -41,12 +41,15 @@ function wslBend(): BendCommand | undefined {
   return path ? { exe: "wsl.exe", prefix: ["-e", path] } : undefined;
 }
 
+/** The files that `program` names, best first: itself, or for a bare `bend` each one in a folder of `path`. */
+const filesNamed = (program: string, path = ""): readonly string[] =>
+  (program === "bend" ? path.split(delimiter).filter((folder) => folder !== "").map((folder) => join(folder, program)) : [program]).map((file) => absolute(file)).filter((file) => existsSync(file));
+
 /** The ways to start bend at `place`, best first. */
-const candidates = ({ bendBin, home, platform }: BendPlace): BendCommand[] =>
+const candidates = ({ bendBin, path, home, platform }: BendPlace): BendCommand[] =>
   platform === "win32"
     ? [...(bendBin ? [{ exe: "wsl.exe", prefix: ["-e", bendBin] }] : []), wslBend()].filter((c): c is BendCommand => !!c)
-    : [bendBin, "bend", join(home, ".bend", "bin", "bend")]
-        .filter((x): x is string => !!x && (x === "bend" || existsSync(x)))
+    : [...new Set([...(bendBin ? [bendBin] : []), "bend", join(home, ".bend", "bin", "bend")].flatMap((program) => filesNamed(program, path)))]
         .map((exe) => ({ exe, prefix: [] }));
 
 /** How long the Linux side of a run through wsl.exe may outlive the limit, in seconds: long enough that the limit here comes first. */
@@ -136,11 +139,8 @@ const once = <Fact>(ask: () => Promise<Fact>): (() => Promise<Fact>) => {
   return () => (asked ??= ask());
 };
 
-/** The program that `command` starts, as a message names it: with its folder, where it is found on PATH. */
-const pathOf = ({ exe, prefix }: BendCommand): string => {
-  if (exe === "wsl.exe") return `${prefix.at(-1)} in WSL`;
-  return exe === "bend" ? ((process.env.PATH ?? "").split(delimiter).map((folder) => join(folder, exe)).find((path) => existsSync(path)) ?? exe) : exe;
-};
+/** The program that `command` starts, as a message names it. */
+const pathOf = ({ exe, prefix }: BendCommand): string => (exe === "wsl.exe" ? `${prefix.at(-1)} in WSL` : exe);
 
 /** The first of the ways to start bend that says its version within `limit`, and that version. */
 async function findBend(place: BendPlace, limit: number): Promise<{ readonly command: BendCommand; readonly version: string }> {

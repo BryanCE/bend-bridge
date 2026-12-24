@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
-import { startWorker } from "../../src/checker/loaded-checker.ts";
+import { startWorker, threadOf } from "../../src/bend-thread.ts";
 import { openBendChecker, openLoadedChecker, type ProofChecker } from "../../src/index.ts";
 import type { StartBend } from "../../src/host.ts";
 import { inputFor, installed, moduleFolder } from "./checkers.ts";
@@ -38,9 +38,9 @@ function watched(bend: StartBend, limit?: number) {
     return bend(...run);
   };
   const checker = openLoadedChecker(inputFor(FOLDER, count, limit), () => {
-    const thread = startWorker();
-    threads.push(thread);
-    return thread;
+    const worker = startWorker();
+    threads.push(worker);
+    return threadOf(worker);
   });
   opened.push(checker);
   return { check: (law: typeof RIGHT) => checker.check(law, BY_COMPUTATION, []), close: checker.close, threads, asked: () => asked };
@@ -102,7 +102,7 @@ test("a thread that dies between two checks is replaced", async () => {
 
 test("a thread whose code can't run is an error, not a slow build", async () => {
   const missing = pathToFileURL(join(FOLDER, "no-such-worker.js"));
-  const checker = openLoadedChecker(inputFor(FOLDER, accepts), () => new Worker(missing));
+  const checker = openLoadedChecker(inputFor(FOLDER, accepts), () => threadOf(new Worker(missing)));
   opened.push(checker);
   const failed = await checker.check(RIGHT, BY_COMPUTATION, []).then(() => undefined, String);
   expect(failed).toContain("the thread that runs Bend's checker could not start");

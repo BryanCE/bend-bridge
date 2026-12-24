@@ -1,10 +1,10 @@
 // The Nat lemma library: Bend proves every law in nat.bend, and every law the proof search rewrites with is there.
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeBend } from "../src/host.ts";
+import { bend } from "./real-bend.ts";
 
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 
@@ -145,7 +145,6 @@ describe("nat.bend", () => {
     expect(linesOf(`Nat.fact.${name}`).at(-1)).toBe(`{${statement}}`);
   });
 
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
     const { ok, out } = await bend.run([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");

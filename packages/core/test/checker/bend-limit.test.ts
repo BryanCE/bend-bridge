@@ -2,10 +2,11 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeBend } from "../../src/host.ts";
 import { installed } from "./checkers.ts";
+import { PLACE } from "../real-bend.ts";
 
 /** Bend checks this by counting down from four thousand million, one step at a time. */
 const RUNAWAY = `import Base
@@ -37,7 +38,7 @@ function wrapped(): string {
 
 const STARTS = [
   { what: "bend", run: installed },
-  { what: "a script that runs bend", run: nodeBend({ bendBin: wrapped(), home: homedir(), platform: process.platform }).run },
+  { what: "a script that runs bend", run: nodeBend({ ...PLACE, bendBin: wrapped() }).run },
 ];
 
 for (const [i, { what, run }] of STARTS.entries()) {

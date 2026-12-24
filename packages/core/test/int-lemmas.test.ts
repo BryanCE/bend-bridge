@@ -1,10 +1,9 @@
 // The Int library: Bend proves every law in int.bend, and every law the proof search rewrites with is there.
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
 import { bendLibrary, INT_ALIAS, lemmasOf, shippedPath } from "../src/index.ts";
-import { nodeBend } from "../src/host.ts";
+import { bend } from "./real-bend.ts";
 
 const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 
@@ -56,7 +55,6 @@ describe("int.bend", () => {
     expect(listed.toSorted()).toEqual(Object.keys(LEMMAS).map((name) => `${INT_ALIAS}.Int.lemma.${name}`).toSorted());
   });
 
-  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
     const { ok, out } = await bend.run([basename(INT_BEND_PATH), flag], dirname(INT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
