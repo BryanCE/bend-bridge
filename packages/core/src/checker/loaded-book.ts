@@ -74,15 +74,23 @@ function scopeOf(book: Book, ctx: Ctx, file: File | undefined): OpenGoal["contex
   }));
 }
 
+/** `al` with nothing but its own names, as Bend makes one: Bend asks whether a name is `in` it, and any other object has a `toString`. */
+function bare(al: Sources["al"]): Sources["al"] {
+  const own = { ...al };
+  Object.setPrototypeOf(own, null);
+  return own;
+}
+
 /** Loads what `sources` holds; Bend's refusal of it where it has a mistake, which is then its answer to every attempt. */
 export function loadBook(sources: Sources): LoadedBook | Refused {
-  const { files, al, entry, folder } = sources;
+  const { files, entry, folder } = sources;
+  const al = bare(sources.al);
 
   /** Bend's text for `err`, with the place it adds, and what it says of an attempt. */
   const refusalOf = (err: Err): Refused => {
     const { bok: book, spn: span } = err;
     const file = span?.file;
-    const isAttempt = file !== undefined && file.ns === "" && !isBase(book, file);
+    const isAttempt = file?.ns === "" && !isBase(book, file);
     const said = (outcome: BendOutcome | undefined, shown: Err): Refused => {
       const from = file && (isBase(book, file) ? files.find((f) => f.isBase) : files.find((f) => !f.isBase && f.ns === file.ns));
       const at = span && placeOf(span);
@@ -122,7 +130,7 @@ export function loadBook(sources: Sources): LoadedBook | Refused {
     const book = book_nil();
     for (const file of files) {
       const from = book.order.length;
-      parse_book(book, file.folder, file.text, file.ns, file.al);
+      parse_book(book, file.folder, file.text, file.ns, bare(file.al));
       if (file.isBase) {
         for (const name of book.order.slice(from)) {
           const declared = book.tlds[name];

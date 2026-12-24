@@ -40,7 +40,8 @@ export function layoutOf({ folder, module, imports }: Pick<CheckerInput, "folder
   const [head] = parts({ doc: [], name: "", params: [], given: [], lhs: { t: "lit", text: "" }, rhs: { t: "lit", text: "" }, type: "" }, []);
   const printed = new WeakMap<FoundProof, string>();
   const provenText = (proof: FoundProof): string => {
-    const text = printed.get(proof) ?? parts(proof.law, proof.body)[1];
+    // An empty line comes before the next law.
+    const text = printed.get(proof) ?? `${parts(proof.law, proof.body)[1]}\n`;
     printed.set(proof, text);
     return text;
   };
