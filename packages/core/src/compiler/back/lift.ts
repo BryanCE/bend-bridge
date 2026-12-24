@@ -16,7 +16,7 @@ import { nameOn, namesIn } from "./names.ts";
 import { type Parts, partsOf } from "./needs.ts";
 
 /** What a def is written as: its name in Bend and in the host, its own doc lines, and `why` it can't call itself where a function of its own does, for the fix. */
-export type Written = { readonly name: string; readonly host: string; readonly doc: readonly string[]; readonly why: string | undefined };
+type Written = { readonly name: string; readonly host: string; readonly doc: readonly string[]; readonly why: string | undefined };
 
 type Match = Extract<Tail, { t: "match" }>;
 

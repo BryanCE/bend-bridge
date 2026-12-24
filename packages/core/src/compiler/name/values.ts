@@ -194,14 +194,13 @@ const part = (cx: Cx, v: PartRead): Named => {
   const entry = v.of.v === "var" ? cx.table.get(v.of.name) : undefined;
   const held = entry && innermost(entry.held);
   const known = held && (cx.table.seen(held.name)?.cases ?? held.left);
-  const cases = casesOfType(of.type, cx.types.decls).filter((c) => !known || c.tag === undefined || known.includes(c.tag));
-  const types = cases.flatMap((c) => c.fields.find((f) => f.ts === field)?.type ?? []);
-  const [type] = types;
+  const parts = partInCases(of.type, field, known, cx.types);
+  const type = parts.find((held) => held !== undefined);
   if (!type) {
     if (of.type !== REFUSED) cx.problem(v.at, v.v === "item" ? `element ${field} is read from a value that has none there` : `\`${field}\` is read from a value that has no such field`, "read a field or element that the value's type has");
     return refused(v.at);
   }
-  return { exp: { e: "field", of: of.exp, field, at: v.at }, type, isSure: of.isSure && types.length === cases.length };
+  return { exp: { e: "field", of: of.exp, field, at: v.at }, type, isSure: of.isSure && !parts.includes(undefined) };
 };
 
 /** An operation. The host computes the second part of an `&&` or `||` only where the first doesn't settle it, and that can be told only where the second part isn't sure to have an answer. */

@@ -76,14 +76,13 @@ export const opOf = (op: string): Op | undefined => OPS_BY_NAME.get(op);
 /** The cases `e` can be, where that is known to be fewer than all. */
 const casesKnown = (e: Exp, scope: Scope): readonly string[] | undefined => (e.e === "name" ? scope.names.get(e.name)?.cases : e.e === "make" && e.tag !== undefined ? [e.tag] : undefined);
 
+/** The type of part `field` in each case that a value of type `k` can be, all of them or only those in `known`; undefined for a case without it. */
+export const partInCases = (k: K, field: string, known: readonly string[] | undefined, types: Types): readonly (K | undefined)[] =>
+  [...casesIn(k, types).values()].filter(({ tag }) => !known || tag === undefined || known.includes(tag)).map(({ fields }) => fields.find((f) => f.ts === field)?.type);
+
 /** The type of part `field` of `of`, a value of type `k`; undefined unless every case `of` can be has it, of one type. */
 const partType = (of: Exp, k: K, field: string, scope: Scope): K | undefined => {
-  const decl = declOf(k, scope.types.decls);
-  if (decl?.kind === "record") return decl.fields.find((f) => f.ts === field)?.type;
-  if (decl?.kind === "tuple") return decl.items.find((_, i) => String(i) === field);
-  if (decl?.kind !== "union") return undefined;
-  const cases = casesIn(k, scope.types);
-  const found = (casesKnown(of, scope) ?? [...cases.keys()]).map((tag) => cases.get(tag)?.fields.find((f) => f.ts === field)?.type);
+  const found = partInCases(k, field, casesKnown(of, scope), scope.types);
   const [first] = found;
   return first && found.every((type) => type && sameType(type, first)) ? first : undefined;
 };
