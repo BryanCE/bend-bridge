@@ -4,7 +4,8 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
-import type { FoundProof, SearchInput } from "../find-proof.ts";
+import type { SearchInput } from "../find-proof.ts";
+import type { FoundProof } from "../proof.ts";
 import { provenName } from "./candidate.ts";
 import { statementOf, type Context } from "./context.ts";
 import { claimOf } from "./helper-laws.ts";

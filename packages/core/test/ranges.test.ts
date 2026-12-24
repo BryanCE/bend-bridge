@@ -3,7 +3,9 @@ import { describe, expect, test } from "bun:test";
 import type { HostFn, HostLaw, Stmt, Value } from "../src/host-ir.ts";
 import type { Decl, K } from "../src/ir.ts";
 import type { OpName } from "../src/ops.ts";
-import { checkLawRanges, checkRanges, lawLimits, SAFE_MAX, type RangeFinding } from "../src/ranges.ts";
+import { checkLawRanges, checkRanges, lawLimits } from "../src/ranges.ts";
+import { SAFE_MAX } from "../src/ranges/intervals.ts";
+import type { RangeFinding } from "../src/ranges/path.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const U32: K = { k: "num", bend: "U32" };

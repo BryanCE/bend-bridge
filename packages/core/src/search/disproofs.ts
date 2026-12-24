@@ -6,7 +6,7 @@
 import { neverEqual, type BendOutcome } from "../bend-failure.ts";
 import { showTerm } from "../bend-read.ts";
 import type { BendLaw } from "../bend-term.ts";
-import type { Disproof } from "../find-proof.ts";
+import type { Disproof } from "../proof.ts";
 import { toldTo, valuesIn, type Arm } from "./candidate.ts";
 
 /** How Bend prints a hypothesis that is true. */

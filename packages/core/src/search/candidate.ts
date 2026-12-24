@@ -6,8 +6,8 @@
 import { showTerm, substitute, type Term } from "../bend-read.ts";
 import { hypothesesOf, printTail, type BendLaw, type Expr, type Param, type Tail } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
-import type { How } from "../find-proof.ts";
-import { freshName } from "../lower-host.ts";
+import type { How } from "../proof.ts";
+import { freshName } from "../bend-names.ts";
 import type { Known, Open, Uses } from "./in-hand.ts";
 import type { Shape, Split } from "./shapes.ts";
 

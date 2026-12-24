@@ -178,6 +178,23 @@
     },
     {
       "files": [
+        "packages/core/src/**"
+      ],
+      "rules": {
+        "import/no-cycle": ["error", { "ignoreTypes": false }]
+      }
+    },
+    {
+      "files": [
+        "packages/core/src/find-proof.ts",
+        "packages/core/src/search/**"
+      ],
+      "rules": {
+        "import/no-cycle": "error"
+      }
+    },
+    {
+      "files": [
         "packages/core/src/bend.ts",
         "packages/core/src/node-files.ts",
         "packages/ts/src/bin.ts",

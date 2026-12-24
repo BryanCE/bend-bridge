@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
-import type { How } from "../../src/find-proof.ts";
+import type { How } from "../../src/proof.ts";
 import {
   atMost,
   bendLibrary,

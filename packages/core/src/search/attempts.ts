@@ -6,7 +6,7 @@
 import type { BendOutcome, Refusal } from "../bend-failure.ts";
 import { showTerm } from "../bend-read.ts";
 import type { BendLaw } from "../bend-term.ts";
-import type { Refutation } from "../find-proof.ts";
+import type { Refutation } from "../proof.ts";
 import type { Refused } from "../proof-checker.ts";
 import { armsIn, bodyWith, isAboutCondition, proofWith, provenName, usesSmaller, type Arm, type Computed, type Ending, type Matches, type Proof } from "./candidate.ts";
 import type { Context } from "./context.ts";

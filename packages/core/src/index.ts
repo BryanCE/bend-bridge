@@ -17,9 +17,9 @@
  */
 export * from "./ir.ts";
 export { bareConstructors, scanBend, type BendItem } from "./bend-source.ts";
-export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Param, type Tail } from "./bend-term.ts";
-export { BEND_LIBRARIES, bendLibrary, INT_ALIAS, neededLibraries, shippedPath, TRANSLATION_ALIASES, type BendLibrary, type LibraryKey } from "./bend-libraries.ts";
+export { printDef, printExpr, printLaw, proofStub, usesOf, type Arm, type BendDef, type BendLaw, type DefRole, type Expr, type LiftedRole, type Param, type Tail } from "./bend-term.ts";
 export { bendTypeOf, declsByName, emitBend } from "./emit-bend.ts";
+export { BEND_LIBRARIES, bendLibrary, INT_ALIAS, neededLibraries, shippedPath, TRANSLATION_ALIASES, type BendLibrary, type LibraryKey } from "./bend-libraries.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
 export { atMost, type Limiter } from "./at-most.ts";
 export { BendNotFoundError, checksAtOnce, nodeBend, type BendPlace, type InstalledBend } from "./bend.ts";
@@ -31,11 +31,17 @@ export { armOf, callsIn, innerOf, kindOf, lawAsFn, opened, optionalOf, overKind,
 export { hostFromJson, hostToJson } from "./host-json.ts";
 export { loopBounds, type LoopBounds } from "./loop-bounds.ts";
 export { OPS, type Op, type OpName } from "./ops.ts";
-export { checkLawRanges, checkRanges, lawLimits, SAFE_MAX, type Limit, type Range, type RangeFinding } from "./ranges.ts";
-export { casesOfType, isBendName, lowerFunctions, lowerLaws, tagsOf, type Case, type DefName, type Signature } from "./lower-host.ts";
+export { checkLawRanges, checkRanges, lawLimits } from "./ranges.ts";
+export { SAFE_MAX, type Range } from "./ranges/intervals.ts";
+export type { Limit, RangeFinding } from "./ranges/path.ts";
+export { isBendName } from "./bend-names.ts";
+export { casesOfType, tagsOf, type Case } from "./cases.ts";
+export { lowerFunctions, lowerLaws } from "./lower-host.ts";
+export type { DefName, Signature } from "./lower/values.ts";
 export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, usesAlias, type TranslationImports } from "./emit-translation.ts";
-export { findProofs, type Disproof, type FoundProof, type How, type Search, type SearchInput } from "./find-proof.ts";
+export { findProofs, type Search, type SearchInput } from "./find-proof.ts";
 export { helperLaws, searchProofs, type ProofSearch, type Searched } from "./search-proofs.ts";
+export type { Disproof, FoundProof, How, Refutation } from "./proof.ts";
 export { lemmasOf, type Lemma } from "./bend-read.ts";
 export { OUTCOME, threw, withOutcomes, type Outcomes } from "./outcomes.ts";
 export { evalHost, runHost, type HostRun } from "./run-host.ts";

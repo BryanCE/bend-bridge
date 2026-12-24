@@ -4,7 +4,7 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
-import type { FoundProof, Refutation } from "../find-proof.ts";
+import type { FoundProof, Refutation } from "../proof.ts";
 import { armKey, nothingLearned, proofOf, type Answer, type Budget, type Learned, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";

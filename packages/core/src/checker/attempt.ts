@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import type { BendLaw } from "../bend-term.ts";
 import { emitAttempt } from "../emit-translation.ts";
-import type { FoundProof } from "../find-proof.ts";
+import type { FoundProof } from "../proof.ts";
 import type { CheckAnswer, CheckerInput, GoalsAnswer } from "../proof-checker.ts";
 import type { AttemptText } from "./loaded-book.ts";
 

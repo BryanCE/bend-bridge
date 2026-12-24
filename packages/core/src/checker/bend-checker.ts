@@ -8,7 +8,7 @@ import { atMost } from "../at-most.ts";
 import { readBendOutcome } from "../bend-failure.ts";
 import { checksAtOnce } from "../bend.ts";
 import type { BendLaw } from "../bend-term.ts";
-import type { FoundProof } from "../find-proof.ts";
+import type { FoundProof } from "../proof.ts";
 import type { CheckAnswer, CheckerInput, GoalsAnswer, OpenGoal, ProofChecker, Refused } from "../proof-checker.ts";
 import { ATTEMPT_FILE, fileOf, fromBody, layoutOf } from "./attempt.ts";
 

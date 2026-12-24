@@ -28,6 +28,19 @@ export type K =
   /** A named declaration (see {@link Decl}). */
   | { readonly k: "ref"; readonly name: string };
 
+export const BOOL: K = { k: "bool" };
+export const STRING: K = { k: "string" };
+/** The type of a position `at` and `slice` read, of a list's length, and of a loop's count. */
+export const NAT: K = { k: "num", bend: "Nat" };
+export const U32: K = { k: "num", bend: "U32" };
+/** The type of the position a `findIndex` gives, which is -1 where nothing matches. */
+export const INT: K = { k: "num", bend: "Int" };
+
+/** The largest `Nat` that crosses into Bend; an `Int` goes as far from 0 on either side. */
+export const NAT_MAX = 2 ** 48 - 1;
+/** The largest `U32`. */
+export const U32_MAX = 2 ** 32 - 1;
+
 /** One field: its host name, its Bend name (sanitized), its type, and `optional: true` for a TS `x?:` (the key may be absent). */
 export type Field = { readonly ts: string; readonly bend: string; readonly type: K; readonly optional?: true };
 
@@ -87,6 +100,9 @@ export type Decl =
       /** `is` is what `typeof` answers for the case, and no two cases share one. `type` is a string, a boolean or one number type. */
       readonly cases: readonly { readonly is: PlainType; readonly ctor: string; readonly type: K }[];
     };
+
+/** The declaration `k` names; undefined for any other type. */
+export const declOf = (k: K | undefined, decls: ReadonlyMap<string, Decl>): Decl | undefined => (k?.k === "ref" ? decls.get(k.name) : undefined);
 
 /** What JavaScript's `typeof` answers for a value an `either` can hold. */
 export type PlainType = "string" | "number" | "boolean";

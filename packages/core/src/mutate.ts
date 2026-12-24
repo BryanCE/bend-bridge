@@ -8,12 +8,12 @@
  *
  * @module
  */
+import { casesOfType, tagsOf } from "./cases.ts";
 import { bendTypeOf } from "./emit-bend.ts";
 import { fallsBack, fieldsRead, isInside, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
-import { tagLiteral, type Decl, type Field, type K } from "./ir.ts";
+import { NAT, tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { givenAs } from "./outcomes.ts";
-import { casesOfType, tagsOf } from "./lower-host.ts";
-import { isShow, NAT, OPS } from "./ops.ts";
+import { isShow, OPS } from "./ops.ts";
 
 /** One deliberate change to a function: the changed function, where the change is, and what it is in plain words. */
 export type Mutant = { readonly fn: HostFn; readonly at: Where; readonly change: string };

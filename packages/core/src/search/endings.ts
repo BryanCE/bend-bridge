@@ -6,7 +6,7 @@
 import type { BendOutcome, Refusal } from "../bend-failure.ts";
 import { HOLE, lemmasFor, printedLemma, readTerm, replaceTerm, rewriteWith, sameTerm, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
 import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
-import { freshName } from "../lower-host.ts";
+import { freshName } from "../bend-names.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";

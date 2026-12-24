@@ -179,7 +179,7 @@ describe("host IR -> Bend", () => {
 
   describe("a module and its laws import a library when their text uses its alias", () => {
     const imported = (text: string): string[] => text.split("\n").filter((line) => line.startsWith("import ")).slice(2);
-    const calling = (fn: string, doc: string[] = []) => ({ name: "f", doc, params: [], ret: "Nat", body: { t: "lit", text: `${fn}()` } }) as const;
+    const calling = (fn: string, doc: string[] = []) => ({ role: "function", name: "f", doc, params: [], ret: "Nat", body: { t: "lit", text: `${fn}()` } }) as const;
     const stating = (fn: string, doc: string[] = []) => ({ name: "l", doc, params: [], given: [], lhs: { t: "lit", text: `${fn}()` }, rhs: { t: "lit", text: "0n" }, type: "Nat" }) as const;
     const lines = { [INT_ALIAS]: "int", M: "map", N: "nat", S: "string", E: "list" };
 

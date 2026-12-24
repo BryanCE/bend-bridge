@@ -4,7 +4,7 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
-import type { Refutation } from "../find-proof.ts";
+import type { Refutation } from "../proof.ts";
 import type { Context } from "./context.ts";
 import type { Helper } from "./helper-laws.ts";
 import { help, helpersFor, lastHelpersFor, prove, tableHelpersFor, type Unproven } from "./turns.ts";

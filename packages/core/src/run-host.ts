@@ -8,7 +8,7 @@
  */
 import { armOf, foldLoop, opened, presentOf, roundVariables, valueFor, type Fold, type HostFn, type LoopStmt, type Sort, type Stmt, type Value } from "./host-ir.ts";
 import { tagLiteral, type Decl, type K } from "./ir.ts";
-import { casesOfType } from "./lower-host.ts";
+import { casesOfType } from "./cases.ts";
 import { OPS, type OpName } from "./ops.ts";
 
 /** The result of running a host function: its value, or why it has none. `inexact` is a run where JavaScript rounded a whole number, past 2^53 - 1 on either side of 0, so nothing it gives after that says what the function means. */

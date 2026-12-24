@@ -11,8 +11,7 @@ import { basename, dirname, resolve } from "node:path";
 import { bendLibrary, pathBesideTypes } from "./bend-libraries.ts";
 import { bendTypeOf, declsByName } from "./emit-bend.ts";
 import { scanBend } from "./bend-source.ts";
-import { usesInt } from "./ir.ts";
-import type { K, TypeSet } from "./ir.ts";
+import { BOOL, INT, STRING, usesInt, type K, type TypeSet } from "./ir.ts";
 
 /** A Bend def a host can call, typed in the IR. */
 export type Binding = {
@@ -116,11 +115,11 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
     if (!t.args.length) {
       if (base === "Int") {
         if (!usesInt(types)) return `uses ${t.name}, but no TS type uses Int, so bend-bridge's int.bend was not shipped (this Int is not bend-bridge's)`;
-        return intPrefixes.includes(q) ? { k: "num", bend: "Int" } : `uses ${t.name}, which is not bend-bridge's Int (import ./int.bend and use its Int)`;
+        return intPrefixes.includes(q) ? INT : `uses ${t.name}, which is not bend-bridge's Int (import ./int.bend and use its Int)`;
       }
       if (q === "" && (base === "Nat" || base === "U32" || base === "F32")) return { k: "num", bend: base };
-      if (q === "" && base === "String") return { k: "string" };
-      if (q === "" && base === "Bool") return { k: "bool" };
+      if (q === "" && base === "String") return STRING;
+      if (q === "" && base === "Bool") return BOOL;
       const d = byBendName.get(base);
       if (!d) return NO_HOST;
       if (!typePrefixes.includes(q) || (q === "" && localTypes.has(base)))

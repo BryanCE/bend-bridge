@@ -6,7 +6,7 @@
 import type { Refusal } from "../bend-failure.ts";
 import { printedLemma, readTerm, replaceTerm, sameTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import type { BendLaw, Param } from "../bend-term.ts";
-import { freshName } from "../lower-host.ts";
+import { freshName } from "../bend-names.ts";
 import { toldTo, type Arm, type Computed } from "./candidate.ts";
 import { isTranslated, namesIn, readSignature, termsIn, type Call } from "./terms.ts";
 

@@ -7,7 +7,7 @@
  * @module
  */
 import { INT_ALIAS, TRANSLATION_ALIASES } from "./bend-libraries.ts";
-import type { K } from "./ir.ts";
+import { BOOL, INT, NAT, STRING, U32, type K } from "./ir.ts";
 
 export type OpName =
   | "bool.not" | "bool.and" | "bool.or"
@@ -35,14 +35,6 @@ export type Op = {
   /** The same operation on host values: booleans, strings, whole numbers for `Nat`, `U32` and `Int`, and arrays. */
   readonly js: (...args: readonly unknown[]) => unknown;
 };
-
-const BOOL: K = { k: "bool" };
-const STRING: K = { k: "string" };
-/** The type of a position `at` and `slice` read, of a list's length, and of a loop's count. */
-export const NAT: K = { k: "num", bend: "Nat" };
-const U32: K = { k: "num", bend: "U32" };
-/** The type of the position a `findIndex` gives, which is -1 where nothing matches. */
-export const INT: K = { k: "num", bend: "Int" };
 
 const connective = (bend: string, js: (a: boolean, b: boolean) => boolean): Op => ({ args: [BOOL, BOOL], ret: BOOL, bend, js: (a, b) => js(a === true, b === true) });
 

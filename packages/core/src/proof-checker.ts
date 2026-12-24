@@ -6,7 +6,7 @@
 import type { BendOutcome } from "./bend-failure.ts";
 import type { BendLaw } from "./bend-term.ts";
 import type { TranslationImports } from "./emit-translation.ts";
-import type { FoundProof } from "./find-proof.ts";
+import type { FoundProof } from "./proof.ts";
 import type { Files, StartBend } from "./workspace.ts";
 
 /** Why a checker refused a proof. `line` in `outcome` counts from the first line of the proof's body, which is 0. `output` is Bend's own text. */

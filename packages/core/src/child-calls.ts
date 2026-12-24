@@ -10,8 +10,8 @@
  * @module
  */
 import { armOf, callsIn, direct, fieldsRead, hasBody, isPartRead, mapOwnValues, mapParts, partName, partsOf, readsOf, setIn, tagsByArm, uses, valueFor, type HostFn, type OverItems, type Stmt, type Value, type Where } from "./host-ir.ts";
-import type { Field, K, Problem } from "./ir.ts";
-import { NAT, OPS, type OpName } from "./ops.ts";
+import { BOOL, NAT, type Field, type K, type Problem } from "./ir.ts";
+import { OPS, type OpName } from "./ops.ts";
 
 /** What the function's answers are asked for: `field` of the parameter, or with `each` every item of the list it is; and the arguments it is called with, in order. The one for the parameter itself has no use. */
 export type Asked = { readonly field: string; readonly each: boolean; readonly args: readonly Value[] };
@@ -239,7 +239,7 @@ function atNumber(fn: HostFn, n: string, less: string, above: boolean, sets: Rea
   type Known = ReadonlyMap<string, Value>;
   /** What is known at one point of a path, and the type of each variable that has one in `fn`. */
   type Here = { readonly known: Known; readonly kinds: ReadonlyMap<string, K> };
-  const bool = (value: boolean, { at }: Value): Value => ({ v: "lit", k: { k: "bool" }, value, at });
+  const bool = (value: boolean, { at }: Value): Value => ({ v: "lit", k: BOOL, value, at });
 
   /** What comparing `n` with a literal gives, where it is the same for every number `n` can be here. */
   const settled = ({ op, args: [a, b] }: Extract<Value, { v: "op" }>): boolean | undefined => {

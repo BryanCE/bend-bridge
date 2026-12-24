@@ -26,8 +26,21 @@ export type Arm = { readonly ctor: string; readonly binds: readonly string[]; re
 /** A typed name: a def parameter or a law's `for` variable. `type` is Bend type text. */
 export type Param = { readonly name: string; readonly type: string };
 
-/** A def: its doc lines (printed as `#` comments), name, parameters, result type and body. */
-export type BendDef = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail };
+/**
+ * Why a def is lifted out of a host function. It names the def, after what the def is on: `f.on_x`, `f.if_a_b`, `f.for_x`. A def's name can end in a number that
+ * keeps it apart from another, and a developer's names go into it, so what a def is for is read from {@link BendDef.role}, never from the name.
+ */
+export type LiftedRole =
+  | "on" | "after" | "let" | "if" | "pick" | "when" | "cases" | "is"
+  | "for" | "forIndex" | "times" | "body" | "end"
+  | "some" | "every" | "filter" | "find" | "findIndex" | "map" | "series" | "sort" | "insert" | "each"
+  | "of" | "pass" | "down" | "step" | "zero";
+
+/** What a def is for: a host function itself, a side or condition of a law, the recursive def `walk` of a function that calls itself in a loop and the type `out` of what that returns, or one lifted out of any of them. */
+export type DefRole = "function" | "side" | "walk" | "out" | LiftedRole;
+
+/** A def: its doc lines (printed as `#` comments), what it is for, name, parameters, result type and body. */
+export type BendDef = { readonly doc: readonly string[]; readonly role: DefRole; readonly name: string; readonly params: readonly Param[]; readonly ret: string; readonly body: Tail };
 
 /** A law: `lhs == rhs` of Bend type `type`, for every value of its parameters that makes each `Bool` in `given` true. No parameter has a name in {@link hypothesesOf}. */
 export type BendLaw = { readonly doc: readonly string[]; readonly name: string; readonly params: readonly Param[]; readonly given: readonly Expr[]; readonly lhs: Expr; readonly rhs: Expr; readonly type: string };

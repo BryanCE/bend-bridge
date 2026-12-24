@@ -5,7 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { presentOf } from "../../src/host-ir.ts";
-import type { How } from "../../src/find-proof.ts";
+import type { How } from "../../src/proof.ts";
 import type { OpName } from "../../src/ops.ts";
 import {
   atMost,

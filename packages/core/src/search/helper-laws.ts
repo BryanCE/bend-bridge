@@ -6,7 +6,7 @@
 import type { Refusal } from "../bend-failure.ts";
 import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Goal, type Term } from "../bend-read.ts";
 import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
-import { freshName } from "../lower-host.ts";
+import { freshName } from "../bend-names.ts";
 import { COMPUTE, isAboutCondition, isEquation } from "./candidate.ts";
 import { awaitingValues, fitTogether, flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
 import { awaited, getsFurther, goneOver } from "./openings.ts";

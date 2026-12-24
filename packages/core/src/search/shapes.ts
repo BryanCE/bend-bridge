@@ -8,7 +8,7 @@ import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { optionalOf } from "../host-ir.ts";
 import type { Decl, Field, K } from "../ir.ts";
-import { casesOf, ctorOf } from "../lower-host.ts";
+import { casesOf, ctorOf } from "../cases.ts";
 
 /** The most arms a candidate may have; a larger one is skipped. */
 export const MAX_ARMS = 64;

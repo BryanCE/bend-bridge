@@ -19,8 +19,8 @@
  *
  * @module
  */
-import type { K, PlainType } from "./ir.ts";
-import { INT, NAT, OPS, type OpName } from "./ops.ts";
+import { BOOL, INT, NAT, type K, type PlainType } from "./ir.ts";
+import { OPS, type OpName } from "./ops.ts";
 
 /** Where in the host source something is, for messages: e.g. `src/payments.ts:12 step`. */
 export type Where = string;
@@ -318,7 +318,7 @@ export const mapParts = (v: Value, to: (part: Value, place: number) => Value): V
 export const overKind = (v: Over): K => {
   switch (v.how) {
     case "some":
-    case "every": return { k: "bool" };
+    case "every": return BOOL;
     case "filter": return { k: "array", item: v.k };
     case "find": return optionalOf(v.k);
     case "findIndex": return INT;
@@ -357,7 +357,7 @@ export const kindOf = (v: Value, kinds: Kinds): K | undefined => {
     case "field":
     case "item": return kinds.field(v.of, partName(v));
     case "pick": return eitherKind(kindOf(v.yes, kinds), kindOf(v.no, kinds));
-    case "is": return { k: "bool" };
+    case "is": return BOOL;
     case "make": return v.type;
     case "wrap": return { k: "ref", name: v.type };
     case "call": return kinds.result(v.fn);
