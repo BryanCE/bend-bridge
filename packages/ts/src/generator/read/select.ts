@@ -15,7 +15,8 @@ import { NONE_STANDING } from "../type-parameters.ts";
 import { constantIn, fixedIn } from "./constants.ts";
 import { type Context, emptyScope, final, type Found, type Param, type Signature, type Written } from "./context.ts";
 import { absentIn, neverUndefined, noneOf } from "./optional.ts";
-import { isSetType, SET_PARAMETER, SET_RESULT } from "./sets.ts";
+import { isSetType } from "./receivers.ts";
+import { SET_PARAMETER, SET_RESULT } from "./sets.ts";
 import { isConst, isExported, moduleNamedAt } from "./syntax.ts";
 
 const hasTag = (n: Node, tag: string): boolean => getJSDocTags(n).some((t) => t.tagName.text === tag);
@@ -59,7 +60,7 @@ const exportLists = (file: SourceFile): ReadonlyMap<string, readonly string[]> =
 const found = (cx: Context, written: Written, symbol: TsSymbol): Found => {
   const { name, st } = written;
   const file = name.getSourceFile().fileName;
-  return { written, target: { id: `${cx.show(file)}#${name.text}`, file, name: name.text, declared: name.text, symbol, start: st.getStart(), nameStart: name.getStart() }, standing: NONE_STANDING };
+  return { written, target: { id: `${cx.show(file)}#${name.text}`, file, name: name.text, declared: name.text, start: st.getStart(), nameStart: name.getStart() }, symbol, standing: NONE_STANDING };
 };
 
 /** The functions of `st` that the app selects, by a tag or by listing the file, as `st` declares and exports them. */
@@ -88,15 +89,17 @@ export const selectTargets = async (cx: Context, prove: readonly ProveEntry[]): 
   for (const entry of prove)
     if (!cx.appFiles.some((f) => listed([entry], f.fileName)))
       cx.problems.push({ where: "bend-ts.json", problem: `"prove" lists ${cx.show(entry.path)}${entry.kind === "folder" ? "/**" : ""}, and no source file is there`, fix: "fix the path, or remove the entry" });
-  for (const file of cx.appFiles) {
+  const files = await cx.parsed(cx.appFiles.filter(({ fileName, text }) => listed(prove, fileName) || text.includes(`@${cx.tag}`)));
+  const functions = files.flatMap((file) => {
     const inListedFile = listed(prove, file.fileName);
     const exportedAs = exportLists(file);
-    for (const st of file.statements)
-      for (const written of selectedIn(cx, st, file, inListedFile, exportedAs)) {
-        const symbol = await cx.checker.getSymbolAtLocation(written.name);
-        // An overloaded function is one symbol with several declarations: one target.
-        if (symbol && !cx.selected.has(symbol.id)) cx.selected.set(symbol.id, found(cx, written, symbol));
-      }
+    return file.statements.flatMap((st) => selectedIn(cx, st, file, inListedFile, exportedAs));
+  });
+  const symbols = await Promise.all(functions.map(({ name }) => cx.checker.getSymbolAtLocation(name)));
+  for (const [i, written] of functions.entries()) {
+    const symbol = symbols[i];
+    // An overloaded function is one symbol with several declarations: one target.
+    if (symbol && !cx.selected.has(symbol.id)) cx.selected.set(symbol.id, found(cx, written, symbol));
   }
 };
 
@@ -105,8 +108,8 @@ const packageOf = async (cx: Context, name: Identifier): Promise<string | undefi
   let module: string | undefined;
   let s: TsSymbol | undefined = await cx.checker.getSymbolAtLocation(name);
   while (s) {
-    const declared: Node | undefined = await s.declarations[0]?.resolve();
-    if (!declared || !cx.inApp(declared)) break;
+    const declared: Node | undefined = await cx.inApp(s.declarations[0]);
+    if (!declared) break;
     if (!(s.flags & SymbolFlags.Alias)) return undefined;
     module = moduleNamedAt(declared) ?? module;
     s = await cx.checker.getImmediateAliasedSymbol(s);
@@ -123,8 +126,8 @@ export const calleeOf = async (cx: Context, { expression }: Pick<CallExpression,
   const s = await final(cx, await cx.checker.getSymbolAtLocation(isPropertyAccessExpression(expression) ? expression.name : expression));
   const target = s && cx.selected.get(s.id);
   if (target) return { is: "selected", ...target };
-  const declared = await s?.declarations[0]?.resolve();
-  const written = declared && cx.inApp(declared) ? writtenAt(declared) : undefined;
+  const declared = await cx.inApp(s?.declarations[0]);
+  const written = declared && writtenAt(declared);
   if (s && written) return { is: "unselected", ...found(cx, written, s) };
   const name = await packageOf(cx, root);
   return name === undefined ? undefined : { is: "package", name };
@@ -145,14 +148,17 @@ const paramOf = async (cx: Context, { name, questionToken, initializer }: Parame
   return { name, k, leftOut: none && { by: "question", value: none } };
 };
 
+/** Whether a function has type parameters, so it is translated as its instances. */
+export const isGeneric = ({ written: { fn } }: Found): boolean => (fn.typeParameters?.length ?? 0) > 0;
+
 /** The signature of a function with no type parameters, as it declares it. */
-const declaredSignature = async (cx: Context, { target: { symbol } }: Found): Promise<TsSignature | undefined> => (await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call))[0];
+const declaredSignature = async (cx: Context, { symbol }: Found): Promise<TsSignature | undefined> => (await cx.checker.getSignaturesOfType(await cx.checker.getTypeOfSymbol(symbol), SignatureKind.Call))[0];
 
 /** Whether `type`, where it is present, is a `Set`. */
 const isSet = async (cx: Context, type: Type): Promise<boolean> => isSetType(cx, await cx.checker.getNonNullableType(type));
 
 /** The parameters and result of a function, with the types `signature` gives them. */
-const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name, symbol } }: Found, signature: TsSignature | undefined): Promise<Signature | undefined> => {
+const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name }, symbol }: Found, signature: TsSignature | undefined): Promise<Signature | undefined> => {
   if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
   if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
   const params: Param[] = [];

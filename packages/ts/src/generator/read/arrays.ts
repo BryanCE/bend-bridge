@@ -5,12 +5,12 @@
  */
 import type { CallExpression, ElementAccessExpression, Expression, Node, PropertyAccessExpression } from "typescript/ast";
 import { SyntaxKind } from "typescript/ast";
-import { isArrayLiteralExpression, isIdentifier, isNumericLiteral, isObjectLiteralExpression, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
+import { isArrayLiteralExpression, isIdentifier, isObjectLiteralExpression, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { K, Value, Where } from "@bend-bridge/core";
 import { type CallbackForm, callbackIn, givenAs, NO_ITEM, passing, withIndex } from "./callbacks.ts";
 import { textOf } from "./constants.ts";
-import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { type Context, declOf, hold, kindName, nameFor, nameIn, NAT, numberOf, onlyArgument, type Operand, PASS_RESULT, refusedMethod, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { itemAt, type Items, saidAbsent } from "./items.ts";
 import { valueAt } from "./maps.ts";
@@ -19,7 +19,7 @@ import { readOnce, sameRead, usedIn, whenPresent } from "./narrowing.ts";
 import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
 import { ordered } from "./sorting.ts";
 import { charactersOf, refuseByUnits, textsJoined } from "./strings.ts";
-import { bare, methodIn, negativeIn, objectIn } from "./syntax.ts";
+import { bare, methodIn, negativeIn, numberIn, objectIn } from "./syntax.ts";
 import { isInside } from "./tested.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
@@ -37,9 +37,6 @@ const WHOLE_POSITIONS = "pass whole-number positions that are not negative";
 
 /** JavaScript appends an argument of `concat` that isn't an array as one item. */
 const SINGLE_ITEM: Refusal = { what: "concat with a single item", fix: "wrap it: a.concat([x])" };
-
-/** Whether `method` is one of an array's, which may be absent. */
-export const isOnArray = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => cx.checker.isArrayType(await presentTypeAt(cx, method.expression));
 
 /** A call of an array's method: the call, the array it is of, which is read when it is asked for, and the type its place expects. */
 type MethodCall = { readonly e: CallExpression; readonly of: () => Promise<Items | undefined>; readonly want: K | undefined; readonly scope: Scope };
@@ -212,12 +209,6 @@ const byPosition = (how: PositionMethod): MethodReader => async (cx, { e, of, sc
   return readOnce(at, { value: items.list, k: { k: "array", item: items.item } }, scope, ({ value: list }, inside) => placed({ list, item: items.item }, inside));
 };
 
-/** The one argument that `e`, a call of a method or of a function by its name, takes. */
-export const onlyArgument = (cx: Context, e: CallExpression, fix: string): Expression | undefined => {
-  const [only, ...more] = e.arguments;
-  return only && !more.length ? only : cx.refuse(e, `\`${(methodIn(e)?.name ?? e.expression).getText()}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
-};
-
 /** An end of an array. */
 export type End = "first" | "last";
 
@@ -236,15 +227,12 @@ export const withoutEnd = (cx: Context, e: CallExpression, { list, item }: Items
 /** What takes the place of a part of an array: that starts at `from` and has `count` items, or all from there on where that isn't given, and `added` goes in there. */
 type Cut = { readonly from: Value; readonly count: Value | undefined; readonly added: readonly Value[] };
 
-/** The number `v` writes out; undefined for any other value. */
-const numberIn = (v: Value): number | undefined => (v.v === "lit" && typeof v.value === "number" ? v.value : undefined);
-
 /** `items` with a part of them replaced, as `e` asks: those before `from`, what is `added`, and those from `from + count` on. */
 const withCut = (cx: Context, e: CallExpression, items: Items, { from, count, added }: Cut, scope: Scope): Promise<Value | undefined> => {
   const at = cx.where(e);
   const { item: k } = items;
   return readOnce(at, { value: items.list, k: { k: "array", item: k } }, scope, ({ value: list }, inside) => readOnce(at, { value: from, k: NAT }, inside, ({ value: start }) => {
-    const [first, many] = [numberIn(start), count && numberIn(count)];
+    const [first, many] = [numberOf(start), count && numberOf(count)];
     const next: Value | undefined = count && (first !== undefined && many !== undefined ? { v: "lit", k: NAT, value: first + many, at } : { v: "op", op: "nat.add", args: [start, count], at });
     const before: readonly Value[] = first === 0 ? [] : [{ v: "slice", list, from: { v: "lit", k: NAT, value: 0, at }, to: start, at }];
     return { v: "join", k, parts: [...before, ...added, ...(next ? [{ v: "slice", list, from: next, at } as const] : [])], at };
@@ -338,8 +326,7 @@ const flattenedBy = (cx: Context, e: CallExpression, list: Value, k: K, levels: 
 /** `xs.flat()`, or `xs.flat(2)` with any depth that is written out: the items of each array in `xs`, in order, and of each array in those as deep as that says. */
 const flat: MethodReader = async (cx, { e, of }) => {
   const [depth, ...more] = e.arguments;
-  const written = depth && bare(depth);
-  const levels = written ? (isNumericLiteral(written) ? Number(written.text) : 0) : 1;
+  const levels = depth ? (numberIn(depth) ?? 0) : 1;
   if (more.length || !Number.isInteger(levels) || levels < 1) return refuseForm(cx, e, { what: "`flat` with a depth that isn't a whole number from 1 written out", fix: "write the depth as a literal, e.g. `xs.flat(2)`" });
   const items = await of();
   if (!items) return undefined;
@@ -594,19 +581,16 @@ const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
 ]);
 
 /** Why array method `name` is refused, when no reader has it. */
-const untranslated = (name: string): Advice => {
-  const { what, fix } = REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on an array`, fix: PASS_RESULT };
-  return [`${what} isn't translated yet`, fix];
-};
+const untranslated = (name: string): Refusal => refusedMethod(REFUSED_METHODS, name, "an array", PASS_RESULT);
 
 /** Why array method `name` is refused; undefined for one that is translated. */
-export const noMethod = (name: string): Advice | undefined => (METHODS.has(name) ? undefined : untranslated(name));
+export const noMethod = (name: string): Refusal | undefined => (METHODS.has(name) ? undefined : untranslated(name));
 
 /** A call of an array's `method`, on the array `of` gives. */
 const overItems = async (cx: Context, method: PropertyAccessExpression, call: MethodCall): Promise<Value | undefined> => {
   const name = method.name.text;
   const reader = METHODS.get(name);
-  return reader ? reader(cx, call) : cx.refuse(call.e, ...untranslated(name));
+  return reader ? reader(cx, call) : refuseForm(cx, call.e, untranslated(name));
 };
 
 /** A call of an array's `method`. */

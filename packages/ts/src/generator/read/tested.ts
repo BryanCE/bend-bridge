@@ -9,7 +9,7 @@ import { isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallE
 import { type Context, type Scope, symbolRead } from "./context.ts";
 import { COMPARISONS, type Comparison } from "./emptiness.ts";
 import { changesInPlace, reachOf } from "./fresh.ts";
-import { type Alternative, alternativesIn, bare, methodIn, stepIn } from "./syntax.ts";
+import { type Alternative, alternativesIn, bare, methodIn, numberIn, stepIn } from "./syntax.ts";
 
 /** Whether `st` always ends its function's run, its round or its loop, so nothing after it runs. */
 export const isLast = (st: Statement | undefined): boolean => {
@@ -73,11 +73,6 @@ const ON_LEFT: ReadonlyMap<string, Said> = new Map([["gt true", "more"], ["le fa
 
 /** {@link ON_LEFT}, of the count on its right. */
 const ON_RIGHT: ReadonlyMap<string, Said> = new Map([["lt true", "more"], ["ge false", "more"], ["le true", "least"], ["gt false", "least"], ["eq true", "least"], ["ne false", "least"], ["ne true", "other"], ["eq false", "other"]]);
-
-const numberIn = (e: Expression): number | undefined => {
-  const written = bare(e);
-  return isNumericLiteral(written) ? Number(written.text) : undefined;
-};
 
 /** Whether the comparison `by` of the `length` of `array`, which `e` writes, says that the array has an item at `position`. */
 const saysInside = async (cx: Context, { e, holds }: Alternative, array: Expression, position: Expression): Promise<boolean> => {

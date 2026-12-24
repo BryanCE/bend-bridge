@@ -11,7 +11,7 @@ import { isArrowFunction, isCallExpression, isIdentifier, isImportSpecifier, isV
 import { innerOf, threw } from "@bend-bridge/core";
 import type { HostLaw, K, Value } from "@bend-bridge/core";
 import type { DeclaredLaw } from "../read-functions.ts";
-import type { Exported } from "../read-types.ts";
+import type { Exported } from "../tracing.ts";
 import { isLawsFile } from "../select.ts";
 import { type Advice, bind, type Context, emptyScope, kindName, type Scope } from "./context.ts";
 import { refuseGenericLaw } from "./instances.ts";
@@ -104,7 +104,8 @@ type LawCall = { readonly declared: VariableDeclaration; readonly init: CallExpr
 /** Every call of the runtime's `law` that declares a constant, in source order. */
 export const lawCalls = async (cx: Context): Promise<readonly LawCall[]> => {
   const calls: LawCall[] = [];
-  for (const file of cx.appFiles)
+  // `law` counts only where the file imports it from the runtime, by name.
+  for (const file of await cx.parsed(cx.appFiles.filter(({ text }) => text.includes(cx.runtime))))
     for (const st of file.statements) {
       if (!isVariableStatement(st)) continue;
       for (const declared of st.declarationList.declarations) {

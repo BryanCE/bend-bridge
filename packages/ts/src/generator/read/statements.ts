@@ -9,20 +9,21 @@ import { isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isCase
 import { tagsOf, threw } from "@bend-bridge/core";
 import type { HostFn, K, Stmt, Value } from "@bend-bridge/core";
 import { affixesAfter, firstsAfter, whereTold } from "./affixes.ts";
-import { isOnArray, noMethod } from "./arrays.ts";
+import { noMethod } from "./arrays.ts";
 import { addToSet, assignmentIn, changesIn, changesUsed, conditionalIn, pairsIn, rearrange, rearrangementIn, setBy, setTogether, setWhere, withChanges } from "./assignments.ts";
 import { lets } from "./bindings.ts";
 import { caseNamed, constantIn, fixedIn, sidesOf } from "./constants.ts";
 import { caseWhenTrue, type Context, declOf, eitherIn, emptyScope, type Found, heldKind, hold, nameFor, nameIn, type Operand, readWithin, type Refusal, refuseForm, type Run, type Scope, type Signature } from "./context.ts";
 import { firstHeld, testsFilled } from "./emptiness.ts";
 import { countedOf, eachOf, forEachOf, whileOf } from "./loops.ts";
-import { isOnMap, mapMethodRefusal } from "./maps.ts";
+import { mapMethodRefusal } from "./maps.ts";
 import { caseTested, membershipIn } from "./membership.ts";
 import { isRead, readUntold } from "./narrowing.ts";
 import { allOf, comparing, negatedIf, related, settled } from "./operators.ts";
 import { asksWhetherAbsent, leftAfter, plainOnly, presenceTest, whereKnown } from "./optional.ts";
 import { received } from "./patterns.ts";
 import { askedPlain, plainNamed } from "./plains.ts";
+import { isOnArray, isOnMap } from "./receivers.ts";
 import { signatureOf } from "./select.ts";
 import { setMethodRefusal, setNamed } from "./sets.ts";
 import { type Alternative, alternativesIn, bare, docOf, joinedBy, leftAt, mentions, methodIn, typeofIn } from "./syntax.ts";
@@ -56,8 +57,7 @@ const ranOnArray = async (cx: Context, e: CallExpression, method: PropertyAccess
   const rearrangement = rearrangementIn(e);
   if (rearrangement) return rearrange(cx, rearrangement, scope);
   if (method.name.text === "forEach") return forEachOf(cx, e, method, scope, (body, inside) => roundOf(cx, body, ret, inside));
-  const why = noMethod(method.name.text);
-  return why ? cx.refuse(e, ...why) : refuseForm(cx, e, refusalFor(SyntaxKind.ExpressionStatement));
+  return refuseForm(cx, e, noMethod(method.name.text) ?? refusalFor(SyntaxKind.ExpressionStatement));
 };
 
 /** What the call of a `Map`'s method `name`, which `e` writes on a line of its own, does: it changes a local's own `Map` in place, or is refused. */

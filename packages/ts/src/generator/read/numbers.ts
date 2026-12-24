@@ -3,16 +3,15 @@
  *
  * @module
  */
-import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, PropertyAccessExpression } from "typescript/ast";
 import { isBinaryExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
-import { type Advice, type Arithmetic, type Context, isAll, type Operand, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Advice, type Arithmetic, type Context, type Operand, refusedMethod, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { asText, BOOL, comparing, CONVERT_OUTSIDE, notTranslated, powered } from "./operators.ts";
 import { isRead, readOnce } from "./narrowing.ts";
 import { plainOnly } from "./optional.ts";
-import { bare } from "./syntax.ts";
+import { bare, onlyArgumentIn } from "./syntax.ts";
 
 /** The refusal of each method of a number that has a fix of its own, by its name. */
 const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([["toFixed", { what: "`toFixed`, which writes a number with decimals,", fix: "write the whole number with `String(n)`, or format it outside the proven function" }]]);
@@ -24,20 +23,18 @@ const readsText = (name: string): Refusal => ({ what: `\`${name}\`, which reads 
 /** The refusal of each function of JavaScript's own that reads text as a number, by its name. */
 export const PARSERS: ReadonlyMap<string, Refusal> = new Map(["Number", "parseInt", "parseFloat"].map((name) => [name, readsText(name)]));
 
-/** Whether `method` is one of a number's, which may be absent. */
-export const isOnNumber = (cx: Context, method: PropertyAccessExpression): Promise<boolean> => isAll(cx, method.expression, TypeFlags.NumberLike);
-
 /** A call of a number's `method`, on `of`, which was read before it. */
 export const numberCall = (cx: Context, e: CallExpression, { expression, name: { text: name } }: PropertyAccessExpression, of: Operand | undefined, scope: Scope): Value | undefined => {
-  if (name !== "toString") return refuseForm(cx, e, REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a number`, fix: CONVERT_OUTSIDE });
+  if (name !== "toString") return refuseForm(cx, e, refusedMethod(REFUSED_METHODS, name, "a number", CONVERT_OUTSIDE));
   return e.arguments.length ? refuseForm(cx, e, RADIX) : asText(cx, expression, of, scope);
 };
 
 // --- Math ----------------------------------------------------------------------
 
 /** The `a / b` that is all a call is given; undefined for any other call. */
-const divisionIn = ({ arguments: [only, ...rest] }: CallExpression): BinaryExpression | undefined => {
-  const division = only && !rest.length ? bare(only) : undefined;
+const divisionIn = (e: CallExpression): BinaryExpression | undefined => {
+  const only = onlyArgumentIn(e);
+  const division = only && bare(only);
   return division && isBinaryExpression(division) && division.operatorToken.kind === SyntaxKind.SlashToken ? division : undefined;
 };
 
@@ -56,8 +53,8 @@ const REFUSED_MATH: ReadonlyMap<string, Refusal> = new Map([["sqrt", { what: "a 
 
 /** The whole number that is all the call `e` is given: a Nat, a U32 or an Int. */
 const wholeIn = async (cx: Context, e: CallExpression, want: K | undefined, scope: Scope): Promise<Operand | undefined> => {
-  const [only, ...more] = e.arguments;
-  if (!only || more.length) return cx.refuse(e, ...notTranslated(e));
+  const only = onlyArgumentIn(e);
+  if (!only) return cx.refuse(e, ...notTranslated(e));
   const read = plainOnly(cx, only, await cx.read.operand(cx, only, want, scope), scope);
   if (!read) return undefined;
   return read.k.k === "num" && read.k.bend !== "F32" ? read : cx.refuse(e, ...notTranslated(e));

@@ -3,16 +3,15 @@
  *
  * @module
  */
-import { SymbolFlags } from "typescript/async";
-import type { Type } from "typescript/async";
 import type { CallExpression, Expression, NewExpression, Node, PropertyAccessExpression, VariableDeclaration } from "typescript/ast";
 import { isForOfStatement, isIdentifier, isNewExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
-import { itemWhere, onlyArgument } from "./arrays.ts";
-import { type Advice, type Context, declOf, hold, isGlobal, kindName, nameFor, nameIn, type Operand, PASS_RESULT, presentTypeAt, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
+import { itemWhere } from "./arrays.ts";
+import { type Advice, type Context, declOf, hold, isGlobal, kindName, nameFor, nameIn, onlyArgument, type Operand, PASS_RESULT, type Refusal, refusedMethod, refuseForm, sameKind, type Scope } from "./context.ts";
 import type { Items } from "./items.ts";
 import { equality, unlike } from "./operators.ts";
 import { plainOnly, widened } from "./optional.ts";
+import { isOnSet, isSetType } from "./receivers.ts";
 import { bare } from "./syntax.ts";
 
 /** A local that holds a `Set`: its name in the IR, and its items. */
@@ -42,18 +41,7 @@ const REFUSED_METHODS: ReadonlyMap<string, Refusal> = new Map([
 ]);
 
 /** Why method `name` of a `Set` is refused; undefined for `has`, the one that gives a value. */
-const noSetMethod = (name: string): Refusal | undefined => (name === "has" ? undefined : (REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a Set`, fix: PASS_RESULT }));
-
-/** Whether `type` is JavaScript's own `Set`, or a `ReadonlySet`. */
-export const isSetType = async (cx: Context, type: Type): Promise<boolean> => {
-  const id = (await type.getSymbol())?.id;
-  if (id === undefined) return false;
-  for (const name of ["Set", "ReadonlySet"]) if ((await cx.checker.resolveName(name, SymbolFlags.Type))?.id === id) return true;
-  return false;
-};
-
-/** Whether `method` is one of a `Set`'s, which may be absent. */
-export const isOnSet = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => isSetType(cx, await presentTypeAt(cx, method.expression));
+const noSetMethod = (name: string): Refusal | undefined => (name === "has" ? undefined : refusedMethod(REFUSED_METHODS, name, "a Set", PASS_RESULT));
 
 /** Why `method`, called on a line of its own, is refused; undefined when it isn't a method of a `Set`, or is one that is translated. */
 export const setMethodRefusal = async (cx: Context, method: PropertyAccessExpression): Promise<Refusal | undefined> => ((await isOnSet(cx, method)) ? noSetMethod(method.name.text) : undefined);

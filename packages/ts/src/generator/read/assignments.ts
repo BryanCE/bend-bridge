@@ -5,10 +5,10 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isNumericLiteral, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf, tagName } from "@bend-bridge/core";
 import type { Field, K, Stmt, Value, Where } from "@bend-bridge/core";
-import { type End, filledBy, isOnArray, itemsOf, itemTaken, splicedBy, withoutEnd } from "./arrays.ts";
+import { type End, filledBy, itemsOf, itemTaken, splicedBy, withoutEnd } from "./arrays.ts";
 import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, type Run, type Scope, symbolRead } from "./context.ts";
 import { arrayChanged, arrayReordered, type Change, changesInPlace, fieldSet, type InPlace, lengthSet, mapChanged, refused, type Reordering, seenElsewhere } from "./fresh.ts";
 import type { Items } from "./items.ts";
@@ -16,9 +16,10 @@ import { spreadOf, withField, withItems } from "./literals.ts";
 import { mapAfterSet } from "./maps.ts";
 import { ARITHMETIC, calculating, COMPOUND, negatedIf, noArithmetic, orElse } from "./operators.ts";
 import { belowNat, forPlace, isOpenable, lifted, type Openable, refuseOptional, whereKnown } from "./optional.ts";
+import { isOnArray } from "./receivers.ts";
 import { setAfterAdd, type SetLocal } from "./sets.ts";
 import { ordered } from "./sorting.ts";
-import { bare, fieldPathIn, mentions, methodIn, stepIn } from "./syntax.ts";
+import { bare, fieldPathIn, mentions, methodIn, numberIn, stepIn } from "./syntax.ts";
 import { unknownName } from "./values.ts";
 
 /** Why `target`, which is no field, can't be assigned to: only a `let` local can. */
@@ -218,9 +219,8 @@ const setField = async (cx: Context, e: Expression, target: PropertyAccessExpres
 /** What `e` does, which sets the `length` that `target` reads of an array by `assignment`: 0 takes every item out, and any other is refused. */
 const setLength = async (cx: Context, e: Expression, target: PropertyAccessExpression, { from }: Assignment, scope: Scope): Promise<Run | undefined> => {
   const held = bare(target.expression);
-  const length = bare(from);
   const text = held.getText();
-  if (!isNumericLiteral(length) || Number(length.text) !== 0) return cx.refuse(e, `\`${target.getText()}\` is assigned here, and only \`${text}.length = 0\` is translated`, `build a new array of its first items: \`${text}.slice(0, n)\``);
+  if (numberIn(from) !== 0) return cx.refuse(e, `\`${target.getText()}\` is assigned here, and only \`${text}.length = 0\` is translated`, `build a new array of its first items: \`${text}.slice(0, n)\``);
   const after: Rearrangement["after"] = async (inside, here) => {
     const items = await itemsOf(inside, held, here);
     return items && { value: { v: "list", k: items.item, items: [], at: inside.where(e) }, k: { k: "array", item: items.item } };

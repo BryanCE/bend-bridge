@@ -4,11 +4,11 @@
  * @module
  */
 import type { ArrayLiteralExpression, ElementAccessExpression, Node } from "typescript/ast";
-import { isNumericLiteral, isSpreadElement } from "typescript/ast/is";
+import { isSpreadElement } from "typescript/ast/is";
 import type { Decl, K, Value } from "@bend-bridge/core";
 import { constantIn } from "./constants.ts";
 import { type Context, declOf, type Operand, refuseForm, type Scope } from "./context.ts";
-import { literalIn } from "./syntax.ts";
+import { literalIn, numberIn } from "./syntax.ts";
 
 type Tuple = Extract<Decl, { kind: "tuple" }>;
 
@@ -44,7 +44,8 @@ export const tupleItem = (cx: Context, read: Node, of: Value, tuple: Tuple, inde
 export const tupleIndexed = async (cx: Context, e: ElementAccessExpression, of: Value, tuple: Tuple): Promise<Operand | undefined> => {
   const position = e.argumentExpression;
   const written = literalIn((await constantIn(cx, position))?.literal ?? position);
-  return written && isNumericLiteral(written)
-    ? tupleItem(cx, e, of, tuple, Number(written.text))
+  const place = written && numberIn(written);
+  return place !== undefined
+    ? tupleItem(cx, e, of, tuple, place)
     : refuseForm(cx, e, { what: `indexing a tuple by anything but a literal position (\`${e.getText()}\`)`, fix: "write the position, e.g. `pair[0]`" });
 };

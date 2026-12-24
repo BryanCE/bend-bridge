@@ -55,12 +55,21 @@ export const booleanIn = (e: Expression): boolean | undefined => {
   return kind === SyntaxKind.TrueKeyword ? true : kind === SyntaxKind.FalseKeyword ? false : undefined;
 };
 
+/** The number `5` writes out; undefined for any other expression, one below zero included. */
+export const numberIn = (e: Expression): number | undefined => {
+  const written = bare(e);
+  return isNumericLiteral(written) ? Number(written.text) : undefined;
+};
+
 /** The number `-5` writes out; undefined for any other expression. Bend has one zero, so `-0` is 0. */
 export const negativeIn = (e: Expression): number | undefined => {
   const written = bare(e);
-  const digits = isPrefixUnaryExpression(written) && written.operator === SyntaxKind.MinusToken ? bare(written.operand) : undefined;
-  return digits && isNumericLiteral(digits) ? 0 - Number(digits.text) : undefined;
+  const digits = isPrefixUnaryExpression(written) && written.operator === SyntaxKind.MinusToken ? numberIn(written.operand) : undefined;
+  return digits === undefined ? undefined : 0 - digits;
 };
+
+/** The number `e` writes out, of either sign; undefined for any other expression. */
+export const signedIn = (e: Expression): number | undefined => numberIn(e) ?? negativeIn(e);
 
 /** An expression without the `as const` and `satisfies T` around it, whether it had the first, and the `T` of the second. */
 type Asserted = { readonly written: Expression; readonly isConst: boolean; readonly satisfies: TypeNode | undefined };
@@ -89,12 +98,15 @@ export const partsWritten = (e: Expression): readonly Expression[] | undefined =
 /** The number, text or boolean `e` writes out, without an `as const` or a `satisfies` on it; undefined for any other expression. */
 export const literalIn = (e: Expression): Expression | undefined => {
   const { written } = assertedIn(e);
-  const isLiteral = isNumericLiteral(written) || negativeIn(written) !== undefined || textIn(written) !== undefined || booleanIn(written) !== undefined;
+  const isLiteral = signedIn(written) !== undefined || textIn(written) !== undefined || booleanIn(written) !== undefined;
   return isLiteral ? written : undefined;
 };
 
 /** The `xs.name` that `xs.name(...)` calls; undefined for any other expression. */
 export const methodIn = (e: Expression): PropertyAccessExpression | undefined => (isCallExpression(e) && isPropertyAccessExpression(e.expression) ? e.expression : undefined);
+
+/** The one argument that the call `e` is given; undefined where it is given another number of them. */
+export const onlyArgumentIn = ({ arguments: [only, ...more] }: CallExpression): Expression | undefined => (more.length ? undefined : only);
 
 /** One link of a chain, which `e` writes: the field `access` reads, or the `call` of the method it names. */
 export type Link = { readonly e: Expression; readonly access: PropertyAccessExpression; readonly call: CallExpression | undefined };
@@ -151,12 +163,6 @@ export const stepIn = (e: Expression): Step | undefined => {
   return e.operator === SyntaxKind.MinusMinusToken ? { target: e.operand, by: "-" } : undefined;
 };
 
-/** Whether `e` writes the number 1. */
-const isOne = (e: Expression): boolean => {
-  const written = bare(e);
-  return isNumericLiteral(written) && Number(written.text) === 1;
-};
-
 /** Whether `e` reads the variable `name`. */
 export const isNamed = (e: Expression, name: string): boolean => {
   const read = bare(e);
@@ -167,7 +173,7 @@ export const isNamed = (e: Expression, name: string): boolean => {
 type Update = Step & { readonly size: Expression | undefined };
 
 /** `target` stepped by what `size` writes. */
-const steppedBy = (target: Expression, by: Step["by"], size: Expression): Update => ({ target, by, size: isOne(size) ? undefined : size });
+const steppedBy = (target: Expression, by: Step["by"], size: Expression): Update => ({ target, by, size: numberIn(size) === 1 ? undefined : size });
 
 /** The update `x = x + n` or `x = x - n` is; undefined for any other assignment. */
 const writtenOut = (target: Expression, given: Expression): Update | undefined => {

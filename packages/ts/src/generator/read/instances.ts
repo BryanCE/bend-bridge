@@ -56,10 +56,9 @@ const instanceFor = async (cx: Context, f: Found, args: readonly Argument[], sig
   const same = known.get(`${f.target.id}<${kinds}>`);
   if (same) return same;
   const written = `<${args.map(({ k }) => tsTypeOf(k, cx.decls)).join(", ")}>`;
-  const ids = new Set([...known.values()].map(({ target }) => target.id));
-  // Two types of one name, from two files, are written alike.
+  // Two types of one name, from two files, are written alike. Every instance before this one has its signature.
   let suffix = written;
-  for (let i = 2; ids.has(f.target.id + suffix); i++) suffix = `${written}#${i}`;
+  for (let i = 2; cx.signatures.has(f.target.id + suffix); i++) suffix = `${written}#${i}`;
   const instance: Found = { ...f, target: { ...f.target, id: f.target.id + suffix, name: f.target.declared + suffix }, standing: await standingFor(cx, args) };
   known.set(`${f.target.id}<${kinds}>`, instance);
   await signatureOf(cx, instance, signature);

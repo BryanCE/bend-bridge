@@ -8,13 +8,14 @@
  */
 import { ElementFlags, isErrorType, ObjectFlags, SignatureKind, SymbolFlags, TypeFlags } from "typescript/async";
 import type { Symbol, TupleTypeReference, Type, UnionOrIntersectionType } from "typescript/async";
-import type { Expression, Identifier, Node, TypeReferenceNode } from "typescript/ast";
-import { isEnumDeclaration, isExportDeclaration, isExportSpecifier, isIdentifier, isImportDeclaration, isImportSpecifier, isImportTypeNode, isInterfaceDeclaration, isLiteralTypeNode, isShorthandPropertyAssignment, isSourceFile, isStringLiteral, isTypeAliasDeclaration, isTypeReferenceNode } from "typescript/ast/is";
+import { isEnumDeclaration, isInterfaceDeclaration, isTypeAliasDeclaration, isTypeReferenceNode } from "typescript/ast/is";
 import { tsTypeOf } from "./emit.ts";
 import { APP, argumentExpr, inPlaceExpr, inPlaceText, RT } from "./names.ts";
+import type { Advice } from "./read/context.ts";
 import { textIn } from "./read/syntax.ts";
+import { type Exported, NAMES_A_TYPE, traceOf } from "./tracing.ts";
 import { namesParameter, NONE_STANDING, type Standing, stoodFor } from "./type-parameters.ts";
-import type { SourceFile, TsProject } from "./ts-project.ts";
+import type { TsProject } from "./ts-project.ts";
 import { BEND_KEYWORDS, BRIDGE_BEND_NAMES, OUTCOME, pascal, tagName, type Decl, type Field, type K, type MapStyle, type NumKind, type Outcomes, type PlainType, type Problem, type TypeSet } from "@bend-bridge/core";
 
 type StrLit = Type & { value: string };
@@ -33,9 +34,6 @@ const PLAIN: readonly PlainType[] = ["string", "number", "boolean"];
 /** A plain value that is one case of a union: what `typeof` answers for it, and its type. */
 type Plain = Pick<Extract<Decl, { kind: "either" }>["cases"][number], "is" | "type">;
 
-/** Why a type is refused, and how to write it instead. */
-type Advice = readonly [problem: string, fix: string];
-
 const PLAIN_NUMBER: Advice = [
   "plain `number` doesn't say which Bend number it is",
   "import { Nat, Int, U32, F32 } from \"@bend-bridge/ts\" and use one here (Nat: whole number 0 or more, like cents or a count; Int: whole number that can be negative, like a balance); your code keeps using ordinary numbers",
@@ -45,9 +43,6 @@ const TAG_IT = 'use a tagged union of objects, e.g. { type: "amount"; value: Nat
 
 /** The literal a tag field of type `t` holds, a string or a boolean; undefined for any other type. */
 export const tagOfType = (t: Type): string | boolean | undefined => (t.isStringLiteralType() || t.isBooleanLiteralType() ? t.value : undefined);
-
-/** A declaration that gives a type its name: an alias, an interface or an enum. */
-const NAMES_A_TYPE = SymbolFlags.TypeAlias | SymbolFlags.Interface | SymbolFlags.Enum;
 
 /** The part of a signature or law a type is written at, which names a type written in place there: `badge` and `status` give `BadgeStatus`. */
 export type Site = { readonly owner: string; readonly part: string };
@@ -82,35 +77,6 @@ export type TypeReading = {
 
 /** One level of a type's structure: what it is, with the types inside it in an order that doesn't depend on how it was written. */
 type Shape = { readonly head: string; readonly parts: readonly Type[] };
-
-/** Something a file exports, by the name it exports it under. */
-export type Exported = { readonly file: string; readonly name: string };
-
-/** A module an import or export names, and the name it takes from it; no name when it takes the whole module. */
-type ModuleUse = { readonly module: Expression; readonly name: string | undefined };
-
-/** The names written in `node`, the types it gives type arguments, and the modules its `import("...")` types name. */
-const mentionsIn = (node: Node): { readonly names: readonly Identifier[]; readonly applied: readonly TypeReferenceNode[]; readonly modules: readonly ModuleUse[] } => {
-  const names: Identifier[] = [];
-  const applied: TypeReferenceNode[] = [];
-  const modules: ModuleUse[] = [];
-  const visit = (n: Node): void => {
-    if (isIdentifier(n)) names.push(n);
-    if (isTypeReferenceNode(n) && n.typeArguments?.length) applied.push(n);
-    if (isImportTypeNode(n) && isLiteralTypeNode(n.argument) && isStringLiteral(n.argument.literal)) modules.push({ module: n.argument.literal, name: undefined });
-    n.forEachChild(visit);
-  };
-  visit(node);
-  return { names, applied, modules };
-};
-
-/** The module the import or export that declares an alias takes it from; undefined when it names none. */
-const moduleUsedBy = (declared: Node): ModuleUse | undefined => {
-  const name = isImportSpecifier(declared) || isExportSpecifier(declared) ? (declared.propertyName ?? declared.name).text : undefined;
-  for (let n: Node | undefined = declared; n; n = n.parent)
-    if (isImportDeclaration(n) || isExportDeclaration(n)) return n.moduleSpecifier && { module: n.moduleSpecifier, name };
-  return undefined;
-};
 
 /**
  * Read the app's types in the open `project`: every exported type alias and interface of `typesFile`,
@@ -162,7 +128,9 @@ const within = (expr: HostExpr | undefined, write: (tsExpr: string) => string): 
 /** The type a refused one is given, so the walk continues and reports everything. */
 const REFUSED: K = { k: "string" };
 
-async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile: string | undefined, baseNames: Set<string>): Promise<TypeReading> {
+async function walk(project: TsProject, typesFile: string | undefined, baseNames: Set<string>): Promise<TypeReading> {
+  const { checker, isInLib } = project;
+  const trace = traceOf(project);
   let problems: Problem[] = [];
   /** What mentions the types being read; undefined while the types file is. */
   let mentionedBy: string | undefined;
@@ -290,17 +258,14 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
 
   /** A symbol's name when TypeScript's own lib declares it (the built-in Date, Map, ...), else undefined: an app's own `Date` is not the built-in. */
   const builtin = async (sym: Symbol | undefined): Promise<string | undefined> => {
-    for (const declaration of sym?.declarations ?? []) {
-      const node = await declaration.resolve();
-      if (node && (await isLib(node.getSourceFile()))) return sym?.name;
-    }
-    return undefined;
+    const inLib = await Promise.all((sym?.declarations ?? []).map(isInLib));
+    return inLib.some(Boolean) ? sym?.name : undefined;
   };
 
   /** What an export stands for, and the type it names when it names one. */
-  const exportedBy = async (s: Symbol): Promise<{ readonly target: Symbol; readonly type: Type | undefined }> => {
+  const exportedBy = async (s: Symbol): Promise<{ readonly s: Symbol; readonly target: Symbol; readonly type: Type | undefined }> => {
     const target = s.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(s) : s;
-    return { target, type: target.flags & NAMES_A_TYPE ? await checker.getDeclaredTypeOfSymbol(target) : undefined };
+    return { s, target, type: target.flags & NAMES_A_TYPE ? await checker.getDeclaredTypeOfSymbol(target) : undefined };
   };
   /** Whether `symbol` declares type parameters, so it is a type only where a use gives them arguments. */
   const isGeneric = async (symbol: Symbol): Promise<boolean> => {
@@ -317,9 +282,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const registerExports = async (file: string): Promise<void> => {
     const moduleSym = await checker.getSymbolOfSourceFile(file);
     if (!moduleSym) throw new Error(`bend-ts: ${file} is not a module (add an export)`);
-    for (const s of await checker.getExportsOfModule(moduleSym)) {
+    for (const { s, target, type: t } of await Promise.all((await checker.getExportsOfModule(moduleSym)).map(exportedBy))) {
       if (s.name === "default") { unnamedDefault("default"); continue; }
-      const { target, type: t } = await exportedBy(s);
       if (target.flags & SymbolFlags.Class) { problem(s.name, `class ${s.name} instances can't cross yet`, "use a plain object type with the same fields"); continue; }
       if (!t) continue;
       typeExports.push(s);
@@ -346,9 +310,8 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     if (known) return known;
     const names = new Map<number, string>();
     const moduleSym = await checker.getSymbolOfSourceFile(file);
-    for (const s of moduleSym ? await checker.getExportsOfModule(moduleSym) : []) {
+    for (const { s, target, type } of moduleSym ? await Promise.all((await checker.getExportsOfModule(moduleSym)).map(exportedBy)) : []) {
       if (s.name === "default") continue;
-      const { target, type } = await exportedBy(s);
       if (type && (!names.has(type.id) || s.name === target.name)) names.set(type.id, s.name);
     }
     importNames.set(file, names);
@@ -378,11 +341,10 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   };
   const refusedEnum = (where: string): K => problem(where, "only enums whose members are string literals are translated", "give each member a string value, or use a union of string literals");
 
-  const appFileNames = new Set<string>(appFiles.map((f) => f.fileName));
   /** The name `symbol` is declared by and the app file it is in; undefined for one from outside the app. */
   const inApp = async (symbol: Symbol): Promise<Exported | undefined> => {
-    const file = (await symbol.declarations[0]?.resolve())?.getSourceFile().fileName;
-    return file !== undefined && appFileNames.has(file) ? { name: symbol.name, file } : undefined;
+    const declared = await project.inApp(symbol.declarations[0]);
+    return declared && { name: symbol.name, file: declared.getSourceFile().fileName };
   };
   /** The app's generic alias or interface that `t` is a use of, also under another name (`type Count = Box<Nat>`); undefined for any other type. */
   const useOf = async (t: Type): Promise<Instance | undefined> => {
@@ -400,11 +362,9 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
       const { typeName, typeArguments } = node.type;
       const mentioned = await checker.getSymbolAtLocation(typeName);
       const generic = mentioned && mentioned.flags & SymbolFlags.Alias ? await checker.getAliasedSymbol(mentioned) : mentioned;
-      const own = generic && (await isGeneric(generic)) ? await inApp(generic) : undefined;
-      if (!generic || !own) continue;
-      const args: Type[] = [];
-      for (const argument of typeArguments ?? []) args.push(await checker.getTypeFromTypeNode(argument));
-      return { generic, own, args };
+      const own = generic && (await inApp(generic));
+      if (!own || !(await isGeneric(generic))) continue;
+      return { generic, own, args: await Promise.all((typeArguments ?? []).map(checker.getTypeFromTypeNode)) };
     }
     return undefined;
   };
@@ -433,81 +393,27 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
     return symbol && symbol.flags & NAMES_A_TYPE ? inApp(symbol) : undefined;
   };
 
-  /** Whether the developer keeps `file` in the app: not TypeScript's own, nor an installed package's. */
-  const ownedByApp = async (file: SourceFile): Promise<boolean> =>
-    appFileNames.has(file.fileName) || !(/[\\/]node_modules[\\/]/.test(file.fileName) || (await isLib(file)) || (await program.isSourceFileFromExternalLibrary(file)));
-
-  /** Everything `follow` has reached: the symbols and `export *` files, so none is followed twice; the app files they are in; the app's named types; and the types given type arguments. */
-  const seen = new Set<number>();
-  const passed = new Set<string>();
-  const files = new Set<string>();
-  const typesReached: Symbol[] = [];
-  const appliedReached: TypeReferenceNode[] = [];
-  /** Follow every name that these exports and symbols use, at any depth. */
-  const follow = async (exports: readonly Exported[], symbols: readonly Symbol[]): Promise<void> => {
-    const queue: Symbol[] = [...symbols];
-    for (const { file, name } of exports) {
-      const module = await checker.getSymbolOfSourceFile(file);
-      const symbol = module && (await checker.getMemberInModuleExports(module, name));
-      if (symbol) queue.push(symbol);
-    }
-    // TypeScript resolves a name straight through `export *`, so the files it passes are followed here.
-    const passThrough = async ({ module, name }: ModuleUse): Promise<void> => {
-      const symbol = await checker.getSymbolAtLocation(module);
-      if (!symbol || (name !== undefined && !(await checker.getMemberInModuleExports(symbol, name)))) return;
-      const key = `${symbol.id} ${name ?? "*"}`;
-      if (passed.has(key)) return;
-      passed.add(key);
-      for (const declaration of symbol.declarations) {
-        const file = await declaration.resolve();
-        if (!file || !isSourceFile(file) || !(await ownedByApp(file))) continue;
-        files.add(file.fileName);
-        for (const st of file.statements) if (isExportDeclaration(st) && !st.exportClause && st.moduleSpecifier) await passThrough({ module: st.moduleSpecifier, name });
-      }
-    };
-    for (let symbol = queue.pop(); symbol; symbol = queue.pop()) {
-      if (seen.has(symbol.id)) continue;
-      seen.add(symbol.id);
-      if (symbol.flags & NAMES_A_TYPE) typesReached.push(symbol);
-      const isAlias = (symbol.flags & SymbolFlags.Alias) !== 0;
-      const target = isAlias ? await checker.getImmediateAliasedSymbol(symbol) : undefined;
-      if (target) queue.push(target);
-      for (const declaration of symbol.declarations) {
-        const declared = await declaration.resolve();
-        if (!declared || !(await ownedByApp(declared.getSourceFile()))) continue;
-        files.add(declared.getSourceFile().fileName);
-        // A module's own declaration is its whole file; the names taken from it are followed one by one.
-        if (isSourceFile(declared)) continue;
-        const source = isAlias ? moduleUsedBy(declared) : undefined;
-        const { names, applied, modules } = mentionsIn(declared);
-        appliedReached.push(...applied);
-        for (const used of source ? [source, ...modules] : modules) await passThrough(used);
-        // In `{ amount }` the name is the property's own; what it reads is a symbol of its own.
-        const read = names.flatMap(({ parent }) => (isShorthandPropertyAssignment(parent) ? [checker.getShorthandAssignmentValueSymbol(parent)] : []));
-        for (const s of [...(await checker.getSymbolAtLocation(names)), ...(await Promise.all(read))]) if (s) queue.push(s);
-      }
-    }
-  };
-  const filesBehind: TypeReading["filesBehind"] = async (exports) => {
-    await follow(exports, typeExports);
-    return [...files];
-  };
+  const filesBehind: TypeReading["filesBehind"] = async (exports) => [...(await trace(exports, typeExports)).files];
 
   const expect: KindReader["expect"] = async (exports) => {
-    await follow(exports, []);
-    for (const symbol of typesReached) {
+    const { types, applied } = await trace(exports, []);
+    const declared = await Promise.all(types.map(async (symbol) => {
       const t = await checker.getDeclaredTypeOfSymbol(symbol);
       const own = exportedUses.has(t.id) ? undefined : await declarationOf(t);
-      if (!own || own.name === "default" || own.name.startsWith("$") || !(await importNamesOf(own.file)).has(t.id)) continue;
-      expected.set(t.id, t);
-      expectedNames.add(own.name);
+      return own && own.name !== "default" && !own.name.startsWith("$") && (await importNamesOf(own.file)).has(t.id) ? { t, name: own.name } : undefined;
+    }));
+    for (const named of declared) {
+      if (!named) continue;
+      expected.set(named.t.id, named.t);
+      expectedNames.add(named.name);
     }
-    for (const node of appliedReached) {
+    const used = await Promise.all(applied.map(async (node) => {
       const t = await checker.getTypeFromTypeNode(node);
       const instance = await instanceOf(t);
       // One the types file exports is expected already, as that export.
-      if (instance && !(await exportedUseOf(t)) && (await importNamesOf(instance.own.file)).has((await checker.getDeclaredTypeOfSymbol(instance.generic)).id)) expected.set(t.id, t);
-    }
+      return instance && !(await exportedUseOf(t)) && (await importNamesOf(instance.own.file)).has((await checker.getDeclaredTypeOfSymbol(instance.generic)).id) ? t : undefined;
+    }));
+    for (const t of used) if (t) expected.set(t.id, t);
   };
 
   /** The strings a union of string literals, or one literal, allows; undefined for any other type, an `enum` included (its members equal no plain string). */
@@ -516,15 +422,14 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
 
   /** The field that tells a union's objects apart, a distinct literal in each, and its value and type in each; undefined when there is none. A field of strings comes before one of booleans. */
   const tagOf = async (members: readonly Type[]): Promise<{ readonly key: string; readonly tags: readonly (string | boolean)[]; readonly types: readonly Type[] } | undefined> => {
-    const first = (await checker.getPropertiesOfType(members[0]!)).map((p) => p.name);
-    const common: string[] = [];
-    for (const n of first) if ((await Promise.all(members.map((m) => checker.getPropertyOfType(m, n)))).every(Boolean)) common.push(n);
-    const fields: { readonly key: string; readonly types: readonly Type[] }[] = [];
-    for (const key of [...["type", "kind", "status", "tag", "$type"].filter((k) => common.includes(k)), ...common]) {
-      const types: Type[] = [];
-      for (const m of members) types.push(await checker.getTypeOfSymbol((await checker.getPropertyOfType(m, key))!));
-      fields.push({ key, types });
-    }
+    const [first = [], ...others] = await Promise.all(members.map(checker.getPropertiesOfType));
+    const byName = others.map((properties) => new Map(properties.map((p) => [p.name, p])));
+    const common = (await Promise.all(first.map(async (p) => {
+      const inEach = [p, ...byName.flatMap((properties) => properties.get(p.name) ?? [])];
+      return inEach.length === members.length ? [{ key: p.name, types: await Promise.all(inEach.map(checker.getTypeOfSymbol)) }] : [];
+    }))).flat();
+    const usual = ["type", "kind", "status", "tag", "$type"].flatMap((key) => common.find((field) => field.key === key) ?? []);
+    const fields = [...usual, ...common];
     for (const kind of ["string", "boolean"])
       for (const { key, types } of fields) {
         const tags = types.flatMap((t) => { const tag = tagOfType(t); return tag !== undefined && typeof tag === kind ? [tag] : []; });
@@ -851,11 +756,11 @@ async function walk({ checker, program, isLib, appFiles }: TsProject, typesFile:
   const fieldsOf = async (t: Type, ownerExpr: HostExpr | undefined, ownerHint: string, where: string, skip?: string): Promise<Field[]> => {
     const used = new Set<string>();
     const out: Field[] = [];
-    for (const p of await checker.getPropertiesOfType(t)) {
-      if (p.name === skip) continue;
-      const pt = await checker.getTypeOfSymbol(p);
+    const properties = (await checker.getPropertiesOfType(t)).filter((p) => p.name !== skip);
+    const types = await Promise.all(properties.map(checker.getTypeOfSymbol));
+    for (const [i, p] of properties.entries()) {
       const optional = (p.flags & SymbolFlags.Optional) !== 0;
-      let type = await convert(pt, within(ownerExpr, (e) => `${e}[${JSON.stringify(p.name)}]`), `${where}.${p.name}`, `${ownerHint}${pascal(p.name)}`);
+      let type = await convert(types[i]!, within(ownerExpr, (e) => `${e}[${JSON.stringify(p.name)}]`), `${where}.${p.name}`, `${ownerHint}${pascal(p.name)}`);
       if (optional && type.k !== "maybe") type = { k: "maybe", inner: type, style: "undefined" };
       else if (optional && type.k === "maybe" && type.style === "null") type = { ...type, style: "nullish" };
       out.push({ ts: p.name, bend: fieldName(p.name, used), type, ...(optional ? { optional: true as const } : {}) });

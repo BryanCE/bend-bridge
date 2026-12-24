@@ -55,8 +55,8 @@ const literalOf = async (cx: Context, e: Expression): Promise<Expression | undef
 };
 
 const constantOf = async (cx: Context, s: TsSymbol): Promise<Constant | undefined> => {
-  const declared = await s.declarations[0]?.resolve();
-  if (!declared || !cx.inApp(declared) || !isVariableDeclaration(declared) || !declared.initializer || isArrowFunction(declared.initializer)) return undefined;
+  const declared = await cx.inApp(s.declarations[0]);
+  if (!declared || !isVariableDeclaration(declared) || !declared.initializer || isArrowFunction(declared.initializer)) return undefined;
   const list = declared.parent;
   if (!isVariableDeclarationList(list) || !isConst(list) || !isVariableStatement(list.parent) || !isSourceFile(list.parent.parent)) return undefined;
   const { isConst: isFrozen, satisfies } = assertedIn(declared.initializer);

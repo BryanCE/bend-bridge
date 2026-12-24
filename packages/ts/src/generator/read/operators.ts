@@ -6,7 +6,7 @@
 import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
-import { isBinaryExpression, isCallExpression, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
+import { isBinaryExpression, isCallExpression, isOptionalChain, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
 import { innerOf, tagsOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
@@ -15,7 +15,8 @@ import { type Advice, type Arithmetic, type Context, declOf, eitherIn, hold, isA
 import { readOnce, tagWritten, toldBy, whenPresent } from "./narrowing.ts";
 import { absenceTest, absenceValue, alike, bothPlain, isOpenable, lifted, type Openable, plainOnly, refuseOptional, refuseSeveral, widened } from "./optional.ts";
 import { plainTest } from "./plains.ts";
-import { bare, joinedBy, methodIn, negativeIn, objectIn, typeofIn } from "./syntax.ts";
+import { isOnText } from "./receivers.ts";
+import { bare, joinedBy, methodIn, negativeIn, numberIn, objectIn, onlyArgumentIn, signedIn, typeofIn } from "./syntax.ts";
 
 const bitwise = (op: string): Refusal => ({ what: `this operator (\`${op}\`)`, fix: "compute the value in TypeScript, outside the proven function, and pass it in" });
 
@@ -331,22 +332,16 @@ const FOUND: ReadonlyMap<string, boolean> = new Map([
   ["-1 !==", true], ["0 <=", true], ["-1 <", true], ["-1 ===", false], ["0 >", false], ["-1 >=", false],
 ]);
 
-/** The whole number `e` writes out, of either sign; undefined for any other expression. */
-const wholeIn = (e: Expression): number | undefined => {
-  const written = bare(e);
-  return isNumericLiteral(written) ? Number(written.text) : negativeIn(written);
-};
-
 /** The string that `e` asks of whether it holds the text `sought`, by the position of that, and whether `e` is true where it does: `s.indexOf("@") !== -1`. Undefined for any other comparison. */
 const soughtIn = async (cx: Context, e: BinaryExpression): Promise<{ readonly of: Expression; readonly sought: Expression; readonly isFound: boolean } | undefined> => {
   const token = e.operatorToken.getText();
-  const [first, last] = [wholeIn(e.left), wholeIn(e.right)];
+  const [first, last] = [signedIn(e.left), signedIn(e.right)];
   const [place, asked] = last === undefined ? [bare(e.right), `${first} ${token}`] : [bare(e.left), `${token} ${last}`];
   const isFound = FOUND.get(asked);
   const method = methodIn(place);
-  const [sought, ...more] = isCallExpression(place) ? place.arguments : [];
-  if (isFound === undefined || !method || !PLACES.has(method.name.text) || !sought || more.length || isOptionalChain(place)) return undefined;
-  return (await isAll(cx, method.expression, TypeFlags.StringLike)) ? { of: method.expression, sought, isFound } : undefined;
+  const sought = isCallExpression(place) ? onlyArgumentIn(place) : undefined;
+  if (isFound === undefined || !method || !PLACES.has(method.name.text) || !sought || isOptionalChain(place)) return undefined;
+  return (await isOnText(cx, method)) ? { of: method.expression, sought, isFound } : undefined;
 };
 
 /** Whether `a` and `b` are the tags of one set of string literals, whichever types they are the tags of. */
@@ -458,8 +453,7 @@ const ANY_POWER: Refusal = {
 
 /** `base ** exponent`, which `e` writes, as the product it is: `base` that many times over, and 1 for none. */
 export const powered = async (cx: Context, e: Expression, base: Expression, exponent: Expression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  const written = bare(exponent);
-  const times = isNumericLiteral(written) ? Number(written.text) : undefined;
+  const times = numberIn(exponent);
   if (times === undefined || !Number.isInteger(times) || times > MOST_FACTORS) return refuseForm(cx, e, ANY_POWER);
   const read = plainOnly(cx, base, await cx.read.operand(cx, base, want, scope), scope);
   if (!read) return undefined;

@@ -4,15 +4,17 @@
  * @module
  */
 import { SymbolFlags, type TypeFlags } from "typescript/async";
-import type { Checker, Symbol as TsSymbol, Type } from "typescript/async";
+import type { Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, ParameterDeclaration, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
 import { isShorthandPropertyAssignment } from "typescript/ast/is";
 import { bendTypeOf, casesOfType, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
+import type { Facts } from "../facts.ts";
 import type { Target } from "../read-functions.ts";
 import { tagOfType, type KindReader, type Site } from "../read-types.ts";
-import type { SourceFile, TsProject } from "../ts-project.ts";
+import type { TsProject } from "../ts-project.ts";
 import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-parameters.ts";
+import { methodIn, onlyArgumentIn } from "./syntax.ts";
 
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. `part` is what a name in a callback's pattern reads as: that part of the item, and the IR has no variable for it. */
 export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K; readonly part?: Value };
@@ -63,8 +65,8 @@ type Named = { readonly name: string; readonly scope: Scope };
 /** A function as the app wrote it: its name, the function itself, and the statement that holds its tag and doc. */
 export type Written = { readonly name: Identifier; readonly fn: FunctionDeclaration | ArrowFunction; readonly st: Statement };
 
-/** A function bend-ts translates, as the app wrote it and as the build knows it. `standing` is what its type parameters stand for: nothing, unless it is one instance of a generic function. */
-export type Found = { readonly written: Written; readonly target: Target; readonly standing: Standing };
+/** A function bend-ts translates, as the app wrote it and as the build knows it. `symbol` is what every reference to it resolves to, and `standing` is what its type parameters stand for: nothing, unless it is one instance of a generic function. */
+export type Found = { readonly written: Written; readonly target: Target; readonly symbol: TsSymbol; readonly standing: Standing };
 
 /** What a call that leaves an argument out passes in its place: the `default` its parameter is given, or the absent value of an `x?`. */
 export type LeftOut = { readonly by: "default" | "question"; readonly value: Value };
@@ -137,12 +139,13 @@ type Given = {
 /** What a run shares wherever it reads. */
 type Shared = Given & {
   readonly kOf: KindReader;
-  readonly checker: Checker;
-  readonly appFiles: readonly SourceFile[];
-  /** Whether `n` is in one of the app's own files. */
-  readonly inApp: (n: Node) => boolean;
+  readonly checker: Facts;
+  readonly appFiles: TsProject["appFiles"];
+  readonly parsed: TsProject["parsed"];
+  /** The node a declaration is, where one of the app's own files has it. */
+  readonly inApp: TsProject["inApp"];
   /** Whether `name` is one of the app's own files. */
-  readonly isAppFile: (name: string) => boolean;
+  readonly isAppFile: TsProject["isAppFile"];
   readonly where: (n: Node) => Where;
   /** The functions the app selected, by their symbols' ids, in the order they are found. A generic one is here once, as it is written. */
   readonly selected: Map<number, Found>;
@@ -207,15 +210,15 @@ const contextOver = (shared: Shared, standing: Standing, problems: Problem[]): C
 };
 
 /** A new run's context, with nothing read yet. */
-export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, given: Given): Context => {
-  const names = new Set<string>(appFiles.map((f) => f.fileName));
-  return contextOver({
+export const contextFor = ({ checker, appFiles, parsed, inApp, isAppFile }: TsProject, kOf: KindReader, given: Given): Context =>
+  contextOver({
     ...given,
     kOf,
     checker,
     appFiles,
-    inApp: (n) => names.has(n.getSourceFile().fileName),
-    isAppFile: (name) => names.has(name),
+    parsed,
+    inApp,
+    isAppFile,
     where: (n) => {
       const sf = n.getSourceFile();
       return `${given.show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
@@ -227,7 +230,6 @@ export const contextFor = ({ checker, appFiles }: TsProject, kOf: KindReader, gi
     constants: new Map(),
     narrowed: new WeakMap(),
   }, NONE_STANDING, []);
-};
 
 /** What `read` makes of the body of `f`, where each type parameter is what it stands for. A problem every instance of `f` has is reported once. */
 export const readWithin = async <R>(cx: Context, { standing }: Found, read: (inside: Context) => Promise<R>): Promise<R> => {
@@ -261,8 +263,17 @@ export const heldKind = (scope: Scope, name: string): K | undefined => scope.lef
 
 export const PASS_RESULT = "compute it outside the proven function and pass the result in";
 
+/** Why the method `name` of `on` is refused, which nothing translates: for what `refused` says of it, where that has a fix of its own, and else with `fix`. */
+export const refusedMethod = (refused: ReadonlyMap<string, Refusal>, name: string, on: string, fix: string): Refusal => refused.get(name) ?? { what: `\`${name}\` on ${on}`, fix };
+
 /** Refuse `n`, a form that isn't translated. */
 export const refuseForm = (cx: Context, n: Node, { what, fix }: Refusal): undefined => cx.refuse(n, `${what} isn't translated yet`, fix);
+
+/** The one argument that `e`, a call of a method or of a function by its name, takes. */
+export const onlyArgument = (cx: Context, e: CallExpression, fix: string): Expression | undefined => {
+  const only = onlyArgumentIn(e);
+  return only ?? cx.refuse(e, `\`${(methodIn(e)?.name ?? e.expression).getText()}\` is translated only with one argument, and it is given ${e.arguments.length}`, fix);
+};
 
 export const final = async (cx: Context, s: TsSymbol | undefined): Promise<TsSymbol | undefined> => (s && s.flags & SymbolFlags.Alias ? await cx.checker.getAliasedSymbol(s) : s);
 
@@ -347,6 +358,9 @@ export const tagIs = (cx: Context, written: Expression, of: Operand, tag: string
 
 /** Whether two types are one type in Bend. */
 export const sameKind = (cx: Context, a: K, b: K): boolean => bendTypeOf(a, cx.decls) === bendTypeOf(b, cx.decls);
+
+/** The number `v` writes out; undefined for any other value. */
+export const numberOf = (v: Value): number | undefined => (v.v === "lit" && typeof v.value === "number" ? v.value : undefined);
 
 /** The type of a count, and of a position in an array. */
 export const NAT: K = { k: "num", bend: "Nat" };

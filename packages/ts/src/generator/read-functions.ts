@@ -8,21 +8,21 @@
  *
  * @module
  */
-import type { Symbol as TsSymbol } from "typescript/async";
 import { callsIn, withOutcomes } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
-import type { Exported, KindReader } from "./read-types.ts";
+import type { KindReader } from "./read-types.ts";
 import { overArray } from "./read/arrays.ts";
 import { declaredBy } from "./read/calls.ts";
 import { type Context, contextFor, type Found } from "./read/context.ts";
 import { lawCalls, readLaws } from "./read/laws.ts";
 import { calculated, extreme, joinedText, operation } from "./read/operators.ts";
 import { reportRanges } from "./read/ranges.ts";
-import { selectTargets, signatureOf } from "./read/select.ts";
+import { isGeneric, selectTargets, signatureOf } from "./read/select.ts";
 import { readFunction } from "./read/statements.ts";
 import { both, condition, kindOf, operand, value, withOther } from "./read/values.ts";
 import { isLawsFile, listed, type ProveEntry } from "./select.ts";
-import type { SourceFile, TsProject } from "./ts-project.ts";
+import type { Exported } from "./tracing.ts";
+import type { AppFile, TsProject } from "./ts-project.ts";
 
 /** The JSDoc tag that selects one function for translation. */
 export const TARGET_TAG = "bend-ts";
@@ -31,13 +31,13 @@ export const TARGET_TAG = "bend-ts";
 const WRITTEN_TAG = new RegExp(`^\\s*(?:/\\*\\*|\\*)\\s*@${TARGET_TAG}(?![\\w-])`, "m");
 
 /** Whether the app asks bend-ts to read `file`: it is a laws file, `prove` lists it, or it tags a function. The files of the helpers those call are known only once they are read. */
-export const isAskedFor = (file: SourceFile, prove: readonly ProveEntry[]): boolean => isLawsFile(file.fileName) || listed(prove, file.fileName) || WRITTEN_TAG.test(file.text);
+export const isAskedFor = (file: AppFile, prove: readonly ProveEntry[]): boolean => isLawsFile(file.fileName) || listed(prove, file.fileName) || WRITTEN_TAG.test(file.text);
 
 /**
- * An app function bend-ts translates, selected or called by one that is: where it is (its declaration's and its name's start), and the symbol every reference to it resolves to.
+ * An app function bend-ts translates, selected or called by one that is: where it is (its declaration's and its name's start).
  * `name` is what people call it, and `declared` the name the app gives it. The two differ for an instance of a generic function: `first<string>` and `first`.
  */
-export type Target = { readonly id: string; readonly file: string; readonly name: string; readonly declared: string; readonly symbol: TsSymbol; readonly start: number; readonly nameStart: number };
+export type Target = { readonly id: string; readonly file: string; readonly name: string; readonly declared: string; readonly start: number; readonly nameStart: number };
 
 /** A law the app declared, and the file it lives in. */
 export type DeclaredLaw = HostLaw & { readonly file: string };
@@ -58,17 +58,31 @@ export type Frontend = {
   readonly problems: readonly Problem[];
 };
 
-const isGeneric = ({ written }: Found): boolean => (written.fn.typeParameters?.length ?? 0) > 0;
+/** The functions of `known` that nothing has taken yet, in the order they were put in, with those that are put in while they are taken. */
+const untakenOf = (known: ReadonlyMap<string, Found>): (() => Iterable<Found>) => {
+  const inOrder = known.values();
+  let taken = 0;
+  return function* () {
+    // An iterator that has once come to the end gives nothing put in later, so it is never asked for more than there is.
+    for (; taken < known.size; taken++) {
+      const { done, value } = inOrder.next();
+      if (!done) yield value;
+    }
+  };
+};
 
 /** Which functions a law has to be about, and which only help those. */
 const rolesOf = ({ instances, helpers }: Pick<Context, "instances" | "helpers">, selected: readonly Found[], laws: readonly DeclaredLaw[]): Pick<Frontend, "targets" | "helpers"> => {
   const about = new Set(laws.flatMap((l) => callsIn(l.lhs, l.rhs)));
   const isProven = ({ target }: Found): boolean => about.has(target.id);
   const used = [...instances.values()];
-  const targets = selected.flatMap((f) => {
-    const own = used.filter(({ target }) => target.symbol.id === f.target.symbol.id);
-    return own.length ? own.filter(isProven) : [f];
-  });
+  const ownOf = new Map<number, Found[]>();
+  for (const f of used) {
+    const own = ownOf.get(f.symbol.id);
+    if (own) own.push(f);
+    else ownOf.set(f.symbol.id, [f]);
+  }
+  const targets = selected.flatMap((f) => ownOf.get(f.symbol.id)?.filter(isProven) ?? [f]);
   const called = [...helpers.values(), ...used.filter((f) => !isProven(f))];
   return { targets: targets.map((f) => f.target), helpers: called.map((f) => f.target) };
 };
@@ -96,22 +110,24 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
   const plain = selected.filter((f) => !isGeneric(f));
   for (const f of plain) await signatureOf(cx, f);
   const fns: HostFn[] = [];
-  const reached = new Set<Found>();
-  const readAll = async (functions: Iterable<Found>): Promise<void> => {
+  /** Read each of `functions`, and say how many there were. */
+  const readAll = async (functions: Iterable<Found>): Promise<number> => {
+    let read = 0;
     for (const f of functions) {
-      if (reached.has(f)) continue;
-      reached.add(f);
       const fn = await readFunction(cx, f);
       if (fn) fns.push(fn);
+      read++;
     }
+    return read;
   };
+  const waiting = [untakenOf(cx.helpers), untakenOf(cx.instances)];
   /** Read each function that calls have asked for. A body can ask for more, of either kind. */
   const readCalled = async (): Promise<void> => {
-    for (let before = -1; before < reached.size; ) {
-      before = reached.size;
-      await readAll(cx.helpers.values());
-      await readAll(cx.instances.values());
-    }
+    let read: number;
+    do {
+      read = 0;
+      for (const untaken of waiting) read += await readAll(untaken());
+    } while (read);
   };
   await readAll(plain);
   await readCalled();

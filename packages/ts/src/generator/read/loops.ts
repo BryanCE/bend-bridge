@@ -4,18 +4,19 @@
  * @module
  */
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration, WhileStatement } from "typescript/ast";
-import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isNumericLiteral, isPostfixUnaryExpression, isPrefixUnaryExpression, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
+import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isPostfixUnaryExpression, isPrefixUnaryExpression, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { OpName, Stmt, Value } from "@bend-bridge/core";
-import { countOf, isOnArray, itemsOf, onlyArgument } from "./arrays.ts";
+import { countOf, itemsOf } from "./arrays.ts";
 import { changedBy } from "./assignments.ts";
 import { ROUND, roundIn, withIndex } from "./callbacks.ts";
 import { constantIn } from "./constants.ts";
-import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
+import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, numberOf, onlyArgument, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
 import { belowNat, leftAfter, natIn } from "./optional.ts";
 import { received } from "./patterns.ts";
+import { isOnArray } from "./receivers.ts";
 import { setNamed } from "./sets.ts";
-import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, negativeIn, stepIn } from "./syntax.ts";
+import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, signedIn, stepIn } from "./syntax.ts";
 
 /** How to write a `for` or `while` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
@@ -136,17 +137,14 @@ const natOp = (op: OpName, args: readonly Value[], at: Value["at"]): Value => ({
 
 const natLit = (value: number, at: Value["at"]): Value => ({ v: "lit", k: NAT, value, at });
 
-/** The number `v` writes out; undefined for any other value. */
-const writtenNat = (v: Value): number | undefined => (v.v === "lit" && typeof v.value === "number" ? v.value : undefined);
-
 /** One more than `v`: the `n` of `n - 1`, which is that even where JavaScript has -1 for `n - 1`. */
 const oneMore = (v: Value): Value => {
   const [of, taken] = v.v === "op" && v.op === "nat.sub" ? v.args : [];
-  return of && taken && writtenNat(taken) === 1 ? of : natOp("nat.add", [v, natLit(1, v.at)], v.at);
+  return of && taken && numberOf(taken) === 1 ? of : natOp("nat.add", [v, natLit(1, v.at)], v.at);
 };
 
 /** `of - taken`, or `of` itself where that takes nothing. */
-const less = (of: Value, taken: Value, at: Value["at"]): Value => (writtenNat(taken) === 0 ? of : natOp("nat.sub", [of, taken], at));
+const less = (of: Value, taken: Value, at: Value["at"]): Value => (numberOf(taken) === 0 ? of : natOp("nat.sub", [of, taken], at));
 
 /** A loop as one over a count of its rounds from 0: what that stops before, and the loop's own index in the round `counted`. */
 type ByRounds = { readonly to: Value; readonly indexAt: (counted: Value) => Value };
@@ -160,7 +158,7 @@ const gone = (counted: Value, step: number): Value => (step === 1 ? counted : na
 /** The loop up from `start` to the bound `last`, which it goes `through` or stops before, by rounds. The difference stops at 0, where JavaScript runs no round. */
 const countup = (start: Value, last: Value, through: boolean, step: number): ByRounds => ({
   to: stepsIn(less(stopOf(last, through), start, last.at), step),
-  indexAt: (counted) => (writtenNat(start) === 0 ? gone(counted, step) : natOp("nat.add", [start, gone(counted, step)], start.at)),
+  indexAt: (counted) => (numberOf(start) === 0 ? gone(counted, step) : natOp("nat.add", [start, gone(counted, step)], start.at)),
 });
 
 /** A loop that counts down, by rounds, and what its index is after it where its step is one: undefined where that is -1. */
@@ -172,7 +170,7 @@ type Countdown = ByRounds & { readonly after: Value | undefined };
  */
 const countdown = (start: Value, last: Value, through: boolean, step: number): Countdown => {
   const { at } = last;
-  const bound = writtenNat(last);
+  const bound = numberOf(last);
   // `i >= 3` is `i > 2`.
   if (through && bound !== undefined && bound > 0) return countdown(start, natLit(bound - 1, at), false, step);
   const top = through ? oneMore(start) : start;
@@ -200,7 +198,7 @@ const LITERAL_STEP = "write the step as a literal, or loop over the rounds with 
 const stepSize = async (cx: Context, size: Expression | undefined): Promise<number | undefined> => {
   if (!size) return 1;
   const literal = literalIn((await constantIn(cx, size))?.literal ?? size);
-  const step = literal && (isNumericLiteral(literal) ? Number(literal.text) : negativeIn(literal));
+  const step = literal && signedIn(literal);
   if (step === undefined) return cx.refuse(size, "a step that is not a literal can be 0, and the loop then never ends", LITERAL_STEP);
   if (step <= 0) return cx.refuse(size, "a step of 0 or less never gets to the bound, and the loop then never ends", LITERAL_STEP);
   return Number.isSafeInteger(step) ? step : cx.refuse(size, `a step of \`${size.getText()}\` is no whole number, and a loop counts only with Nat values`, "count with a Nat");

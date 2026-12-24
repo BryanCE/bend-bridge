@@ -3,12 +3,11 @@
  *
  * @module
  */
-import { SymbolFlags } from "typescript/async";
 import type { CallExpression, Expression, NewExpression, Node, PropertyAccessExpression } from "typescript/ast";
 import { isArrowFunction, isCallExpression, isIdentifier, isParenthesizedExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Advice, type Context, declOf, isGlobal, kindName, type Operand, presentTypeAt, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { type Advice, type Context, declOf, isGlobal, kindName, type Operand, refusedMethod, refuseForm, type Refusal, type Scope } from "./context.ts";
 import { tagWritten, usedIn } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
@@ -31,7 +30,7 @@ const BY_KEY = ["get", "has"] as const;
 type ByKey = (typeof BY_KEY)[number];
 
 /** Why method `name` of a `Map` is refused as a value. */
-const noMapMethod = (name: string): Refusal => REFUSED_METHODS.get(name) ?? { what: `\`${name}\` on a Map`, fix: OUTSIDE };
+const noMapMethod = (name: string): Refusal => refusedMethod(REFUSED_METHODS, name, "a Map", OUTSIDE);
 
 /** Why method `name` of a `Map`, called on a line of its own, is refused; undefined for one that only reads. */
 export const mapMethodRefusal = (name: string): Refusal | undefined => (BY_KEY.some((method) => method === name) ? undefined : noMapMethod(name));
@@ -53,12 +52,6 @@ const NO_PAIR: Advice = [
   "`Object.entries` gives pairs of a key and a value, and bend-ts has no type for a pair your types don't declare",
   "use `Object.keys` or `Object.values` through .length, .some, .every or .includes, or pass the entries in as an array of records",
 ];
-
-/** Whether `method` is one of a `Map`'s, which may be absent. */
-export const isOnMap = async (cx: Context, method: PropertyAccessExpression): Promise<boolean> => {
-  const declared = await (await presentTypeAt(cx, method.expression)).getSymbol();
-  return declared !== undefined && declared.id === (await cx.checker.resolveName("Map", SymbolFlags.Type))?.id;
-};
 
 /** `e` read as a key of a map. One of a set of string literals is the text of the literal it is. */
 export const keyIn = async (cx: Context, e: Expression, scope: Scope): Promise<Value | undefined> => {

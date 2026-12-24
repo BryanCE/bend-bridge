@@ -5,12 +5,12 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, Expression, Node, NonNullExpression } from "typescript/ast";
-import { isArrowFunction, isBinaryExpression, isCallExpression, isElementAccessExpression, isFunctionDeclaration, isNonNullExpression, isNumericLiteral, isOptionalChain, isPropertyAccessExpression } from "typescript/ast/is";
+import { isArrowFunction, isBinaryExpression, isCallExpression, isElementAccessExpression, isFunctionDeclaration, isNonNullExpression, isOptionalChain, isPropertyAccessExpression } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
 import type { K, Stmt, Value } from "@bend-bridge/core";
 import { type Context, heldKind, hold, nameFor, NAT, type Operand, type Refusal, refuseForm, type Scope } from "./context.ts";
 import { openedIn, sameRead, whenPresent } from "./narrowing.ts";
-import { bare, fieldPathIn, methodIn, negativeIn } from "./syntax.ts";
+import { bare, fieldPathIn, methodIn, negativeIn, numberIn, onlyArgumentIn } from "./syntax.ts";
 
 export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: "test xs.length > 0 (or the value against undefined) first" };
 
@@ -45,9 +45,10 @@ export const emptinessIn = (e: BinaryExpression): { readonly of: Expression; rea
   const by = COMPARISONS.get(e.operatorToken.kind);
   if (!by) return undefined;
   const [left, right] = [bare(e.left), bare(e.right)];
-  const [length, count, how] = isNumericLiteral(left) ? [right, left, MIRRORED[by]] : [left, right, by];
-  if (!isPropertyAccessExpression(length) || length.name.text !== "length" || isOptionalChain(length) || !isNumericLiteral(count)) return undefined;
-  const same = EMPTINESS.get(`${how} ${Number(count.text)}`);
+  const [first, last] = [numberIn(left), numberIn(right)];
+  const [length, count, how] = first === undefined ? [left, last, by] : [right, first, MIRRORED[by]];
+  if (!isPropertyAccessExpression(length) || length.name.text !== "length" || isOptionalChain(length) || count === undefined) return undefined;
+  const same = EMPTINESS.get(`${how} ${count}`);
   return same && { of: length.expression, by: same };
 };
 
@@ -60,14 +61,8 @@ const pathText = (e: Expression): string => {
 /** Whether `e` writes the position of the last item of `array`: `xs.length - 1`. */
 const isLastPosition = (e: Expression, array: Expression): boolean => {
   if (!isBinaryExpression(e) || e.operatorToken.kind !== SyntaxKind.MinusToken) return false;
-  const [length, back] = [bare(e.left), bare(e.right)];
-  return isPropertyAccessExpression(length) && length.name.text === "length" && pathText(length.expression) === pathText(array) && isNumericLiteral(back) && Number(back.text) === 1;
-};
-
-/** The one argument of the call `e`; undefined where it has another number of them. */
-const onlyArgumentIn = (e: Expression): Expression | undefined => {
-  const [only, ...more] = isCallExpression(e) ? e.arguments : [];
-  return more.length ? undefined : only;
+  const length = bare(e.left);
+  return isPropertyAccessExpression(length) && length.name.text === "length" && pathText(length.expression) === pathText(array) && numberIn(e.right) === 1;
 };
 
 /** An item at one end of an array, which is there wherever the array isn't empty. */
@@ -79,10 +74,11 @@ const endIn = (e: Expression): EndRead | undefined => {
   const method = methodIn(read);
   const isAt = method?.name.text === "at" && !isOptionalChain(read);
   const of = isElementAccessExpression(read) && !isOptionalChain(read) ? read.expression : isAt ? method.expression : undefined;
-  const written = isElementAccessExpression(read) ? read.argumentExpression : isAt ? onlyArgumentIn(read) : undefined;
+  const written = isElementAccessExpression(read) ? read.argumentExpression : isAt && isCallExpression(read) ? onlyArgumentIn(read) : undefined;
   if (!of || !written) return undefined;
   const position = bare(written);
-  if (isNumericLiteral(position)) return Number(position.text) === 0 ? { of, end: "first" } : undefined;
+  const place = numberIn(position);
+  if (place !== undefined) return place === 0 ? { of, end: "first" } : undefined;
   return (isAt ? negativeIn(position) === -1 : isLastPosition(position, of)) ? { of, end: "last" } : undefined;
 };
 

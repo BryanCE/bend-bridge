@@ -3,17 +3,17 @@
  *
  * @module
  */
-import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { CallExpression, Expression, PropertyAccessExpression } from "typescript/ast";
-import { isBinaryExpression, isIdentifier, isNumericLiteral, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
+import { isBinaryExpression, isIdentifier, isOptionalChain, isPrefixUnaryExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, OpName, Value } from "@bend-bridge/core";
 import { constantIn, textOf } from "./constants.ts";
-import { type Affix, type Context, isAll, kindName, nameIn, NAT, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
+import { type Affix, type Context, kindName, nameIn, NAT, onlyArgument, type Operand, PASS_RESULT, refuseForm, type Scope } from "./context.ts";
 import { openedIn, sameRead } from "./narrowing.ts";
 import { pickedBy, related, STRING, textRead } from "./operators.ts";
 import { natIn, plainOnly } from "./optional.ts";
-import { bare, textIn } from "./syntax.ts";
+import { isOnText } from "./receivers.ts";
+import { bare, numberIn, textIn } from "./syntax.ts";
 
 /** A call of a string's `method`: the call, and the string `of` it is on, which was read before it; undefined when that was refused. */
 type TextCall = { readonly e: CallExpression; readonly method: PropertyAccessExpression; readonly of: Operand | undefined; readonly scope: Scope };
@@ -53,8 +53,8 @@ const timesIn = (cx: Context, e: Expression, method: string, scope: Scope): Prom
 
 /** `s.repeat(n)`: the string written `n` times over. */
 const repeating: TextReader = async (cx, { e, method: { expression }, of, scope }) => {
-  const [count, ...more] = e.arguments;
-  if (!count || more.length) return cx.refuse(e, `\`repeat\` is translated only with one argument, and it is given ${e.arguments.length}`, "write `s.repeat(n)`");
+  const count = onlyArgument(cx, e, "write `s.repeat(n)`");
+  if (!count) return undefined;
   const text = textOnly(cx, expression, "repeat", of, TAKE_TEXT, scope);
   const times = text && (await timesIn(cx, count, "repeat", scope));
   return times && { v: "op", op: "string.repeat", args: [text, times], at: cx.where(e) };
@@ -143,8 +143,7 @@ const byUnits: TextReader = (cx, { e, of }) => Promise.resolve(of && refuseByUni
 const unitsIn = async (cx: Context, e: Expression): Promise<number | undefined> => {
   const read = bare(e);
   if (isPropertyAccessExpression(read) && read.name.text === "length" && !isOptionalChain(read)) return (await textOf(cx, read.expression))?.length;
-  const written = bare((await constantIn(cx, read))?.literal ?? read);
-  return isNumericLiteral(written) ? Number(written.text) : undefined;
+  return numberIn((await constantIn(cx, read))?.literal ?? read);
 };
 
 /** What a `slice` cuts off a string: so many UTF-16 `units` at one `end`. */
@@ -226,7 +225,7 @@ const METHODS: ReadonlyMap<string, TextReader> = new Map<string, TextReader>([
 /** How a call of `method` is read, when that is a string's and has a row in {@link METHODS}. The string may be absent. */
 export const textMethodOf = async (cx: Context, method: PropertyAccessExpression): Promise<TextReader | undefined> => {
   const reader = METHODS.get(method.name.text);
-  return reader && (await isAll(cx, method.expression, TypeFlags.StringLike)) ? reader : undefined;
+  return reader && (await isOnText(cx, method)) ? reader : undefined;
 };
 
 /** `s.length`, which `e` writes, on the string `of`: how many UTF-16 units it has, in Bend too. */

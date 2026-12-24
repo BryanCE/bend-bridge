@@ -7,19 +7,19 @@ import { TypeFlags } from "typescript/async";
 import type { CallExpression, Expression, Identifier, ParameterDeclaration } from "typescript/ast";
 import { isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
-import { isOnArray, onlyArgument } from "./arrays.ts";
 import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld, timesRead } from "./callbacks.ts";
-import { type Context, type Found, type Held, heldKind, isAll, isGlobal, kindName, type Operand, type Param, refuseForm, type Refusal, type Scope, type Signature } from "./context.ts";
+import { type Context, type Found, type Held, heldKind, isAll, isGlobal, kindName, onlyArgument, type Operand, type Param, type Refusal, refuseForm, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
-import { isOnMap, listed, listingNamed, mapCall } from "./maps.ts";
+import { listed, listingNamed, mapCall } from "./maps.ts";
 import { readOnce } from "./narrowing.ts";
-import { isInteger, isOnNumber, mathCall, numberCall, PARSERS } from "./numbers.ts";
+import { isInteger, mathCall, numberCall, PARSERS } from "./numbers.ts";
 import { notTranslated, textRead } from "./operators.ts";
 import { absentIn, forPlace, lifted, misplaced, OPTIONAL_CALL, refuseOptional } from "./optional.ts";
 import { givenInPlace } from "./patterns.ts";
-import { calleeOf, signatureOf } from "./select.ts";
+import { isOnArray, isOnMap, isOnNumber, isOnSet } from "./receivers.ts";
+import { calleeOf, isGeneric, signatureOf } from "./select.ts";
 import { filledIn, fromLength, unfilled } from "./series.ts";
-import { isOnSet, newSetIn, setCall, setItems, setNamed } from "./sets.ts";
+import { newSetIn, setCall, setItems, setNamed } from "./sets.ts";
 import { charactersOf, textMethodOf } from "./strings.ts";
 import { methodIn } from "./syntax.ts";
 
@@ -105,8 +105,6 @@ const usable = (cx: Context, e: Expression, named: Expression, callee: NonNullab
   const file = cx.show(path);
   return cx.refuse(e, `law ${scope.law} calls ${name}, which isn't selected for proving`, `add @${cx.tag} above ${name} in ${file}, or list ${file} under "prove" in bend-ts.json`);
 };
-
-const isGeneric = ({ written: { fn } }: Found): boolean => (fn.typeParameters?.length ?? 0) > 0;
 
 /** `callee`, which has no type parameters. One the app didn't select is a helper from here on. */
 const reached = (cx: Context, callee: AppFunction): Found => {
