@@ -2,11 +2,11 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { BendLaw, Value } from "../../src/index.ts";
-import { ACCOUNT, BOOL, cardCount, CARDS, CART, countSame, field, gate, holds, isDoing, isDone, isSome, lawWithDefs, LIMIT, listLemmas, lit, make, mayOpen, NAT, natLemmas, of, op, pickedCards, progressOf, PROVEN, removeCardBy, RULE, search, STRING, stringLemmas, T, v, worth } from "./fixtures.ts";
+import { ACCOUNT, BOOL, cardCount, CARDS, CART, countSame, field, gate, holds, isDoing, isDone, isSome, lawWithDefs, LIMIT, listLemmas, lit, make, mayOpen, type Module, NAT, natLemmas, of, op, pickedCards, progressOf, PROVEN, removeCardBy, RULE, search, STRING, stringLemmas, T, v, worth } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const [cards, id] = [v("cards"), v("id")];
-const searchAll = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas, ...listLemmas]);
+const searchAll = (l: BendLaw, module: Module) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas, ...listLemmas]);
 /** `<list>.length <= cards.length`. */
 const noMoreThanCards = (list: Value): Value => op("nat.le", cardCount(list), cardCount(cards));
 

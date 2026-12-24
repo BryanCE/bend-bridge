@@ -1,7 +1,7 @@
 // Rewrites: a goal Bend refuses is rewritten with a lemma, or with a law found before this one.
 import { describe, expect, test } from "bun:test";
 import type { BendLaw } from "../../src/index.ts";
-import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v } from "./fixtures.ts";
+import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, ownOf, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v, writtenModule } from "./fixtures.ts";
 
 test.concurrent.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", async (_, laws) => {
   const { found, open, printed } = await search(laws);
@@ -23,7 +23,7 @@ test.concurrent("a string joined with an empty one is itself, by the lemma that 
 
 describe("by rewriting with a lemma", () => {
   // `const over = amount > limit; if (over) return large; return small;` lowers to a helper def that takes the Bool.
-  const module = `import Base
+  const module = writtenModule(`import Base
 import ./types.bend as T
 
 def tier.over(over: Bool) -> T.Size:
@@ -48,7 +48,7 @@ def tier_of(state: T.PaymentState) -> T.Size:
 
 def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
   tier.over(Bool.or(Nat.is_gt(a, b), Nat.is_gt(c, d)))
-`;
+`);
   const nats = (...params: string[]) => params.map((name) => ({ name, type: "Nat" }));
   const small = (name: string, params: BendLaw["params"], fn: string, ...args: string[]): BendLaw =>
     ({ doc: [], name, params, given: [], lhs: { t: "call", fn: `P.${fn}`, args: args.map((text) => ({ t: "lit", text })) }, rhs: { t: "ctor", ctor: "T.Small", args: [] }, type: "T.Size" });
@@ -122,7 +122,7 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
   test.concurrent("a false law stays open", async () => {
     const l = small("always_small", nats("a", "b"), "tier", "a", "b");
     const { found, open, attempts } = await find([l]);
-    expect(found).toEqual([]);
+    expect(ownOf(found)).toEqual([]);
     expect(open.map((r) => r.law)).toEqual([l]);
     // A turn for the law and one for each of at most three helper laws: `tier` waits on `a > b`, which gets one.
     expect(attempts).toBeLessThanOrEqual(LIMIT * 4);

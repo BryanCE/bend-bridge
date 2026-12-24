@@ -8,7 +8,8 @@ import { fitted, printedLemma, replaceTerm, sameTerm, showTerm, type Goal, type 
 import type { Param } from "../bend-term.ts";
 import { oncePerText } from "../remember.ts";
 import { isEquation } from "./candidate.ts";
-import { fitTogether, NO_USES, together, usesOf, type Known, type Uses } from "./in-hand.ts";
+import type { Known, Uses } from "./facts.ts";
+import { fitTogether, NO_USES, together, usesOf } from "./in-hand.ts";
 import { NAT_LAWS, readSignature, termsIn, type PrintedType } from "./terms.ts";
 
 /** A comparison of two Nats as Bend prints it, and whether it holds. */

@@ -1,18 +1,15 @@
-// What the proof search's tests share: a payments module as host IR, laws about it, and a search and a gate that run the real Bend.
+// What the proof search's tests share: a payments module as host IR, laws about it, a search over Bend's own checker or a made-up one, and a gate that runs the installed Bend.
 import { expect } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { presentOf } from "../../src/host-ir.ts";
 import type { How } from "../../src/proof.ts";
 import type { OpName } from "../../src/ops.ts";
 import {
   atMost,
-  checksAtOnce,
-  checkText,
   declsByName,
-  emitAttempt,
   emitBend,
   emitFoundProofs,
   emitLawStatements,
@@ -23,22 +20,31 @@ import {
   bendLibrary,
   lowerFunctions,
   lowerLaws,
-  nodeBend,
-  nodeFiles,
+  openBendChecker,
+  openLoadedChecker,
   proveLaws,
+  rolesOf,
   shippedPath,
   TRANSLATION_ALIASES,
   usesAlias,
+  type BendDef,
   type BendLaw,
+  type BendOutcome,
+  type CheckerInput,
   type FoundProof,
   type HostFn,
   type HostLaw,
   type K,
+  type ProofChecker,
+  type Refused,
+  type Roles,
+  type SearchInput,
   type Stmt,
   type TranslationImports,
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
+import { checksAtOnce, nodeBend, nodeFiles } from "../../src/host.ts";
 
 const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
 const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
@@ -410,7 +416,16 @@ const countsWhen = (name: string, cond: Value): Stmt => ({ s: "if", cond, yes: [
 export const tally = fnOf("tally", { rows: ROWS }, SLOT, local("first", NAT, lit(NAT, 0)), local("second", NAT, lit(NAT, 0)), {
   s: "each", item: "row", k: FLAGS, list: v("rows"), at, body: [countsWhen("first", field("row", "a")), countsWhen("second", field("row", "b"))],
 }, ret(record(SLOT, { start: rowCount(v("rows")), end: op("nat.add", v("first"), v("second")) })));
-const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach, dropJob, tally];
+/** `return { ...queue, waiting: [...queue.waiting, job], maxRunning: job.attempts };` */
+const enter = fnOf("enter", { queue: QUEUE, job: JOB }, QUEUE, ret(queueWith({
+  waiting: { v: "join", k: JOB, parts: [field("queue", "waiting"), { v: "list", k: JOB, items: [v("job")], at }], at }, maxRunning: field("job", "attempts"),
+})));
+const noJobs: Value = { v: "list", k: JOB, items: [], at };
+// `let queue = { waiting: [], running: [], failed: [], maxRunning: 0, maxAttempts: 0 }; for (const job of jobs) queue = enter(queue, job); return queue;`
+export const fill = fnOf("fill", { jobs: JOBS }, QUEUE, local("queue", QUEUE, record(QUEUE, { waiting: noJobs, running: noJobs, failed: noJobs, maxRunning: lit(NAT, 0), maxAttempts: lit(NAT, 0) })), {
+  s: "each", item: "job", k: JOB, list: v("jobs"), at, body: [set("queue", of(enter, v("queue"), v("job")))],
+}, ret(v("queue")));
+const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach, dropJob, tally, enter, fill];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 export const lowered = lowerFunctions(fns, decls, names);
@@ -438,7 +453,7 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
 export const bend = nodeBend(place);
-/** Lets as many checks run at once as a build does, over every search of a test file. */
+/** Lets as many searches run at once as a build runs checks: each has a checker of its own. */
 const inTurn = atMost(checksAtOnce());
 export const files = nodeFiles(process.platform);
 export const o: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
@@ -446,14 +461,22 @@ export const o: TranslationImports = { types: "./types.bend", int: undefined, le
 /** What the files about `laws` can import: int.bend too when a law uses Int, as the build ships it. */
 const importsOf = (laws: readonly BendLaw[]): TranslationImports => (usesAlias({ defs: [], laws }, INT_ALIAS) ? { ...o, int: "./int.bend" } : o);
 
+/** A translated module: its text, and what each def in it is for. */
+export type Module = { readonly text: string; readonly roles: Roles };
+/** The module of `defs`. */
+export const moduleOf = (defs: readonly BendDef[], source = "payments.ts"): Module => ({ text: emitTranslatedModule(defs, source, o), roles: rolesOf(defs) });
+/** A module written by hand, with no def that `lowerFunctions` lifted out of another. */
+export const writtenModule = (text: string): Module => ({ text, roles: new Map() });
+const PAYMENTS = moduleOf(lowered.defs);
+
 /** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
 export const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
   const { l, defs } = lawAndDefs(name, params, lhs, rhs, given, k);
-  return { l, module: emitTranslatedModule([...lowered.defs, ...defs], "payments.ts", o) };
+  return { l, module: moduleOf([...lowered.defs, ...defs]) };
 };
 
 /** A temp folder holding the types and the translated module, and a writer into it. */
-export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.ts", o)) => {
+export const workspace = (module = PAYMENTS) => {
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-find-"));
   const write = (name: string, text: string): string => {
     const path = join(dir, name);
@@ -461,7 +484,7 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
     return path;
   };
   write("types.bend", emitBend(types, "types.ts"));
-  write("payments-ts.bend", module);
+  write("payments-ts.bend", module.text);
   copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
   copyFileSync(STRING_BEND_PATH, join(dir, "string.bend"));
   copyFileSync(INT_BEND_PATH, join(dir, "int.bend"));
@@ -469,22 +492,71 @@ export const workspace = (module = emitTranslatedModule(lowered.defs, "payments.
   return write;
 };
 
-/** Search for proofs of `laws` with the real Bend, counting the attempts, adding the body of each to `tried`, and naming the facts and defs Bend is asked to print. */
-export const search = async (laws: readonly BendLaw[], limit = LIMIT, module?: string, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => {
-  const write = workspace(module);
-  const imports = importsOf(laws);
-  const printed: string[] = [];
-  const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): Promise<string | undefined> => {
-    const asked = body.join("\n").trim();
-    if (/^\w+(?:\.\w+)+$/.test(asked)) printed.push(asked);
-    else tried.push(asked);
-    return inTurn((place) => checkText(files, bend.run, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
+/** The longest one check may take, in milliseconds. None takes near it, so only a runaway one meets it. */
+const CHECK_LIMIT = 120_000;
+
+/** What a checker of `module` is opened on, for proofs of `laws`, in a folder of its own. */
+export const inputFor = (laws: readonly BendLaw[], module?: Module): CheckerInput => {
+  const folder = dirname(workspace(module)("payments.txt", ""));
+  return { files, bend: bend.run, folder, module: "./payments-ts.bend", imports: importsOf(laws), limit: CHECK_LIMIT };
+};
+
+/** A search for proofs of `laws` over the checker `open` gives, counting the proofs it asks about, adding the body of each to `tried`, and naming the facts and defs it asks the type of. */
+const searchOver = (open: (input: CheckerInput) => ProofChecker) =>
+  (laws: readonly BendLaw[], limit = LIMIT, module = PAYMENTS, lemmas: typeof natLemmas = [], earlier = NO_EARLIER, tried: string[] = []) => inTurn(async () => {
+    const printed: string[] = [];
+    const real = open(inputFor(laws, module));
+    const checker: SearchInput["checker"] = {
+      check: (law, body, proven) => {
+        tried.push(body.join("\n").trim());
+        return real.check(law, body, proven);
+      },
+      goals: (law, body, proven) => {
+        tried.push(body.join("\n").trim());
+        return real.goals(law, body, proven);
+      },
+      typeOf: (term, scope, proven) => {
+        printed.push(term);
+        return real.typeOf(term, scope, proven);
+      },
+    };
+    try {
+      return { ...(await findProofs({ laws, decls, lemmas, earlier, checker, roles: module.roles, limit })), attempts: tried.length, printed };
+    } finally {
+      await real.close();
+    }
+  });
+
+/** A search over Bend's checker as a build has it, loaded once. */
+export const search = searchOver(openLoadedChecker);
+/** The same search over the installed Bend. */
+export const searchInstalled = searchOver(openBendChecker);
+
+/** Those of `found` that prove one of the developer's laws. A search returns the helper laws it proved for a law still open too. */
+export const ownOf = (found: readonly FoundProof[]): readonly FoundProof[] => found.filter((f) => !f.helps);
+
+/** Bend's refusal of a `{==}`: its sides, and what is in scope there. */
+export const mismatch = (expected: string, observed: string, context: Readonly<Record<string, string>> = {}): BendOutcome =>
+  ({ kind: "mismatch", expected, observed, context: Object.entries(context).map(([name, type]) => ({ name, type })), def: "", line: 0 });
+
+/** A checker with made-up answers: `refusal` says why it refuses a proof, or undefined where it accepts it, and `types` has the types it knows. It has no goal to show for an arm left open. */
+export const madeUp = (refusal: (...asked: Parameters<ProofChecker["check"]>) => BendOutcome | undefined, types: Readonly<Record<string, string>> = {}): SearchInput["checker"] => {
+  const refused = (outcome: BendOutcome): Refused => ({ kind: "refused", outcome, output: outcome.kind === "other" ? outcome.text : JSON.stringify(outcome) });
+  return {
+    check: (...asked) => {
+      const outcome = refusal(...asked);
+      return Promise.resolve(outcome ? refused(outcome) : { kind: "accepted" });
+    },
+    goals: (...asked) => {
+      const outcome = refusal(...asked);
+      return Promise.resolve(outcome ? refused(outcome) : { kind: "goals", goals: [] });
+    },
+    typeOf: (term) => Promise.resolve(types[term]),
   };
-  return { ...(await findProofs({ laws, decls, lemmas, earlier, accepts, limit })), attempts: tried.length, printed };
 };
 
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
-export const gate = async (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): Promise<string> => {
+export const gate = async (laws: readonly BendLaw[], found: readonly FoundProof[], module?: Module): Promise<string> => {
   const write = workspace(module);
   const imports = importsOf(laws);
   write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", imports));

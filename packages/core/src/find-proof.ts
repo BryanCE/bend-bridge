@@ -6,42 +6,13 @@
  *
  * @module
  */
-import type { Lemma } from "./bend-read.ts";
 import type { BendLaw } from "./bend-term.ts";
-import type { Decl } from "./ir.ts";
-import type { FoundProof, Refutation } from "./proof.ts";
 import { contextOf } from "./search/context.ts";
-import type { ProofChecker } from "./proof-checker.ts";
 import { reuseEarlier } from "./search/earlier.ts";
-import { searchFor, type Refuted } from "./search/passes.ts";
+import type { Search, SearchInput } from "./search/input.ts";
+import { searchFor } from "./search/passes.ts";
 import { shapesOf } from "./search/shapes.ts";
 import { lastOutput, unproven, withoutUnused } from "./search/turns.ts";
-
-/**
- * What a search returns: the proofs found, each after the laws it uses, how many of the laws it was given have the proof from an
- * earlier search, the laws that are false, each with a case that shows it, and the laws still open, each with Bend's output for its
- * last attempt. `found` has the helper laws proven for a law still open too: given back as `earlier`, the next search goes on from them.
- */
-export type Search = {
-  readonly found: readonly FoundProof[];
-  readonly reused: number;
-  readonly refuted: readonly Refuted[];
-  readonly open: readonly { readonly law: BendLaw; readonly output: string }[];
-};
-
-/** What a search is given. */
-export type SearchInput = {
-  readonly laws: readonly BendLaw[];
-  readonly decls: ReadonlyMap<string, Decl>;
-  /** Facts the search may rewrite with, as `lemmasOf` reads them, each named the way an attempt file refers to it. */
-  readonly lemmas: readonly Lemma[];
-  /** The proofs an earlier search found, by law name, each after the laws it uses; empty when there are none. Bend checks each again. */
-  readonly earlier: ReadonlyMap<string, FoundProof>;
-  /** Bend's answers about one proof at a time. A proof may use the laws it is checked over, and the law itself, as `L.<law>`. */
-  readonly checker: Pick<ProofChecker, "check" | "goals" | "typeOf">;
-  /** The most tries for one law in one turn. A try is an ending for every arm of a proof, so that a law with more cases has as many for each. */
-  readonly limit: number;
-};
 
 /**
  * Try to prove each law.

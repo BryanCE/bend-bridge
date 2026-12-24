@@ -4,15 +4,16 @@
  *
  * @module
  */
-import type { BendLaw } from "./bend-term.ts";
+import type { BendDef, BendLaw } from "./bend-term.ts";
 import { TRANSLATION_ALIASES } from "./bend-libraries.ts";
 import type { Lemma } from "./bend-read.ts";
 import { scanBend } from "./bend-source.ts";
 import { readFoundProofs } from "./emit-translation.ts";
-import { findProofs, type Search } from "./find-proof.ts";
+import { findProofs } from "./find-proof.ts";
 import type { FoundProof } from "./proof.ts";
 import type { Decl } from "./ir.ts";
 import type { ProofChecker } from "./proof-checker.ts";
+import { rolesOf, type Search } from "./search/input.ts";
 import type { Files } from "./workspace.ts";
 
 /** The most candidate proofs tried for one law in one turn. */
@@ -25,6 +26,8 @@ export type ProofSearch = {
   readonly found: string;
   readonly proofs: string;
   readonly laws: readonly BendLaw[];
+  /** The defs of the translated module, those of the laws' sides too. */
+  readonly defs: readonly BendDef[];
   readonly decls: ReadonlyMap<string, Decl>;
   readonly lemmas: readonly Lemma[];
   readonly checker: ProofChecker;
@@ -38,11 +41,11 @@ export type Searched = Search & { readonly owned: number; readonly own: boolean;
 /** The laws a proofs file proves, by name. */
 const provenBy = (proofs: string | undefined): ReadonlySet<string> => new Set(scanBend(proofs ?? "").flatMap((item) => (item.kind === "def" ? [item.name] : [])));
 
-export async function searchProofs({ files, found, proofs, laws, decls, lemmas, checker, installed }: ProofSearch): Promise<Searched> {
+export async function searchProofs({ files, found, proofs, laws, defs, decls, lemmas, checker, installed }: ProofSearch): Promise<Searched> {
   const own = files.read(proofs);
   const owned = provenBy(own);
   const unowned = laws.filter((l) => !owned.has(`${TRANSLATION_ALIASES.laws}.${l.name}`));
-  const search = await findProofs({ laws: unowned, decls, lemmas, earlier: readFoundProofs(files.read(found) ?? ""), checker, limit: ATTEMPTS });
+  const search = await findProofs({ laws: unowned, decls, lemmas, earlier: readFoundProofs(files.read(found) ?? ""), checker, roles: rolesOf(defs), limit: ATTEMPTS });
   const judged = await Promise.all(search.refuted.map(async (r) => ({ ...r, ...(await confirmed(installed, r)) })));
   const doubted = judged.filter((r) => !r.isFalse);
   return {

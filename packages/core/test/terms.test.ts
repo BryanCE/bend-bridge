@@ -1,8 +1,7 @@
-// Terms by structure: what is equal, where a lemma applies, and what is kept so it is worked out once.
+// Terms by structure: what is equal, and where a lemma applies.
 import { describe, expect, test } from "bun:test";
 import { lemmasFor, printedLemma, readTerm, replaceTerm, rewriteWith, sameTerm, showTerm, substitute, valuesAt, type Goal, type Lemma, type Term } from "../src/bend-read.ts";
 import { scanBend, bareConstructors } from "../src/bend-source.ts";
-import { oncePer, oncePerText } from "../src/remember.ts";
 import { isSimplifying, simplifying } from "../src/search/simplify.ts";
 import { differencesBetween, namesIn, readSignature, termsIn } from "../src/search/terms.ts";
 
@@ -81,6 +80,13 @@ describe("where a lemma applies", () => {
     expect(lemmasFor(lemmas, goal("k(b)", "h(b, b)"), ["lhs", "rhs"]).map((l) => l.name)).toEqual(["N.l3"]);
   });
 
+  test("a lemma added to a list is asked for too", () => {
+    const lemmas = [lemma("N.f", "@a:Nat -> {f(a) == a : Nat}")];
+    expect(lemmasFor(lemmas, goal("g(f(b))"), ["lhs"])).toHaveLength(1);
+    lemmas.push(lemma("N.g", "@a:Nat -> {g(a) == a : Nat}"));
+    expect(lemmasFor(lemmas, goal("g(f(b))"), ["lhs"]).map((l) => l.name)).toEqual(["N.f", "N.g"]);
+  });
+
   test("a number above zero fits a literal as it fits `1n+b`", () => {
     const pred = lemma("N.pred", "@a:Nat -> {f(1n+a) == a : Nat}");
     expect(showTerm(rewriteWith(pred, goal("g(f(4n))"), "lhs")!.goal.lhs)).toBe("g(3n)");
@@ -129,20 +135,5 @@ describe("Bend source", () => {
     expect(items.map((item) => item.kind)).toEqual(["def", "law"]);
     expect(items.flatMap((item) => (item.kind === "law" ? [item.body] : []))).toEqual(["  for +n: Nat\n  {f('#', n) == 0n : Nat}"]);
     expect(bareConstructors("case '\"': a\ncase Paid: \"b\"\n")).toEqual([{ line: 2, name: "Paid" }]);
-  });
-});
-
-describe("work done once", () => {
-  test("for each object, and for each text, an answer of undefined too", () => {
-    const asked: unknown[] = [];
-    const ofObject = oncePer((x: { readonly n: number }) => void asked.push(x.n));
-    const one = { n: 1 };
-    ofObject(one);
-    ofObject(one);
-    ofObject({ n: 1 });
-    const ofText = oncePerText((text) => void asked.push(text));
-    ofText("a");
-    ofText("a");
-    expect(asked).toEqual([1, 1, "a"]);
   });
 });

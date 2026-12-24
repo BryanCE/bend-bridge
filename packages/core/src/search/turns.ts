@@ -7,12 +7,11 @@ import type { BendLaw } from "../bend-term.ts";
 import type { FoundProof, Refutation } from "../proof.ts";
 import { armKey, nothingLearned, proofOf, type Answer, type Budget, type Learned, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
-import { splitResultFor, type Context } from "./context.ts";
+import type { Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { addedHelpers, aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, roundHelpers, tableHelpers, type GoalHelper, type Helper } from "./helper-laws.ts";
+import { addedHelpers, aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, roundHelpers, tableHelpers, type GoalHelper, type Helper, type Reading } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
-import type { PrintedType } from "./terms.ts";
 
 /** The most helper laws tried for one law. */
 const MAX_HELPERS = 3;
@@ -72,22 +71,21 @@ function refusedGoals({ learned: { refused, closed } }: Unproven): readonly Stuc
 }
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
-export async function* helpersFor({ typeOf, ways }: Context, open: Unproven): AsyncGenerator<Helper> {
+export async function* helpersFor(context: Context, open: Unproven): AsyncGenerator<Helper> {
   const { law } = open;
   const last = lastRefusal(open)?.outcome;
   const goals = refusedGoals(open);
-  const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
-  if (last?.kind === "mismatch") yield* loopHelpers(last, printedType);
-  for (const goal of goals) yield* carriedHelpers(goal, law.type, printedType);
-  for (const goal of goals) yield* addedHelpers(goal, law, ways, printedType);
-  for (const goal of goals) yield* roundHelpers(goal, law.type, ways, printedType);
-  for (const goal of goals) yield* choiceHelpers(goal, law.type);
+  if (last?.kind === "mismatch") yield* loopHelpers(last, context);
+  for (const goal of goals) yield* carriedHelpers(goal, law.type, context);
+  for (const goal of goals) yield* addedHelpers(goal, law, context);
+  for (const goal of goals) yield* roundHelpers(goal, law, context);
+  for (const goal of goals) yield* choiceHelpers(goal, law.type, context);
 }
 
 /** {@link generalHelpers} for each of `goals`, refused goals of `law`, in order. */
-async function generalFor(goals: readonly Stuck[], law: BendLaw, printedType: PrintedType): Promise<readonly GoalHelper[]> {
+async function generalFor(goals: readonly Stuck[], law: BendLaw, reading: Reading): Promise<readonly GoalHelper[]> {
   const general: GoalHelper[] = [];
-  for (const goal of goals) for await (const helper of generalHelpers(goal, law, printedType)) general.push(helper);
+  for (const goal of goals) for await (const helper of generalHelpers(goal, law, reading)) general.push(helper);
   return general;
 }
 
@@ -97,17 +95,16 @@ async function generalFor(goals: readonly Stuck[], law: BendLaw, printedType: Pr
  * brings a call to both sides of the goal, that call is made any value at all before any split, as what `insert` does to a sorted list it does to any list, and so is one the goal says nothing else of. Where the goal has it on both sides as it is, or the fact is put in place of a constant such as `True{}`, that says less, and goes after them.
  */
 export async function* lastHelpersFor(context: Context, open: Unproven): AsyncGenerator<Helper> {
-  const { stated, typeOf } = context;
+  const { stated } = context;
   const { law } = open;
   const goals = refusedGoals(open);
-  const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
-  for (const goal of goals) yield* constantHelpers(goal, printedType);
+  for (const goal of goals) yield* constantHelpers(goal, context);
   // A truth table settles its goal whole, so one not tried yet goes before a split on any condition in it.
   if (goals.flatMap(tableHelpers).some((table) => !stated.has(claimOf(table.law)))) return;
-  const general = await generalFor(goals, law, printedType);
+  const general = await generalFor(goals, law, context);
   yield* general.filter((helper) => helper.early);
-  for (const goal of goals) yield* resultHelpers(goal, law.type, splitResultFor(context, law));
-  for (const goal of goals) yield* aloneHelpers(goal, law, context.ways, printedType);
+  for (const goal of goals) yield* resultHelpers(goal, law.type, context);
+  for (const goal of goals) yield* aloneHelpers(goal, law, context);
   yield* general.filter((helper) => !helper.early);
 }
 
@@ -134,11 +131,11 @@ async function* helpersIn(context: Context, open: Unproven, { general }: Helper)
   const { law } = open;
   if (!general && !isAboutCondition(law)) return;
   const goals = refusedGoals(open);
-  for (const goal of goals) yield* choiceHelpers(goal, law.type);
-  if (isAboutCondition(law)) yield* (await generalFor(goals, law, (fn) => context.typeOf(fn, law))).filter((helper) => helper.early);
+  for (const goal of goals) yield* choiceHelpers(goal, law.type, context);
+  if (isAboutCondition(law)) yield* (await generalFor(goals, law, context)).filter((helper) => helper.early);
   for (const goal of goals) {
-    yield* resultHelpers(goal, law.type, splitResultFor(context, law));
-    if (isAboutCondition(law)) yield* aloneHelpers(goal, law, context.ways, (fn) => context.typeOf(fn, law));
+    yield* resultHelpers(goal, law.type, context);
+    if (isAboutCondition(law)) yield* aloneHelpers(goal, law, context);
   }
 }
 

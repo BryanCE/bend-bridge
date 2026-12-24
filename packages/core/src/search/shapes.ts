@@ -7,7 +7,7 @@ import type { BendLaw } from "../bend-term.ts";
 import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { optionalOf } from "../host-ir.ts";
-import type { Decl, Field, K } from "../ir.ts";
+import { BOOL, NAT, type Decl, type Field } from "../ir.ts";
 import { casesOf, ctorOf } from "../cases.ts";
 
 /** The most arms a candidate may have; a larger one is skipped. */
@@ -46,8 +46,6 @@ function insideOf(of: string, inner: string): (type: string) => string | undefin
 /** The parameters a proof matches on, in order; none for a proof with no match. */
 export type Shape = readonly Split[];
 
-const NAT: K = { k: "num", bend: "Nat" };
-
 /**
  * How a parameter of each type can be split, over the types in `decls`.
  *
@@ -57,7 +55,7 @@ const NAT: K = { k: "num", bend: "Nat" };
  */
 export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   const types = `${TRANSLATION_ALIASES.types}.`;
-  const bool = bendTypeOf({ k: "bool" }, decls);
+  const bool = bendTypeOf(BOOL, decls);
   const byType = new Map<string, readonly Pattern[]>([[bool, [{ ctor: "True", fields: [] }, { ctor: "False", fields: [] }]]]);
   const recursive = new Map<string, readonly Pattern[]>();
   const fields = new Map([...decls.values()].flatMap(casesOf).map((c) => [ctorOf(types, c), c.fields.map((f) => bendTypeOf(f.type, decls, types))] as const));

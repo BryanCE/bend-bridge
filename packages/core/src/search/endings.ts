@@ -5,16 +5,17 @@
  */
 import type { BendOutcome, Refusal } from "../bend-failure.ts";
 import { HOLE, lemmasFor, printedLemma, readTerm, replaceTerm, rewriteWith, sameTerm, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
-import { hypothesesOf, printExpr, type BendLaw } from "../bend-term.ts";
+import { hypothesesOf, printExpr, type BendLaw, type Param } from "../bend-term.ts";
 import { freshName } from "../bend-names.ts";
-import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
-import { splitResultFor, type Context, type Fact } from "./context.ts";
+import { onSmaller, toldTo, valuesIn, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
+import { type Context, type Fact } from "./context.ts";
+import type { Known, Open } from "./facts.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
-import { fitTogether, flipped, givenTo, NO_USES, openFact, rewritten, stuckOf, takenBy, type Known, type Open, type Stuck } from "./in-hand.ts";
+import { fitTogether, flipped, givenTo, NO_USES, openFact, rewritten, stuckOf, takenBy, type Stuck } from "./in-hand.ts";
 import { saysWhether, settlingsOf } from "./order.ts";
 import { normalFact, simplifying } from "./simplify.ts";
 import { hasSum, nextGathered, nextSorted, nextSorting, type Sorting } from "./sums.ts";
-import { isTranslated, termsIn, type PrintedType } from "./terms.ts";
+import { isTranslated, namesIn, termsIn, type PrintedType } from "./terms.ts";
 
 /**
  * The ways to rewrite the goal of an arm whose `{==}` Bend refused, first the one to prefer; none when there is nothing to try. Each is
@@ -55,6 +56,17 @@ function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly va
 /** What the law says of an arm's smaller values, and of each for every value of the law's parameters that the arm doesn't match. */
 type Smaller = Pick<Computed, "smaller" | "open">;
 
+/** The variables an arm of `law` has for the parameters its smaller values aren't of: a parameter the arm doesn't match, or each variable in the value of one it does. `context` has the types of those. */
+function othersIn(law: BendLaw, arm: Arm, context: Refusal["context"]): readonly Param[] {
+  const values = valuesIn(arm);
+  return law.params.filter((p) => p.name !== arm.smaller?.param).flatMap((p): readonly Param[] => {
+    const value = values.get(p.name);
+    if (!value) return [p];
+    const names = namesIn(value);
+    return context.filter(({ name }) => names.has(name));
+  });
+}
+
 /**
  * What `law` says of each of an arm's smaller values. `refused` is Bend's refusal of the law on the first of them as the whole proof: it
  * has what the law says there, as Bend prints it.
@@ -76,7 +88,7 @@ function smallerFacts(law: BendLaw, arm: Arm, { observed, context }: Refusal): S
   };
   const names = new Set([...context.map((c) => c.name), ...law.params.map((p) => p.name)]);
   // A law with facts to be told says nothing of other values until those facts are known there.
-  const others = toldTo(law).length > 0 ? [] : law.params.filter((p) => p.name !== arm.smaller?.param && !arm.matched.has(p.name));
+  const others = toldTo(law).length > 0 ? [] : othersIn(law, arm, context);
   const open = values.flatMap((value): Open[] => {
     const carried = loopIn(told, new Set(others.map((p) => p.name)));
     const over = others.filter((p) => carried.has(p.name)).map((p) => ({ from: p.name, name: freshName(p.name, names), type: p.type }));
@@ -117,13 +129,13 @@ function inductionSteps(law: BendLaw, facts: readonly Known[], { expected }: Ref
 /**
  * The endings to try for an arm of `law`, in order: the law on the first smaller value where there is one, with the other parameters as
  * they are, then as the loop's next round has them; computation, after rewriting the goal with the law on every smaller value it applies to;
- * then computation after more rewrites. Each `yield` hands one over, and resumes with why Bend refused it.
+ * then computation after more rewrites, where the pass has any. Each `yield` hands one over, and resumes with why Bend refused it.
  *
  * Every way to rewrite a goal is tried on it before any goal gets a second one. When none closes the arm, the search goes deeper
  * from the goal the first of them left, and only from that: a branch per way would use up the law's attempts in one arm. A goal
  * refused before isn't gone back to.
  */
-export async function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): AsyncGenerator<Ending, undefined, BendOutcome> {
+export async function* endingsOf(law: BendLaw, arm: Arm, rewrites?: Rewrites): AsyncGenerator<Ending, undefined, BendOutcome> {
   let steps: readonly Step[] = [];
   let facts: Smaller = { smaller: [], open: [] };
   const computing = (made: readonly Step[]): Computed => ({ by: "computation", steps: made, ...facts });
@@ -144,7 +156,7 @@ export async function* endingsOf(law: BendLaw, arm: Arm, rewrites: Rewrites): As
     facts = { smaller: [], open: [] };
     goal = yield computing(steps);
   }
-  for (let made = 0; goal.kind === "mismatch" && made < MAX_REWRITES; made++) {
+  for (let made = 0; rewrites && goal.kind === "mismatch" && made < MAX_REWRITES; made++) {
     refused.add(goalOf(goal));
     let deeper: { readonly steps: readonly Step[]; readonly goal: BendOutcome } | undefined;
     const ways = rewrites(stuckOf(law, goal, computing(steps), arm));
@@ -343,8 +355,7 @@ async function printedFacts(facts: readonly Fact[], printedType: PrintedType): P
  * asked for when a goal first gets to it.
  */
 function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewriting): Rewrites {
-  const printedType = (name: string): Promise<string | undefined> => context.typeOf(name, law);
-  const splitResult = splitResultFor(context, law);
+  const { printedType } = context;
   const lemmas = facts.flatMap((fact) => (fact.kind === "implication" ? [fact.name] : fact.kind === "lemma" && saysWhether(fact.lemma) ? [fact.lemma.name] : []));
   /** Asked for once, when a goal first gets to them. */
   let asPrinted: Promise<Printed> | undefined;
@@ -372,7 +383,7 @@ function rewritesWith(context: Context, law: BendLaw, { facts, sides }: Rewritin
       if (fact.kind === "lemma") {
         if (fitting.has(fact.lemma)) for (const { step } of withLemma(fact.lemma, goal)) yield [step];
       } else if (fact.kind === "stated") {
-        helpers ??= [...(await helpersAbout(stuck, law, context.ways, printedType, splitResult))].map((helper) => ({ helper, claim: claimOf(helper.law) }));
+        helpers ??= [...(await helpersAbout(stuck, law, context))].map((helper) => ({ helper, claim: claimOf(helper.law) }));
         for (const { helper, claim } of helpers) if (claim === fact.claim) yield settleWith(fact.name, helper, goal);
       }
     }

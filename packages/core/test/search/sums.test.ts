@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { OpName } from "../../src/ops.ts";
 import type { Value } from "../../src/index.ts";
-import { after, cardCount, CARDS, gate, INT, intLemmas, law, LIMIT, listLemmas, lit, NAT, natLemmas, NO_EARLIER, of, op, paid, pointedFirst, PROVEN, refund, refunded, search, SLOT, spanOf, T, v } from "./fixtures.ts";
+import { after, cardCount, CARDS, gate, INT, intLemmas, law, LIMIT, listLemmas, lit, NAT, natLemmas, NO_EARLIER, of, op, ownOf, paid, pointedFirst, PROVEN, refund, refunded, search, SLOT, spanOf, T, v } from "./fixtures.ts";
 
 const nats = { a: NAT, b: NAT, c: NAT, d: NAT };
 const [a, b, c, d] = [v("a"), v("b"), v("c"), v("d")];
@@ -69,7 +69,7 @@ test.concurrent("a goal whose terms differ is left open, with no attempt at sort
   const l = law("adds_one_twice", nats, add(add(a, b), add(c, d)), add(add(a, c), add(b, b)), [], NAT);
   const tried: string[] = [];
   const { found, open } = await search([l], LIMIT, undefined, natLemmas, NO_EARLIER, tried);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(tried).not.toEqual([]);
   expect(tried.filter((body) => body.includes(".fact."))).toEqual([]);

@@ -1,7 +1,7 @@
 // Laws about order: a comparison proven from the facts in hand, by a lemma that needs them.
 import { expect, test } from "bun:test";
 import type { BendLaw, K, Value } from "../../src/index.ts";
-import { at, BOOL, cardCount, CARDS, clamp, contains, field, gate, isEmpty, law, lawWithDefs, LIMIT, lit, NAT, natLemmas, of, op, overlaps, pointedCards, PROVEN, removeCard, search, SLOT, spanOf, SQUAD, STRING, T, usedAfterAdding, v } from "./fixtures.ts";
+import { at, BOOL, cardCount, CARDS, clamp, contains, field, gate, isEmpty, law, lawWithDefs, LIMIT, lit, type Module, NAT, natLemmas, of, op, overlaps, ownOf, pointedCards, PROVEN, removeCard, search, SLOT, spanOf, SQUAD, STRING, T, usedAfterAdding, v } from "./fixtures.ts";
 
 const [a, b, c] = [v("a"), v("b"), v("c")];
 const [x, lo, hi] = [v("x"), v("lo"), v("hi")];
@@ -12,7 +12,7 @@ const clamped = of(clamp, x, lo, hi);
 const inRange = { x: NAT, lo: NAT, hi: NAT };
 
 /** The proofs found for `l`, checked by the gate. */
-const proofsOf = async (l: BendLaw, module?: string) => {
+const proofsOf = async (l: BendLaw, module?: Module) => {
   const { found, open, refuted } = await search([l], LIMIT, module, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(refuted).toEqual([]);
@@ -100,6 +100,6 @@ test.concurrent.each([
   { name: "the facts link them the wrong way", l: holds("backwards", three, op("nat.le", c, a), [op("nat.le", a, b), op("nat.le", b, c)]) },
 ])("a comparison the facts don't give isn't found: $name", async ({ l }) => {
   const { found, attempts } = await search([l], LIMIT, undefined, natLemmas);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
 }, T);

@@ -8,16 +8,11 @@ import { childrenOf, printedLemma, readTerm, replaceTerm, sameHead, sameTerm, sh
 import type { BendLaw, Param } from "../bend-term.ts";
 import { freshName } from "../bend-names.ts";
 import { toldTo, type Arm, type Computed } from "./candidate.ts";
+import type { Known, Open, Uses } from "./facts.ts";
 import { isTranslated, namesIn, readSignature, termsIn, type Call } from "./terms.ts";
-
-/** What using a fact takes: the law's hypotheses, by name, each of which Bend lets a proof use once, and the smaller values the law under proof is called on. */
-export type Uses = { readonly hypotheses: readonly string[]; readonly smaller: readonly string[] };
 
 /** What a step that rewrites with a lemma or a found law alone takes. */
 export const NO_USES: Uses = { hypotheses: [], smaller: [] };
-
-/** A fact an arm knows: an equality with no parameters, whose `name` is the term that proves it, and the lemmas and laws that term is by, by name. */
-export type Known = Lemma & Uses & { readonly facts: readonly string[] };
 
 /** `known` read right to left. */
 export const flipped = (known: Known): Known => ({ ...known, name: `Equal.sym(${known.type}, ${showTerm(known.lhs)}, ${showTerm(known.rhs)}, ${known.name})`, lhs: known.rhs, rhs: known.lhs });
@@ -39,12 +34,6 @@ export function rewritten(known: Known, by: Lemma & Pick<Known, "facts">): Known
   }
   return made === known ? undefined : { ...made, facts: [...known.facts, ...by.facts] };
 }
-
-/**
- * A fact an arm knows for every value of the variables `over`: what the law says of a smaller value whatever its other parameters are, or what a helper law is told of that.
- * `at` is the fact for some values of those, and `by` the call in it of a translated def that takes each of them as it is: a loop, on what it carries.
- */
-export type Open = Uses & { readonly over: readonly Param[]; readonly by: Call; readonly at: (values: ReadonlyMap<string, Term>) => Known };
 
 /** A goal Bend refused, and the facts its arm may still use there, those about smaller values first. `open` has those it knows for every value of some variables: `inHand` has each for the values the goal has. `fields` are the arm's, as {@link Arm} has them. */
 export type Stuck = Refusal & Pick<Arm, "fields"> & { readonly inHand: readonly Known[]; readonly open: readonly Open[] };

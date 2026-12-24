@@ -1,13 +1,13 @@
 // Laws stuck on a list, or on what a call gives, about a job queue: a list is split into empty and one with a first item, and a call's result into its cases.
 import { expect, test } from "bun:test";
 import type { BendLaw, Value } from "../../src/index.ts";
-import { at, field, finish, gate, hasRoom, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, make, NAT, natLemmas, of, op, OUTCOME, PROVEN, QUEUE, search, size, start, STRING, T, v } from "./fixtures.ts";
+import { at, field, finish, gate, hasRoom, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, make, type Module, NAT, natLemmas, of, op, OUTCOME, PROVEN, QUEUE, search, size, start, STRING, T, v } from "./fixtures.ts";
 
 const queue = v("queue");
 const failed = field("queue", "failed");
 const failedOf = (of: Value): Value => ({ v: "field", of, field: "failed", at });
 const succeeded = make(OUTCOME, "true");
-const searchQueue = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...listLemmas]);
+const searchQueue = (l: BendLaw, module: Module) => search([l], LIMIT, module, [...natLemmas, ...listLemmas]);
 
 const fullStartsNothing = lawWithDefs("a_full_queue_starts_nothing", { queue: QUEUE }, of(start, queue), queue, [op("bool.not", of(hasRoom, queue))], QUEUE);
 const successKeepsFailed = lawWithDefs("a_success_keeps_the_failed", { queue: QUEUE, id: STRING }, failedOf(of(finish, queue, v("id"), succeeded)), failed, [], JOBS);

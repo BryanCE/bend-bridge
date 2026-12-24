@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { HostFn, K, Value } from "../../src/index.ts";
-import { at, BOOL, freshestFirst, freshestOf, gate, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, NAT, natLemmas, NATS, of, op, PROVEN, rising, search, STRING, T, v } from "./fixtures.ts";
+import { at, BOOL, freshestFirst, freshestOf, gate, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, NAT, natLemmas, NATS, of, op, ownOf, PROVEN, rising, search, STRING, T, v } from "./fixtures.ts";
 
 const lemmas = [...natLemmas, ...listLemmas];
 /** The law that `sort` of a list of `item` is as long as the list. */
@@ -39,7 +39,7 @@ test.concurrent("a filtered, sorted list is no longer than the list: the insert'
 test.concurrent("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", async () => {
   const { l, module } = lawWithDefs("sorting_twice", { xs: NATS }, of(rising, of(rising, v("xs"))), of(rising, v("xs")), [], NATS);
   const { found, open, attempts } = await search([l], LIMIT, module, lemmas);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
 }, T);

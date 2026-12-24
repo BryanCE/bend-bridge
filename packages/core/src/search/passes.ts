@@ -3,17 +3,13 @@
  *
  * @module
  */
-import type { BendLaw } from "../bend-term.ts";
-import type { Refutation } from "../proof.ts";
 import type { Context } from "./context.ts";
 import type { Helper } from "./helper-laws.ts";
+import type { Refuted } from "./input.ts";
 import { help, helpersFor, lastHelpersFor, prove, tableHelpersFor, type Unproven } from "./turns.ts";
 
 /** The laws left after a round, those it showed false, and whether it found a proof. */
 type Passed = { readonly isFound: boolean; readonly open: readonly Unproven[]; readonly refuted: readonly Refuted[] };
-
-/** A law that is false, with the case that shows it. */
-export type Refuted = { readonly law: BendLaw } & Refutation;
 
 /** A pass over the open laws. */
 type Round = (context: Context, open: readonly Unproven[]) => Promise<Passed>;

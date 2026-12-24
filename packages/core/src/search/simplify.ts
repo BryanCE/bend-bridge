@@ -5,7 +5,8 @@
  */
 import { lemmasFor, rewriteWith, type Goal, type Lemma, type Rewrite, type Side, type Term } from "../bend-read.ts";
 import { oncePer } from "../remember.ts";
-import { rewritten, type Known } from "./in-hand.ts";
+import type { Known } from "./facts.ts";
+import { rewritten } from "./in-hand.ts";
 import { instanceIn } from "./instances.ts";
 import { isSummed } from "./sums.ts";
 import { termsIn, type Call } from "./terms.ts";

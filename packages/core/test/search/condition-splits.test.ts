@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { BendLaw, HostFn, Value } from "../../src/index.ts";
-import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, cardCount, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, NAT, natLemmas, of, oneInOrder, op, PROVEN, removeCard, removeTitled, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
+import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, cardCount, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, type Module, NAT, natLemmas, of, oneInOrder, op, ownOf, PROVEN, removeCard, removeTitled, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const flat = make(COUPON, "flat", { amountCents: v("amount") });
@@ -74,7 +74,7 @@ test.concurrent.each([
   { why: "is false on the side where its condition is", l: law("at_most_two", seats, op("nat.le", of(capped, v("seats")), lit(NAT, 2)), yes, [], BOOL) },
 ])("a law that $why stays open, inside the limit of its own turn and its helper laws'", async ({ l }) => {
   const { found, refuted, open, attempts } = await searchWith(l);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(open[0]!.output).toContain("observed");
@@ -85,7 +85,7 @@ test.concurrent.each([
 const [cards, card, id] = [v("cards"), v("card"), v("id")];
 const cardsAndId = { cards: CARDS, id: STRING };
 const removed = of(removeCard, cards, id);
-const searchCards = (l: BendLaw, module: string) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas]);
+const searchCards = (l: BendLaw, module: Module) => search([l], LIMIT, module, [...natLemmas, ...stringLemmas]);
 
 test.concurrent.each([
   { name: "a removed card is gone", ...lawWithDefs("a_removed_card_is_gone", cardsAndId, of(hasCard, removed, id), lit(BOOL, false), [], BOOL), on: ["cards"], stuckOn: "String.eq(cards_head_id, id)" },
@@ -123,7 +123,7 @@ test.concurrent("a law that is false on one side of a condition inside a list me
   // The added card's id may be another.
   const { l, module } = lawWithDefs("any_card_is_there", { cards: CARDS, card: CARD, id: STRING }, of(hasCard, of(addCard, cards, card), id), yes, [], BOOL);
   const { found, open, attempts } = await searchCards(l, module);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
 }, T);

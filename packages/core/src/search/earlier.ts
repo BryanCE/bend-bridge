@@ -4,11 +4,11 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
-import type { SearchInput } from "../find-proof.ts";
 import type { FoundProof } from "../proof.ts";
 import { provenName } from "./candidate.ts";
 import { statementOf, type Context } from "./context.ts";
 import { claimOf } from "./helper-laws.ts";
+import type { SearchInput } from "./input.ts";
 
 /** The proofs of `earlier` to try for `laws`, in order: those of a law that still says the same, and of the helper laws stated for one, found or still open. Each is about the law as it is in `laws`. A law given since then may have the name of a helper law, which goes. */
 function earlierFor({ laws, earlier }: SearchInput, given: ReadonlySet<string>): readonly FoundProof[] {

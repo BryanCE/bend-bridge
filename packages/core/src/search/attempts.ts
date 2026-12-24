@@ -16,8 +16,8 @@ import { stuckOf, type Stuck } from "./in-hand.ts";
 import { openingFor } from "./openings.ts";
 import { MAX_ARMS, type PatternsOf, type Shape } from "./shapes.ts";
 
-/** One go over every shape: the rewrites for the arms Bend refuses, and how to split a variable that an arm with no ending left waits on; no `choices` for a pass that splits none. */
-export type Pass = { readonly rewrites: Rewrites; readonly choices?: PatternsOf };
+/** One go over every shape: the rewrites for the arms Bend refuses, and how to split a variable that an arm with no ending left waits on; no `rewrites` for a pass whose arms end in `{==}` alone, no `choices` for one that splits none. */
+export type Pass = { readonly rewrites?: Rewrites; readonly choices?: PatternsOf };
 
 /**
  * Bend's refusal of one arm: the body with that arm alone written, what Bend says of it, the goal and the facts in hand there when it is one, and which arm of which of the law's shapes, simplest first.
@@ -110,17 +110,18 @@ export async function proofOf(context: Context, law: BendLaw, shapes: readonly S
     }));
   };
 
-  /** Try the endings of the arm at `i`, in order, until Bend accepts one, with every other arm open. What it still has to prove where there is none. */
-  const close = async (from: Arms, i: number, arm: Arm, rewrites: Rewrites): Promise<{ readonly ending: Ending } | { readonly refusals: readonly Refusal[] } | Refutation> => {
+  /** Try the endings of the arm at `i`, in order, until Bend accepts one, with every other arm open; `{==}` with no question asked where its goal shows that it computes. What it still has to prove where there is none. */
+  const close = async (from: Arms, i: number, arm: Arm, rewrites: Rewrites | undefined): Promise<{ readonly ending: Ending } | { readonly refusals: readonly Refusal[] } | Refutation> => {
     const refusals: Refusal[] = [];
     // A proof with one arm has no goal here: it is asked about whole.
     const goal = learned.doubted.has(armKey(from.nth, keyOf(arm))) ? undefined : from.goals.get(i);
+    const shown = goal && computes(goal);
+    if (shown?.kind === "checks") return { ending: BARE };
     const tries = endingsOf(law, arm, rewrites);
     for (let next = await tries.next(); !next.done && budget.left > 0;) {
       const ending = next.value;
       const isBare = ending.by === "computation" && ending.steps.length === 0;
-      const known = isBare && goal ? computes(goal) : undefined;
-      if (known?.kind === "checks") return { ending };
+      const known = isBare ? shown : undefined;
       const written = new Map([[i, ending]]);
       const { body, refused } = known ? { body: bodyWith(law, from.matches, written).lines, refused: undefined } : await refusalOf(from, written);
       const outcome = known ?? refused?.outcome;
@@ -175,7 +176,7 @@ export async function proofOf(context: Context, law: BendLaw, shapes: readonly S
         learned.closed.delete(key);
         continue;
       }
-      const opening = choices && openingFor(stuck.arm, stuck.refusals, choices);
+      const opening = choices && openingFor(stuck.arm, stuck.refusals, choices, context.roles);
       if (!opening) return undefined;
       matches = { shape, openings: [...matches.openings, opening] };
     }
@@ -183,7 +184,7 @@ export async function proofOf(context: Context, law: BendLaw, shapes: readonly S
   };
 
   // Computation alone comes first for every law, a helper law whose shapes all split something too: its goal says the most.
-  const plain: Go = { shape: [], nth: 0, pass: { rewrites: async function* () { /* `{==}` alone */ } } };
+  const plain: Go = { shape: [], nth: 0, pass: {} };
   for (const go of [plain, ...goesOver(law, shapes, passes)]) {
     const made = await settle(go);
     if (made) return made;

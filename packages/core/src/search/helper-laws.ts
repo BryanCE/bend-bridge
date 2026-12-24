@@ -4,15 +4,18 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { childrenOf, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Goal, type Term } from "../bend-read.ts";
-import { printExpr, type BendLaw, type Expr, type Param } from "../bend-term.ts";
+import { childrenOf, HOLE, printedLemma, readTerm, replaceTerm, showTerm, substitute, type Goal, type Term } from "../bend-read.ts";
+import { printExpr, type BendLaw, type DefRole, type Expr, type Param } from "../bend-term.ts";
 import { freshName } from "../bend-names.ts";
+import { oncePer } from "../remember.ts";
 import { COMPUTE, isAboutCondition, isEquation } from "./candidate.ts";
-import { awaitingValues, fitTogether, flipped, NO_USES, together, usesOf, type Known, type Stuck, type Uses } from "./in-hand.ts";
+import type { Known, Uses } from "./facts.ts";
+import { awaitingValues, fitTogether, flipped, NO_USES, together, usesOf, type Stuck } from "./in-hand.ts";
+import type { Roles } from "./input.ts";
 import { awaited, getsFurther, goneOver } from "./openings.ts";
 import { comparedIn, tighterThan } from "./order.ts";
 import type { Pattern, Ways } from "./shapes.ts";
-import { BOOL_DEFS, differencesBetween, helperDef, isTranslated, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
+import { BOOL_DEFS, differencesBetween, isTranslated, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /**
  * A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them.
@@ -27,13 +30,13 @@ export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { r
  */
 export type GoalHelper = Helper & { readonly first?: Known; readonly args: readonly string[]; readonly from: Term; readonly to: Term; readonly around: Term; readonly uses: Uses; readonly proofFrom?: (call: string) => string; readonly early?: true };
 
-/** The mark for the rewritten place. */
-const HOLE: Term = { t: "var", name: "_" };
+/** What helper laws are read from, beside the goal: what each def is for, the ways to split a value, and a def's type as Bend prints it. */
+export type Reading = { readonly roles: Roles; readonly ways: Ways; readonly printedType: PrintedType };
 
 const TRUE: Term = { t: "ctor", ctor: "True", args: [] };
 
 /** What a helper law claims, as text, whatever its parameters are called: two with the same claim are the same helper. */
-export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
+export const claimOf = oncePer(({ params, lhs, rhs }: Helper["law"]): string => {
   const places = new Map(params.map(({ name }, i): [string, Term] => [name, { t: "var", name: `v${i}` }]));
   const placed = (text: string): string => {
     const x = readTerm(text);
@@ -44,7 +47,7 @@ export function claimOf({ params, lhs, rhs }: Helper["law"]): string {
     return told ? `${showTerm(substitute(told.lhs, places))} == ${showTerm(substitute(told.rhs, places))}` : p.type;
   });
   return `${types.join(", ")} -> ${placed(printExpr(lhs))} == ${placed(printExpr(rhs))}`;
-}
+});
 
 /** The variables among `names` as parameters, with the types they have where a goal was refused. Bend's context has every variable of the goal, so any other name is a type's. */
 function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Param[] {
@@ -58,10 +61,10 @@ function typedIn({ context }: Refusal, names: ReadonlySet<string>): readonly Par
 // --- about a loop --------------------------------------------------------------
 
 /**
- * The defs a function calls to start a loop, and how many of a def's first parameters say which round it is at: the list left, with the
+ * The roles of the defs a function calls to start a loop, and how many of a def's first parameters say which round it is at: the list left, with the
  * position of its first item where the loop names that, or how many rounds are left and the index. A proof splits the first of them. What the loop carries comes after them.
  */
-const LOOPS = [{ def: helperDef("for"), rounds: 1 }, { def: helperDef("forIndex"), rounds: 2 }, { def: helperDef("times"), rounds: 2 }] as const;
+const LOOPS: ReadonlyMap<DefRole | undefined, number> = new Map([["for", 1], ["forIndex", 2], ["times", 2]]);
 
 /** A call of a loop, its def, the parameters it carries from round to round, and the value each of its parameters has where a goal is stuck on it, by parameter name. */
 type StuckLoop = { readonly at: Call; readonly fn: string; readonly signature: Signature; readonly carries: readonly Param[]; readonly values: ReadonlyMap<string, Term> };
@@ -70,7 +73,7 @@ type StuckLoop = { readonly at: Call; readonly fn: string; readonly signature: S
  * The loops a refused goal is stuck on. A loop whose body has defs of its own is passed to them as `f.for_x(rest)`, `f.forIndex_x(rest, 1n+i)` or `f.times_x(rest, 1n+x)`,
  * short of what it carries: those values are the arguments beside it, under the same parameter names.
  */
-async function* stuckLoops({ expected, observed }: Refusal, printedType: PrintedType): AsyncGenerator<StuckLoop> {
+async function* stuckLoops({ expected, observed }: Refusal, { roles, printedType }: Reading): AsyncGenerator<StuckLoop> {
   const signatureOf = async (fn: string): Promise<Signature | undefined> => readSignature((await printedType(fn)) ?? "");
   const named = async ({ fn, args }: Call): Promise<(readonly [string, Term])[]> =>
     (await signatureOf(fn))?.params.flatMap((p, i) => {
@@ -82,11 +85,11 @@ async function* stuckLoops({ expected, observed }: Refusal, printedType: Printed
     if (at.t !== "call") continue;
     for (const loop of [at, ...at.args]) {
       if (loop.t !== "call") continue;
-      const kind = LOOPS.find(({ def }) => def.test(loop.fn));
-      const signature = kind && (await signatureOf(loop.fn));
+      const rounds = LOOPS.get(roles.get(loop.fn));
+      const signature = rounds === undefined ? undefined : await signatureOf(loop.fn);
       if (!signature) continue;
       const beside = loop !== at && loop.args.length < signature.params.length ? await named(at) : [];
-      yield { at: loop, fn: loop.fn, signature, carries: signature.params.slice(kind.rounds), values: new Map([...beside, ...(await named(loop))]) };
+      yield { at: loop, fn: loop.fn, signature, carries: signature.params.slice(rounds), values: new Map([...beside, ...(await named(loop))]) };
     }
   }
 }
@@ -115,8 +118,8 @@ function givesBack(refused: Refusal, { fn, signature }: StuckLoop, c: Term, kept
  * The helper laws about loops for a refused goal: for each loop it is stuck on that carries a constructor value or literal `c` of the
  * type the loop returns, "the loop from `c` gives `c`", for every value of the loop's other parameters and of the variables in `c`.
  */
-export async function* loopHelpers(refused: Refusal, printedType: PrintedType): AsyncGenerator<Helper> {
-  for await (const loop of stuckLoops(refused, printedType)) {
+export async function* loopHelpers(refused: Refusal, reading: Reading): AsyncGenerator<Helper> {
+  for await (const loop of stuckLoops(refused, reading)) {
     for (const { name, type } of loop.carries) {
       const c = loop.values.get(name);
       if (!c || c.t === "var" || c.t === "call" || type !== loop.signature.ret) continue;
@@ -134,8 +137,8 @@ const isConstant = (x: Term): boolean => [...termsIn(x)].every((at) => at.t !== 
  * from `c` gives `c`" for each constant `c` of the type the loop returns, with every other constant kept too. {@link loopHelpers} keeps
  * `c` alone, which is false of a loop that reads another: adding `x` to `out` leaves `out` at 0 only where `x` is 0.
  */
-export async function* constantHelpers(refused: Refusal, printedType: PrintedType): AsyncGenerator<Helper> {
-  for await (const loop of stuckLoops(refused, printedType)) {
+export async function* constantHelpers(refused: Refusal, reading: Reading): AsyncGenerator<Helper> {
+  for await (const loop of stuckLoops(refused, reading)) {
     const constants = new Map(loop.carries.flatMap(({ name }): (readonly [string, Term])[] => {
       const x = loop.values.get(name);
       return x && isConstant(x) ? [[name, x]] : [];
@@ -153,10 +156,10 @@ export async function* constantHelpers(refused: Refusal, printedType: PrintedTyp
  * The helper laws that say a refused goal for every value of the constants a loop in it carries, and of what it goes over, where the loop gives back another type than those, such as a record built from them once it ends:
  * `stats(notes).notes == notes.length` holds whatever the loop counted before. It says nothing true of a goal that reads one of those.
  */
-export async function* carriedHelpers(stuck: Stuck, type: string, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+export async function* carriedHelpers(stuck: Stuck, type: string, reading: Reading): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+  for await (const { at, signature, carries } of stuckLoops(stuck, reading)) {
     const isWhole = at.args.length === signature.params.length;
     const constants = carries.filter((p) => p.type !== signature.ret && isConstant(at.args[signature.params.indexOf(p)] ?? HOLE));
     if (!isWhole || constants.length === 0) continue;
@@ -190,14 +193,15 @@ function partsOf(x: Term, type: string, fields: Ways["fields"]): readonly { read
 /**
  * The helper laws that say a refused goal for every value a loop in it carries, loose or in a record, but for the constants, which stay: what the loop has changed by the next round may be anything, and what it still has as it started stays that.
  * `canRedo(loop(rest, { past: [doc], present: apply(doc, edit), future: [] }))` is false whatever `past` and `present` are.
+ * None for a loop over all of a parameter of `law`: it has gone no round, so nothing in what it carries is changed by one, and the helper law would say the law again, or something false.
  */
-export async function* roundHelpers(stuck: Stuck, type: string, { fields }: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+export async function* roundHelpers(stuck: Stuck, { params, type }: BendLaw, reading: Reading): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+  for await (const { at, signature, carries } of stuckLoops(stuck, reading)) {
     const [left] = at.args;
-    if (at.args.length !== signature.params.length || left?.t !== "var") continue;
-    const parts = carries.flatMap((p) => partsOf(at.args[signature.params.indexOf(p)] ?? HOLE, p.type, fields)).filter(({ x }) => x.t !== "var" && !isConstant(x));
+    if (at.args.length !== signature.params.length || left?.t !== "var" || params.some((p) => p.name === left.name)) continue;
+    const parts = carries.flatMap((p) => partsOf(at.args[signature.params.indexOf(p)] ?? HOLE, p.type, reading.ways.fields)).filter(({ x }) => x.t !== "var" && !isConstant(x));
     if (parts.length === 0) continue;
     const names = new Set(sides.flatMap((x) => [...namesIn(x)]));
     const made = parts.map(({ x, type: of }) => {
@@ -217,14 +221,15 @@ export async function* roundHelpers(stuck: Stuck, type: string, { fields }: Ways
 
 /**
  * The helper laws that say how far a loop adds to what it starts from, for a refused goal of `law` about a number read from a loop's result: `f(loop(xs, from))` is `f(from) + n` for every `from`, where the goal says it is `n` for the one the loop starts from.
- * Its induction holds where that goal's own doesn't: `loop(rest, next)` starts from another value.
+ * Its induction holds where that goal's own doesn't: `loop(rest, next)` starts from another value. None for a loop that carries two values of the type it gives back: nothing says which it adds to, and which it only reads.
  */
-export async function* addedHelpers(stuck: Stuck, { params, type }: BendLaw, { number }: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+export async function* addedHelpers(stuck: Stuck, { params, type }: BendLaw, reading: Reading): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
-  if (!sides || type !== number) return;
-  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+  if (!sides || type !== reading.ways.number) return;
+  for await (const { at, signature, carries } of stuckLoops(stuck, reading)) {
     const [left] = at.args;
-    const start = carries.find((p) => p.type === signature.ret);
+    const [start, another] = carries.filter((p) => p.type === signature.ret);
+    if (another) continue;
     const from = start && at.args[signature.params.indexOf(start)];
     // In an arm that goes over a smaller value the loop has added some already.
     if (!from || at.args.length !== signature.params.length || left?.t !== "var" || !params.some((p) => p.name === left.name)) continue;
@@ -245,9 +250,6 @@ export async function* addedHelpers(stuck: Stuck, { params, type }: BendLaw, { n
 }
 
 // --- about a condition, or another call's result ---------------------------------
-
-/** The def an `if` or a `pick` calls. It takes the condition first, a Bool. */
-const CHOICE = helperDef("if", "pick");
 
 /** The Bend type of a condition. */
 const BOOL = "Bool";
@@ -289,27 +291,30 @@ function sidesOf({ expected, observed }: Refusal): readonly [Term, Term] | undef
   return lhs && rhs && [lhs, rhs];
 }
 
-/** What the `if` or `pick` that `x` is asks for; undefined for any other term. */
-const askedBy = (x: Term): Term | undefined => (x.t === "call" && CHOICE.test(x.fn) ? x.args[0] : undefined);
+/** What the `if` or `pick` that `x` is asks for, a Bool it takes first; undefined for any other term. */
+function askedBy(x: Term, roles: Roles): Term | undefined {
+  const role = x.t === "call" ? roles.get(x.fn) : undefined;
+  return x.t === "call" && (role === "if" || role === "pick") ? x.args[0] : undefined;
+}
 
 /** Every condition an `if` or a `pick` in `x` asks for, as text. */
-const conditionsIn = (x: Term): readonly string[] => [...termsIn(x)].flatMap((at) => askedBy(at) ?? []).map(showTerm);
+const conditionsIn = (x: Term, roles: Roles): readonly string[] => termsIn(x).flatMap((at) => askedBy(at, roles) ?? []).map(showTerm);
 
 /**
  * The helper laws about conditions for a refused goal of Bend type `type`: one for each `if` or `pick` in it whose condition Bend can't compute, told the law's hypotheses, then what it says of smaller values where that takes none of them.
  * None for a condition that asks for another inside it which the goal asks for outside it too, as `clamp(clamp(a)) == clamp(a)` does: that one is split first, and settles both places.
  * One asked for only inside `c` needs no split where each side of `c` holds whatever `c` is made of: `count <= (a >= b ? a - b : 0)`.
  */
-export function* choiceHelpers(stuck: Stuck, type: string): Generator<GoalHelper> {
+export function* choiceHelpers(stuck: Stuck, type: string, { roles }: Pick<Reading, "roles">): Generator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const told = together(stuck.inHand.toSorted((a, b) => a.smaller.length - b.smaller.length));
   for (const at of sides.flatMap((side) => [...termsIn(side)])) {
-    const c = askedBy(at);
+    const c = askedBy(at, roles);
     // A condition that is a variable is a parameter of the law or a field of one, which the law's own proofs split.
     if (c?.t !== "call") continue;
-    const outside = new Set(sides.flatMap((side) => conditionsIn(replaceTerm(side, c, HOLE))));
-    if (!conditionsIn(c).some((inside) => outside.has(inside))) yield helperOn({ call: c, gives: BOOL }, sides, stuck, told, type);
+    const outside = new Set(sides.flatMap((side) => conditionsIn(replaceTerm(side, c, HOLE), roles)));
+    if (!conditionsIn(c, roles).some((inside) => outside.has(inside))) yield helperOn({ call: c, gives: BOOL }, sides, stuck, told, type);
   }
 }
 
@@ -329,22 +334,26 @@ const callsInside = (x: Term): readonly Call[] =>
     return whole.t === "call" && BOOL_DEFS.has(whole.fn) && !(x.t === "call" && BOOL_DEFS.has(x.fn)) ? [whole, ...inside] : inside;
   });
 
-/** The Bend type of what a call gives, and its constructors, where a proof can split that into two cases or more; undefined for any other call. */
-export type SplitResult = (at: Call) => Promise<{ readonly gives: string; readonly patterns: readonly Pattern[] } | undefined>;
+/** The Bend type of what the call `at` gives, and its constructors, where a proof can split that into two cases or more; undefined for any other call. */
+async function splitResult(at: Call, stuck: Stuck, { ways, printedType }: Reading): Promise<{ readonly gives: string; readonly patterns: readonly Pattern[] } | undefined> {
+  const gives = await resultOf(at, typedIn(stuck, namesIn(at)), printedType);
+  const patterns = gives === undefined ? undefined : ways.choices(gives);
+  return gives !== undefined && patterns && patterns.length > 1 ? { gives, patterns } : undefined;
+}
 
 /**
  * The helper laws about what a refused goal of Bend type `type` is stuck on, wherever it is in the goal, in the order of {@link callsInside}: one for each call in it whose result
- * `splitResult` says is split, told the facts in hand. A condition is one, and so is a translated def's result that another def waits on, as `f(find_x(xs))` waits on the optional
+ * {@link splitResult} says is split, told the facts in hand. A condition is one, and so is a translated def's result that another def waits on, as `f(find_x(xs))` waits on the optional
  * that `find_x` gives. A side that is itself a condition, or
  * puts conditions together with `&&`, `||` and `!`, isn't split on those: the goal says what they are, and {@link tableHelpers} is about them.
  */
-export async function* resultHelpers(stuck: Stuck, type: string, splitResult: SplitResult): AsyncGenerator<GoalHelper> {
+export async function* resultHelpers(stuck: Stuck, type: string, reading: Reading): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  const waiting = sides.flatMap((side) => [...termsIn(side)]).flatMap((by) => (by.t === "call" ? awaited(by).map((on) => ({ by, on: showTerm(on) })) : []));
+  const waiting = sides.flatMap((side) => [...termsIn(side)]).flatMap((by) => (by.t === "call" ? awaited(by, reading.roles).map((on) => ({ by, on: showTerm(on) })) : []));
   const calls = new Map(sides.flatMap(atomsOf).flatMap(callsInside).map((at) => [showTerm(at), at]));
   for (const [text, call] of calls) {
-    const { gives, patterns } = (await splitResult(call)) ?? {};
+    const { gives, patterns } = (await splitResult(call, stuck, reading)) ?? {};
     if (gives === undefined || patterns === undefined) continue;
     if (gives === BOOL || (isTranslated(call) && waiting.some(({ by, on }) => on === text && getsFurther(by, patterns)))) yield helperOn({ call, gives }, sides, stuck, together(stuck.inHand), type);
   }
@@ -395,14 +404,14 @@ const linksIn = ({ inHand }: Stuck, law: BendLaw): readonly Known[] => (isAboutC
  * That says something only where `c` is on both sides, those of the comparison where the goal is one: as the goal of an arm with a fact in hand is, else as {@link restated} with one. A goal
  * with no variable of `c` outside it, there or in a fact in hand, says nothing of what `c` is made of either, so it is stated too: `loop(sort(xs), from) >= from`.
  */
-export async function* generalHelpers(stuck: Stuck, law: BendLaw, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+export async function* generalHelpers(stuck: Stuck, law: BendLaw, { printedType }: Pick<Reading, "printedType">): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
   const links = linksIn(stuck, law);
   const whole: Goal = { lhs: sides[0], rhs: sides[1], type: law.type };
   const ways = [...restated(whole, links)];
   for (const [text, c] of givenCalls(sides)) {
-    const gives = await resultOf(c, printedType);
+    const gives = await resultOf(c, typedIn(stuck, namesIn(c)), printedType);
     if (gives === undefined) continue;
     const isLinked = ({ goal }: Restated): boolean => (comparedIn(goal) ?? [goal.lhs, goal.rhs]).every((side) => holdsTerm(side, text));
     const isApart = ({ goal }: Restated): boolean => {
@@ -429,12 +438,12 @@ const sameShell = (a: Term, b: Term): boolean =>
   (a.t === "ctor" && b.t === "ctor" && a.ctor === b.ctor) || (a.t === "cons" && b.t === "cons") || (a.t === "succ" && b.t === "succ" && a.n === b.n);
 
 /** Each place the two sides of a goal of Bend type `type` differ, inside the constructors they share, such as one field of a record, and the type there. */
-async function placesApart(lhs: Term, rhs: Term, type: string, printedType: PrintedType): Promise<readonly Goal[]> {
+async function placesApart([lhs, rhs]: readonly [Term, Term], type: string, stuck: Stuck, printedType: PrintedType): Promise<readonly Goal[]> {
   const places: Goal[] = [];
   for (const [a, b] of differencesBetween(lhs, rhs, (x, y) => (sameShell(x, y) ? undefined : ([x, y] as const))) ?? []) {
     if (a === lhs) return [{ lhs, rhs, type }];
     const types: string[] = [];
-    for (const x of [a, b]) if (x.t === "call") types.push(...[(await resultOf(x, printedType)) ?? []].flat());
+    for (const x of [a, b]) if (x.t === "call") types.push(...[(await resultOf(x, typedIn(stuck, namesIn(x)), printedType)) ?? []].flat());
     const [gives] = types;
     if (gives !== undefined) places.push({ lhs: a, rhs: b, type: gives });
   }
@@ -445,12 +454,12 @@ async function placesApart(lhs: Term, rhs: Term, type: string, printedType: Prin
  * The helper laws that say a refused goal of `law` alone, for every value of its variables: at each place its sides differ, one for each variable there that a def goes over all of, such as a list, proven by induction on that, and told the facts in hand
  * that say nothing of it. A proof can't do that induction itself on a field of a record, as `note.tags`, once it has split that, nor can a helper law about a condition: what it is told is about the whole list, so it says nothing of the rest of it.
  */
-export async function* aloneHelpers(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+export async function* aloneHelpers(stuck: Stuck, law: BendLaw, { roles, ways, printedType }: Reading): AsyncGenerator<GoalHelper> {
   const sides = sidesOf(stuck);
   if (!sides) return;
-  const over = [...goneOver(stuck, ways)].filter((name) => isAboutCondition(law) || stuck.fields.includes(name));
+  const over = [...goneOver(stuck, ways, roles)].filter((name) => isAboutCondition(law) || stuck.fields.includes(name));
   if (over.length === 0) return;
-  for (const { lhs, rhs, type } of await placesApart(...sides, law.type, printedType)) {
+  for (const { lhs, rhs, type } of await placesApart(sides, law.type, stuck, printedType)) {
     const names = new Set([lhs, rhs].flatMap((x) => [...namesIn(x)]));
     for (const on of over.filter((name) => names.has(name))) {
       const told = together(stuck.inHand.filter((known) => ![known.lhs, known.rhs].some((x) => namesIn(x).has(on))));
@@ -522,9 +531,12 @@ export function tableHelpers(refused: Refusal): readonly GoalHelper[] {
 /**
  * Every helper law that a refused goal of `law` may have been stated for, each once: a found one rewrites the goal where it is among them.
  */
-export async function helpersAbout(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType, splitResult: SplitResult): Promise<Iterable<GoalHelper>> {
+export async function helpersAbout(stuck: Stuck, law: BendLaw, reading: Reading): Promise<Iterable<GoalHelper>> {
   const { type } = law;
-  const kinds = [carriedHelpers(stuck, type, printedType), roundHelpers(stuck, type, ways, printedType), addedHelpers(stuck, law, ways, printedType), choiceHelpers(stuck, type), tableHelpers(stuck), resultHelpers(stuck, type, splitResult), generalHelpers(stuck, law, printedType), aloneHelpers(stuck, law, ways, printedType)];
+  const kinds = [
+    carriedHelpers(stuck, type, reading), addedHelpers(stuck, law, reading), roundHelpers(stuck, law, reading), choiceHelpers(stuck, type, reading), tableHelpers(stuck),
+    resultHelpers(stuck, type, reading), generalHelpers(stuck, law, reading), aloneHelpers(stuck, law, reading),
+  ];
   const about: GoalHelper[] = [];
   for (const kind of kinds) for await (const helper of kind) about.push(helper);
   return new Map(about.map((helper) => [`${claimOf(helper.law)}(${helper.args.join(", ")})`, helper])).values();

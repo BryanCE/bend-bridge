@@ -443,6 +443,46 @@ def Nat.lemma.max_self(a):
     case 1n+p:
       Equal.cong(Nat, Nat, n => 1n+n, Nat.max(p, p), p, Nat.lemma.max_self(p))
 
+law Nat.lemma.min_succ:
+  for a: Nat
+  {Nat.min(a, 1n+a) == a : Nat}
+
+def Nat.lemma.min_succ(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.min(p, 1n+p), p, Nat.lemma.min_succ(p))
+
+law Nat.lemma.succ_min:
+  for a: Nat
+  {Nat.min(1n+a, a) == a : Nat}
+
+def Nat.lemma.succ_min(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.min(1n+p, p), p, Nat.lemma.succ_min(p))
+
+law Nat.lemma.max_succ:
+  for a: Nat
+  {Nat.max(a, 1n+a) == 1n+a : Nat}
+
+def Nat.lemma.max_succ(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.max(p, 1n+p), 1n+p, Nat.lemma.max_succ(p))
+
+law Nat.lemma.succ_max:
+  for a: Nat
+  {Nat.max(1n+a, a) == 1n+a : Nat}
+
+def Nat.lemma.succ_max(a):
+  match a:
+    case 0n: {==}
+    case 1n+p:
+      Equal.cong(Nat, Nat, n => 1n+n, Nat.max(1n+p, p), 1n+p, Nat.lemma.succ_max(p))
+
 law Nat.lemma.min_zero:
   for a: Nat
   {Nat.min(a, 0n) == 0n : Nat}

@@ -1,7 +1,7 @@
 // Laws about a list with its newest item last: put at the end, read from there and cut off, found with the list lemmas about a list's own length.
 import { expect, test } from "bun:test";
-import { emitTranslatedModule, lowerFunctions, lowerLaws, type HostFn, type K, type Value } from "../../src/index.ts";
-import { at, CARD, CARDS, decls, gate, LIMIT, listLemmas, lit, NAT, natLemmas, o, of, op, PROVEN, search, T, v } from "./fixtures.ts";
+import { lowerFunctions, lowerLaws, type HostFn, type K, type Value } from "../../src/index.ts";
+import { at, CARD, CARDS, decls, gate, LIMIT, listLemmas, lit, moduleOf, NAT, natLemmas, of, op, PROVEN, search, T, v } from "./fixtures.ts";
 
 const MAYBE_CARD: K = { k: "maybe", inner: CARD, style: "undefined" };
 const [xs, x] = [v("xs"), v("x")];
@@ -26,7 +26,7 @@ const fns = [push, last, init];
 const names = (id: string) => fns.find((f) => f.id === id)?.name;
 const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
 const lowered = lowerFunctions(fns, decls, names);
-const module = emitTranslatedModule(lowered.defs, "history.ts", o);
+const module = moduleOf(lowered.defs, "history.ts");
 
 test.concurrent.each([
   { name: "the last item of a list with one put at the end is that one", law: "last_of_push", k: MAYBE_CARD, lhs: of(last, of(push, xs, x)), rhs: { v: "some", value: x, k: MAYBE_CARD, at } as const, uses: "get_append_length" },

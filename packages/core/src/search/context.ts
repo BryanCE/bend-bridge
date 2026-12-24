@@ -6,13 +6,13 @@
 import { readTerm, type Lemma } from "../bend-read.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { printExpr, printLaw, type BendLaw } from "../bend-term.ts";
-import type { SearchInput } from "../find-proof.ts";
 import type { FoundProof } from "../proof.ts";
 import type { CheckAnswer, GoalsAnswer } from "../proof-checker.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
-import { claimOf, type SplitResult } from "./helper-laws.ts";
+import { claimOf } from "./helper-laws.ts";
+import type { SearchInput } from "./input.ts";
 import { waysToSplit, type Ways } from "./shapes.ts";
-import { namesIn, resultOf } from "./terms.ts";
+import { namesIn, type PrintedType } from "./terms.ts";
 
 /**
  * What a goal may be rewritten with: a lemma or a found law, at any place its left side is, or a found helper law stated for
@@ -27,14 +27,11 @@ function lemmaFact(lemma: Lemma): Fact {
   return lemma.params.every((name) => named.has(name)) ? { kind: "lemma", lemma } : { kind: "implication", name: lemma.name };
 }
 
-/** The type of a def, a law or a proof as Bend prints it, for a proof of `law`; undefined when there is none. */
-type TypeOf = (name: string, law: BendLaw) => Promise<string | undefined>;
-
 /** An answer, and whether the checker had to be asked: what it said before costs nothing. */
 type Told<Answer> = { readonly answer: Answer; readonly isNew: boolean };
 
 /** One search. `found` and `facts` grow as proofs are kept. */
-export type Context = Pick<SearchInput, "limit"> & {
+export type Context = Pick<SearchInput, "limit" | "roles"> & {
   readonly ways: Ways;
   /** The lemmas the search was given. */
   readonly known: readonly Fact[];
@@ -50,7 +47,7 @@ export type Context = Pick<SearchInput, "limit"> & {
   readonly check: (law: BendLaw, body: readonly string[]) => Promise<Told<CheckAnswer>>;
   /** What the checker says of a proof of `law` with arms left open, over the proofs found so far. */
   readonly goals: (law: BendLaw, body: readonly string[]) => Promise<Told<GoalsAnswer>>;
-  readonly typeOf: TypeOf;
+  readonly printedType: PrintedType;
   /** Add a proof Bend accepted. */
   readonly keep: (proof: FoundProof) => void;
 };
@@ -76,20 +73,14 @@ function remembering<Answer>(ask: (law: BendLaw, body: readonly string[], proven
   };
 }
 
-/** Whether `term` is the name of a def, a lemma or a law, and no other term. */
-const isName = (term: string): boolean => /^\w+(?:\.\w+)*$/.test(term);
-
-/** Has Bend say types, each once. The checker knows that of a name; that of any other proof is in what it says where it isn't one of `law`. */
-function typesFrom({ typeOf }: SearchInput["checker"], check: Context["check"], found: readonly FoundProof[]): TypeOf {
+/** Has Bend say types over the proofs found so far, each once. */
+function typesFrom({ typeOf }: SearchInput["checker"], found: readonly FoundProof[]): PrintedType {
   const types = new Map<string, string | undefined>();
-  return async (term, law) => {
-    if (!isName(term)) {
-      const { answer } = await check(law, [`  ${term}`]);
-      return answer.kind === "refused" && answer.outcome.kind === "wrong-proof" ? answer.outcome.observed : undefined;
-    }
-    if (types.has(term)) return types.get(term);
-    const type = await typeOf(term, found);
-    types.set(term, type);
+  return async (term, scope = []) => {
+    const key = [term, ...scope.map(({ name, type }) => `${name}: ${type}`)].join("\n");
+    if (types.has(key)) return types.get(key);
+    const type = await typeOf(term, scope, found);
+    types.set(key, type);
     return type;
   };
 }
@@ -106,26 +97,19 @@ function factOf({ law, helps }: FoundProof): readonly Fact[] {
   return lhs && rhs ? [...stated, { kind: "lemma", lemma: { name, params: law.params.map((p) => p.name), lhs, rhs, type: law.type } }] : stated;
 }
 
-/** What each call in the goals of `law` gives, where a proof can split it. */
-export const splitResultFor = ({ typeOf, ways }: Context, law: BendLaw): SplitResult => async (at) => {
-  const gives = await resultOf(at, (fn) => typeOf(fn, law));
-  const patterns = gives === undefined ? undefined : ways.choices(gives);
-  return gives !== undefined && patterns && patterns.length > 1 ? { gives, patterns } : undefined;
-};
-
 /** A search over `input` that has found nothing yet. */
-export function contextOf({ laws, checker, limit, decls, lemmas }: SearchInput): Context {
+export function contextOf({ laws, checker, limit, decls, lemmas, roles }: SearchInput): Context {
   const found: FoundProof[] = [];
   const facts: Fact[] = [];
   const check = remembering(checker.check, found);
   return {
-    limit, found, facts, check,
+    limit, roles, found, facts, check,
     ways: waysToSplit(decls),
     known: lemmas.map(lemmaFact),
     stated: new Set(),
     given: new Set(laws.map((law) => law.name)),
     goals: remembering(checker.goals, found),
-    typeOf: typesFrom(checker, check, found),
+    printedType: typesFrom(checker, found),
     keep: (proof) => {
       found.push(proof);
       facts.push(...factOf(proof));

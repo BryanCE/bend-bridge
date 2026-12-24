@@ -16,7 +16,8 @@ test.concurrent.each([
   expect(found.map((f) => f.how)).toEqual([{ method: "induction", on: ["tree"], uses: [] }]);
   const body = found[0]!.body.join("\n");
   for (const side of ["tree_left", "tree_right"]) expect(body).toContain(`L.${l.name}(${side})`);
-  expect(attempts).toBe(4);
+  // `{==}`, the goals of a split, the law on each side of a node, and the whole proof.
+  expect(attempts).toBe(5);
   expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 

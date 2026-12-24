@@ -8,7 +8,7 @@ import { hypothesesOf, printTail, type BendLaw, type Expr, type Param, type Tail
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import type { How } from "../proof.ts";
 import { freshName } from "../bend-names.ts";
-import type { Known, Open, Uses } from "./in-hand.ts";
+import type { Known, Open, Uses } from "./facts.ts";
 import type { Shape, Split } from "./shapes.ts";
 
 /** The name a law goes by in a proof, its own included. */
@@ -175,12 +175,13 @@ function howOf(law: BendLaw, { shape, openings }: Matches, endings: readonly End
 /** The Bend text an ending writes for the names its arm binds. */
 const writtenIn = (ending: Ending): readonly string[] => (ending.by === "smaller" ? [...ending.given.values()].map(showTerm) : ending.steps.map((step) => step.line));
 
-/** `law` in `arm` on the smaller value `value`, and on `given`, else what the arm knows, for the other parameters. It is passed the law's hypotheses on. */
+/** `law` in `arm` on the smaller value `value`, and on `given`, else what the arm knows, for the other parameters: `given` has values for those, or for the variables in what the arm knows of one. It is passed the law's hypotheses on. */
 export function onSmaller(law: BendLaw, arm: Arm, value: string, given: ReadonlyMap<string, Term>): Expr {
-  const values = new Map([...valuesIn(arm), ...given]);
+  const values = valuesIn(arm);
   const args = law.params.map(({ name }): Expr => {
     if (name === arm.smaller?.param) return { t: "var", name: value };
-    const known = values.get(name);
+    const matched = values.get(name);
+    const known = given.get(name) ?? (matched && substitute(matched, given));
     return known ? { t: "lit", text: showTerm(known) } : { t: "var", name };
   });
   return { t: "call", fn: provenName(law), args: [...args, ...hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }))] };

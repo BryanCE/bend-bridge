@@ -1,10 +1,10 @@
 // Laws found by induction, on a number or a list, alone and with another split.
 import { expect, test } from "bun:test";
 import type { BendLaw, Expr } from "../../src/index.ts";
-import { gate, LIMIT, PROVEN, search, T } from "./fixtures.ts";
+import { gate, LIMIT, ownOf, PROVEN, search, T, writtenModule } from "./fixtures.ts";
 
 // Recursive defs written by hand, to cover shapes the translated loops don't have. This step looks at the event first, so replay is stuck until the head is split.
-const module = `import Base
+const module = writtenModule(`import Base
 import ./types.bend as T
 
 def step(event: T.PaymentEvent, state: T.PaymentState) -> T.PaymentState:
@@ -79,7 +79,7 @@ def no_pay_first(events: List<&2, T.PaymentEvent>) -> Bool:
         case T.Pay{cents}: False{}
         case T.Refund{}: True{}
         case T.Decline{}: True{}
-`;
+`);
 const x = (name: string): Expr => ({ t: "var", name });
 const call = (fn: string, ...args: Expr[]): Expr => ({ t: "call", fn, args });
 const state = (ctor: string, ...args: Expr[]): Expr => ({ t: "ctor", ctor: `T.${ctor}`, args });
@@ -101,8 +101,8 @@ const drainsLast = holds("drains_last", [events, fast], call("P.drains", x("fast
 /** `refundedStays`, with the start state a parameter and "it is refunded" a condition. */
 const refundedStart: BendLaw = { ...stays("refunded_start", [events, { name: "s", type: "T.PaymentState" }], x("s")), given: [call("P.is_refunded", x("s"))] };
 
-/** How many attempts each law takes. */
-const ATTEMPTS: Readonly<Record<string, number>> = { refunded_stays: 5, failed_stays: 4, eq_self: 2, stops: 5, drains_first: 5, drains_last: 5 };
+/** How many proofs the search asks about for each law: `{==}`, the goals of each split, the law on the smaller value in each arm that doesn't compute, and the whole proof. */
+const ATTEMPTS: Readonly<Record<string, number>> = { refunded_stays: 9, failed_stays: 8, eq_self: 4, stops: 7, drains_first: 8, drains_last: 8 };
 /** The one proof found for `l`. */
 const proofOf = async (l: BendLaw): Promise<string> => {
   const { found, open, attempts } = await search([l], LIMIT, module);
@@ -163,7 +163,7 @@ test.concurrent.each([
 test.concurrent("a false law stays open when a call is left in every case", async () => {
   const l = stays("ends_paid", [events, n], state("Paid", x("n")));
   const { found, refuted, open } = await search([l], LIMIT, module);
-  expect(found).toEqual([]);
+  expect(ownOf(found)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
 }, T);

@@ -3,17 +3,14 @@
 import { describe, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { lemmasOf } from "../../src/bend-read.ts";
 import { printExpr } from "../../src/bend-term.ts";
 import type { How } from "../../src/proof.ts";
 import {
   atMost,
   bendLibrary,
-  checksAtOnce,
-  checkText,
   declsByName,
-  emitAttempt,
   emitBend,
   emitFoundProofs,
   emitLawStatements,
@@ -22,9 +19,9 @@ import {
   findProofs,
   lowerFunctions,
   lowerLaws,
-  nodeBend,
-  nodeFiles,
+  openLoadedChecker,
   proveLaws,
+  rolesOf,
   shippedPath,
   TRANSLATION_ALIASES,
   type BendLaw,
@@ -36,6 +33,7 @@ import {
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
+import { checksAtOnce, nodeBend, nodeFiles } from "../../src/host.ts";
 
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
 const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
@@ -127,6 +125,7 @@ const noTasks: Value = { v: "list", k: TASK, items: [], at };
 describe("laws about array methods", () => {
   const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
   const bend = nodeBend(place);
+  /** Lets as many searches run at once as a build runs checks: each has a checker of its own. */
   const inTurn = atMost(checksAtOnce());
   const files = nodeFiles(process.platform);
   const imports: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
@@ -149,12 +148,14 @@ describe("laws about array methods", () => {
     return write;
   };
 
-  const search = (law: BendLaw) => {
-    const write = workspace();
-    const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): Promise<string | undefined> =>
-      inTurn((place) => checkText(files, bend.run, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./tasks-ts.bend", imports, proven)));
-    return findProofs({ laws: [law], decls, lemmas, earlier: new Map(), accepts, limit: LIMIT });
-  };
+  const search = (law: BendLaw) => inTurn(async () => {
+    const checker = openLoadedChecker({ files, bend: bend.run, folder: dirname(workspace()("tasks.txt", "")), module: "./tasks-ts.bend", imports, limit: 120_000 });
+    try {
+      return await findProofs({ laws: [law], decls, lemmas, earlier: new Map(), checker, roles: rolesOf(lowered.defs), limit: LIMIT });
+    } finally {
+      await checker.close();
+    }
+  });
 
   /** What the build's proof gate says of `found`, in the files it reads. */
   const gate = async (law: BendLaw, found: readonly FoundProof[]): Promise<string> => {

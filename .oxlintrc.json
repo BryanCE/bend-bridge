@@ -164,8 +164,8 @@
           "error",
           {
             "paths": [
-              { "name": "node:fs", "message": "Take a Files (from @bend-bridge/core) as a parameter; only the adapters and composition roots touch the disk." },
-              { "name": "node:child_process", "message": "Take a Bend (from @bend-bridge/core) as a parameter; only the adapters start programs." },
+              { "name": "node:fs", "message": "Take a Files (from @bend-bridge/core/host) as a parameter; only the adapters and composition roots touch the disk." },
+              { "name": "node:child_process", "message": "Take a Bend (from @bend-bridge/core/host) as a parameter; only the adapters start programs." },
               { "name": "node:os", "message": "Read the machine at the composition root and pass what you need." }
             ]
           }
@@ -182,15 +182,6 @@
       ],
       "rules": {
         "import/no-cycle": ["error", { "ignoreTypes": false }]
-      }
-    },
-    {
-      "files": [
-        "packages/core/src/find-proof.ts",
-        "packages/core/src/search/**"
-      ],
-      "rules": {
-        "import/no-cycle": "error"
       }
     },
     {

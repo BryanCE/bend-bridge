@@ -4,7 +4,7 @@ import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { nodeBend } from "../src/index.ts";
+import { nodeBend } from "../src/host.ts";
 
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
 
@@ -43,6 +43,10 @@ const LAWS: Readonly<Record<string, string>> = {
   mul_assoc: "Nat.mul(Nat.mul(a, b), c) == Nat.mul(a, Nat.mul(b, c)) : Nat",
   min_self: "Nat.min(a, a) == a : Nat",
   max_self: "Nat.max(a, a) == a : Nat",
+  min_succ: "Nat.min(a, 1n+a) == a : Nat",
+  succ_min: "Nat.min(1n+a, a) == a : Nat",
+  max_succ: "Nat.max(a, 1n+a) == 1n+a : Nat",
+  succ_max: "Nat.max(1n+a, a) == 1n+a : Nat",
   min_comm: "Nat.min(a, b) == Nat.min(b, a) : Nat",
   max_comm: "Nat.max(a, b) == Nat.max(b, a) : Nat",
   min_assoc: "Nat.min(Nat.min(a, b), c) == Nat.min(a, Nat.min(b, c)) : Nat",
