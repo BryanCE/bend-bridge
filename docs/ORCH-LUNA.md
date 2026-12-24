@@ -74,3 +74,15 @@ Bryan passes these on. Do not change orch from this project.
   lost when a monitor expires. `armedMonitor` in `packages/orch/src/daemon/server/rpc.ts` answers "is one armed?".
   The Go build needs the same change.
 - **An agent closed by its own lead should not report `EXITED` to that lead.** `orch close` already answers.
+- **Bug: the Claude hook refuses a shell call that has no `description`.** A Claude sub-agent calls Bash without that
+  optional field and gets `orch could not rule on this tool call: orchd did not answer. Make the call again.` In one
+  session 141 of 141 calls without it were refused and 101 of 101 with it ran, while orchd answered in about 1 ms.
+  `gateRequest` in `extensions/claude/tool-gate.ts` runs `JSON_VALUE.parse(call)`, and that schema rejects a key whose
+  value is `undefined`. Drop such keys before the parse, and test each gated tool with each optional field left out.
+  Read from the hook's code and a copy of its schema; the live call was not logged. Until then, give every Bash call a
+  short `description`.
+- **Wanted: a refusal that names what failed.** `ruledByOrch` gives that one text when orchd is out of reach, when
+  orchd returns an error, and when the hook itself throws. Agents then retry a call that can never pass. Say "Make the
+  call again" only when orchd was out of reach, and log the refusals so `orch logs --level error` shows them.
+- **Wanted: `orch doctor` tests the hook.** It prints `OK Command locks` while the hook refuses calls. Pass one sample
+  call for each gated tool, with only its required fields, through the hook's own code.
