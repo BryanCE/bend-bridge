@@ -181,6 +181,69 @@ export async function* carriedHelpers(stuck: Stuck, type: string, printedType: P
   }
 }
 
+/** The parts of `x`, a value of Bend type `type`, that a record in it holds, each with its type; `x` itself where it is no record. */
+function partsOf(x: Term, type: string, fields: Ways["fields"]): readonly { readonly x: Term; readonly type: string }[] {
+  const types = x.t === "ctor" ? fields.get(x.ctor) : undefined;
+  return types && types.length > 0 ? childrenOf(x).flatMap((child, i) => partsOf(child, types[i] ?? "", fields)) : [{ x, type }];
+}
+
+/**
+ * The helper laws that say a refused goal for every value a loop in it carries, loose or in a record, but for the constants, which stay: what the loop has changed by the next round may be anything, and what it still has as it started stays that.
+ * `canRedo(loop(rest, { past: [doc], present: apply(doc, edit), future: [] }))` is false whatever `past` and `present` are.
+ */
+export async function* roundHelpers(stuck: Stuck, type: string, { fields }: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+  const sides = sidesOf(stuck);
+  if (!sides) return;
+  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+    const [left] = at.args;
+    if (at.args.length !== signature.params.length || left?.t !== "var") continue;
+    const parts = carries.flatMap((p) => partsOf(at.args[signature.params.indexOf(p)] ?? HOLE, p.type, fields)).filter(({ x }) => x.t !== "var" && !isConstant(x));
+    if (parts.length === 0) continue;
+    const names = new Set(sides.flatMap((x) => [...namesIn(x)]));
+    const made = parts.map(({ x, type: of }) => {
+      const name = freshName("v", names);
+      names.add(name);
+      return { given: x, param: { name, type: of } };
+    });
+    const [lhs, rhs] = sides.map((side) => made.reduce((said, { given, param }) => replaceTerm(said, given, { t: "var", name: param.name }), side));
+    if (!lhs || !rhs) continue;
+    const free = typedIn(stuck, new Set([lhs, rhs].flatMap((x) => [...namesIn(x)])));
+    yield {
+      law: { doc: [], params: [...free, ...made.map(({ param }) => param)], given: [], lhs: { t: "lit", text: showTerm(lhs) }, rhs: { t: "lit", text: showTerm(rhs) }, type }, splits: { on: left.name }, general: true,
+      args: [...free.map((p) => p.name), ...made.map(({ given }) => showTerm(given))], from: sides[0], to: sides[1], around: HOLE, uses: NO_USES,
+    };
+  }
+}
+
+/**
+ * The helper laws that say how far a loop adds to what it starts from, for a refused goal of `law` about a number read from a loop's result: `f(loop(xs, from))` is `f(from) + n` for every `from`, where the goal says it is `n` for the one the loop starts from.
+ * Its induction holds where that goal's own doesn't: `loop(rest, next)` starts from another value.
+ */
+export async function* addedHelpers(stuck: Stuck, { params, type }: BendLaw, { number }: Ways, printedType: PrintedType): AsyncGenerator<GoalHelper> {
+  const sides = sidesOf(stuck);
+  if (!sides || type !== number) return;
+  for await (const { at, signature, carries } of stuckLoops(stuck, printedType)) {
+    const [left] = at.args;
+    const start = carries.find((p) => p.type === signature.ret);
+    const from = start && at.args[signature.params.indexOf(start)];
+    // In an arm that goes over a smaller value the loop has added some already.
+    if (!from || at.args.length !== signature.params.length || left?.t !== "var" || !params.some((p) => p.name === left.name)) continue;
+    const text = showTerm(at);
+    const [loop, n] = holdsTerm(sides[0], text) ? sides : [sides[1], sides[0]];
+    if (holdsTerm(n, text)) continue;
+    const name = freshName(start.name, new Set(sides.flatMap((x) => [...namesIn(x)])));
+    const carried: Term = { t: "var", name };
+    const says = replaceTerm(loop, at, { ...at, args: at.args.map((arg) => (arg === from ? carried : arg)) });
+    const plus: Term = { t: "call", fn: "Nat.add", args: [replaceTerm(loop, at, carried), n] };
+    const free = typedIn(stuck, new Set([says, n].flatMap((x) => [...namesIn(x)])));
+    yield {
+      law: { doc: [], params: [...free, { name, type: start.type }], given: [], lhs: { t: "lit", text: showTerm(says) }, rhs: { t: "lit", text: showTerm(plus) }, type }, splits: { on: left.name }, general: true,
+      args: [...free.map((p) => p.name), showTerm(from)], from: sides[0], to: sides[1], around: HOLE, uses: NO_USES,
+      ...(loop !== sides[0] && { proofFrom: (call: string) => `Equal.sym(${type}, ${showTerm(loop)}, ${showTerm(n)}, ${call})` }),
+    };
+  }
+}
+
 // --- about a condition, or another call's result ---------------------------------
 
 /** The def an `if` or a `pick` calls. It takes the condition first, a Bool. */
@@ -461,7 +524,7 @@ export function tableHelpers(refused: Refusal): readonly GoalHelper[] {
  */
 export async function helpersAbout(stuck: Stuck, law: BendLaw, ways: Ways, printedType: PrintedType, splitResult: SplitResult): Promise<Iterable<GoalHelper>> {
   const { type } = law;
-  const kinds = [carriedHelpers(stuck, type, printedType), choiceHelpers(stuck, type), tableHelpers(stuck), resultHelpers(stuck, type, splitResult), generalHelpers(stuck, law, printedType), aloneHelpers(stuck, law, ways, printedType)];
+  const kinds = [carriedHelpers(stuck, type, printedType), roundHelpers(stuck, type, ways, printedType), addedHelpers(stuck, law, ways, printedType), choiceHelpers(stuck, type), tableHelpers(stuck), resultHelpers(stuck, type, splitResult), generalHelpers(stuck, law, printedType), aloneHelpers(stuck, law, ways, printedType)];
   const about: GoalHelper[] = [];
   for (const kind of kinds) for await (const helper of kind) about.push(helper);
   return new Map(about.map((helper) => [`${claimOf(helper.law)}(${helper.args.join(", ")})`, helper])).values();

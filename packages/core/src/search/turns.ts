@@ -9,7 +9,7 @@ import { armKey, nothingLearned, proofOf, type Answer, type Budget, type Learned
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, tableHelpers, type GoalHelper, type Helper } from "./helper-laws.ts";
+import { addedHelpers, aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, roundHelpers, tableHelpers, type GoalHelper, type Helper } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
 import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 import type { PrintedType } from "./terms.ts";
@@ -72,13 +72,15 @@ function refusedGoals({ learned: { refused, closed } }: Unproven): readonly Stuc
 }
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
-export async function* helpersFor({ typeOf }: Context, open: Unproven): AsyncGenerator<Helper> {
+export async function* helpersFor({ typeOf, ways }: Context, open: Unproven): AsyncGenerator<Helper> {
   const { law } = open;
   const last = lastRefusal(open)?.outcome;
   const goals = refusedGoals(open);
   const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
   if (last?.kind === "mismatch") yield* loopHelpers(last, printedType);
   for (const goal of goals) yield* carriedHelpers(goal, law.type, printedType);
+  for (const goal of goals) yield* addedHelpers(goal, law, ways, printedType);
+  for (const goal of goals) yield* roundHelpers(goal, law.type, ways, printedType);
   for (const goal of goals) yield* choiceHelpers(goal, law.type);
 }
 

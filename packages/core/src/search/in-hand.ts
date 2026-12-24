@@ -4,7 +4,7 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { printedLemma, readTerm, replaceTerm, sameTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, readTerm, replaceTerm, sameHead, sameTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import type { BendLaw, Param } from "../bend-term.ts";
 import { freshName } from "../bend-names.ts";
 import { toldTo, type Arm, type Computed } from "./candidate.ts";
@@ -62,20 +62,31 @@ export function fitTogether(uses: readonly Uses[]): boolean {
 export const together = <Used extends Uses>(known: readonly Used[]): readonly Used[] =>
   known.reduce<readonly Used[]>((kept, next) => (fitTogether([...kept, next]) ? [...kept, next] : kept), []);
 
+/** Each variable of `names` that `pattern` holds as it is, itself or through any number of constructors, with what `x` has there. A place `x` has another constructor at gives none. */
+function heldIn(pattern: Term, x: Term, names: ReadonlySet<string>): readonly (readonly [string, Term])[] {
+  if (pattern.t === "var") return names.has(pattern.name) ? [[pattern.name, x]] : [];
+  if (pattern.t === "call" || !sameHead(pattern, x)) return [];
+  const children = childrenOf(x);
+  return childrenOf(pattern).flatMap((child, i) => heldIn(child, children[i] ?? child, names));
+}
+
+/** The variables of `names` that the call `x` takes as they are: what a loop carries, loose or inside a record. */
+export const takenBy = (x: Call, names: ReadonlySet<string>): ReadonlySet<string> => new Set(x.args.flatMap((arg) => heldIn(arg, arg, names)).map(([name]) => name));
+
 /** The fact `at`, of what `uses` takes, for every value of `over`; undefined where it has no call that takes each of those as it is. */
 export function openFact(over: readonly Param[], at: Open["at"]): Open | undefined {
   const { lhs, rhs, hypotheses, smaller } = at(new Map());
-  const takes = (x: Call, name: string): boolean => x.args.some((arg) => arg.t === "var" && arg.name === name);
-  const by = [lhs, rhs].flatMap((side) => termsIn(side)).find((x): x is Call => x.t === "call" && isTranslated(x) && over.every(({ name }) => takes(x, name)));
+  const names = new Set(over.map((p) => p.name));
+  const by = [lhs, rhs].flatMap((side) => termsIn(side)).find((x): x is Call => x.t === "call" && isTranslated(x) && takenBy(x, names).size === names.size);
   return by && over.length > 0 ? { over, by, at, hypotheses, smaller } : undefined;
 }
 
 /** What `x` gives each variable of `names` that `by` takes as it is, where `x` is a call of the same def; undefined for any other term. */
 export function givenTo(by: Call, x: Term, names: ReadonlySet<string>): ReadonlyMap<string, Term> | undefined {
   if (x.t !== "call" || x.fn !== by.fn) return undefined;
-  return new Map(by.args.flatMap((arg, i): (readonly [string, Term])[] => {
+  return new Map(by.args.flatMap((arg, i) => {
     const given = x.args[i];
-    return arg.t === "var" && names.has(arg.name) && given ? [[arg.name, given]] : [];
+    return given ? heldIn(arg, given, names) : [];
   }));
 }
 

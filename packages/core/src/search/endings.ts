@@ -10,7 +10,7 @@ import { freshName } from "../bend-names.ts";
 import { onSmaller, toldTo, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
 import { splitResultFor, type Context, type Fact } from "./context.ts";
 import { claimOf, helpersAbout, type GoalHelper } from "./helper-laws.ts";
-import { fitTogether, flipped, givenTo, NO_USES, openFact, rewritten, stuckOf, type Known, type Open, type Stuck } from "./in-hand.ts";
+import { fitTogether, flipped, givenTo, NO_USES, openFact, rewritten, stuckOf, takenBy, type Known, type Open, type Stuck } from "./in-hand.ts";
 import { saysWhether, settlingsOf } from "./order.ts";
 import { normalFact, simplifying } from "./simplify.ts";
 import { hasSum, nextGathered, nextSorted, nextSorting, type Sorting } from "./sums.ts";
@@ -78,7 +78,7 @@ function smallerFacts(law: BendLaw, arm: Arm, { observed, context }: Refusal): S
   // A law with facts to be told says nothing of other values until those facts are known there.
   const others = toldTo(law).length > 0 ? [] : law.params.filter((p) => p.name !== arm.smaller?.param && !arm.matched.has(p.name));
   const open = values.flatMap((value): Open[] => {
-    const carried = loopIn(told, others.map((p) => p.name));
+    const carried = loopIn(told, new Set(others.map((p) => p.name)));
     const over = others.filter((p) => carried.has(p.name)).map((p) => ({ from: p.name, name: freshName(p.name, names), type: p.type }));
     const fact = openFact(over, (at) => known(value, new Map(over.map((p) => [p.from, at.get(p.name) ?? { t: "var", name: p.name }]))));
     return fact ? [fact] : [];
@@ -87,10 +87,10 @@ function smallerFacts(law: BendLaw, arm: Arm, { observed, context }: Refusal): S
 }
 
 /** Those of `names` that the first call of a translated def in what `told` says, the outermost that takes any, takes as they are: what a loop carries. */
-function loopIn({ lhs, rhs }: Lemma, names: readonly string[]): ReadonlySet<string> {
+function loopIn({ lhs, rhs }: Lemma, names: ReadonlySet<string>): ReadonlySet<string> {
   for (const x of [lhs, rhs].flatMap((side) => termsIn(side))) {
-    const taken = x.t === "call" && isTranslated(x) ? names.filter((name) => x.args.some((arg) => arg.t === "var" && arg.name === name)) : [];
-    if (taken.length > 0) return new Set(taken);
+    const taken = x.t === "call" && isTranslated(x) ? takenBy(x, names) : new Set<string>();
+    if (taken.size > 0) return taken;
   }
   return new Set();
 }
