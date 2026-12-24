@@ -4,11 +4,12 @@
  *
  * @module
  */
-import { casesOfType, tagsOf } from "../../cases.ts";
+import { tagsOf } from "../../cases.ts";
 import { type Cases, eitherKind, type Fold, optionalOf, type OverItems, overKind, partName, type PartRead, type Series, type Sort, tagsByArm, type Value, type Where } from "../../host-ir.ts";
 import { BOOL, NAT, type K } from "../../ir.ts";
 import { OPS } from "../../ops.ts";
 import { type Binder, type Exp, sourceOf, type Term } from "../block.ts";
+import { partInCases } from "../type-of.ts";
 import { type Choice, choose, jump, type Side } from "./choices.ts";
 import { bound, type Cx, declare, innermost, narrow, within } from "./table.ts";
 
