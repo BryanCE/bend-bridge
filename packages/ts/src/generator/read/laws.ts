@@ -99,22 +99,19 @@ const lawFrom = async (cx: Context, init: CallExpression, st: VariableStatement,
 };
 
 /** A call of `law` in the app's sources, and the export it declares; undefined when it isn't exported under its own name. */
-type LawCall = { readonly declared: VariableDeclaration; readonly init: CallExpression; readonly st: VariableStatement; readonly exported: Exported | undefined };
+export type LawCall = { readonly declared: VariableDeclaration; readonly init: CallExpression; readonly st: VariableStatement; readonly exported: Exported | undefined };
 
 /** Every call of the runtime's `law` that declares a constant, in source order. */
 export const lawCalls = async (cx: Context): Promise<readonly LawCall[]> => {
-  const calls: LawCall[] = [];
   // `law` counts only where the file imports it from the runtime, by name.
-  for (const file of await cx.parsed(cx.appFiles.filter(({ text }) => text.includes(cx.runtime))))
-    for (const st of file.statements) {
-      if (!isVariableStatement(st)) continue;
-      for (const declared of st.declarationList.declarations) {
-        const init = declared.initializer;
-        if (!init || !isCallExpression(init) || !(await fromRuntime(cx, init.expression, "law"))) continue;
-        calls.push({ declared, init, st, exported: isIdentifier(declared.name) && isExported(st) ? { file: file.fileName, name: declared.name.text } : undefined });
-      }
-    }
-  return calls;
+  const files = await cx.parsed(cx.appFiles.filter(({ text }) => text.includes(cx.runtime)));
+  const calls = files.flatMap((file) => file.statements.filter((st) => isVariableStatement(st)).flatMap((st) => st.declarationList.declarations.flatMap((declared): readonly LawCall[] => {
+    const init = declared.initializer;
+    if (!init || !isCallExpression(init)) return [];
+    return [{ declared, init, st, exported: isIdentifier(declared.name) && isExported(st) ? { file: file.fileName, name: declared.name.text } : undefined }];
+  })));
+  const isLaw = await Promise.all(calls.map(({ init }) => fromRuntime(cx, init.expression, "law")));
+  return calls.filter((_, i) => isLaw[i]);
 };
 
 /**

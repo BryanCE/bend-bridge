@@ -12,8 +12,10 @@ if (!existsSync(pkgDir)) {
   console.error(`compile: bend-ts ships no binary for ${process.platform}-${process.arch} (no packages/${id})`);
   process.exit(1);
 }
-// Every Bend file core ships: this folder is the list, so a new library is bundled by being there.
-const BEND = "packages/core/bend";
-const assets = readdirSync(join(ROOT, BEND)).filter((f) => f.endsWith(".bend")).flatMap((f) => ["--asset", `${BEND}/${f}`]);
-const r = spawnSync("bun", ["compile", "packages/ts/src/cli.ts", ...assets, "--trim", "--outfile", join(pkgDir, "bend-ts")], { cwd: ROOT, stdio: "inherit" });
+// Every Bend file core ships: these folders are the list, so a new library is bundled by being there.
+const bendIn = (folder: string): readonly string[] => readdirSync(join(ROOT, folder)).filter((f) => f.endsWith(".bend")).flatMap((f) => ["--asset", `${folder}/${f}`]);
+const assets = ["packages/core/bend", "packages/core/vendor/bend"].flatMap(bendIn);
+// `bun compile` takes one entry and is short for this; the checker's thread is an entry of its own.
+const entries = ["packages/ts/src/cli.ts", "packages/core/src/checker/worker.ts"];
+const r = spawnSync("bun", ["build", "--compile", "--aot", ...entries, ...assets, "--trim", "--outfile", join(pkgDir, "bend-ts")], { cwd: ROOT, stdio: "inherit" });
 process.exit(r.status ?? 1);

@@ -11,6 +11,7 @@
 import { callsIn, withOutcomes } from "@bend-bridge/core";
 import type { Decl, HostFn, HostLaw, Problem } from "@bend-bridge/core";
 import type { KindReader } from "./read-types.ts";
+import { askAhead } from "./read/ahead.ts";
 import { overArray } from "./read/arrays.ts";
 import { declaredBy } from "./read/calls.ts";
 import { type Context, contextFor, type Found } from "./read/context.ts";
@@ -108,6 +109,7 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
   // Every named type is known before a type written in place is named, so one of the same structure uses it.
   await kOf.expect([...selected.map(({ target: { file, declared } }) => ({ file, name: declared })), ...lawExports]);
   const plain = selected.filter((f) => !isGeneric(f));
+  await askAhead(cx, plain, calls);
   for (const f of plain) await signatureOf(cx, f);
   const fns: HostFn[] = [];
   /** Read each of `functions`, and say how many there were. */

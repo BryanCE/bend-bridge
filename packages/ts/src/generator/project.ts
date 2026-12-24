@@ -44,7 +44,7 @@ const textsUnder = (folder: string): readonly (readonly [string, string])[] =>
     .toSorted((a, b) => (a.name < b.name ? -1 : 1))
     .flatMap((e) => (e.isDirectory() ? textsUnder(join(folder, e.name)) : [[e.name, readFileSync(join(folder, e.name), "utf8")] as const]));
 
-/** The folder that holds the package `name`, as bend-ts imports it; undefined in the compiled bend-ts, which holds its packages itself. */
+/** The folder that holds the package `name`, as bend-ts imports it; undefined when it isn't installed. */
 function installed(name: string): string | undefined {
   try {
     return dirname(createRequire(import.meta.url).resolve(`${name}/package.json`));
@@ -53,19 +53,22 @@ function installed(name: string): string | undefined {
   }
 }
 
+/** The folder Bun gives the files inside a compiled program, on Windows and elsewhere. They are listed there, and can't be read. */
+const IN_PROGRAM = /[\\/](?:\$bunfs|~BUN)[\\/]/;
+
 /**
  * A digest of the code that runs: a bend-ts rebuilt with no new version is another one. It has this package's code, core's with the
- * Bend libraries, and the version of the TypeScript client. The compiled bend-ts is one file, told apart by its size and time.
+ * Bend it ships, and the version of the TypeScript client. The compiled bend-ts is one file, told apart by its size and time.
  */
 function codeDigest(): string {
-  const core = installed("@bend-bridge/core");
-  if (core === undefined) {
+  const own = fileURLToPath(new URL("..", import.meta.url));
+  if (IN_PROGRAM.test(own)) {
     const { size, mtimeMs } = statSync(process.execPath);
     return digestOf([size, mtimeMs]);
   }
-  const client = installed("typescript");
-  const own = fileURLToPath(new URL("..", import.meta.url));
-  return digestOf([client === undefined ? "" : fieldOf(join(client, "package.json"), "version"), ...[own, join(core, "dist"), join(core, "bend"), join(core, "vendor")].map((folder) => (existsSync(folder) ? textsUnder(folder) : []))]);
+  const [core, client] = [installed("@bend-bridge/core"), installed("typescript")];
+  const folders = [own, ...(core === undefined ? [] : ["dist", "bend", "vendor"].map((folder) => join(core, folder)))];
+  return digestOf([client && fieldOf(join(client, "package.json"), "version"), ...folders.map((folder) => (existsSync(folder) ? textsUnder(folder) : []))]);
 }
 
 /** The seed BEND_TS_SEED names, else the fixed one. */

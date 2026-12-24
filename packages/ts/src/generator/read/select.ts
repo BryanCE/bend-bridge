@@ -157,28 +157,43 @@ const declaredSignature = async (cx: Context, { symbol }: Found): Promise<TsSign
 /** Whether `type`, where it is present, is a `Set`. */
 const isSet = async (cx: Context, type: Type): Promise<boolean> => isSetType(cx, await cx.checker.getNonNullableType(type));
 
-/** The parameters and result of a function, with the types `signature` gives them. */
-const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name }, symbol }: Found, signature: TsSignature | undefined): Promise<Signature | undefined> => {
+/** The types in the signature of a function. A rest parameter has none, and is refused. */
+type SignatureTypes = { readonly params: readonly ({ readonly type: Type; readonly isSet: boolean } | undefined)[]; readonly result: { readonly type: Type; readonly isSet: boolean } };
+
+/** The types that `resolved`, or else its declaration, gives the parameters and the result of a function; undefined when TypeScript has no signature for it. */
+export const signatureTypes = async (cx: Context, f: Found, resolved?: TsSignature): Promise<SignatureTypes | undefined> => {
+  const signature = resolved ?? (await declaredSignature(cx, f));
+  if (!signature) return undefined;
+  const told = async (type: Promise<Type>) => ({ type: await type, isSet: await isSet(cx, await type) });
+  const [params, result] = await Promise.all([
+    Promise.all(f.written.fn.parameters.map((p, i) => (p.dotDotDotToken ? Promise.resolve(undefined) : told(cx.checker.getParameterType(signature, i))))),
+    told(cx.checker.getReturnTypeOfSignature(signature)),
+  ]);
+  return { params, result };
+};
+
+/** The parameters and result of a function, whose types are `types`. */
+const readSignature = async (cx: Context, { written: { fn, st }, target: { declared: name }, symbol }: Found, types: SignatureTypes | undefined): Promise<Signature | undefined> => {
   if ((isFunctionDeclaration(fn) && fn.asteriskToken) || (getCombinedModifierFlags(fn) & ModifierFlags.Async) !== 0) return cx.refuse(st, `${name} is async or a generator`, "Bend is pure: translate the pure part, and await or iterate in TypeScript");
   if (symbol.declarations.length > 1) return cx.refuse(st, `${name} has overloads`, "translate one signature");
   const params: Param[] = [];
   for (const [i, p] of fn.parameters.entries()) {
     if (p.dotDotDotToken) { cx.refuse(p, "a rest parameter isn't translated yet", "take an array as a plain parameter"); continue; }
-    const type = signature && (await cx.checker.getParameterType(signature, i));
-    if (type && (await isSet(cx, type))) { cx.refuse(p, ...SET_PARAMETER); continue; }
-    const k = type && (await cx.kindOfType(type, `${cx.where(p.name)} parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() }));
+    const given = types?.params[i];
+    if (given?.isSet) { cx.refuse(p, ...SET_PARAMETER); continue; }
+    const k = given && (await cx.kindOfType(given.type, `${cx.where(p.name)} parameter ${p.name.getText()}`, `${name}'s signature`, { owner: name, part: p.name.getText() }));
     const param = k && (await paramOf(cx, p, k));
     if (param) params.push(param);
   }
-  const result = signature && (await cx.checker.getReturnTypeOfSignature(signature));
-  if (result && (await isSet(cx, result))) return cx.refuse(st, ...SET_RESULT);
-  const ret = result && (await cx.kindOfType(result, `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
+  const result = types?.result;
+  if (result?.isSet) return cx.refuse(st, ...SET_RESULT);
+  const ret = result && (await cx.kindOfType(result.type, `${cx.where(st)} ${name}'s result`, `${name}'s signature`, { owner: name, part: "result" }));
   return ret && params.length === fn.parameters.length ? { params, ret } : undefined;
 };
 
 /** The signature of `f`, read once. An instance of a generic function has the one TypeScript resolved at the call that asked for it, in `resolved`. */
 export const signatureOf = async (cx: Context, f: Found, resolved?: TsSignature): Promise<Signature | undefined> => {
   const { id } = f.target;
-  if (!cx.signatures.has(id)) cx.signatures.set(id, await readSignature(cx, f, resolved ?? (await declaredSignature(cx, f))));
+  if (!cx.signatures.has(id)) cx.signatures.set(id, await readSignature(cx, f, await signatureTypes(cx, f, resolved)));
   return cx.signatures.get(id);
 };
