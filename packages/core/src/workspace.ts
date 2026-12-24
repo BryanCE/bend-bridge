@@ -22,11 +22,11 @@ export type Files = {
   readonly identity: (path: string) => string;
 };
 
-/** One run of the bend binary: whether it succeeded, and what it printed. */
-export type BendRun = { readonly ok: boolean; readonly out: string };
+/** One run of the bend binary: whether it succeeded, and what it printed. `isStopped` is there when the run was stopped at its time limit: Bend gave no answer, so it isn't `ok` and `out` is empty. */
+export type BendRun = { readonly ok: boolean; readonly out: string; readonly isStopped?: true };
 
 /** Run the bend binary with `args` in `cwd`: whether it succeeded, and what it printed. */
 export type Bend = (args: readonly string[], cwd: string) => BendRun;
 
-/** Start the bend binary as {@link Bend} runs it, without waiting: what that returns, once it is done. */
-export type StartBend = (args: readonly string[], cwd: string) => Promise<BendRun>;
+/** Start the bend binary as {@link Bend} runs it, without waiting: what that returns, once it is done. A run that takes longer than `limit`, in milliseconds, is stopped; without one it may take for ever. */
+export type StartBend = (args: readonly string[], cwd: string, limit?: number) => Promise<BendRun>;

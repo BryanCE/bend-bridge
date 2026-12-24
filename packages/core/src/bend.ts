@@ -44,8 +44,11 @@ const candidates = ({ bendBin, home, platform }: BendPlace): BendCommand[] =>
         .filter((x): x is string => !!x && (x === "bend" || existsSync(x)))
         .map((exe) => ({ exe, prefix: [] }));
 
-/** What to spawn for one run of bend with `args`, by the bend at a place, found on its first run. Throws {@link BendNotFoundError} when there is none. */
-function commandAt(place: BendPlace): (args: readonly string[]) => { readonly exe: string; readonly args: readonly string[] } {
+/** How long the Linux side of a run through wsl.exe may outlive the limit, in seconds: long enough that the limit here comes first. */
+const WSL_GRACE = 2;
+
+/** What to spawn for one run of bend with `args`, by the bend at a place, found on its first run. `limit` is the longest it may take, in milliseconds. Throws {@link BendNotFoundError} when there is none. */
+function commandAt(place: BendPlace): (args: readonly string[], limit?: number) => { readonly exe: string; readonly args: readonly string[] } {
   let found: BendCommand | undefined;
   const find = (): BendCommand => {
     found ??= candidates(place).find(works);
@@ -55,11 +58,14 @@ function commandAt(place: BendPlace): (args: readonly string[]) => { readonly ex
         "put it on PATH, or set BEND_BIN to its path. On Windows, install it in WSL: bend-bridge runs it through wsl.exe.",
     );
   };
-  return (args) => {
+  return (args, limit) => {
     const { exe, prefix } = find();
+    if (exe !== "wsl.exe") return { exe, args: [...prefix, ...args] };
+    // Killing wsl.exe may leave the Linux process it started running, so that one has a limit of its own.
+    const [run = "-e", ...bend] = prefix;
+    const timed = limit === undefined ? [] : ["timeout", "-s", "KILL", String(Math.ceil(limit / 1000) + WSL_GRACE)];
     // Through wsl.exe, a relative path from path.relative() needs forward slashes.
-    const own = exe === "wsl.exe" ? args.map((a) => a.replace(/\\/g, "/")) : args;
-    return { exe, args: [...prefix, ...own] };
+    return { exe, args: [run, ...timed, ...bend, ...args.map((a) => a.replace(/\\/g, "/"))] };
   };
 }
 
@@ -83,17 +89,27 @@ export function nodeBend(place: BendPlace): Bend {
   };
 }
 
-/** The bend binary at `place`, found on its first run, run without blocking the caller. Rejects with {@link BendNotFoundError} when there is none. */
+/** The bend binary at `place`, found on its first run, run without blocking the caller, and killed at its limit. Rejects with {@link BendNotFoundError} when there is none. */
 export function startNodeBend(place: BendPlace): StartBend {
   const commandFor = commandAt(place);
-  return async (args, cwd) => {
-    const command = commandFor(args);
+  return async (args, cwd, limit) => {
+    const command = commandFor(args, limit);
     return new Promise((resolve, reject) => {
       const child = spawn(command.exe, command.args, { cwd, stdio: ["ignore", "pipe", "pipe"] });
       const printed = { stdout: "", stderr: "" };
       for (const stream of ["stdout", "stderr"] as const) child[stream].setEncoding("utf8").on("data", (text: string) => { printed[stream] += text; });
-      child.on("error", (error) => reject(notRun(error)));
-      child.on("close", (status) => resolve(runOf(status, printed.stdout, printed.stderr)));
+      const timer = limit === undefined ? undefined : setTimeout(() => {
+        child.kill("SIGKILL");
+        resolve({ ok: false, out: "", isStopped: true });
+      }, limit);
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(notRun(error));
+      });
+      child.on("close", (status) => {
+        clearTimeout(timer);
+        resolve(runOf(status, printed.stdout, printed.stderr));
+      });
     });
   };
 }

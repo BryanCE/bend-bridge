@@ -38,3 +38,6 @@ export { OUTCOME, threw, withOutcomes, type Outcomes } from "./outcomes.ts";
 export { evalHost, runHost, type HostRun } from "./run-host.ts";
 export { mutantsOf, type Mutant } from "./mutate.ts";
 export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";
+export type { CheckAnswer, CheckerInput, GoalsAnswer, OpenGoal, ProofChecker, Refused } from "./proof-checker.ts";
+export { openBendChecker } from "./checker/bend-checker.ts";
+export { openLoadedChecker } from "./checker/loaded-checker.ts";
