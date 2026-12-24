@@ -7,10 +7,11 @@
  *
  * @module
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessByStdio } from "node:child_process";
 import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import type { Readable } from "node:stream";
 import type { BendRun, StartBend } from "./workspace.ts";
 
 /** Thrown when no usable `bend` binary is found. */
@@ -24,9 +25,18 @@ export type BendPlace = { readonly bendBin: string | undefined; readonly home: s
 /** How to start bend: the program to spawn, and the arguments that go before bend's own. */
 type BendCommand = { readonly exe: string; readonly prefix: readonly string[] };
 
+/** How long `bend version` may take, in milliseconds. A program that gives no version by then is no bend. */
+const PROBE_LIMIT = 10_000;
+
+/** How long WSL may take to say where its bend is, in milliseconds: it may have to start first. */
+const WSL_LIMIT = 60_000;
+
+/** How long `bend base`, which prints the Base library, may take, in milliseconds. */
+const BASE_LIMIT = 60_000;
+
 /** The `bend` installed in WSL, run through wsl.exe (WSL starts in the Linux path of the Windows cwd). */
 function wslBend(): BendCommand | undefined {
-  const r = spawnSync("wsl.exe", ["-e", "sh", "-c", 'command -v bend || echo "$HOME/.bend/bin/bend"'], { encoding: "utf8" });
+  const r = spawnSync("wsl.exe", ["-e", "sh", "-c", 'command -v bend || echo "$HOME/.bend/bin/bend"'], { encoding: "utf8", timeout: WSL_LIMIT });
   const path = r.error || r.status !== 0 ? "" : r.stdout.trim();
   return path ? { exe: "wsl.exe", prefix: ["-e", path] } : undefined;
 }
@@ -58,16 +68,44 @@ const runOf = (status: number | null, stdout: string, stderr: string): BendRun =
   out: `${stdout}${stderr}`.split("\n").filter((l) => !l.includes("is available: run bend update")).join("\n").trim(),
 });
 
+/** What a run that was stopped at its limit gives. */
+const STOPPED: BendRun = { ok: false, out: "", isStopped: true };
+
+/** The processes that `pid` started, at any depth. Where BEND_BIN is a script, Bend is one of them. */
+function startedBy(pid: number): readonly number[] {
+  const { stdout, error } = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" });
+  const rows = error ? [] : stdout.trim().split("\n").map((row) => row.trim().split(/\s+/).map(Number));
+  const under = (parent: number): readonly number[] => rows.flatMap(([id, by]) => (id !== undefined && by === parent ? [id, ...under(id)] : []));
+  return under(pid);
+}
+
+/** Stops `child` and every process it started, at once. */
+function stopAll(child: ChildProcessByStdio<null, Readable, Readable>): void {
+  const started = child.pid === undefined ? [] : startedBy(child.pid);
+  child.kill("SIGKILL");
+  for (const id of started) {
+    try {
+      process.kill(id, "SIGKILL");
+    } catch {
+      // It ended by itself.
+    }
+  }
+  // A process that still held these would keep this one alive.
+  child.stdout.destroy();
+  child.stderr.destroy();
+}
+
 /** One run of `command`, killed at its limit. Rejects with {@link BendNotFoundError} when it can't be started. */
 const runCommand = (command: BendCommand, args: readonly string[], cwd?: string, limit?: number): Promise<BendRun> =>
   new Promise((resolve, reject) => {
     const { exe, args: all } = spawned(command, args, limit);
+    const start = performance.now();
     const child = spawn(exe, all, { ...(cwd !== undefined && { cwd }), stdio: ["ignore", "pipe", "pipe"] });
     const printed = { stdout: "", stderr: "" };
     for (const stream of ["stdout", "stderr"] as const) child[stream].setEncoding("utf8").on("data", (text: string) => { printed[stream] += text; });
     const timer = limit === undefined ? undefined : setTimeout(() => {
-      child.kill("SIGKILL");
-      resolve({ ok: false, out: "", isStopped: true });
+      stopAll(child);
+      resolve(STOPPED);
     }, limit);
     child.on("error", (error) => {
       clearTimeout(timer);
@@ -75,7 +113,8 @@ const runCommand = (command: BendCommand, args: readonly string[], cwd?: string,
     });
     child.on("close", (status) => {
       clearTimeout(timer);
-      resolve(runOf(status, printed.stdout, printed.stderr));
+      // While this process was busy, the limit in WSL may have come before the one here.
+      resolve(limit !== undefined && performance.now() - start >= limit ? STOPPED : runOf(status, printed.stdout, printed.stderr));
     });
   });
 
@@ -97,12 +136,22 @@ const once = <Fact>(ask: () => Promise<Fact>): (() => Promise<Fact>) => {
   return () => (asked ??= ask());
 };
 
-/** The first of the ways to start bend that says its version, and that version. */
-async function findBend(place: BendPlace): Promise<{ readonly command: BendCommand; readonly version: string }> {
+/** The program that `command` starts, as a message names it: with its folder, where it is found on PATH. */
+const pathOf = ({ exe, prefix }: BendCommand): string => {
+  if (exe === "wsl.exe") return `${prefix.at(-1)} in WSL`;
+  return exe === "bend" ? ((process.env.PATH ?? "").split(delimiter).map((folder) => join(folder, exe)).find((path) => existsSync(path)) ?? exe) : exe;
+};
+
+/** The first of the ways to start bend that says its version within `limit`, and that version. */
+async function findBend(place: BendPlace, limit: number): Promise<{ readonly command: BendCommand; readonly version: string }> {
+  const silent: string[] = [];
   for (const command of candidates(place)) {
-    const { ok, out } = await runCommand(command, ["version"]).catch((): BendRun => ({ ok: false, out: "" }));
+    const { ok, out, isStopped } = await runCommand(command, ["version"], undefined, limit).catch((): BendRun => ({ ok: false, out: "" }));
     if (ok) return { command, version: /(\d+\.\d+\.\d+)/.exec(out)?.[1] ?? out };
+    if (isStopped) silent.push(pathOf(command));
   }
+  if (silent.length)
+    throw new BendNotFoundError(`bend-bridge: no usable \`bend\` was found. \`bend version\` gave no answer in ${limit / 1000} s from ${silent.join(" or ")}. Set BEND_BIN to the path of a bend that works.`);
   throw new BendNotFoundError(
     "bend-bridge: the `bend` command was not found. Install Bend 2 (https://github.com/bendlang/bend), " +
       "put it on PATH, or set BEND_BIN to its path. On Windows, install it in WSL: bend-bridge runs it through wsl.exe.",
@@ -113,14 +162,20 @@ async function findBend(place: BendPlace): Promise<{ readonly command: BendComma
 const namesOfBase = (printed: string): ReadonlySet<string> =>
   new Set(printed.split("\n").flatMap((line) => (/^type ([\w.]+)/.exec(line) ?? /^\s+([A-Z][\w.]*)\{/.exec(line) ?? /^def ([A-Z]\w*)[(<:]/.exec(line))?.slice(1, 2) ?? []));
 
-/** The bend binary at `place`. */
-export function nodeBend(place: BendPlace): InstalledBend {
-  const found = once(() => findBend(place));
+/** The bend binary at `place`. Each way to start it has `probeLimit` milliseconds to say its version. */
+export function nodeBend(place: BendPlace, probeLimit = PROBE_LIMIT): InstalledBend {
+  const found = once(() => findBend(place, probeLimit));
   const run: StartBend = async (args, cwd, limit) => runCommand((await found()).command, args, cwd, limit);
   return {
     run,
     version: async () => (await found()).version,
-    baseNames: once(async () => namesOfBase((await runCommand((await found()).command, ["base"])).out)),
+    baseNames: once(async () => {
+      const { command } = await found();
+      const { ok, out } = await runCommand(command, ["base"], undefined, BASE_LIMIT);
+      // Without these names a generated one could take the place of one of Base's.
+      if (!ok) throw new BendNotFoundError(`bend-bridge: \`bend base\` gave no list of names from ${pathOf(command)}${out ? `: ${out}` : ""}`);
+      return namesOfBase(out);
+    }),
   };
 }
 

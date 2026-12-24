@@ -10,7 +10,7 @@
     "codegen",
     "ffi"
   ],
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/BryanCE/bend-bridge.git",
@@ -26,6 +26,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
     },
     "./int.bend": "./bend/int.bend",
     "./list.bend": "./bend/list.bend",

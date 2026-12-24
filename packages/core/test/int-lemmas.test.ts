@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
-import { bendLibrary, INT_ALIAS, lemmasOf, nodeBend, shippedPath } from "../src/index.ts";
+import { bendLibrary, INT_ALIAS, lemmasOf, shippedPath } from "../src/index.ts";
+import { nodeBend } from "../src/host.ts";
 
 const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 

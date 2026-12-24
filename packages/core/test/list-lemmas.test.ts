@@ -3,7 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
-import { bendLibrary, lemmasOf, libraryFile, nodeBend, shippedPath, type Files } from "../src/index.ts";
+import { bendLibrary, lemmasOf, libraryFile, shippedPath } from "../src/index.ts";
+import { nodeBend, type Files } from "../src/host.ts";
 
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
 

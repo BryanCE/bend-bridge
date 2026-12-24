@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { relative } from "node:path";
-import { bendFilesFrom } from "./steps.ts";
+import { bendFilesFrom } from "./bend-files.ts";
 import type { Files } from "./workspace.ts";
 
 /** The hash of these parts, which can't be read as any other list of parts. */

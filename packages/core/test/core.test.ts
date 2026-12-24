@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -9,8 +9,6 @@ import {
   compileModule,
   libraryFile,
   lawsOf,
-  nodeBend,
-  nodeFiles,
   pascal,
   proveLaws,
   readBindings,
@@ -18,11 +16,10 @@ import {
   shippedPath,
   unprovenLaws,
   usesInt,
-  type StartBend,
   type BendFile,
-  type Files,
   type TypeSet,
 } from "../src/index.ts";
+import { BendNotFoundError, nodeBend, nodeDisk, nodeFiles, type StartBend, type Files } from "../src/host.ts";
 
 const [INT_BEND_PATH, NAT_BEND_PATH] = [shippedPath(bendLibrary("int")), shippedPath(bendLibrary("lemmas"))];
 
@@ -401,9 +398,7 @@ describe("the build steps, on the Files and Bend they are given", () => {
     return { all, read: (p) => all.get(p), write: (p, t) => void all.set(p, t), remove: (p) => void all.delete(p), identity: (p) => resolve(p) };
   };
   /** A Bend that must not run. */
-  const noBend: StartBend = async (args) => {
-    throw new Error(`bend ran: ${args.join(" ")}`);
-  };
+  const noBend: StartBend = (args) => Promise.reject(new Error(`bend ran: ${args.join(" ")}`));
   const ownInt = readFileSync(INT_BEND_PATH, "utf8");
 
   test("int.bend goes beside the types, over an older one of bend-bridge's, never over the developer's own (R4 #1)", () => {
@@ -425,15 +420,15 @@ describe("the build steps, on the Files and Bend they are given", () => {
 
   test("a compile hands back the module's text and leaves nothing beside it (P1 #5)", async () => {
     const files = memFiles();
-    const bend: StartBend = async (args, cwd) => {
+    const bend: StartBend = (args, cwd) => {
       files.write(join(cwd, args[2]!), "export default {};");
-      return { ok: true, out: "" };
+      return Promise.resolve({ ok: true, out: "" });
     };
     expect(await compileModule(files, bend, "/app/bend/payment.bend")).toEqual({ ok: true, js: "export default {};", output: "" });
     expect([...files.all.keys()]).toEqual([]);
-    const failing: StartBend = async (args, cwd) => {
+    const failing: StartBend = (args, cwd) => {
       files.write(join(cwd, args[2]!), "half");
-      return { ok: false, out: "parse error" };
+      return Promise.resolve({ ok: false, out: "parse error" });
     };
     expect(await compileModule(files, failing, "/app/bend/payment.bend")).toEqual({ ok: false, output: "parse error" });
     expect([...files.all.keys()]).toEqual([]);
@@ -467,6 +462,17 @@ describe("the build steps, on the Files and Bend they are given", () => {
   test("a law without a proof is named without running bend", async () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "law lonely:\n  {0n == 0n : Nat}\n" });
     expect(await proveLaws(files, noBend, "/app/bend/LAWS.bend")).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
+  });
+
+  test("a gate or a compile stopped at its limit says so, and is no refusal", async () => {
+    const files = memFiles({ "/app/bend/LAWS.bend": "law l:\n  {0n == 0n : Nat}\ndef l():\n  {==}\n" });
+    const stopped: StartBend = (_, __, limit) => Promise.resolve(limit === undefined ? { ok: true, out: "" } : { ok: false, out: "", isStopped: true });
+    const r = await proveLaws(files, stopped, "/app/bend/LAWS.bend", { verdict: true });
+    expect(r).toMatchObject({ ok: false, reason: "timed-out" });
+    expect(r.output).toContain("the laws are neither proven nor false");
+    const compiled = await compileModule(files, stopped, "/app/bend/LAWS.bend");
+    expect(compiled.ok).toBe(false);
+    expect(compiled.output).toContain("still compiling");
   });
 
 });
@@ -506,4 +512,76 @@ describe("nodeFiles: identity on a real disk", () => {
     expect(files.read(at("src/missing.ts"))).toBeUndefined();
     expect(files.read(dirname(at("src/types.ts")))).toBeUndefined();
   });
+});
+
+describe("nodeDisk", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bend-bridge-disk-"));
+  const at = (p: string) => join(dir, p);
+  const disk = nodeDisk();
+  mkdirSync(at("src/in"), { recursive: true });
+  writeFileSync(at("src/a.ts"), "one");
+
+  test("a link that goes round in a circle or nowhere is left out of its folder, and one to a file or a folder is what it leads to", async () => {
+    symlinkSync("loop.ts", at("src/loop.ts"));
+    symlinkSync("nowhere.ts", at("src/gone.ts"));
+    symlinkSync(at("src/a.ts"), at("src/b.ts"));
+    symlinkSync(at("src"), at("src/in/up"));
+    const src = await disk.list(at("src"));
+    expect(src?.entries.toSorted((a, b) => (a.name < b.name ? -1 : 1))).toEqual([{ name: "a.ts", kind: "file" }, { name: "b.ts", kind: "file" }, { name: "in", kind: "folder" }]);
+    expect((await disk.list(at("src/in")))?.entries).toEqual([{ name: "up", kind: "folder" }]);
+    expect((await disk.list(at("src/in/up")))?.id).toBe(src?.id ?? "");
+  });
+
+  test("a path with no such file or folder is undefined, and nothing throws", async () => {
+    expect(await disk.list(at("missing"))).toBeUndefined();
+    expect(await disk.list(at("src/a.ts"))).toBeUndefined();
+    expect(await disk.read(at("src/loop.ts"))).toBeUndefined();
+    expect(await disk.stateOf(at("src/loop.ts"))).toBeUndefined();
+    expect(await disk.stateOf(at("src"))).toBeUndefined();
+  });
+
+  test("a file's stamp moves with a write that keeps its size and puts its time back", async () => {
+    const { atime, mtime } = statSync(at("src/a.ts"));
+    const before = await disk.stateOf(at("src/a.ts"));
+    expect(await disk.stateOf(at("src/a.ts"))).toEqual(before);
+    await Bun.sleep(20);
+    writeFileSync(at("src/a.ts"), "two");
+    utimesSync(at("src/a.ts"), atime, mtime);
+    expect((await disk.stateOf(at("src/a.ts")))?.stamp).not.toBe(before?.stamp);
+  });
+});
+
+describe("nodeBend: a bend that never answers", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bend-bridge-hung-"));
+  const program = (path: string, text: string): string => {
+    const file = join(dir, path);
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!/bin/sh\n${text}\n`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+  const hung = program("hung/bend", "exec /bin/sleep 60");
+  /** What `ask` gives with nothing but `folder` on PATH. */
+  const onPath = async <Got>(folder: string, ask: () => Promise<Got>): Promise<Got> => {
+    const before = process.env.PATH;
+    process.env.PATH = folder;
+    try {
+      return await ask();
+    } finally {
+      process.env.PATH = before;
+    }
+  };
+
+  test("the next one is asked", async () => {
+    program("home/.bend/bin/bend", 'echo "bend 9.8.7"');
+    const bend = nodeBend({ bendBin: hung, home: join(dir, "home"), platform: "linux" }, 300);
+    expect(await onPath(dir, bend.version)).toBe("9.8.7");
+  }, 20_000);
+
+  test("with no other, the error names it, also when it was found on PATH", async () => {
+    const bend = nodeBend({ bendBin: undefined, home: dir, platform: "linux" }, 300);
+    const stopped = await onPath(dirname(hung), () => bend.version().catch((error: unknown) => error));
+    expect(stopped).toBeInstanceOf(BendNotFoundError);
+    expect(String(stopped)).toContain(`gave no answer in 0.3 s from ${hung}.`);
+  }, 20_000);
 });

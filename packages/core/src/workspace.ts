@@ -25,6 +25,22 @@ export type Files = {
 /** A file or a folder, as the folder that holds it names it. */
 export type FolderEntry = { readonly name: string; readonly kind: "file" | "folder" };
 
+/** What a folder holds, and `id`, the same string for the same folder however it is reached. */
+export type Folder = { readonly id: string; readonly entries: readonly FolderEntry[] };
+
+/** How a file stood when it was looked at. `stamp` moves with every write to it, one that puts its size and time back too; `changed` is when it last did, in milliseconds. */
+export type FileState = { readonly stamp: string; readonly changed: number };
+
+/** The disk, asked about many files side by side. Nothing here throws: what is not there, or can't be opened, is undefined. */
+export type Disk = {
+  /** A file's text. */
+  readonly read: (path: string) => Promise<string | undefined>;
+  /** How the file at `path` stands, without reading it. */
+  readonly stateOf: (path: string) => Promise<FileState | undefined>;
+  /** What the folder at `path` holds, each link as what it leads to. A link that leads nowhere, round in a circle, or to what can't be opened is left out. */
+  readonly list: (path: string) => Promise<Folder | undefined>;
+};
+
 /** One run of the bend binary: whether it succeeded, and what it printed. `isStopped` is there when the run was stopped at its time limit: Bend gave no answer, so it isn't `ok` and `out` is empty. */
 export type BendRun = { readonly ok: boolean; readonly out: string; readonly isStopped?: true };
 

@@ -6,12 +6,13 @@
  * - host IR (`HostFn`, `HostLaw`) -> Bend: `lowerFunctions` / `lowerLaws`, printed by `emitTranslatedModule`
  *   and `emitLawStatements`; every language frontend reads its functions into the same host IR
  * - `findProofs`: tries candidate proofs of each law; `emitFoundProofs` and `emitProofsEntry` write what the gate checks
+ * - `openLoadedChecker` / `openBendChecker`: the checkers `findProofs` asks: Bend's own, loaded once in a thread, and the installed one, a process a check
  * - `readBindings`: compiled Bend module -> callable defs typed in the IR, with their laws
  * - `lemmasOf`: the laws of a Bend file, as facts `findProofs` may rewrite with
  * - `BEND_LIBRARIES`: the Bend libraries bend-bridge ships, one row each; `neededLibraries` and `libraryFile` say which a build ships and where
- * - `searchProofs` / `proveLaws` / `compileModule`: the build steps every target runs, on the `Files` and the bend they are given;
- *   `bendStepKey` says whether one's inputs are as they were
- * - `nodeFiles` / `listFolder` / `nodeBend`: the real disk and bend binary, for the composition root
+ * - `searchProofs` / `proveLaws` / `compileModule`: the build steps every target runs, on the `Files` and the bend they are given
+ *
+ * The real disk and bend, and the types a build takes them by, are in `@bend-bridge/core/host`.
  *
  * @module
  */
@@ -22,11 +23,7 @@ export { bendTypeOf, declsByName, emitBend } from "./emit-bend.ts";
 export { BEND_LIBRARIES, bendLibrary, INT_ALIAS, neededLibraries, shippedPath, TRANSLATION_ALIASES, type BendLibrary, type LibraryKey } from "./bend-libraries.ts";
 export { exportsOfMjs, lawsOf, readBindings, unprovenLaws, type BendFile, type Binding, type Identity, type Skipped } from "./read-module.ts";
 export { atMost, type Limiter } from "./at-most.ts";
-export { BendNotFoundError, checksAtOnce, nodeBend, type BendPlace, type InstalledBend } from "./bend.ts";
-export { listFolder, nodeFiles } from "./node-files.ts";
-export type { BendRun, Files, FolderEntry, StartBend } from "./workspace.ts";
-export { bendFilesFrom, checkText, compileModule, libraryFile, proveLaws, provenStatus, type CompileResult, type LibraryFile, type ProveResult } from "./steps.ts";
-export { bendStepKey, digestOf, digestOfText } from "./step-key.ts";
+export { compileModule, libraryFile, proveLaws, provenStatus, type CompileResult, type LibraryFile, type ProveResult } from "./steps.ts";
 export { armOf, callsIn, innerOf, kindOf, lawAsFn, opened, optionalOf, overKind, presentOf, readsOf, type HeldCase, type HostFn, type HostLaw, type Kinds, type Stmt, type Value, type Where } from "./host-ir.ts";
 export { hostFromJson, hostToJson } from "./host-json.ts";
 export { loopBounds, type LoopBounds } from "./loop-bounds.ts";
@@ -38,8 +35,9 @@ export { isBendName } from "./bend-names.ts";
 export { casesOfType, tagsOf, type Case } from "./cases.ts";
 export { lowerFunctions, lowerLaws } from "./lower-host.ts";
 export type { DefName, Signature } from "./lower/values.ts";
-export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, TRANSLATED_MARK, usesAlias, type TranslationImports } from "./emit-translation.ts";
-export { findProofs, type Search, type SearchInput } from "./find-proof.ts";
+export { emitAttempt, emitFoundProofs, emitLawStatements, emitProofsEntry, emitTranslatedModule, readFoundProofs, usesAlias, type TranslationImports } from "./emit-translation.ts";
+export { findProofs } from "./find-proof.ts";
+export { rolesOf, type Roles, type Search, type SearchInput } from "./search/input.ts";
 export { helperLaws, searchProofs, type ProofSearch, type Searched } from "./search-proofs.ts";
 export type { Disproof, FoundProof, How, Refutation } from "./proof.ts";
 export { lemmasOf, type Lemma } from "./bend-read.ts";

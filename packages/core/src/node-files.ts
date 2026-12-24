@@ -1,11 +1,13 @@
 /**
- * The {@link Files} a build uses on a real disk.
+ * The {@link Files} and the {@link Disk} a build uses on a real disk.
  *
  * @module
  */
-import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync, type Dirent } from "node:fs";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
-import type { Files, FolderEntry } from "./workspace.ts";
+import { atMost } from "./at-most.ts";
+import type { Disk, Files, FolderEntry } from "./workspace.ts";
 
 /** How many links one path may pass through before it counts as a loop. */
 const MAX_LINKS = 40;
@@ -41,12 +43,39 @@ export function nodeFiles(platform: NodeJS.Platform): Files {
   };
 }
 
-/** What the folder at `path` holds, each link as what it leads to; nothing for a path that is no folder. */
-export function listFolder(path: string): readonly FolderEntry[] {
-  if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) return [];
-  return readdirSync(path, { withFileTypes: true }).flatMap((entry): FolderEntry[] => {
-    const { name } = entry;
-    const what = entry.isSymbolicLink() ? statSync(join(path, name), { throwIfNoEntry: false }) : entry;
-    return what?.isDirectory() ? [{ name, kind: "folder" }] : what?.isFile() ? [{ name, kind: "file" }] : [];
-  });
+/** The most questions a {@link nodeDisk} asks at once: enough that a disk slow to answer isn't waited for one file at a time. */
+const AT_ONCE = 32;
+
+/** What `ask` gives; undefined when it fails. */
+const unlessFails = async <Answer>(ask: () => Promise<Answer>): Promise<Answer | undefined> => {
+  try {
+    return await ask();
+  } catch {
+    return undefined;
+  }
+};
+
+/** The disk, asked side by side. */
+export function nodeDisk(): Disk {
+  const inTurn = atMost(AT_ONCE);
+  const ask = <Answer>(question: () => Promise<Answer>): Promise<Answer | undefined> => unlessFails(() => inTurn(question));
+  const entryAt = async (folder: string, entry: Dirent): Promise<FolderEntry | undefined> => {
+    const what = entry.isSymbolicLink() ? await ask(() => stat(join(folder, entry.name))) : entry;
+    const kind = what?.isDirectory() ? "folder" : what?.isFile() ? "file" : undefined;
+    return kind && { name: entry.name, kind };
+  };
+  return {
+    read: (path) => ask(() => readFile(path, "utf8")),
+    stateOf: async (path) => {
+      const at = await ask(() => stat(path, { bigint: true }));
+      // The last time is the system's own, which no program can set back.
+      return at?.isFile() ? { stamp: [at.ino, at.size, at.mtimeNs, at.ctimeNs].join(":"), changed: Math.max(Number(at.mtimeMs), Number(at.ctimeMs)) } : undefined;
+    },
+    list: async (path) => {
+      const [at, entries] = await Promise.all([ask(() => stat(path, { bigint: true })), ask(() => readdir(path, { withFileTypes: true }))]);
+      if (!at || !entries) return undefined;
+      const known = await Promise.all(entries.map((entry) => entryAt(path, entry)));
+      return { id: `${at.dev}:${at.ino}`, entries: known.filter((entry) => entry !== undefined) };
+    },
+  };
 }

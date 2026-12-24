@@ -8,7 +8,8 @@
 import { basename, dirname, join, relative } from "node:path";
 import { isKernelRefusal, readBendOutcome } from "./bend-failure.ts";
 import { pathBesideTypes, shippedPath, type BendLibrary } from "./bend-libraries.ts";
-import { bareConstructors, scanBend } from "./bend-source.ts";
+import { bendFilesFrom } from "./bend-files.ts";
+import { bareConstructors } from "./bend-source.ts";
 import { unprovenLaws } from "./read-module.ts";
 import type { Files, StartBend } from "./workspace.ts";
 
@@ -34,30 +35,6 @@ export type ProveResult =
   /** Bend's checker accepts every proof, and the kernel ran out of steps on that of `def`, in `file`. */
   | { readonly ok: false; readonly reason: "out-of-steps"; readonly def: string; readonly file: string; readonly output: string }
   | { readonly ok: false; readonly reason: "bare-constructor" | "failed" | "verdict-failed" | "timed-out"; readonly output: string };
-
-/** `file` and every Bend file it imports, at any depth, with its source. */
-export function bendFilesFrom(files: Pick<Files, "read">, file: string): ReadonlyMap<string, string> {
-  const found = new Map<string, string>();
-  const visit = (path: string): void => {
-    const source = found.has(path) ? undefined : files.read(path);
-    if (source === undefined) return;
-    found.set(path, source);
-    for (const item of scanBend(source)) if (item.kind === "import") visit(join(dirname(path), item.path));
-  };
-  visit(file);
-  return found;
-}
-
-/** Check `text` as a Bend file at `at` (written, checked without running, removed), without blocking: undefined when every proof checks, else Bend's output. */
-export async function checkText(files: Files, start: StartBend, at: string, text: string): Promise<string | undefined> {
-  try {
-    files.write(at, text);
-    const res = await start([basename(at), "--check-only"], dirname(at));
-    return res.ok && readBendOutcome(res.out).kind === "checks" ? undefined : res.out;
-  } finally {
-    files.remove(at);
-  }
-}
 
 /**
  * Check every law in a laws file (each law followed by its proof), without running its `main`, in one run of Bend.
