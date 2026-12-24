@@ -4,7 +4,7 @@
  * @module
  */
 import type { Case } from "../cases.ts";
-import { around, isInside, jumpsIn, presentOf, type Stmt, uses, type Where } from "../host-ir.ts";
+import { around, isInside, jumpsIn, movedTo, presentOf, type Stmt, uses, type Where } from "../host-ir.ts";
 import type { Field, K } from "../ir.ts";
 
 /** A field of a host variable's value, and the Bend variable that has it. */
@@ -19,8 +19,8 @@ export type Bound = { readonly k: K; readonly parts?: readonly Part[] } & (
   | { readonly kind: "case"; readonly c: Case; readonly binds: readonly string[] }
 );
 
-/** The fields of `b` that can be read with no `match`. */
-export const partsKnown = (b: Bound): readonly Part[] => [...(b.kind === "case" ? b.c.fields.map((field, i) => ({ field, bend: b.binds[i]! })) : []), ...(b.parts ?? [])];
+/** The fields of `b` that can be read with no `match`. What a case holds with nothing around it is a variable of its own, not a field. */
+export const partsKnown = (b: Bound): readonly Part[] => [...(b.kind === "case" && !b.c.holds ? b.c.fields.map((field, i) => ({ field, bend: b.binds[i]! })) : []), ...(b.parts ?? [])];
 
 /** The one of {@link partsKnown} that goes by `name` ({@link partName}). */
 export const partKnown = (b: Bound, name: string): Part | undefined => partsKnown(b).find((p) => p.field.ts === name);
@@ -30,7 +30,7 @@ export const partKnown = (b: Bound, name: string): Part | undefined => partsKnow
  * still open, in binder order, the functions that go on with each loop the path is in, and the nearest
  * of those loops. `made` has the locals lowering binds itself, each with the developer's variables its value reads. `own` is how a
  * function that counts down parameter number `place` calls itself here: by `next`, one of `nexts`, which takes its other parameters.
- * `copies` is how many paths the statements being lowered were written out for, in the def they are in.
+ * `copies` is how many paths the statements being lowered are written out for, in the def they are in.
  */
 export type Scope = {
   readonly vars: ReadonlyMap<string, Bound>;
@@ -131,7 +131,7 @@ export const withLocal = (scope: Scope, name: string, bend: string, k: K): Scope
 
 /** `scope` with host variable `name` bound to what variable `from` is, and to each value that is known to hold with nothing around it; undefined where `from` isn't bound. */
 export const copied = (scope: Scope, name: string, from: string): Scope | undefined => {
-  const inside = [...scope.vars].flatMap(([host, b]) => (isInside(from, host) ? [[`${name}${host.slice(from.length)}`, b] as const] : []));
+  const inside = [...scope.vars].flatMap(([host, b]) => (isInside(from, host) ? [[movedTo(host, from, name) ?? host, b] as const] : []));
   const held = scope.vars.get(from);
   return held && { ...scope, vars: new Map([...withoutInside(scope, name), [name, held], ...inside]) };
 };

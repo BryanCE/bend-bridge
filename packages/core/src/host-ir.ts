@@ -109,9 +109,9 @@ export type Value =
    * for a tag no arm lists. `name` is that value inside each arm, known to be one of the arm's cases, and inside `otherwise`, known to be
    * none of the listed ones, so a field of that case is read from `name`. Where one case of an `either` is left, `name` is the plain value
    * itself, of that case's type. It never shadows a name an arm can see. Only the chosen side is
-   * computed, and each has the type of the whole.
+   * computed, and each has the type of the whole. `left` is as a `branch` has it.
    */
-  | { readonly v: "cases"; readonly on: Value; readonly name: string; readonly type: K; readonly arms: readonly { readonly tags: readonly string[]; readonly value: Value }[]; readonly otherwise: Value; readonly at: Where }
+  | { readonly v: "cases"; readonly on: Value; readonly name: string; readonly type: K; readonly arms: readonly { readonly tags: readonly string[]; readonly value: Value }[]; readonly otherwise: Value; readonly left?: readonly string[]; readonly at: Where }
   /** A literal of type `k`. */
   | { readonly v: "lit"; readonly k: K; readonly value: string | number | boolean; readonly at: Where };
 
@@ -136,9 +136,10 @@ export type Stmt =
    * Branch on variable `on`'s tag (a union case, an `either`'s `is`, an enum value, a bool's `"true"` or `"false"`, or an optional's `"none"` or
    * `"some"`). The first arm listing the tag runs; a tag no arm lists runs `otherwise`. An arm that doesn't return continues after
    * the branch. In the `some` arm of an optional, `on` is the inner value, with the inner type; in an arm for one case of an `either`,
-   * it is the plain value, with that case's type.
+   * it is the plain value, with that case's type. `left` is the tags it can have here, where that is known to be fewer than its type has: no
+   * frontend writes it, `withCasesLeft` finds it.
    */
-  | { readonly s: "branch"; readonly on: string; readonly arms: readonly { readonly tags: readonly string[]; readonly body: readonly Stmt[] }[]; readonly otherwise: readonly Stmt[]; readonly at: Where };
+  | { readonly s: "branch"; readonly on: string; readonly arms: readonly { readonly tags: readonly string[]; readonly body: readonly Stmt[] }[]; readonly otherwise: readonly Stmt[]; readonly left?: readonly string[]; readonly at: Where };
 
 type Branch = Extract<Stmt, { s: "branch" }>;
 
@@ -586,8 +587,8 @@ const holdersOf = (name: string, stmts: readonly Stmt[]): ReadonlySet<string> =>
   const copiesOf = new Map<string, string[]>();
   for (const s of statementsIn(stmts)) if ((s.s === "let" || s.s === "set") && s.value.v === "var") copiesOf.set(s.value.name, [...(copiesOf.get(s.value.name) ?? []), s.name]);
   const holders = new Set([name]);
-  // A set grows while it is walked, so each holder found is followed in turn.
-  for (const holder of holders) for (const copy of copiesOf.get(holder) ?? []) holders.add(copy);
+  // A set grows while it is walked, so each holder found is followed in turn. A copy of what holds one inside it holds that inside it too.
+  for (const holder of holders) for (const from of [holder, ...around(holder)]) for (const copy of copiesOf.get(from) ?? []) holders.add(movedTo(holder, from, copy) ?? copy);
   return holders;
 };
 
@@ -650,6 +651,12 @@ export const sourceName = (name: string): string => around(name).at(-1) ?? name;
 
 /** Whether `name` is what variable `of` holds inside it, at any depth ({@link presentOf}). */
 export const isInside = (of: string, name: string): boolean => around(name).includes(of);
+
+/** What `name` goes by where the value of `from` goes by `to`: `from` itself, and each value it holds inside it, which goes with it. Undefined for any other name. */
+export const movedTo = (name: string, from: string, to: string): string | undefined => (name === from || isInside(from, name) ? `${to}${name.slice(from.length)}` : undefined);
+
+/** Whether setting the variables `sets` can change what `name` holds: it is one of them, or what one holds inside it, by a name that has when a branch has shown it is there. */
+export const isSetBy = (sets: { readonly has: (name: string) => boolean }, name: string): boolean => [name, ...around(name)].some((x) => sets.has(x));
 
 /** A case of a type, by its tag. `holds` is the type of the value inside it, for a case the host holds as that value with nothing around it: a present optional, and each case of an `either`. */
 export type HeldCase = { readonly tag: string | undefined; readonly holds?: K };
@@ -770,8 +777,8 @@ export const opened = (fn: HostFn, casesOf: (k: K) => readonly HeldCase[]): Host
 /**
  * `stmts` with every variable named directly: a local bound to a plain variable is that variable,
  * and an `if` on a plain variable is a branch on it. So one variable never goes by two names, and
- * an `if` that is left has a condition to compute. A local keeps its own name when it or the
- * variable is in `sets`, the names the function sets: the two hold different values after that.
+ * an `if` that is left has a condition to compute. A local keeps its own name when setting `sets`,
+ * the names the function sets, can change it or the variable ({@link isSetBy}): the two hold different values after that.
  * Nothing is set inside a value, so what a `bind` names there is always the variable it is bound to.
  * No name in `stmts` is rebound ({@link reboundIn}).
  */
@@ -798,7 +805,7 @@ export const direct = (stmts: readonly Stmt[], sets: ReadonlySet<string> = new S
       case "break": return [s];
       case "let": {
         const from = s.value.v === "var" ? nameOf(s.value.name) : undefined;
-        if (from === undefined || sets.has(s.name) || sets.has(from)) {
+        if (from === undefined || isSetBy(sets, s.name) || isSetBy(sets, from)) {
           // Two lists that were apart can bind one name each, and be one list once they are `opened`.
           const bound = { ...s, value: value(s.value) };
           known.delete(s.name);

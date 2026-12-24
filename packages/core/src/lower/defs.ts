@@ -6,23 +6,25 @@
 import type { BendDef, Expr, LiftedRole, Tail } from "../bend-term.ts";
 import { casesOf, casesOfType } from "../cases.ts";
 import { COUNTED_RULE, countedCalls } from "../child-calls.ts";
-import { around, callsOf, type HostFn, isInside, type Stmt, type Value } from "../host-ir.ts";
+import { callsOf, type HostFn, isInside, sourceName, type Stmt, type Value } from "../host-ir.ts";
 import { declOf, type K } from "../ir.ts";
 import { partsNeeded, unopened } from "./reads.ts";
 import { type Bound, type Carried, type Helper, isReadOn, type Part, partKnown, partsKnown, type Route, routesFrom, type Scope, takenOn, type Then, unique, withLocal, withoutInside } from "./scope.ts";
 import { takes, timesNeeded, UNIT } from "./terms.ts";
 import { ctor, fresh, open, problem, typeOf, value, type ValueCx } from "./values.ts";
 
-/** Statements that many paths go on to, and the one def that has them ({@link sharedRest}); `helper` is undefined where one def can't serve every path. `known` says what the def takes and knows. */
-export type SharedRest = Route & { readonly loop: Scope["loop"]; readonly returns: K; readonly known: string; readonly helper: Helper | undefined };
+/** Statements that many paths go on to, and the one def that has them ({@link sharedRest}). `known` says what the def takes and knows. */
+export type SharedRest = Route & { readonly loop: Scope["loop"]; readonly returns: K; readonly known: string; readonly helper: Helper };
 
-/** What lowering a def of function `fn`, whose statements are {@link direct}, needs beside {@link ValueCx}: the def's name, what the paths being lowered return, the defs lifted out so far, by name, and those that many paths share. `block` lowers a statement list. */
+/** What lowering a def of function `fn`, whose statements are {@link direct}, needs beside {@link ValueCx}: the def's name, what the paths being lowered return, the defs lifted out so far, by name, and those that many paths share. `copies` counts the times any statements were written out again. `choices` has the branch each value that chooses is lowered as, so each copy of the value has the same one. `block` lowers a statement list. */
 export type DefCx = ValueCx & {
   readonly fn: HostFn;
   readonly name: string;
   readonly returns: K;
   readonly helpers: Map<string, BendDef>;
   readonly shared: SharedRest[];
+  readonly copies: { made: number };
+  readonly choices: Map<Value, Extract<Stmt, { s: "branch" }>>;
   readonly block: (cx: DefCx, stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
 };
 
@@ -65,14 +67,17 @@ const ROLES: Readonly<Record<LiftedRole, { readonly doc: (on: string) => string;
 export const carriable = (cx: DefCx, scope: Scope): readonly Carried[] => [
   ...[...scope.vars].flatMap(([host, b]): readonly Carried[] => [
     ...(b.kind === "plain" ? [{ from: "host", host, name: b.bend, k: b.k, type: typeOf(cx, b.k) } as const] : []),
-    // What a case holds with nothing around it is a variable of its own.
-    ...(b.kind === "case" && b.c.holds ? [] : partsKnown(b).map((p) => ({ from: "field", host, field: p.field.ts, name: p.bend, type: typeOf(cx, p.field.type) }) as const)),
+    ...partsKnown(b).map((p) => ({ from: "field", host, field: p.field.ts, name: p.bend, type: typeOf(cx, p.field.type) }) as const),
   ]),
   ...scope.nexts.map((n): Carried => ({ from: "next", ...n })),
 ];
 
-const selfCallRefused = (cx: DefCx, role: LiftedRole, why: string | undefined): void =>
-  void problem(cx, cx.fn.at, `${cx.fn.name} calls itself after a ${ROLES[role].needs} that Bend needs in a function of its own`, why === undefined ? "branch on the parameters in the order they are declared, and make the recursive call inside the last branch" : `${COUNTED_RULE}: ${why}`);
+const selfCallRefused = (cx: DefCx, role: LiftedRole, why: string | undefined): void => {
+  const what = `${cx.fn.name} calls itself after a ${ROLES[role].needs} that Bend needs in a function of its own`;
+  // Each def that would call it has the same problem.
+  if (cx.problems.some((p) => p.problem === what)) return;
+  problem(cx, cx.fn.at, what, why === undefined ? "branch on the parameters in the order they are declared, and make the recursive call inside the last branch" : `${COUNTED_RULE}: ${why}`);
+};
 
 /** Refuse a call of the function itself in `stmts`, which move to a def written before it. */
 export const refuseSelfCall = (cx: DefCx, role: LiftedRole, stmts: readonly Stmt[]): void => {
@@ -175,49 +180,55 @@ const partsOnRoute = (cx: DefCx, host: string, k: K, route: Route): readonly (st
   ...takenOn(route).flatMap((q) => (q.from === "field" && q.host === host ? [q.field] : q.from === "host" && isInside(host, q.host) ? [undefined] : [])),
 ];
 
-/** `scope` where paths that found different cases of `host` meet: it is a Bend variable of its own, and so is each of `parts`, by names that are the same whichever path it is. */
-const met = (cx: DefCx, scope: Scope, host: string, k: K, parts: readonly Part[]): Scope => {
-  const inner = rebind(cx, scope, host, k);
+/**
+ * `scope` where paths that found different cases of `host`, bound as `b`, meet: it is a Bend variable of its own, and so is each field `needs` names. Where they
+ * need the case itself, or a field `b` lacks, it stays the case it is. The names are the same whichever path it is.
+ */
+const met = (cx: DefCx, scope: Scope, host: string, b: Bound, needs: readonly (string | undefined)[]): Scope => {
+  const parts = needs.flatMap((name) => (name === undefined ? [] : (partKnown(b, name) ?? [])));
+  const isKept = b.kind === "case" && parts.length < needs.length;
+  const vars = new Map(isKept ? scope.vars : withoutInside(scope, host));
+  vars.delete(host);
+  const clear: Scope = { ...scope, vars };
+  const bend = fresh(cx, sourceName(host), clear);
   const own: Part[] = [];
-  for (const { field } of parts) own.push({ field, bend: fresh(cx, `${inner.bend}_${field.bend}`, inner.scope, own.map((p) => p.bend)) });
-  return { ...inner.scope, vars: new Map(inner.scope.vars).set(host, { kind: "plain", bend: inner.bend, k, parts: own }) };
+  for (const { field } of isKept ? partsKnown(b) : parts) own.push({ field, bend: fresh(cx, `${bend}_${field.bend}`, clear, [bend, ...own.map((p) => p.bend)]) });
+  if (!isKept) return { ...clear, vars: vars.set(host, { kind: "plain", bend, k: b.k, parts: own }) };
+  const fields = b.c.holds ? 0 : b.c.fields.length;
+  return { ...clear, vars: vars.set(host, { ...b, binds: own.slice(0, fields).map((p) => p.bend), parts: own.slice(fields) }) };
 };
 
 /** What a def takes and knows of a variable, as text: two paths with the same can share it. */
-const knownOf = (cx: DefCx, host: string, b: Bound): readonly unknown[] => [host, typeOf(cx, b.k), b.kind === "plain" ? b.bend : [b.c.ctor, b.binds], (b.parts ?? []).map((p) => [p.field.ts, p.bend, typeOf(cx, p.field.type)])];
+const knownOf = (cx: DefCx, host: string, b: Bound): readonly unknown[] => [host, typeOf(cx, b.k), b.kind === "plain" ? b.bend : b.c.ctor, partsKnown(b).map((p) => [p.field.ts, p.bend, typeOf(cx, p.field.type)])];
+
+const isSameThen = (a: Then, b: Then): boolean => (a.go === "helper" ? b.go === "helper" && a.helper === b.helper : b.go === "nowhere");
+
+/** How many defs {@link sharedRest} writes for the same statements, each for other cases, before it refuses. */
+const SHARED_BY_CASE = 64;
 
 /**
- * The one def for `rest`, which every path that gets there with the same variables goes on to; undefined where it can't be lowered apart from them.
- * It takes each variable whole and matches it again, and beside it the fields `rest` reads with no `match` of its own. So which case a path found is not
- * in it, and that is what makes the def the same for all. A variable whose case itself has to be known, or that lacks a field here, stays the case the
- * path found, and each such case has a def. `on` names it.
+ * The one def for `rest`, which every path that gets there goes on to. It takes each variable whole and matches it again, and beside it the fields `rest` reads
+ * with no `match` of its own. So which case a path found is not in it, and that is what makes the def the same for all. Where `rest` needs the case itself, each
+ * case has a def. `on` names it.
  */
-export const sharedRest = (cx: DefCx, on: string, rest: readonly Stmt[], scope: Scope, then: Then): Helper | undefined => {
+export const sharedRest = (cx: DefCx, role: LiftedRole, on: string, rest: readonly Stmt[], scope: Scope, then: Then): Helper => {
   const { loop } = scope;
   const route: Route = { stmts: rest, onward: then };
   const routes = routesFrom(route, loop);
-  // Paths bind and set in different orders, so the variables are put in one.
+  // Paths bind and set in different orders, so the variables are put in one: each comes before what it holds inside it, which goes with it.
   const vars = [...scope.vars].filter(([host]) => routes.some((r) => isReadOn(host, r))).toSorted(([a], [b]) => (a < b ? -1 : 1));
-  // What a variable holds inside it goes with the variable.
-  const at = vars.reduce<Scope>((inner, [host, b]) => {
-    if (around(host).length > 0) return inner;
-    const needs = [...new Set(routes.flatMap((r) => partsOnRoute(cx, host, b.k, r)))];
-    const parts = needs.flatMap((name) => (name === undefined ? [] : (partKnown(b, name) ?? [])));
-    return b.kind === "case" && parts.length < needs.length ? inner : met(cx, inner, host, b.k, parts);
-  }, { ...scope, vars: new Map(vars), copies: 1 });
+  const at = vars.reduce<Scope>((inner, [host, b]) => (inner.vars.has(host) ? met(cx, inner, host, b, [...new Set(routes.flatMap((r) => partsOnRoute(cx, host, b.k, r)))]) : inner), { ...scope, vars: new Map(vars), copies: 1 });
   const known = JSON.stringify([...at.vars].map(([host, b]) => knownOf(cx, host, b)));
-  const before = cx.shared.find((x) => x.onward === then && x.loop === loop && x.returns === cx.returns && x.known === known && x.stmts.length === rest.length && x.stmts.every((s, i) => s === rest[i]));
+  const same = cx.shared.filter((x) => isSameThen(x.onward, then) && x.loop === loop && x.returns === cx.returns && x.stmts.length === rest.length && x.stmts.every((s, i) => s === rest[i]));
+  const before = same.find((x) => x.known === known);
   if (before) return before.helper;
-
-  const [problems, helpers, shared] = [cx.problems.length, cx.helpers.size, cx.shared.length];
-  const lifted = lift(cx, "after", on, rest, at, then);
-  const helper = cx.problems.length === problems ? lifted : undefined;
-  if (!helper) {
-    // A case no path gets there with has no value, or the rest is refused anyway: it is lowered again on each path, so nothing of this try stays.
-    cx.problems.length = problems;
-    for (const name of [...cx.helpers.keys()].slice(helpers)) cx.helpers.delete(name);
-    cx.shared.push(...cx.shared.splice(shared).filter((x) => !x.helper));
+  const last = same[SHARED_BY_CASE - 1];
+  if (last) {
+    const where = rest[0]?.at ?? cx.fn.at;
+    if (!cx.problems.some((p) => p.where === where)) problem(cx, where, `what follows here depends on which cases earlier branches found, in more than ${SHARED_BY_CASE} combinations`, "branch on each value again where its case matters, or move this code to a function of its own");
+    return last.helper;
   }
+  const helper = lift(cx, role, on, rest, at, then);
   cx.shared.push({ ...route, loop, returns: cx.returns, known, helper });
   return helper;
 };

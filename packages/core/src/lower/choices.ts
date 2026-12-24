@@ -4,7 +4,7 @@
  * @module
  */
 import type { Expr, Tail } from "../bend-term.ts";
-import { type Cases, innerOf, optionalOf, presentOf, type Stmt, type Value, valueFor, type Where } from "../host-ir.ts";
+import { type Cases, innerOf, optionalOf, presentOf, type Stmt, type Value, valueFor } from "../host-ir.ts";
 import { BOOL, type K } from "../ir.ts";
 import type { Branch } from "./branches.ts";
 import { call, computed, type DefCx, define, docOf, lift, once, rebind } from "./defs.ts";
@@ -23,21 +23,23 @@ export const chosen = (cx: DefCx, s: Extract<Stmt, { s: "if" }>, rest: readonly 
     return call(cx, lift(cx, "if", reads, [on, ...rest], withLocal(at, cond, bend, BOOL), then, bend), at, { host: cond, value: x() });
   });
 
-/** Return what the branch `sidesOn` makes on the value `of`, of type `k`, from a helper that takes that value first; and the call of it. `sidesOn` gets the variable that holds the value there. */
-const choice = (cx: DefCx, role: "pick" | "when" | "cases", of: Value, k: K, at: Where, scope: Scope, sidesOn: (tested: string) => Omit<Branch, "s" | "on" | "at">): Expr => {
+/** Return what `v` gives by the branch `sidesOn` makes on `of`, a value of type `k`, from a helper that takes that value first; and the call of it. `sidesOn` gets the variable that holds the value there. */
+const choice = (cx: DefCx, role: "pick" | "when" | "cases", v: Pick | When | Cases, of: Value, k: K, scope: Scope, sidesOn: (tested: string) => Omit<Branch, "s" | "on" | "at">): Expr => {
+  const { at } = v;
   const reads = readNames(of, scope);
   const bend = fresh(cx, `${role}_${reads}`, scope);
   // No host variable has a space in its name, so this value's can't clash with one.
-  const tested = `${role} ${bend}`;
-  const on: Branch = { s: "branch", on: tested, ...sidesOn(tested), at };
-  const chooses = lift(cx, role, reads, [on], withLocal(scope, tested, bend, k), { go: "nowhere", at }, bend);
-  return call(cx, chooses, scope, { host: tested, value: value(cx, of, k, scope) });
+  const tested = `${role} ${cx.choices.size}`;
+  const on: Branch = cx.choices.get(v) ?? { s: "branch", on: tested, ...sidesOn(tested), at };
+  cx.choices.set(v, on);
+  const chooses = lift(cx, role, reads, [on], withLocal(scope, on.on, bend, k), { go: "nowhere", at }, bend);
+  return call(cx, chooses, scope, { host: on.on, value: value(cx, of, k, scope) });
 };
 
 /** Return the side of `v` its condition chooses. */
 export const pick = (cx: DefCx, v: Pick, scope: Scope): Expr => {
   const side = (value: Value): readonly Stmt[] => [{ s: "return", value, at: v.at }];
-  return choice(cx, "pick", v.cond, BOOL, v.at, scope, () => ({ arms: [{ tags: ["true"], body: side(v.yes) }], otherwise: side(v.no) }));
+  return choice(cx, "pick", v, v.cond, BOOL, scope, () => ({ arms: [{ tags: ["true"], body: side(v.yes) }], otherwise: side(v.no) }));
 };
 
 /** Return the side of `v` for whether its optional value is present. */
@@ -46,7 +48,7 @@ export const when = (cx: DefCx, v: When, scope: Scope): Expr => {
   // A value with no type has a problem, which lowering it reports.
   if (!k) return value(cx, v.of, optionalOf(cx.returns), scope);
   const side = (value: Value): Stmt => ({ s: "return", value, at: v.at });
-  return choice(cx, "when", v.of, k, v.at, scope, (tested) => ({
+  return choice(cx, "when", v, v.of, k, scope, (tested) => ({
     arms: [{ tags: ["some"], body: [{ s: "let", name: v.name, k: innerOf(k), value: { v: "var", name: presentOf(tested), at: v.at }, at: v.at }, side(v.some)] }],
     otherwise: [side(v.none)],
   }));
@@ -69,9 +71,9 @@ export const cases = (cx: DefCx, v: Cases, scope: Scope): Expr => {
     return unnamed(side) || unopened(side, at, cx.decls) !== undefined ? once(cx, "cases", readNames(v.on, scope), side, at) : value(cx, side, cx.returns, at);
   }
   const known = [v.name, ...(v.on.v === "var" ? [v.on.name] : [])];
-  return choice(cx, "cases", v.on, v.type, v.at, scope, (tested) => {
+  return choice(cx, "cases", v, v.on, v.type, scope, (tested) => {
     const side = (value: Value): readonly Stmt[] => [...known.map((name): Stmt => ({ s: "let", name, k: v.type, value: { v: "var", name: tested, at: v.at }, at: v.at })), { s: "return", value, at: v.at }];
-    return { arms: v.arms.map((arm) => ({ tags: arm.tags, body: side(arm.value) })), otherwise: side(v.otherwise) };
+    return { arms: v.arms.map((arm) => ({ tags: arm.tags, body: side(arm.value) })), otherwise: side(v.otherwise), ...(v.left && { left: v.left }) };
   });
 };
 

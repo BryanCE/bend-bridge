@@ -64,13 +64,16 @@ export const partReadOf = (name: string, v: Value): PartRead | undefined => {
   return undefined;
 };
 
+/** Those of `cases` that a branch can meet: `c` alone where that is known, and none that is not `left` there. */
+export const casesHere = (cases: readonly Case[], c: Case | undefined, left: readonly string[] | undefined): readonly Case[] => (c ? [c] : left ? cases.filter((x) => x.tag !== undefined && left.includes(x.tag)) : cases);
+
 /** What `v` reads of variable `name`, as {@link partsNeeded} gives it. */
 const partsNeededBy = (name: string, v: Value, cases: readonly Case[], c: Case | undefined): readonly (string | undefined)[] => {
   if (v.v === "var") return isInside(name, v.name) && !c?.holds ? [undefined] : [];
   if (isPartRead(v) && v.of.v === "var" && v.of.name === name) return c?.fields.some((f) => f.ts === partName(v)) ? [] : [partName(v)];
   if (v.v === "cases" && v.on.v === "var" && v.on.name === name) {
     // It matches the value again as a new variable, which has no parts but those of the case it finds.
-    const isEnough = (c ? [c] : cases).every((x) => [name, v.name].every((n) => partsNeededBy(n, valueFor(v, x.tag), cases, x).length === 0));
+    const isEnough = casesHere(cases, c, v.left).every((x) => [name, v.name].every((n) => partsNeededBy(n, valueFor(v, x.tag), cases, x).length === 0));
     return isEnough ? [] : [undefined];
   }
   return partsOf(v).flatMap((part) => partsNeededBy(name, part, cases, c));
@@ -83,7 +86,7 @@ const partsNeededBy = (name: string, v: Value, cases: readonly Case[], c: Case |
  */
 export const partsNeeded = (name: string, stmts: readonly Stmt[], cases: readonly Case[], c?: Case): readonly (string | undefined)[] =>
   stmts.flatMap((s) => {
-    if (s.s === "branch" && s.on === name) return (c ? [c] : cases).flatMap((x) => partsNeeded(name, armOf(s, x.tag), cases, x));
+    if (s.s === "branch" && s.on === name) return casesHere(cases, c, s.left).flatMap((x) => partsNeeded(name, armOf(s, x.tag), cases, x));
     const inside = s.s === "branch" && isInside(name, s.on) && !c?.holds ? [undefined] : [];
     return [...inside, ...ownValues(s).flatMap((v) => partsNeededBy(name, v, cases, c)), ...sidesOf(s).flatMap((side) => partsNeeded(name, side, cases, c))];
   });

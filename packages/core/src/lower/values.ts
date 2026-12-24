@@ -11,8 +11,8 @@ import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { type Cases, innerOf, kindOf, type Kinds, optionalOf, type OverItems, partName, presentOf, type Series, type Sort, sourceName, type Value, type Where } from "../host-ir.ts";
 import { type Decl, declOf, type K, NAT, NAT_MAX, type NumKind, type Problem, STRING, U32_MAX } from "../ir.ts";
 import { OPS } from "../ops.ts";
-import { type Bind, type Is, isInBase, type Pick, type When } from "./reads.ts";
-import { after, type Bound, heldBy, partKnown, partsKnown, type Scope } from "./scope.ts";
+import { type Bind, casesHere, type Is, isInBase, type Pick, type When } from "./reads.ts";
+import { after, type Bound, heldBy, partKnown, type Scope } from "./scope.ts";
 import { ABSENT, calling, integer, itemBefore, natural, NO_ITEMS, text, UNIT } from "./terms.ts";
 
 /** The Bend def name of a translated function, from its id; undefined when it isn't translated. */
@@ -82,7 +82,7 @@ export const noElement = (cx: ValueCx, read: Extract<Value, { v: "item" }>): Exp
 
 /** A Bend name for `hint` that no def and no variable visible in `scope` has (arms are separate paths, so they may share names). */
 export const fresh = (cx: ValueCx, hint: string, scope: Scope, also: readonly string[] = []): string => {
-  return freshName(hint, new Set([...cx.taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => [...(b.kind === "plain" ? [b.bend] : []), ...partsKnown(b).map((p) => p.bend)])]));
+  return freshName(hint, new Set([...cx.taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => [...(b.kind === "plain" ? [b.bend] : b.binds), ...(b.parts ?? []).map((p) => p.bend)])]));
 };
 
 export const ctor = (cx: ValueCx, c: Case) => ctorOf(cx.types, c);
@@ -303,6 +303,34 @@ const literal = (cx: ValueCx, v: Extract<Value, { v: "lit" }>, want: K): Expr =>
   return problem(cx, v.at, `a ${k.k === "num" ? k.bend : k.k} literal isn't translated yet`, "pass the value in as a parameter");
 };
 
+/** A value of type `k`, the smallest there is, to stand where no path gets but Bend asks for one. Undefined for a type with none that can be written: one of the types `around` it, or an F32. */
+export const standIn = (cx: ModuleCx, k: K, at: Where, around: ReadonlySet<string> = new Set()): Value | undefined => {
+  switch (k.k) {
+    case "bool": return { v: "lit", k, value: false, at };
+    case "string": return { v: "lit", k, value: "", at };
+    case "date": return { v: "lit", k: NAT, value: 0, at };
+    case "num": return k.bend === "F32" ? undefined : { v: "lit", k, value: 0, at };
+    case "array": return { v: "list", k: k.item, items: [], at };
+    case "maybe": return { v: "none", k, at };
+    case "map": return { v: "entries", entries: [], k, at };
+    case "ref": {
+      const decl = around.has(k.name) ? undefined : cx.decls.get(k.name);
+      const inside = new Set([...around, k.name]);
+      if (decl?.kind === "either") {
+        const [c] = decl.cases;
+        const plain = c && standIn(cx, c.type, at, inside);
+        return plain && { v: "wrap", type: k.name, is: c.is, value: plain, at };
+      }
+      for (const c of decl ? casesOf(decl) : []) {
+        const parts = c.fields.flatMap((f) => standIn(cx, f.type, at, inside) ?? []);
+        if (parts.length < c.fields.length) continue;
+        return decl?.kind === "tuple" ? { v: "tuple", items: parts, k, at } : { v: "make", type: k, tag: c.tag, fields: new Map(c.fields.map((f, i) => [f.ts, parts[i]!])), at };
+      }
+      return undefined;
+    }
+  }
+};
+
 /** `scope` where variable `name` has type `k`, for {@link kindsAt}, which reads only types: the name needs no Bend variable. */
 const typedAs = (scope: Scope, name: string, k: K): Scope => ({ ...scope, vars: new Map(scope.vars).set(name, { kind: "plain", bend: "", k }) });
 
@@ -319,7 +347,7 @@ const kindsAt = (cx: ValueCx, scope: Scope): Kinds => ({
     return fields.find((f) => f.ts === field)?.type;
   },
   inCase: (v, tag) => {
-    const taken = casesOfType(v.type, cx.decls).filter((x) => (tag === undefined ? !v.arms.some((arm) => x.tag !== undefined && arm.tags.includes(x.tag)) : x.tag === tag));
+    const taken = casesHere(casesOfType(v.type, cx.decls), undefined, v.left).filter((x) => (tag === undefined ? !v.arms.some((arm) => x.tag !== undefined && arm.tags.includes(x.tag)) : x.tag === tag));
     const held = v.on.v === "var" ? scope.vars.get(v.on.name) : undefined;
     const c = taken.find((x) => held?.kind === "case" && x.tag === held.c.tag) ?? taken[0];
     // Only types are read here, so the fields need no Bend variables.

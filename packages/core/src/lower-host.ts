@@ -6,7 +6,9 @@
  *   do nothing first, else in a helper def `f.after_x`. It is copied into each arm only when it is
  *   just a `return`, or when it depends on which case the variable is. Copies multiply from branch to
  *   branch, so past {@link COPIES} of them that code is one def `f.after_x` too, which every path calls and
- *   which matches the variable again.
+ *   which matches the variable again. The code of an arm for several constructors is one def `f.on_x` then. A function whose copies
+ *   call it can't share them, since no def before it can call it, so past more of them it is refused.
+ * - A constructor that no path brings to a branch ({@link withCasesLeft}) has an arm that gives a {@link standIn}: Bend asks for one, and it never runs.
  * - Bend matches variables only in binder order, so a branch on an earlier variable than the last
  *   one matched moves to a helper def `f.on_x`, where that variable comes first.
  * - A local's value is computed where it is bound and passed to a helper def `f.let_x`, which holds
@@ -160,7 +162,7 @@ const lowerFunction = (fn: HostFn, name: string, role: "function" | "side", modu
     sort: (v, scope) => sort(returning(cx, { k: "array", item: v.k }), v, scope),
   };
   const problems: Problem[] = [];
-  const cx: DefCx = { ...module, problems, lifted, fn: read, name, returns: fn.ret, helpers: new Map(), shared: [], block };
+  const cx: DefCx = { ...module, problems, lifted, fn: read, name, returns: fn.ret, helpers: new Map(), shared: [], copies: { made: 0 }, choices: new Map(), block };
 
   const { scope, params } = bindParams(cx, fn.params);
   for (const s of reboundIn(fn.params.map((p) => p.name), fn.body)) problem(cx, s.at, `\`${s.name}\` is bound again where it already has a value`, "give each local a name of its own");

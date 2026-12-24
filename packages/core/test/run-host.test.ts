@@ -337,6 +337,12 @@ describe("host IR, run in TypeScript", () => {
     expect(vars.get("sizes")).toEqual(new Map([["a", 1]]));
     const own = built("record", [["__proto__", 1]]);
     expect(own.kind === "value" && Object.entries(own.value ?? {})).toEqual([["__proto__", 1]]);
+    const named = ["__proto__", "toString", "constructor", "hasOwnProperty"];
+    vars.set("named", Object.fromEntries(named.map((key, n) => [key, n])));
+    expect(named.map((key) => read("named", key))).toEqual(named.map((_, n) => gives(n)));
+    const copied = built("record", [["__proto__", 9]], "named");
+    expect(copied.kind === "value" && Object.entries(copied.value ?? {})).toEqual([["__proto__", 9], ["toString", 1], ["constructor", 2], ["hasOwnProperty", 3]]);
+    expect(run({ v: "listing", of: "keys", map: v("named"), k: STRING, at })).toEqual(gives(named));
     expect(read("x", "a")).toEqual({ kind: "stuck", why: "the value read as a map isn't one (payments.ts)" });
   });
 

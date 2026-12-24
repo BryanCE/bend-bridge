@@ -4,7 +4,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { declsByName, emitBend, emitTranslatedModule, lowerFunctions, compileModule, nodeBend, nodeFiles, type HostFn, type K, type Stmt, type TypeSet, type Value } from "../src/index.ts";
+import { declsByName, emitBend, emitTranslatedModule, lowerFunctions, compileModule, type HostFn, type K, type Stmt, type TypeSet, type Value } from "../src/index.ts";
+import { nodeBend, nodeFiles } from "../src/host.ts";
 import { mutantsOf, type Mutant } from "../src/mutate.ts";
 import type { OpName } from "../src/ops.ts";
 import { runHost } from "../src/run-host.ts";
@@ -84,6 +85,13 @@ async function refused(mutants: readonly Mutant[], called: readonly HostFn[] = [
 }
 
 const changes = (f: HostFn): readonly string[] => mutantsOf(f, decls).map((m) => m.change);
+
+test("a copy of what an optional was narrowed to keeps that value once the optional is set, so the two are different returns", () => {
+  const MAYBE: K = { k: "maybe", inner: NAT, style: "undefined" };
+  const absent = on("u", { none: [ret({ v: "lit", k: NAT, value: 0, at })] });
+  const kept = fn("kept", { u: MAYBE, second: MAYBE }, NAT, absent, { s: "let", name: "held", k: NAT, value: v("u"), at }, { s: "set", name: "u", value: v("second"), at }, absent, ret(v("held")));
+  expect(changes(kept)).toContain("returns u where it returned held");
+});
 
 describe("mutants of `step`", () => {
   const mutants = mutantsOf(step, decls);

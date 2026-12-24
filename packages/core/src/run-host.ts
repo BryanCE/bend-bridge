@@ -12,8 +12,9 @@
  *
  * @module
  */
-import { foldLoop, opened, presentOf, roundVariables, type Cases, type Fold, type HostFn, type LoopStmt, type OverItems, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
-import { tagLiteral, type Decl, type K } from "./ir.ts";
+import { openedFn } from "./forms.ts";
+import { foldLoop, presentOf, roundVariables, type Cases, type Fold, type HostFn, type LoopStmt, type OverItems, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { declOf, tagLiteral, type Decl, type K } from "./ir.ts";
 import { casesOfType } from "./cases.ts";
 import { OPS, type OpName } from "./ops.ts";
 
@@ -99,10 +100,22 @@ const exact = (result: unknown, op: OpName, at: string): unknown => {
 /** `list` as an array; `what` names it when it isn't one. */
 const itemsOf = (list: unknown, what: string, at: string): readonly unknown[] => (Array.isArray(list) ? list : stuck(`${what} isn't an array (${at})`));
 
+const notAMap = (at: string): string => `the value read as a map isn't one (${at})`;
+
 /** What `map`, an object or a `Map`, holds by key, as a `Map` of its own. An object has only its own keys: `toString` isn't in `{}`. */
 const entriesOf = (map: unknown, at: string): Map<string, unknown> => {
   if (map instanceof Map) return new Map<string, unknown>(map);
-  return typeof map === "object" && map !== null ? new Map<string, unknown>(Object.entries(map)) : stuck(`the value read as a map isn't one (${at})`);
+  return typeof map === "object" && map !== null ? new Map<string, unknown>(Object.entries(map)) : stuck(notAMap(at));
+};
+
+/** What `map`, an object or a `Map`, has at `key`: absent where it has no such key of its own, whatever an object inherits. */
+const heldAt = (map: unknown, key: string, at: string): unknown => {
+  if (map instanceof Map) {
+    const held: ReadonlyMap<unknown, unknown> = map;
+    return held.get(key);
+  }
+  if (typeof map !== "object" || map === null) return stuck(notAMap(at));
+  return Object.hasOwn(map, key) ? Reflect.get(map, key) : undefined;
 };
 
 /** Whether an optional value is absent. Either spelling is, whatever the type's `style`. */
@@ -111,7 +124,7 @@ const isAbsent = (value: unknown): boolean => value === undefined || value === n
 /** Reads the tag a branch or a `cases` picks its arm by, and an `is` tests, off a value of type `k`: whether an optional is there, a union's tag key, the `typeof` of an `either`'s plain value, else (an enum or a bool) the value itself. */
 const tagReader = (k: K | undefined, decls: ReadonlyMap<string, Decl>): ((on: unknown) => string) => {
   if (k?.k === "maybe") return (on) => (isAbsent(on) ? "none" : "some");
-  const decl = k?.k === "ref" ? decls.get(k.name) : undefined;
+  const decl = declOf(k, decls);
   if (decl?.kind === "either") return (on) => typeof on;
   return decl?.kind === "union" ? (on) => String(fieldOf(on, decl.tagKey)) : String;
 };
@@ -252,7 +265,7 @@ function compiler(decls: ReadonlyMap<string, Decl>) {
   };
 
   const made = (v: Extract<Value, { v: "make" }>, scope: Scope): Code => {
-    const decl = v.type.k === "ref" ? decls.get(v.type.name) : undefined;
+    const decl = declOf(v.type, decls);
     if (!decl) return () => stuck(`no declared type for the value at ${v.at}`);
     const build = builderOf(decl, v.tag);
     const names = [...v.fields.keys()];
@@ -374,7 +387,7 @@ function compiler(decls: ReadonlyMap<string, Decl>) {
       case "lookup": {
         const map = value(v.map, scope);
         const key = value(v.key, scope);
-        return (slots, run) => entriesOf(map(slots, run), v.at).get(String(key(slots, run)));
+        return (slots, run) => heldAt(map(slots, run), String(key(slots, run)), v.at);
       }
       case "listing": {
         const map = value(v.map, scope);
@@ -546,7 +559,7 @@ function compiler(decls: ReadonlyMap<string, Decl>) {
 }
 
 const functionCode = (source: HostFn, decls: ReadonlyMap<string, Decl>): FnCode => {
-  const fn = opened(source, (k) => casesOfType(k, decls));
+  const fn = openedFn(source, decls);
   const { list, code } = compiler(decls);
   return code(fn.params, (scope) => {
     const body = list(fn.body, scope);

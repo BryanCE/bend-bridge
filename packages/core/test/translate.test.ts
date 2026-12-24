@@ -2580,8 +2580,8 @@ describe("what the defs of a function need", () => {
   const fn = (params: Record<string, K>, k: K, ...body: Stmt[]): HostFn => ({ id: "f", name: "f", doc: [], params: Object.entries(params).map(([name, type]) => ({ name, k: type })), ret: k, body, at });
 
   /** The defs of `f`, which lowers with no problem. */
-  const defsOf = (f: HostFn): readonly BendDef[] => {
-    const { defs, problems } = lowerFunctions([f], decls, (id) => id);
+  const defsOf = (f: HostFn, set: TypeSet = types): readonly BendDef[] => {
+    const { defs, problems } = lowerFunctions([f], declsByName(set), (id) => id);
     expect(problems).toEqual([]);
     return defs;
   };
@@ -2603,12 +2603,54 @@ describe("what the defs of a function need", () => {
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const o = { types: "./types.bend", int: undefined, lemmas: undefined };
   /** A folder that holds the module with `defs`, and the types it imports. */
-  const written = (defs: readonly BendDef[]): string => {
+  const written = (defs: readonly BendDef[], set: TypeSet = types): string => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-needs-"));
-    writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
+    writeFileSync(join(dir, "types.bend"), emitBend(set, "types.ts"));
     writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "app.ts", o));
     return dir;
   };
+
+  /** What Bend says of the claim that `f`, given `args`, is `result`: it has to compute both to the same. */
+  const computes = async (f: HostFn, args: readonly Value[], result: Value, set: TypeSet = types): Promise<string> => {
+    const dir = written(defsOf(f, set), set);
+    const law: HostLaw = { name: "computes", doc: [], at, k: f.ret, params: [], given: [], lhs: { v: "call", fn: "f", args, at }, rhs: result };
+    const { laws, problems } = lowerLaws([law], new Map([["f", { params: f.params.map((p) => p.k), ret: f.ret }]]), declsByName(set), (id) => id);
+    expect(problems).toEqual([]);
+    writeFileSync(join(dir, "laws.bend"), emitAttempt(laws[0]!, ["  {==}"], "./m.bend", o));
+    const proved = await proveLaws(files, bend.run, join(dir, "laws.bend"));
+    return proved.ok ? "proved" : proved.output;
+  };
+
+  describe("a copy of a variable keeps its value when the variable is set later", () => {
+    const some = (n: number): Value => ({ v: "some", value: nat(n), k: MAYBE, at });
+    const LABEL: K = { k: "ref", name: "Label" };
+    const labels: TypeSet = { ...types, decls: [...types.decls.filter((d) => d.name !== "Label"), { kind: "either", name: "Label", bendName: "Label", tsExpr: "App.Label", cases: [{ is: "string", ctor: "LabelString", type: { k: "string" } }, { is: "number", ctor: "LabelNumber", type: NAT }] }] };
+    const number = (n: number): Value => ({ v: "wrap", type: "Label", is: "number", value: nat(n), at });
+
+    test("a copy of what an optional was narrowed to", async () => {
+      const kept = fn({ first: MAYBE, second: MAYBE }, NAT, local("u", MAYBE, v("first")), branch("u", ["none"], ret(nat(0))), local("held", NAT, v("u")), set("u", v("second")), branch("u", ["none"], ret(nat(0))), ret(v("held")));
+      expect(await computes(kept, [some(4), some(5)], nat(4))).toBe("proved");
+    }, T);
+
+    test("a copy that is read once the variable is absent", async () => {
+      const kept = fn({ first: MAYBE }, NAT, local("u", MAYBE, v("first")), branch("u", ["none"], ret(nat(0))), local("held", NAT, v("u")), set("u", { v: "none", k: MAYBE, at }), ret(v("held")));
+      expect(await computes(kept, [some(4)], nat(4))).toBe("proved");
+    }, T);
+
+    test("a copy of the plain value of an either", async () => {
+      const kept = fn({ a: LABEL, b: LABEL }, NAT, local("u", LABEL, v("a")), branch("u", ["string"], ret(nat(0))), local("held", NAT, v("u")), set("u", v("b")), branch("u", ["string"], ret(nat(0))), ret(v("held")));
+      expect(await computes(kept, [number(4), number(5)], nat(4), labels)).toBe("proved");
+    }, T);
+
+    test("a copy taken in a loop's round, before the round sets the variable", async () => {
+      const rising = fn({ xs: NATS }, BOOL, local("u", MAYBE, { v: "none", k: MAYBE, at }), {
+        s: "each", item: "x", k: NAT, list: v("xs"), at,
+        body: [{ s: "branch", on: "u", arms: [{ tags: ["none"], body: [set("u", { v: "some", value: v("x"), k: MAYBE, at })] }], otherwise: [local("held", NAT, v("u")), set("u", { v: "some", value: v("x"), k: MAYBE, at }), { s: "if", cond: op("nat.gt", v("held"), v("x")), yes: [ret({ v: "lit", k: BOOL, value: false, at })], no: [], at }], at }],
+      }, ret({ v: "lit", k: BOOL, value: true, at }));
+      expect(await computes(rising, [{ v: "list", k: NAT, items: [nat(2), nat(1)], at }], { v: "lit", k: BOOL, value: false, at })).toBe("proved");
+      expect(await computes(rising, [{ v: "list", k: NAT, items: [nat(1), nat(2), nat(2)], at }], { v: "lit", k: BOOL, value: true, at })).toBe("proved");
+    }, T);
+  });
 
   describe("a present value that is read whole keeps what it holds", () => {
     const u = v("u");
@@ -2660,14 +2702,7 @@ describe("what the defs of a function need", () => {
     });
 
     test("still gives what the function does: Bend computes it", async () => {
-      const f = twice(14);
-      const dir = written(defsOf(f));
-      const law: HostLaw = { name: "counts", doc: [], at, k: NAT, params: [], given: [], lhs: { v: "call", fn: "f", args: flags(14).map((_, i): Value => ({ v: "lit", k: BOOL, value: i % 3 !== 0, at })), at }, rhs: nat(18) };
-      const { laws, problems } = lowerLaws([law], new Map([["f", { params: f.params.map((p) => p.k), ret: f.ret }]]), decls, (id) => id);
-      expect(problems).toEqual([]);
-      writeFileSync(join(dir, "laws.bend"), emitAttempt(laws[0]!, ["  {==}"], "./m.bend", o));
-      const proved = await proveLaws(files, bend.run, join(dir, "laws.bend"));
-      expect(proved.ok ? "proved" : proved.output).toBe("proved");
+      expect(await computes(twice(14), flags(14).map((_, i): Value => ({ v: "lit", k: BOOL, value: i % 3 !== 0, at })), nat(18))).toBe("proved");
     }, T);
 
     describe("is one def past the limit too where it reads a field that only some cases have", () => {
@@ -2692,17 +2727,80 @@ describe("what the defs of a function need", () => {
 
       test("and gives what the function does: Bend computes it", async () => {
         const n = 10;
-        const f = forms["after a branch on the same payment"]!(n);
-        const dir = written(defsOf(f));
-        // Every third payment is refunded, so its amount counts twice.
+        // Every third payment is refunded, so its amount counts twice: 55, and 1 + 4 + 7 + 10 again.
         const args = names(n).map((_, i): Value => ({ v: "make", type: STATE, tag: i % 3 === 0 ? "refunded" : "paid", fields: new Map([["amountCents", nat(i + 1)]]), at }));
-        const law: HostLaw = { name: "adds", doc: [], at, k: NAT, params: [], given: [], lhs: { v: "call", fn: "f", args, at }, rhs: nat(77) };
-        const { laws, problems } = lowerLaws([law], new Map([["f", { params: f.params.map((p) => p.k), ret: f.ret }]]), decls, (id) => id);
-        expect(problems).toEqual([]);
-        writeFileSync(join(dir, "laws.bend"), emitAttempt(laws[0]!, ["  {==}"], "./m.bend", o));
-        const proved = await proveLaws(files, bend.run, join(dir, "laws.bend"));
-        expect(proved.ok ? "proved" : proved.output).toBe("proved");
+        expect(await computes(forms["after a branch on the same payment"]!(n), args, nat(77))).toBe("proved");
       }, T);
+    });
+
+    describe("is one def past the limit too where each case has fields of its own", () => {
+      const PAY: K = { k: "ref", name: "Pay" };
+      const cents = { ts: "cents", bend: "cents", type: NAT };
+      const pays: TypeSet = {
+        ...types,
+        decls: [...types.decls, { kind: "union", name: "Pay", bendName: "Pay", tsExpr: "App.Pay", tagKey: "status", cases: [{ tag: "pending", ctor: "PayPending", fields: [] }, { tag: "paid", ctor: "PayPaid", fields: [cents] }, { tag: "refunded", ctor: "PayRefunded", fields: [{ ts: "back", bend: "back", type: NAT }] }] }],
+      };
+      const names = (n: number): readonly string[] => Array.from({ length: n }, (_, i) => `p${i}`);
+      const field = (of: string, name: string): Value => ({ v: "field", of: v(of), field: name, at });
+      const sum = (values: readonly Value[]): Value => values.reduce((a, b) => op("nat.add", a, b));
+      const sides = (on: string, tags: string[], body: Stmt[], otherwise: Stmt[]): Stmt => ({ s: "branch", on, arms: [{ tags, body }], otherwise, at });
+      const params = (n: number) => Object.fromEntries(names(n).map((name) => [name, PAY]));
+      /** What `last` does, once no payment is pending. */
+      const settled = (n: number, ...last: readonly Stmt[]): HostFn => fn(params(n), NAT, local("c", NAT, nat(0)), ...names(n).map((name) => branch(name, ["pending"], ret(nat(0)))), ...last);
+      const amount = (name: string): Value => ({ v: "cases", on: v(name), name: `${name}Case`, type: PAY, arms: [{ tags: ["paid"], value: field(`${name}Case`, "cents") }], otherwise: field(name, "back"), at });
+      const forms: Record<string, (n: number) => HostFn> = {
+        "read in the arms of a later branch": (n) => settled(n, ...names(n).map((name) => sides(name, ["paid"], [set("c", op("nat.add", v("c"), field(name, "cents")))], [set("c", op("nat.add", v("c"), field(name, "back")))])), ret(v("c"))),
+        "read in a value chosen by case": (n) => settled(n, ret(sum(names(n).map(amount)))),
+        "with a last branch that has no arm for a case that is gone": (n) => settled(n, ...names(n).map((name) => branch(name, ["refunded"], set("c", op("nat.add", v("c"), field(name, "back"))))), { s: "branch", on: "p0", arms: [{ tags: ["paid"], body: [ret(op("nat.add", v("c"), field("p0", "cents")))] }, { tags: ["refunded"], body: [ret(v("c"))] }], otherwise: [], at }),
+        "with each branch in the side the one before it leaves": (n) => fn(params(n), NAT, ...names(n).reduceRight<Stmt[]>((inner, name) => [sides(name, ["paid"], [ret(field(name, "cents"))], inner)], [ret(nat(0))])),
+        "with each choice in the side the one before it leaves": (n) => fn(params(n), NAT, ret(names(n).reduceRight<Value>((inner, name) => ({ v: "cases", on: v(name), name: `${name}Case`, type: PAY, arms: [{ tags: ["paid"], value: field(name, "cents") }], otherwise: inner, at }), nat(0)))),
+      };
+
+      test.each(Object.keys(forms))("%s", async (form) => {
+        const [once, double] = [14, 28].map((n) => defsOf(forms[form]!(n), pays));
+        expect(unbound(double!)).toEqual([]);
+        expect(arms(double!)).toBeLessThan(arms(once!) * 2.5);
+        expect(double!.length).toBeLessThan(28 * COPIES);
+        const compiled = await compileModule(files, bend.run, join(written(once!, pays), "m.bend"));
+        expect(compiled.ok ? "compiled" : compiled.output).toBe("compiled");
+      }, T);
+
+      test("and gives what the function does: Bend computes it", async () => {
+        const n = 10;
+        const args = names(n).map((_, i): Value => ({ v: "make", type: PAY, tag: i % 3 === 0 ? "paid" : "refunded", fields: new Map([[i % 3 === 0 ? "cents" : "back", nat(i + 1)]]), at }));
+        expect(await computes(forms["read in the arms of a later branch"]!(n), args, nat(55), pays)).toBe("proved");
+        expect(await computes(forms["read in a value chosen by case"]!(n), args, nat(55), pays)).toBe("proved");
+        // Those refunded are 33, and the first was paid 1.
+        expect(await computes(forms["with a last branch that has no arm for a case that is gone"]!(n), args, nat(34), pays)).toBe("proved");
+        const pending: Value = { v: "make", type: PAY, tag: "pending", fields: new Map(), at };
+        expect(await computes(forms["with a last branch that has no arm for a case that is gone"]!(n), args.with(9, pending), nat(0), pays)).toBe("proved");
+        const back: Value = { v: "make", type: PAY, tag: "refunded", fields: new Map([["back", nat(9)]]), at };
+        expect(await computes(forms["with each branch in the side the one before it leaves"]!(n), names(n).map((_, i) => (i === 8 ? args[0]! : back)), nat(1), pays)).toBe("proved");
+      }, T);
+    });
+
+    test("an arm stands in only for a case that no path brings, also one that a round of a loop sets", async () => {
+      const state = (tag: string, fields: Record<string, Value> = {}): Value => ({ v: "make", type: STATE, tag, fields: new Map(Object.entries(fields)), at });
+      const last = fn({ xs: NATS }, NAT, local("u", STATE, state("paid", { amountCents: nat(1) })), { s: "each", item: "x", k: NAT, list: v("xs"), body: [set("u", state("pending"))], at }, { s: "branch", on: "u", arms: [{ tags: ["paid"], body: [ret(nat(1))] }, { tags: ["pending"], body: [ret(nat(2))] }], otherwise: [], at });
+      const list = (...items: Value[]): Value => ({ v: "list", k: NAT, items, at });
+      expect(await computes(last, [list(nat(5))], nat(2))).toBe("proved");
+      expect(await computes(last, [list()], nat(1))).toBe("proved");
+      // With nothing known of it, a case with no arm is a path with no return.
+      const any = fn({ u: STATE }, NAT, branch("u", ["paid"], ret(nat(1))));
+      expect(lowerFunctions([any], decls, (id) => id).problems).toHaveLength(3);
+    }, T);
+
+    test("is refused with the reason where it calls the function itself, which no def of its own can", () => {
+      const CHAIN: K = { k: "ref", name: "Chain" };
+      const chains: TypeSet = { ...types, decls: [...types.decls, { kind: "union", name: "Chain", bendName: "Chain", tsExpr: "App.Chain", tagKey: "k", cases: [{ tag: "end", ctor: "ChainEnd", fields: [] }, { tag: "more", ctor: "ChainMore", fields: [{ ts: "next", bend: "next", type: CHAIN }] }] }] };
+      const calls = (n: number): HostFn => {
+        const looks = flags(n).map((flag) => branch(flag, ["true"]));
+        const again: Value = { v: "call", fn: "f", args: [...flags(n).map((flag) => v(flag)), { v: "field", of: v("chain"), field: "next", at }], at };
+        return fn({ ...Object.fromEntries(flags(n).map((flag) => [flag, BOOL])), chain: CHAIN }, NAT, ...looks, ...looks, branch("chain", ["more"], ret(again)), ret(nat(0)));
+      };
+      const problemsOf = (n: number) => lowerFunctions([calls(n)], declsByName(chains), (id) => id).problems.map((p) => p.problem);
+      expect(problemsOf(3)).toEqual([]);
+      expect(problemsOf(14)).toEqual(["f calls itself after a branch that Bend needs in a function of its own"]);
     });
   });
 });

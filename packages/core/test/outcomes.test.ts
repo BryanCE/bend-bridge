@@ -61,6 +61,19 @@ describe("a law", () => {
     expect(elaborated(plain)).toBe(plain);
   });
 
+  test("reads a field of what a call returns from the call's value, not from one that threw before it", () => {
+    const boxed = call("plain", call("need", v("n")));
+    const total: Value = { v: "field", of: boxed, field: "total", at };
+    const read = elaborated(law(total, v("n"))).lhs;
+    expect(read).toEqual({ v: "cases", on: call("need", v("n")), name: "outcome", type: OUT, arms: [{ tags: ["threw"], value: threw(OUT, at) }], otherwise: returned({ ...total, of: call("plain", inside("outcome")) }), at });
+    // A function that returns the same reads it the same way.
+    expect(bodyOf(ret(total)).body).toEqual([...held("outcome", call("need", v("n"))), ret(returned({ ...total, of: call("plain", inside("outcome")) }))]);
+  });
+
+  test("gives what its last call gives as it is, after the calls before it", () => {
+    expect(elaborated(law(call("need", call("need", v("n"))), v("n"))).lhs).toEqual({ v: "cases", on: call("need", v("n")), name: "outcome", type: OUT, arms: [{ tags: ["threw"], value: threw(OUT, at) }], otherwise: call("need", inside("outcome")), at });
+  });
+
   test("goes no further on a side where a call in it threw", () => {
     expect(elaborated(law(add(call("need", v("n")), v("n")), v("n"))).lhs).toEqual({ v: "cases", on: call("need", v("n")), name: "outcome", type: OUT, arms: [{ tags: ["threw"], value: threw(OUT, at) }], otherwise: returned(add(inside("outcome"), v("n"))), at });
   });

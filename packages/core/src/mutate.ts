@@ -10,8 +10,9 @@
  */
 import { casesOfType, tagsOf } from "./cases.ts";
 import { bendTypeOf } from "./emit-bend.ts";
-import { fallsBack, fieldsRead, isInside, isPartRead, mapOwnValues, mapParts, opened, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
-import { NAT, tagLiteral, type Decl, type Field, type K } from "./ir.ts";
+import { openedFn } from "./forms.ts";
+import { fallsBack, fieldsRead, isInside, isPartRead, mapOwnValues, mapParts, movedTo, ownValues, partName, partsOf, presentOf, readsOf, roundVariables, sourceName, tagsByArm, type Cases, type HeldCase, type HostFn, type LoopStmt, type Stmt, type Value, type Where } from "./host-ir.ts";
+import { declOf, NAT, tagLiteral, type Decl, type Field, type K } from "./ir.ts";
 import { givenAs } from "./outcomes.ts";
 import { isShow, OPS } from "./ops.ts";
 
@@ -129,7 +130,7 @@ function shown(value: Value, decls: ReadonlyMap<string, Decl>): string {
     case "tuple": return "a tuple";
     case "item": return "a tuple's item";
     case "make": {
-      const decl = value.type.k === "ref" ? decls.get(value.type.name) : undefined;
+      const decl = declOf(value.type, decls);
       if (decl?.kind === "enum") return JSON.stringify(value.tag);
       if (decl?.kind === "union") return `{ ${decl.tagKey}: ${JSON.stringify(tagLiteral(decl, value.tag))}${value.fields.size ? ", ..." : ""} }`;
       return "{ ... }";
@@ -256,7 +257,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
   /** `value`, which the host holds with nothing around it, as case `tag` of type `k`; undefined where `k` has no such case. */
   const heldIn = (k: K, tag: string | undefined, value: Value, at: Where): Value | undefined => {
     if (k.k === "maybe") return tag === "some" ? { v: "some", value, k, at } : undefined;
-    const decl = k.k === "ref" ? decls.get(k.name) : undefined;
+    const decl = declOf(k, decls);
     const c = decl?.kind === "either" ? decl.cases.find((x) => x.is === tag) : undefined;
     return decl && c && { v: "wrap", type: decl.name, is: c.is, value, at };
   };
@@ -310,19 +311,23 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
     return first && common(before, [first, ...rest], matched);
   };
 
+  /** `path` where no other local goes by `name`, or by a value it holds inside it: the first that did keeps what that was, and the others go by that one. */
+  const parted = (path: Path, name: string): Path => {
+    const heir = [...path.aliases].find(([, root]) => root === name)?.[0];
+    if (heir === undefined) return [...path.aliases.values()].some((root) => isInside(name, root)) ? parted(path, presentOf(name)) : path;
+    const kept = <T>(of: ReadonlyMap<string, T>): Map<string, T> => new Map([...of, ...[...of].flatMap(([host, x]) => (isInside(name, host) ? [[movedTo(host, name, heir) ?? host, x] as const] : []))]);
+    const aliases = new Map([...path.aliases].flatMap(([alias, root]) => (alias === heir ? [] : [[alias, movedTo(root, name, heir) ?? root] as const])));
+    return { ...path, aliases, kinds: kept(path.kinds), left: kept(path.left).set(heir, leftOf(path, name)) };
+  };
+
   /** What is known after local `name` gets `value`. A local that went by `name` keeps what `name` was. */
-  const assigned = (path: Path, name: string, value: Value): Path => {
-    if (value.v === "var" && nameOf(path, value.name) === nameOf(path, name)) return path;
+  const assigned = (before: Path, name: string, value: Value): Path => {
+    if (value.v === "var" && nameOf(before, value.name) === nameOf(before, name)) return before;
+    const path = parted(before, name);
     const kinds = new Map([...path.kinds].filter(([host]) => !isInside(name, host)));
     const aliases = new Map(path.aliases);
     const left = new Map([...path.left].filter(([host]) => !isInside(name, host)));
     const matched = new Set(path.matched);
-    const [heir, ...others] = [...path.aliases].flatMap(([alias, root]) => (root === name ? [alias] : []));
-    if (heir !== undefined) {
-      aliases.delete(heir);
-      for (const other of others) aliases.set(other, heir);
-      left.set(heir, leftOf(path, name));
-    }
     aliases.delete(name);
     left.delete(name);
     matched.delete(name);
@@ -544,7 +549,7 @@ function mutator(fn: HostFn, decls: ReadonlyMap<string, Decl>) {
  * shorter. None gives what `source` already gave.
  */
 export function mutantsOf(source: HostFn, decls: ReadonlyMap<string, Decl>): readonly Mutant[] {
-  const fn = opened(source, (k) => casesOfType(k, decls));
+  const fn = openedFn(source, decls);
   const start: Path = { kinds: new Map(fn.params.map((p) => [p.name, p.k])), aliases: new Map(), left: new Map(), matched: new Set() };
   return mutator(fn, decls)(fn.body, start).changes.map(({ to, at, change }) => ({ fn: { ...fn, body: to }, at, change }));
 }
