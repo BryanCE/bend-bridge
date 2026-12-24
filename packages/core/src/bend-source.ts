@@ -12,15 +12,18 @@ export type BendItem =
   | { readonly kind: "def"; readonly name: string; readonly header: { readonly params: string; readonly ret: string } | undefined; readonly text: string }
   | { readonly kind: "law"; readonly name: string; readonly text: string; readonly body: string };
 
-/** `source` with every `#` comment blanked to spaces (strings kept), so offsets and lines match the original. */
-const codeOf = (source: string): string => source.replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, (m) => (m.startsWith("#") ? " ".repeat(m.length) : m));
+/** A string, a character such as `'"'` or `'#'`, or a comment: whichever starts first holds what looks like the others. */
+const QUOTED = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|#[^\n]*/g;
+
+/** `source` with every `#` comment blanked to spaces, and the strings and characters too unless they are `kept`, so offsets and lines match the original. */
+const codeOf = (source: string, kept: boolean): string => source.replace(QUOTED, (m) => (kept && !m.startsWith("#") ? m : " ".repeat(m.length)));
 
 /**
  * Constructors a `case` pattern names without braces, e.g. `Paid` for `T.Paid{}`. Bend reads one of an
  * imported type as a new variable, which matches every case, so a law that uses it can hold of the wrong thing.
  */
 export function bareConstructors(source: string): { readonly line: number; readonly name: string }[] {
-  const code = codeOf(source.replace(/\r\n/g, "\n")).replace(/"(?:[^"\\\n]|\\.)*"/g, (m) => " ".repeat(m.length));
+  const code = codeOf(source.replace(/\r\n/g, "\n"), false);
   return code.split("\n").flatMap((text, i) => {
     const pattern = /^[ \t]*case[ \t]([^:]*):/.exec(text)?.[1] ?? "";
     return [...pattern.matchAll(/(?<![\w.])[A-Z]\w*(?![\w.{])/g)].map((m) => ({ line: i + 1, name: m[0] }));
@@ -31,7 +34,7 @@ export function bareConstructors(source: string): { readonly line: number; reado
 export function scanBend(source: string): BendItem[] {
   const src = source.replace(/\r\n/g, "\n");
   const lines = src.split("\n");
-  const code = codeOf(src);
+  const code = codeOf(src, true);
   const codeLines = code.split("\n");
   const starts: number[] = [];
   let offset = 0;

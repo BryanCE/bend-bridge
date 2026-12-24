@@ -45,6 +45,11 @@ describe("a term as text", () => {
     "(a <> xs) <> ys",
     "[a] <> ys",
     "List.append(&2, T.LineItem, xs, 1n <> a)",
+    "(a, b)",
+    "(a, 1n+b, [c], f((d, e)))",
+    "((a, b), c)",
+    "-1.5",
+    "f(-0.0, -inf, -1.0e-7)",
     "Bool.pick(List<&2, List<&2, T.LineItem>>, Nat.is_le(a, b), xs, ys)",
   ])("%s reads and shows as itself", (text) => {
     expect(showTerm(read(text))).toBe(text);
@@ -56,8 +61,20 @@ describe("a term as text", () => {
     expect(read("f(\"s\")")).toEqual({ t: "call", fn: "f", args: [{ t: "lit", text: "\"s\"" }] });
   });
 
-  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "(a, b)", "(x + 1 : U32)", "List<&2, Nat", "List<&2 Nat>"])("%p isn't read", (text) => {
+  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "()", "(a, b", "- 1.5", "(x + 1 : U32)", "List<&2, Nat", "List<&2 Nat>"])("%p isn't read", (text) => {
     expect(readTerm(text)).toBeUndefined();
+  });
+});
+
+describe("terms as Bend builds them", () => {
+  test("a tuple of three is a pair and a pair", () => {
+    expect(read("(a, b, c)")).toEqual({ t: "ctor", ctor: "Tuple", args: [read("a"), { t: "ctor", ctor: "Tuple", args: [read("b"), read("c")] }] });
+    expect(showTerm(read("(a, (b, c))"))).toBe("(a, b, c)");
+  });
+
+  test("a number above another is one step, however it is written", () => {
+    expect(read("1n+2n+a")).toEqual(read("3n+a"));
+    expect(read("1n+2n")).toEqual(read("3n"));
   });
 });
 

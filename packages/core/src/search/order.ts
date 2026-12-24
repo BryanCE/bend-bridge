@@ -113,7 +113,10 @@ type Taken = { readonly facts: readonly Given[]; readonly values: ReadonlyMap<st
 /** Every way to go on from `taken` with a fact of `given`, each used once, for each of `needs`. */
 function* takes(needs: readonly Lemma[], given: readonly Given[], names: Rule["names"], taken: Taken): Generator<Taken> {
   const [need, ...others] = needs;
-  if (!need) return yield taken;
+  if (!need) {
+    yield taken;
+    return;
+  }
   for (const [i, fact] of given.entries()) {
     const facts = [...taken.facts, fact];
     const values = fitTogether(facts) ? fitted(need.lhs, fact.says, names, taken.values) : undefined;

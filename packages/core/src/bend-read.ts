@@ -30,15 +30,18 @@ export type Lemma = { readonly name: string; readonly params: readonly string[];
 
 const NIL = { t: "ctor", ctor: "Nil", args: [] } satisfies Term;
 
+/** A pair; `(a, b, c)` is `a` and the pair `(b, c)`. */
+const tuple = (first: Term, rest: Term): Term => ({ t: "ctor", ctor: "Tuple", args: [first, rest] });
+
 /** The mark for a rewritten place in a `%` step's goal. */
 export const HOLE: Term = { t: "var", name: "_" };
 
 // --- reading -------------------------------------------------------------------
 
-/** One token: a string, a character, `<n>n+`, a number, a quantity, a name, `<>`, `==`, or any other single character. */
-const TOKEN = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\d+n\+|\d+n\b|\d+(?:\.\d+)?(?:e[+-]?\d+)?|&\d|[A-Za-z_]\w*(?:\.\w+)*|<>|==|\S/g;
-/** A lone quote or `&` is a stray character, not the start of a literal. */
-const LITERAL = /^(?:["'&].|\d)/s;
+/** One token: a string, a character, `<n>n+`, a number, a quantity, a name, `<>`, `==`, or any other single character. Bend prints a sign only before an `F32`. */
+const TOKEN = /-(?:inf\b|\d+\.\d+(?:e[+-]?\d+)?)|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)+'|\d+n\+|\d+n\b|\d+(?:\.\d+)?(?:e[+-]?\d+)?|&\d|[A-Za-z_]\w*(?:\.\w+)*|<>|==|\S/g;
+/** A lone quote, `&` or `-` is a stray character, not the start of a literal. */
+const LITERAL = /^(?:["'&-].|\d)/s;
 const NAME = /^[A-Za-z_]/;
 const SUCC = /^(\d+)n\+$/;
 
@@ -76,8 +79,9 @@ class TermReader {
 
   #atom(): Term | undefined {
     if (this.skip("(")) {
-      const inner = this.term();
-      return this.skip(")") ? inner : undefined;
+      const items = this.#list(")") ?? [];
+      const last = items.at(-1);
+      return last && items.slice(0, -1).reduceRight((rest, first) => tuple(first, rest), last);
     }
     if (this.skip("[")) return this.#list("]")?.reduceRight<Term>((tail, head) => ({ t: "cons", head, tail }), NIL);
     const token = this.#tokens[this.#at++]?.[0] ?? "";
@@ -121,7 +125,7 @@ class TermReader {
 }
 
 /**
- * A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, a tuple, an operator, or a function type.
+ * A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, an operator, or a function type.
  * The same text gives the same term object, so what is kept of a term is kept of a goal that is read again.
  */
 export const readTerm = oncePerText((text): Term | undefined => {
@@ -140,10 +144,18 @@ function itemsOf(x: Term): readonly Term[] | undefined {
   return tail.t === "ctor" && tail.ctor === NIL.ctor && tail.args.length === 0 ? items : undefined;
 }
 
+/** The items of a tuple, whose last is no tuple itself; `x` alone where it is no tuple. */
+function placesOf(x: Term): readonly Term[] {
+  const [first, rest] = x.t === "ctor" && x.ctor === "Tuple" && x.args.length === 2 ? x.args : [];
+  return first && rest ? [first, ...placesOf(rest)] : [x];
+}
+
 /** A term as Bend text; `readTerm(showTerm(x))` gives `x` back. */
 export const showTerm = oncePer((x: Term): string => {
   const items = itemsOf(x);
   if (items) return `[${items.map(showTerm).join(", ")}]`;
+  const places = placesOf(x);
+  if (places.length > 1) return `(${places.map(showTerm).join(", ")})`;
   switch (x.t) {
     case "succ": return `${x.n}n+${showTerm(x.rest)}`;
     case "cons": {
