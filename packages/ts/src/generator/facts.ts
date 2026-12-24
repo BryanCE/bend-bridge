@@ -57,6 +57,7 @@ export type Facts = {
   readonly isArrayType: (type: Type) => Promise<boolean>;
   readonly isTupleType: (type: Type) => Promise<boolean>;
   readonly isTypeAssignableTo: (source: Type, target: Type) => Promise<boolean>;
+  readonly isReadonlySymbol: (symbol: TsSymbol) => Promise<boolean>;
   readonly typeToString: (type: Type) => Promise<string>;
   readonly getParameterType: (signature: Signature, index: number) => Promise<Type>;
   readonly getReturnTypeOfSignature: (signature: Signature) => Promise<Type>;
@@ -91,6 +92,7 @@ export const factsOf = (checker: Checker): Facts => ({
   isArrayType: once((type) => checker.isArrayType(type)),
   isTupleType: once((type) => checker.isTupleType(type)),
   isTypeAssignableTo: onceFor((source, target) => checker.isTypeAssignableTo(source, target)),
+  isReadonlySymbol: once((symbol) => checker.isReadonlySymbol(symbol)),
   typeToString: once((type) => checker.typeToString(type)),
   getParameterType: onceFor((signature, index) => checker.getParameterType(signature, index)),
   getReturnTypeOfSignature: once((signature) => checker.getReturnTypeOfSignature(signature)),

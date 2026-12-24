@@ -15,10 +15,10 @@ import {
   usesAlias,
   type BendLaw,
   type BendLibrary,
-  type Files,
   type Lemma,
   type TranslationImports,
 } from "@bend-bridge/core";
+import type { Files } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import { typesLabel } from "./emit.ts";
 import { type Plan } from "./plan.ts";

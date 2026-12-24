@@ -8,14 +8,11 @@
  */
 import { INT_ALIAS, SAFE_MAX, TRANSLATION_ALIASES, type FoundProof, type How, type Limit, type LoopBounds } from "@bend-bridge/core";
 import { LOOP_BOUND_MAX } from "../runtime/cases.ts";
-import { PAST_BEND_WHOLE, PAST_EXACT, type CheckReport, type Pairs } from "../runtime/check.ts";
+import { PAST_BEND_STACK, PAST_BEND_WHOLE, PAST_EXACT, type CheckReport, type Pairs } from "../runtime/check.ts";
 import { entryOf } from "./checks.ts";
 import type { Frontend } from "./read-functions.ts";
 import { lawTargets, selectedFns } from "./translation.ts";
 import type { WeakLaws } from "./weak-laws.ts";
-
-/** The report file's name, beside bend-ts.json. */
-export const REPORT_FILE = "bend-ts.report.json";
 
 export type LawReport = {
   readonly name: string;
@@ -44,10 +41,11 @@ export type FunctionReport = {
   /**
    * `reading`: how many inputs bend-ts's reading agreed with the original on. `agreed`: how many the translation did.
    * `beyondBend`: how many were past compiled Bend's whole-number limit, so were not compared with the translation.
+   * `beyondStack`: how many compiled Bend ran out of call stack on, so were not compared with it either.
    * `beyondExact`: how many took a whole number past what JavaScript holds exactly, so were not compared at all.
    * `small`: the parameters whose whole numbers were drawn small because they bound a loop, by name.
    */
-  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly beyondExact: number; readonly pairs: Pairs; readonly small: readonly string[] };
+  readonly compared: { readonly cases: number; readonly reading: number; readonly agreed: number; readonly beyondBend: number; readonly beyondStack: number; readonly beyondExact: number; readonly pairs: Pairs; readonly small: readonly string[] };
   /** Deliberate changes to the function that every law still accepted, each in plain words. Undefined when the check didn't run. */
   readonly uncaught: readonly string[] | undefined;
 };
@@ -88,8 +86,8 @@ export function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">
     return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), limits: (limits.get(l.name) ?? []).map(({ what, at }) => ({ what, at })), sampled: { cases, applied, beyondExact, pairs } };
   });
   const functions = selected.map((f): FunctionReport => {
-    const { cases, reading, agreed, beyondBend, beyondExact, pairs } = entryOf(compared, f.name);
-    return { name: f.name, at: f.at, laws: laws.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, beyondExact, pairs, small: [...(bounds.fns.get(f.id) ?? [])] }, uncaught: uncaught.get(f.id) };
+    const { cases, reading, agreed, beyondBend, beyondStack, beyondExact, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: laws.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, beyondStack, beyondExact, pairs, small: [...(bounds.fns.get(f.id) ?? [])] }, uncaught: uncaught.get(f.id) };
   });
   return { ...tools, laws, functions };
 }
@@ -148,10 +146,10 @@ const smallText = (small: readonly string[]): string => {
   return `${inWords(small)} ${were} drawn from 0 to ${LOOP_BOUND_MAX}, since ${bound} a loop`;
 };
 
-const translationText = ({ cases, agreed, beyondBend, beyondExact, pairs, small }: FunctionReport["compared"]): string =>
+const translationText = ({ cases, agreed, beyondBend, beyondStack, beyondExact, pairs, small }: FunctionReport["compared"]): string =>
   [
     `agreed on ${agreed} of ${count(cases - beyondExact, "input")}, ${pairsText(pairs)}`,
-    ...(beyondBend === 0 ? [] : [`${pastText(beyondBend, PAST_BEND_WHOLE)} and ${beyondBend === 1 ? "was" : "were"} not compared`]),
+    ...([[beyondBend, PAST_BEND_WHOLE], [beyondStack, PAST_BEND_STACK]] as const).filter(([inputs]) => inputs > 0).map(([inputs, past]) => `${pastText(inputs, past)} and ${inputs === 1 ? "was" : "were"} not compared`),
     ...(small.length === 0 ? [] : [smallText(small)]),
   ].join("; ");
 

@@ -31,14 +31,14 @@ function packageFolders(dir: string): readonly string[] {
 /** The first of `folders` that holds the package `name`, as that package's own folder. */
 const packageIn = (folders: readonly string[], name: string): string | undefined => folders.map((f) => join(f, name)).find((p) => existsSync(join(p, "package.json")));
 
-/** The TypeScript compiler binary of the project that holds `file`, or why that project has none: the folders looked in, or the TypeScript found with no compiler bend-ts can run. */
-export function projectTsc(file: string): { readonly tsc: string } | { readonly missing: string } {
+/** The TypeScript compiler binary of the project that holds `file`, with the `node_modules` folder that has it, or why that project has none: the folders looked in, or the TypeScript found with no compiler bend-ts can run. */
+export function projectTsc(file: string): { readonly tsc: string; readonly packages: string } | { readonly missing: string } {
   const folders = packageFolders(dirname(file));
   const ts = packageIn(folders, "typescript");
   if (ts === undefined) return { missing: ["  typescript isn't in any of:", ...folders.map((f) => `    ${f}`)].join("\n") };
   // Package managers link typescript; its platform package sits beside the real directory.
   const target = `${process.platform}-${process.arch}`;
-  const platform = packageIn(packageFolders(realpathSync(ts)), `@typescript/typescript-${target}`);
+  const platform = packageIn(packageFolders(realpathSync.native(ts)), `@typescript/typescript-${target}`);
   const exe = platform && join(platform, "lib", process.platform === "win32" ? "tsc.exe" : "tsc");
-  return exe && existsSync(exe) ? { tsc: exe } : { missing: `  the TypeScript in ${ts} has no native compiler for ${target}` };
+  return exe && existsSync(exe) ? { tsc: exe, packages: dirname(ts) } : { missing: `  the TypeScript in ${ts} has no native compiler for ${target}` };
 }

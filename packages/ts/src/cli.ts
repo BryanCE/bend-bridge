@@ -9,7 +9,7 @@
  *
  * @module
  */
-import { BendNotFoundError } from "@bend-bridge/core";
+import { BendNotFoundError } from "@bend-bridge/core/host";
 import { BuildError } from "./generator/build-error.ts";
 import { buildProject, checkProject, ownPackage } from "./generator/project.ts";
 

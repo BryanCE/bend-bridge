@@ -5,6 +5,9 @@
  */
 import { BuildError } from "./build-error.ts";
 
+/** The config file's name. A folder below an app that has one of its own is another app. */
+export const CONFIG_FILE = "bend-ts.json";
+
 /** The `bend-ts.json` config, with every default filled in by {@link parseConfig}. Paths are relative to the config file. */
 export type Config = {
   /** A TS file whose every exported type is read, so your own Bend modules can use them. Default none: only the types your proven functions and laws mention are read. */

@@ -5,14 +5,41 @@
  * @module
  */
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { TRANSLATED_MARK, type Files, type TypeSet } from "@bend-bridge/core";
+import type { TypeSet } from "@bend-bridge/core";
+import { TRANSLATED_MARK, type Files } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import { GENERATED_FOLDER, type Config } from "./config.ts";
 import { LOCK_FILE } from "./lock.ts";
-import { REPORT_FILE } from "./report.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
-import { translationPaths, type TranslationPaths } from "./translation.ts";
 import { specifierProblem } from "./ts-text.ts";
+
+/** The report file's name, beside bend-ts.json. */
+const REPORT_FILE = "bend-ts.report.json";
+
+/** Where a translation's files go, from the Bend types file, the codecs file and the config's `proofs`. */
+export type TranslationPaths = {
+  /** The translated Bend module, beside the Bend types (Bend import names allow no dots). */
+  readonly module: string;
+  /** The law statements, open. */
+  readonly laws: string;
+  /** The proofs bend-ts found. */
+  readonly found: string;
+  /** The developer's own proofs (the config's `proofs`), for laws the search can't prove. Optional; bend-ts never writes it. */
+  readonly proofs: string;
+  /** What the gate checks: it imports the found proofs and the developer's own. */
+  readonly entry: string;
+  /** The compiled module and its bindings, beside the codecs, without extension. */
+  readonly out: string;
+};
+
+const translationPaths = (bendTypes: string, codecs: string, proofs: string): TranslationPaths => ({
+  module: join(dirname(bendTypes), "proven-ts.bend"),
+  laws: join(dirname(bendTypes), "laws-ts.bend"),
+  found: join(dirname(bendTypes), "proofs-ts.bend"),
+  proofs,
+  entry: join(dirname(bendTypes), "check-ts.bend"),
+  out: join(dirname(codecs), "proven"),
+});
 
 /** The three files a compiled Bend module gives the app. */
 export type CompiledFiles = { readonly mjs: string; readonly dts: string; readonly gen: string };

@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { agreedOrPastBend, build, workCopy } from "./helpers.ts";
 
 const CART = `import type { Nat } from "@bend-bridge/ts";
 
@@ -56,5 +56,5 @@ test("a product and a running total are proven, and each law says which results 
   expect(eitherWay?.beyondExact).toBeGreaterThan(0);
   expect(eitherWay?.applied).toBe((eitherWay?.cases ?? 0) - (eitherWay?.beyondExact ?? 0));
   // Every input that stays exact agrees with the reading, and with the translation where compiled Bend holds it too.
-  for (const { compared } of functions) expect([compared.reading, compared.agreed + compared.beyondBend]).toEqual([compared.cases - compared.beyondExact, compared.cases - compared.beyondExact]);
+  for (const { compared } of functions) expect([compared.reading, agreedOrPastBend(compared)]).toEqual([compared.cases - compared.beyondExact, compared.cases - compared.beyondExact]);
 }, 600_000);

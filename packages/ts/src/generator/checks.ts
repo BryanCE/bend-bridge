@@ -7,7 +7,8 @@
  * @module
  */
 import { basename, join } from "node:path";
-import { hostToJson, lawAsFn, loopBounds, type Decl, type Files, type HostFn, type LoopBounds } from "@bend-bridge/core";
+import { hostToJson, lawAsFn, loopBounds, type Decl, type HostFn, type LoopBounds } from "@bend-bridge/core";
+import type { Files } from "@bend-bridge/core/host";
 import { drawnParams, type Drawn } from "../runtime/cases.ts";
 import type { CheckReport, Pairs } from "../runtime/check.ts";
 import { BuildError } from "./build-error.ts";
@@ -97,8 +98,8 @@ export function parseReport(out: string): CheckReport | string {
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;
     const pairs = isRecord(c) ? pairsOf(c.pairs) : undefined;
-    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.reading !== "number" || typeof c.agreed !== "number" || typeof c.beyondBend !== "number" || typeof c.beyondExact !== "number") return "a comparison in the report has the wrong shape";
-    compared.push({ name: c.name, cases: c.cases, pairs, reading: c.reading, agreed: c.agreed, beyondBend: c.beyondBend, beyondExact: c.beyondExact, ...outcome });
+    if (!isRecord(c) || !outcome || !pairs || typeof c.name !== "string" || typeof c.cases !== "number" || typeof c.reading !== "number" || typeof c.agreed !== "number" || typeof c.beyondBend !== "number" || typeof c.beyondStack !== "number" || typeof c.beyondExact !== "number") return "a comparison in the report has the wrong shape";
+    compared.push({ name: c.name, cases: c.cases, pairs, reading: c.reading, agreed: c.agreed, beyondBend: c.beyondBend, beyondStack: c.beyondStack, beyondExact: c.beyondExact, ...outcome });
   }
   return { seed: raw.seed, laws, compared };
 }

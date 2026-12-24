@@ -4,21 +4,39 @@
  *
  * It covers every file of the TypeScript program, the packages' type files too; the package.json of each package those are in; the
  * tsconfig files, with what they extend; the package manager's lock files; the names of all source files in the project's folders,
- * as a new file may hold a new law; the Bend files, with what they import; and every version and option.
+ * as a new file may hold a new law; every TypeScript source of the app that the tsconfig leaves out, as one may get something to
+ * prove; the Bend files, with what they import; and every version and option.
+ *
+ * {@link proofInputs} is the narrow list beside it: only what the proofs rest on, for `bend-ts check` to name.
  *
  * @module
  */
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { bendFilesFrom, digestOf, type Files, type FolderEntry } from "@bend-bridge/core";
+import { bendFilesFrom, digestOf, type Disk, type Files, type InstalledBend } from "@bend-bridge/core/host";
+import { CONFIG_FILE } from "./config.ts";
+import type { HashOf } from "./file-hashes.ts";
+import { filesUnder, isLeftOut, PASSING, sourcesOf } from "./files-under.ts";
 import { hashesOf, type Whole } from "./lock.ts";
 import type { Plan } from "./plan.ts";
 import type { AppReading } from "./read-app.ts";
 
-/** The disk, as the digest reads it. `list` gives what a folder holds, nothing for one that isn't there. */
-export type Disk = { readonly files: Pick<Files, "read" | "identity">; readonly list: (folder: string) => readonly FolderEntry[] };
+/** The files as the digest looks at them: the hash of each, and what a folder holds. */
+export type Look = { readonly hashOf: HashOf; readonly list: Disk["list"] };
 
-/** What a build runs with, beside the files: the versions, `build` for bend-ts's own code, the seed. */
-export type Tools = { readonly bend: string; readonly bendTs: string; readonly build: string; readonly typescript: string; readonly seed: number };
+/** The parts of a digest that come from the disk. */
+type Seen = readonly unknown[];
+
+/** This package, as a build names it: the runtime module the generated files import, its version, and a digest of its code, which tells two builds of one version apart. */
+export type Package = { readonly name: string; readonly version: string; readonly digest: () => Promise<string> };
+
+/** What a build runs with, beside the files: the versions, `runtime` for the name generated files import bend-ts by, `build` for its own code, the seed. */
+export type Tools = { readonly bend: string; readonly bendTs: string; readonly runtime: string; readonly build: string; readonly typescript: string; readonly seed: number };
+
+/** The {@link Tools} of a build that uses these. */
+export async function toolsOf({ bend, pkg, typescript, seed }: { readonly bend: Pick<InstalledBend, "version">; readonly pkg: Package; readonly typescript: string; readonly seed: number }): Promise<Tools> {
+  const [version, build] = await Promise.all([bend.version(), pkg.digest()]);
+  return { bend: version, bendTs: pkg.version, runtime: pkg.name, build, typescript, seed };
+}
 
 /** Files that decide which packages, types and settings TypeScript finds, in any folder above a source. */
 const FOUND_ABOVE = ["package.json", "tsconfig.json", "jsconfig.json", "bun.lock", "bun.lockb", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"];
@@ -26,68 +44,64 @@ const FOUND_ABOVE = ["package.json", "tsconfig.json", "jsconfig.json", "bun.lock
 /** A file TypeScript may take into a program by its folder, or that changes which project a source is in. */
 const SOURCE = /\.[cm]?[jt]sx?$|^[jt]sconfig.*\.json$/;
 
-/** The start of the name of each file bend-ts writes for a moment and removes. */
-const PASSING = ".bend-ts-";
-
 /** A folder and every one above it, nearest first. */
 const upFrom = (folder: string): readonly string[] => (dirname(folder) === folder ? [folder] : [folder, ...upFrom(dirname(folder))]);
 
-/** Every source file under `folder`, at any depth. Packages and hidden folders are left out, as TypeScript leaves them out. */
-function sourcesUnder({ files, list }: Disk, folder: string): readonly string[] {
-  const seen = new Set<string>();
-  const visit = (at: string): readonly string[] => {
-    // A link can lead back to a folder above it.
-    const id = files.identity(at);
-    if (seen.has(id)) return [];
-    seen.add(id);
-    return list(at).flatMap(({ name, kind }) => {
-      if (kind === "folder") return name === "node_modules" || name.startsWith(".") ? [] : visit(join(at, name));
-      return SOURCE.test(name) && !name.startsWith(PASSING) ? [join(at, name)] : [];
-    });
-  };
-  return visit(folder);
-}
+/** Whether a folder's file `name` can change what the build reads, or what it says is left out: a config makes a folder another app. */
+const isSource = (name: string): boolean => (SOURCE.test(name) || name === CONFIG_FILE) && !name.startsWith(PASSING);
 
-/** One digest of all that `files` and `folders` hold, of what is above the project, and of the tools. `outputs` are left out: the lock has their hashes. */
-function digestOn(disk: Disk, plan: Plan, tools: Tools, { files, folders }: Omit<Whole, "digest">, outputs: ReadonlySet<string>): string {
+/** All that `files` and `folders` hold now, and what is above the project, asked side by side. `outputs` are left out: the lock has their hashes. */
+export async function lookAt({ hashOf, list }: Look, plan: Plan, { files, folders }: Omit<Whole, "digest">, outputs: readonly string[]): Promise<Seen> {
   const above = [...new Set([plan.root, ...(plan.typesFile === undefined ? [] : [dirname(plan.typesFile)])].flatMap(upFrom))];
-  const { read } = disk.files;
-  return digestOf([
-    tools,
-    plan.show(plan.configPath),
-    hashesOf(read, files.map((f) => resolve(plan.root, f)), plan.show),
-    hashesOf(read, above.flatMap((folder) => FOUND_ABOVE.map((name) => join(folder, name))), plan.show),
-    above.flatMap((folder) => disk.list(join(folder, "node_modules", "@types")).map(({ name }) => plan.show(join(folder, name)))).sort(),
-    [...new Set(folders.flatMap((folder) => sourcesUnder(disk, resolve(plan.root, folder))))].filter((f) => !outputs.has(f)).map(plan.show).sort(),
+  const written = new Set(outputs);
+  const [read, foundAbove, ambient, sources] = await Promise.all([
+    hashesOf(hashOf, files.map((f) => resolve(plan.root, f)), plan.show),
+    hashesOf(hashOf, above.flatMap((folder) => FOUND_ABOVE.map((name) => join(folder, name))), plan.show),
+    Promise.all(above.map(async (folder) => (await list(join(folder, "node_modules", "@types")))?.entries.map(({ name }) => plan.show(join(folder, name))) ?? [])),
+    Promise.all(folders.map((folder) => filesUnder(list, resolve(plan.root, folder), isSource))),
   ]);
+  return [plan.show(plan.configPath), read, foundAbove, ambient.flat().sort(), [...new Set(sources.flat())].filter((f) => !written.has(f)).map(plan.show).sort()];
 }
 
-/** Whether `last` was a build of this same config from exactly what is there now. Its outputs aren't looked at. */
-export const isSameWhole = (disk: Disk, plan: Plan, tools: Tools, last: Whole, outputs: readonly string[]): boolean =>
-  digestOn(disk, plan, tools, last, new Set(outputs)) === last.digest;
+/** The one digest of what {@link lookAt} saw, and of the tools. */
+export const wholeDigest = (tools: Tools, seen: Seen): string => digestOf([tools, ...seen]);
+
+/** The files a build finds from the config, beside those TypeScript reads: the developer's Bend files, and the tsconfig files the app is set up by. */
+export type Found = { readonly bend: readonly string[]; readonly tsconfigs: Tsconfigs };
+
+/** What the build that read `app` finds. */
+export const foundBy = (files: Pick<Files, "read">, plan: Plan, { program: { config } }: Pick<AppReading, "program">): Found => ({ bend: bendInputs(files, plan), tsconfigs: tsconfigsOf(files, config) });
 
 /**
- * What the build that read `app` depends on. `disk` must read each file as the app's TypeScript did. `outputs` are the files the
- * build writes. Undefined when a tsconfig extends one bend-ts can't find or read, as that one could change unseen.
+ * What the build that read `app` depends on. `look` must see each file as that build read it. `outputs` are the files the build
+ * writes. Undefined when a tsconfig extends one bend-ts can't find or read, as that one could change unseen.
  */
-export function wholeOf(disk: Disk, plan: Plan, tools: Tools, app: AppReading, outputs: readonly string[]): Whole | undefined {
-  const { read } = disk.files;
-  const configs = app.program.config === undefined ? { files: [], folders: [] } : tsconfigsFrom(read, app.program.config);
-  if (!configs) return undefined;
+export async function wholeOf(look: Look, plan: Plan, tools: Tools, { sources, program: { files } }: Pick<AppReading, "sources" | "program">, { bend, tsconfigs }: Found, outputs: readonly string[]): Promise<Whole | undefined> {
+  if (!tsconfigs.isComplete) return undefined;
   const written = new Set(outputs);
-  const program = app.program.files.filter((f) => !written.has(f));
-  const folders = [...new Set([plan.root, ...configs.folders, ...program.filter((f) => !isPackaged(f)).map((f) => dirname(f))])];
+  const program = files.filter((f) => !written.has(f));
+  const proven = plan.prove.filter(({ kind }) => kind === "folder").map(({ path }) => path);
+  const own = (await sourcesOf(look.list, plan)).filter((f) => !written.has(f));
+  const folders = [...new Set([plan.root, ...proven, ...tsconfigs.folders, ...program.filter((f) => !isPackaged(f)).map((f) => dirname(f))])];
   const inputs = {
-    files: [...new Set([plan.configPath, ...app.sources, ...program, ...packagesOf(program), ...configs.files, ...bendInputs(disk.files, plan).filter((f) => !written.has(f))])].map(plan.show).sort(),
+    files: [...new Set([plan.configPath, ...sources, ...program, ...own, ...packagesOf(program), ...tsconfigs.files, ...bend.filter((f) => !written.has(f))].map(plan.show))].sort(),
     folders: folders.filter((folder) => !folders.some((other) => other !== folder && isUnder(folder, other))).map(plan.show).sort(),
   };
-  return { ...inputs, digest: digestOn(disk, plan, tools, inputs, written) };
+  return { ...inputs, digest: wholeDigest(tools, await lookAt(look, plan, inputs, outputs)) };
+}
+
+/** Every input the proofs rest on: the config, the tsconfig files, the types, every file of the app and of its packages the types, functions and laws depend on, the developer's Bend files with what they import, and their own proofs when there are any. */
+export function proofInputs(files: Pick<Files, "read">, plan: Plan, app: AppReading, { bend, tsconfigs }: Found, outputs: readonly string[]): readonly string[] {
+  const isTranslated = app.frontend.targets.length > 0 || app.frontend.lawExports.length > 0;
+  const written = new Set(outputs);
+  const own = bend.filter((f) => !written.has(f) && (f !== plan.translation.proofs || (isTranslated && files.read(f) !== undefined)));
+  return [plan.configPath, ...tsconfigs.files, ...(plan.typesFile === undefined ? [] : [plan.typesFile]), ...own, ...app.sources, ...app.packageFiles];
 }
 
 /** Whether a walk of `parent` reaches `folder`. */
 const isUnder = (folder: string, parent: string): boolean => {
   const rest = folder.startsWith(`${parent}/`) || folder.startsWith(`${parent}\\`) ? folder.slice(parent.length + 1).split(/[\\/]/) : undefined;
-  return rest !== undefined && !rest.some((name) => name === "node_modules" || name.startsWith("."));
+  return rest !== undefined && !rest.some(isLeftOut);
 };
 
 const isPackaged = (file: string): boolean => /[\\/]node_modules[\\/]/.test(file);
@@ -97,7 +111,7 @@ const packagesOf = (files: readonly string[]): readonly string[] =>
   [...new Set(files.flatMap((f) => /^.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+(?=[\\/])/.exec(f)?.[0] ?? []))].map((folder) => join(folder, "package.json"));
 
 /** The developer's own Bend files, with every file they import. The proofs file is there even when it is missing, as adding it matters. */
-export const bendInputs = (files: Pick<Files, "read">, { laws, modules, translation }: Plan): readonly string[] =>
+const bendInputs = (files: Pick<Files, "read">, { laws, modules, translation }: Plan): readonly string[] =>
   [...new Set([...(laws === undefined ? [] : [laws]), ...modules.map((m) => m.bend), translation.proofs].flatMap((f) => [f, ...bendFilesFrom(files, f).keys()]))];
 
 // --- tsconfig ------------------------------------------------------------------
@@ -121,6 +135,13 @@ function extended(read: Files["read"], folder: string, name: string): string | u
   return bases.flatMap((base) => [base, `${base}.json`, join(base, "tsconfig.json")]).find((f) => read(f) !== undefined);
 }
 
+/** The tsconfig files a program is set up by, the folders they take sources from, and whether every one of them was found and read. */
+type Tsconfigs = { readonly files: readonly string[]; readonly folders: readonly string[]; readonly isComplete: boolean };
+
+/** The tsconfig files the app's TypeScript was set up by: the one it opened, and every one that extends or refers to, at any depth. */
+const tsconfigsOf = ({ read }: Pick<Files, "read">, config: string | undefined): Tsconfigs =>
+  config === undefined ? { files: [], folders: [], isComplete: true } : tsconfigsFrom(read, config);
+
 /** What one tsconfig says of where sources come from. */
 type Tsconfig = { readonly extends?: unknown; readonly include?: unknown; readonly files?: unknown; readonly references?: unknown; readonly compilerOptions?: unknown };
 
@@ -129,15 +150,14 @@ const readTsconfig = (read: Files["read"], file: string): Tsconfig | undefined =
   return typeof config === "object" && config !== null ? config : undefined;
 };
 
-/** The tsconfig files that the one in `folder` extends and refers to; undefined when one can't be found. */
-function linkedFrom(read: Files["read"], folder: string, config: Tsconfig): readonly string[] | undefined {
+/** The tsconfig files that the one in `folder` extends and refers to; undefined for each that can't be found. */
+function linkedFrom(read: Files["read"], folder: string, config: Tsconfig): readonly (string | undefined)[] {
   const bases = textsIn(config.extends).map((name) => extended(read, folder, name));
   const references = (Array.isArray(config.references) ? config.references : []).map((reference: unknown) => {
     const path = typeof reference === "object" && reference !== null && "path" in reference && typeof reference.path === "string" ? resolve(folder, reference.path) : undefined;
     return path === undefined ? undefined : [path, join(path, "tsconfig.json")].find((f) => read(f) !== undefined);
   });
-  const linked = [...bases, ...references];
-  return linked.every((f) => f !== undefined) ? linked : undefined;
+  return [...bases, ...references];
 }
 
 /** The folders the tsconfig in `folder` takes sources and ambient types from. `project` is the folder of the one TypeScript opened, which `${configDir}` stands for. */
@@ -155,21 +175,27 @@ function includedFrom(at: (path: string) => string, pattern: string): string {
   return SOURCE.test(pattern) ? dirname(at(pattern)) : at(pattern);
 }
 
-/** Every tsconfig that `first` extends or refers to, at any depth, itself included, and the folders they take sources from; undefined when one can't be found or read. */
-function tsconfigsFrom(read: Files["read"], first: string): { readonly files: readonly string[]; readonly folders: readonly string[] } | undefined {
+/** Every tsconfig that `first` extends or refers to, at any depth, itself included. */
+function tsconfigsFrom(read: Files["read"], first: string): Tsconfigs {
   const project = dirname(first);
   const folders: string[] = [];
   const seen = new Set<string>();
   const queue = [first];
+  let isComplete = true;
   for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
     if (seen.has(file)) continue;
     seen.add(file);
     const config = readTsconfig(read, file);
-    const linked = config && linkedFrom(read, dirname(file), config);
-    if (!linked) return undefined;
-    queue.push(...linked);
+    if (!config) {
+      isComplete = false;
+      continue;
+    }
+    const linked = linkedFrom(read, dirname(file), config);
+    const found = linked.filter((f) => f !== undefined);
+    isComplete &&= found.length === linked.length;
+    queue.push(...found);
     folders.push(...foldersOf(dirname(file), project, config));
   }
   // One that names no sources takes every one under its folder.
-  return { files: [...seen], folders: folders.length ? folders : [project] };
+  return { files: [...seen], folders: folders.length ? folders : [project], isComplete };
 }

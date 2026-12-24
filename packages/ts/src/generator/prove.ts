@@ -21,13 +21,12 @@ import {
   TRANSLATION_ALIASES,
   VENDORED_BEND_VERSION,
   type Disproof,
-  type Files,
   type FoundProof,
-  type InstalledBend,
   type Problem,
   type ProofChecker,
   type Searched,
 } from "@bend-bridge/core";
+import type { Files, InstalledBend } from "@bend-bridge/core/host";
 import { importsFrom, lemmaPool, statementsOf, type PlacedLibrary, type Write } from "./bend-side.ts";
 import { BuildError, listed } from "./build-error.ts";
 import type { Plan } from "./plan.ts";
@@ -95,7 +94,7 @@ export async function proveOwnLaws(tools: ProveTools, plan: Plan, lawsFile: stri
 export type Proven = { readonly found: readonly FoundProof[]; readonly status: string };
 
 /** Prove every law of the translation: keep the last build's proofs where nothing they rest on changed, else search. */
-export async function proveTranslation(tools: ProveTools, plan: Plan, { types, frontend }: AppReading, { laws }: Translation, libraries: readonly PlacedLibrary[]): Promise<Proven> {
+export async function proveTranslation(tools: ProveTools, plan: Plan, { types, frontend }: AppReading, { defs, laws }: Translation, libraries: readonly PlacedLibrary[]): Promise<Proven> {
   const { files, bend, write, log, steps } = tools;
   const { translation: paths, bendTypes, show } = plan;
   const imports = importsFrom(paths.module, bendTypes, libraries);
@@ -123,7 +122,7 @@ export async function proveTranslation(tools: ProveTools, plan: Plan, { types, f
   // A proof of the developer's imports the statements, so they are there before the search too.
   write(paths.laws, statements([]));
   const search = await withCheckers(tools, plan, imports, (checkers) =>
-    searchProofs({ files, found: paths.found, proofs: paths.proofs, laws, decls: declsByName(types), lemmas: lemmaPool(libraries), ...checkers }));
+    searchProofs({ files, found: paths.found, proofs: paths.proofs, laws, defs, decls: declsByName(types), lemmas: lemmaPool(libraries), ...checkers }));
   say(search.found.length - helperLaws(search.found).length, search.reused, search.owned);
   save(search.found);
   if (search.refuted.length) throw new BuildError(falseLaws(search.refuted, frontend.laws));

@@ -5,7 +5,6 @@
  *
  * @module
  */
-import { dirname, join } from "node:path";
 import {
   callsIn,
   declsByName,
@@ -22,31 +21,6 @@ import {
   type TypeSet,
 } from "@bend-bridge/core";
 import type { Frontend, Target } from "./read-functions.ts";
-
-/** Where a translation's files go, from the Bend types file, the codecs file and the config's `proofs`. */
-export type TranslationPaths = {
-  /** The translated Bend module, beside the Bend types (Bend import names allow no dots). */
-  readonly module: string;
-  /** The law statements, open. */
-  readonly laws: string;
-  /** The proofs bend-ts found. */
-  readonly found: string;
-  /** The developer's own proofs (the config's `proofs`), for laws the search can't prove. Optional; bend-ts never writes it. */
-  readonly proofs: string;
-  /** What the gate checks: it imports the found proofs and the developer's own. */
-  readonly entry: string;
-  /** The compiled module and its bindings, beside the codecs, without extension. */
-  readonly out: string;
-};
-
-export const translationPaths = (bendTypes: string, codecs: string, proofs: string): TranslationPaths => ({
-  module: join(dirname(bendTypes), "proven-ts.bend"),
-  laws: join(dirname(bendTypes), "laws-ts.bend"),
-  found: join(dirname(bendTypes), "proofs-ts.bend"),
-  proofs,
-  entry: join(dirname(bendTypes), "check-ts.bend"),
-  out: join(dirname(codecs), "proven"),
-});
 
 /** The translation, ready to write. */
 export type Translation = {

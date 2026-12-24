@@ -6,7 +6,9 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { basename, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { atMost, nodeBend } from "@bend-bridge/core";
+import { atMost } from "@bend-bridge/core";
+import { nodeBend } from "@bend-bridge/core/host";
+import type { FunctionReport } from "../src/generator/report.ts";
 import { cliOf, copyExampleOf, GENERATED_BEND, GENERATED_FOLDER, GENERATED_JSON, type Run } from "./checkout.ts";
 
 export const PKG = resolve(import.meta.dir, "..");
@@ -111,3 +113,6 @@ export function generated(dir: string): Record<string, string> {
   for (const f of files) if (existsSync(f)) out[relative(dir, f).replace(/\\/g, "/")] = readFileSync(f, "utf8");
   return out;
 }
+
+/** How many of a function's inputs the translation agreed on, or could not be asked about: those past the whole numbers compiled Bend holds, and those it ran out of call stack on. After a good build that is every input that stays exact. */
+export const agreedOrPastBend = ({ agreed, beyondBend, beyondStack }: FunctionReport["compared"]): number => agreed + beyondBend + beyondStack;

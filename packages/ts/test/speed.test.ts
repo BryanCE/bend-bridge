@@ -8,7 +8,8 @@ import { REPO, workCopy } from "./helpers.ts";
 /** What a build may take: bend starts, and seconds. */
 type Limit = { readonly starts: number; readonly seconds: number };
 const COLD: Limit = { starts: 12, seconds: 20 };
-const UNCHANGED: Limit = { starts: 0, seconds: 3 };
+/** The one start asks bend its version: a new bend has to run every step again. */
+const UNCHANGED: Limit = { starts: 1, seconds: 3 };
 
 /** What `built` took past `limit`, a line each: the starts with what each one was for. */
 const past = (built: MeasuredBuild, limit: Limit): string[] => [
@@ -25,8 +26,9 @@ test("a cold build starts bend a few times, however many proofs it tries", async
   expect(past(built, COLD)).toEqual([]);
 }, 600_000);
 
-test("a build with nothing changed starts no bend", async () => {
+test("a build with nothing changed asks bend its version, and nothing else", async () => {
   const built = await measureBuild(REPO, dir);
   expect(built.code).toBe(0);
+  expect(built.bend).toEqual(["version"]);
   expect(past(built, UNCHANGED)).toEqual([]);
 }, 600_000);

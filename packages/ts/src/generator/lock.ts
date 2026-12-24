@@ -1,20 +1,21 @@
 /**
  * The build's record, `bend-ts.lock.json`. It answers two questions about the last good build.
  *
- * - Is it still right? `inputs` and `outputs` have a hash of every file the proof depends on (the config, the types, the translated
- *   sources, the laws and proofs, every app file those take a declaration from, the Bend modules and what they import) and of every file
- *   it wrote. `bend-ts check` lists what changed there, so an app can't ship a proven module whose sources moved on.
+ * - Is it still right? `inputs` and `outputs` have a hash of every file the proof depends on (the config, the tsconfig files, the types, the
+ *   translated sources, the laws and proofs, every file of the app or a package those take a declaration from, the Bend modules and what they
+ *   import) and of every file it wrote, beside the versions of bend, bend-ts and TypeScript. `bend-ts check` lists what changed there, so an app can't ship a proven module whose sources moved on.
  * - May the next build skip work? `whole` covers everything the build could have looked at (`whole-inputs.ts`), so a build with the
  *   same one ends at once. `steps` has the key of each step that ran Bend, so a step with the same key keeps its result.
  *
  * @module
  */
-import { digestOfText, type Files } from "@bend-bridge/core";
+import { MISSING, type HashOf } from "./file-hashes.ts";
 
 /** The lock file's name, beside bend-ts.json. */
 export const LOCK_FILE = "bend-ts.lock.json";
 
-type Table = Readonly<Record<string, string>>;
+/** A hash for each file, by its path. */
+export type Table = Readonly<Record<string, string>>;
 
 /** Everything a build could have looked at: the files and the folders of sources, by path, and one digest of all that is in them and of every version and option. */
 export type Whole = { readonly files: readonly string[]; readonly folders: readonly string[]; readonly digest: string };
@@ -23,6 +24,8 @@ export type Whole = { readonly files: readonly string[]; readonly folders: reado
 export type Lock = {
   readonly bend: string;
   readonly bendTs: string;
+  /** The version of the app's TypeScript, whose types the build read. */
+  readonly typescript: string;
   /** What the build said of its laws, for a build that finds nothing to do. */
   readonly proofStatus: string;
   readonly inputs: Table;
@@ -33,12 +36,9 @@ export type Lock = {
   readonly whole?: Whole;
 };
 
-/** The hash of each file's text, by its path as `show` has it. A missing file hashes as "missing". */
-export const hashesOf = (read: Files["read"], paths: Iterable<string>, show: (f: string) => string): Table =>
-  Object.fromEntries([...new Set(paths)].sort().map((f) => {
-    const text = read(f);
-    return [show(f), text === undefined ? "missing" : digestOfText(text)];
-  }));
+/** What `hashOf` gives for each file, asked side by side, by its path as `show` has it. */
+export const hashesOf = async (hashOf: HashOf, paths: Iterable<string>, show: (f: string) => string): Promise<Table> =>
+  Object.fromEntries(await Promise.all([...new Set(paths)].sort().map(async (f) => [show(f), await hashOf(f)] as const)));
 
 /** The lock file's text. `whole` lists every file of the program, so it takes one line. */
 export function lockText({ whole, ...record }: Lock): string {
@@ -60,21 +60,22 @@ export function parseLock(text: string): Lock | undefined {
     return undefined;
   }
   if (!isRecord(raw)) return undefined;
-  const { bend, bendTs, proofStatus, inputs, outputs, steps, whole } = raw;
-  if (typeof bend !== "string" || typeof bendTs !== "string" || typeof proofStatus !== "string" || !isTable(inputs) || !isTable(outputs) || !isTable(steps)) return undefined;
+  const { bend, bendTs, typescript, proofStatus, inputs, outputs, steps, whole } = raw;
+  if (typeof bend !== "string" || typeof bendTs !== "string" || typeof typescript !== "string" || typeof proofStatus !== "string" || !isTable(inputs) || !isTable(outputs) || !isTable(steps)) return undefined;
   if (whole !== undefined && !isWhole(whole)) return undefined;
-  return { bend, bendTs, proofStatus, inputs, outputs, steps, ...(whole && { whole }) };
+  return { bend, bendTs, typescript, proofStatus, inputs, outputs, steps, ...(whole && { whole }) };
 }
 
 /** What differs between the last build's lock and now: each changed, added or removed entry, as a line. */
-export function lockChanges(last: Lock, now: Pick<Lock, "bend" | "bendTs" | "inputs" | "outputs">): string[] {
+export function lockChanges(last: Lock, now: Pick<Lock, "bend" | "bendTs" | "typescript" | "inputs" | "outputs">): string[] {
   const out: string[] = [];
   if (last.bend !== now.bend) out.push(`bend changed: ${last.bend} -> ${now.bend}`);
   if (last.bendTs !== now.bendTs) out.push(`bend-ts changed: ${last.bendTs} -> ${now.bendTs}`);
+  if (last.typescript !== now.typescript) out.push(`TypeScript changed: ${last.typescript} -> ${now.typescript}`);
   for (const [kind, a, b] of [["input", last.inputs, now.inputs], ["output", last.outputs, now.outputs]] as const) {
     for (const f of new Set([...Object.keys(a), ...Object.keys(b)])) {
       if (a[f] === b[f]) continue;
-      out.push(a[f] === undefined ? `new ${kind}: ${f}` : b[f] === undefined ? `${kind} gone: ${f}` : b[f] === "missing" ? `${kind} deleted: ${f}` : `${kind} changed: ${f}`);
+      out.push(a[f] === undefined ? `new ${kind}: ${f}` : b[f] === undefined ? `${kind} gone: ${f}` : b[f] === MISSING ? `${kind} deleted: ${f}` : `${kind} changed: ${f}`);
     }
   }
   return out;

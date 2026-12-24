@@ -33,8 +33,12 @@ export type TsProject = {
   readonly inApp: (declaration: NodeHandle | undefined) => Promise<Node | undefined>;
   /** The node a declaration is, where the developer keeps its file in the app, a declaration file included: not TypeScript's own, nor an installed package's. */
   readonly inOwnFile: (declaration: NodeHandle) => Promise<Node | undefined>;
+  /** The node a declaration is, where a package has its file: not TypeScript's own, nor one the developer keeps in the app. */
+  readonly inPackage: (declaration: NodeHandle) => Promise<Node | undefined>;
   /** These files, parsed, in the order given. TypeScript sends a whole file for each, so ask only for those whose text says they matter. */
   readonly parsed: (files: readonly AppFile[]) => Promise<readonly SourceFile[]>;
+  /** A file the project doesn't have, parsed from its text alone. */
+  readonly parsedAlone: (file: AppFile) => Promise<SourceFile>;
 };
 
 /** Whether the file at `path` is in an installed package. */
@@ -44,7 +48,7 @@ const isInstalled = (path: string): boolean => /[\\/]node_modules[\\/]/.test(pat
 const isAppSource = (name: string): boolean => !isInstalled(name) && !/\.d\.[cm]?ts$/.test(name);
 
 /** Which of the program's files a declaration is in. A declaration's node comes with its whole file, and TypeScript's own are large, so its path is asked about first. */
-const placesIn = (program: Program, isAppFile: TsProject["isAppFile"]): Pick<TsProject, "isInLib" | "inApp" | "inOwnFile"> => {
+const placesIn = (program: Program, isAppFile: TsProject["isAppFile"]): Pick<TsProject, "isInLib" | "inApp" | "inOwnFile" | "inPackage"> => {
   const fetched = new Map<string, Promise<Node | undefined>>();
   /** The node `declaration` is. The first one asked for in a file fetches it, and the others wait for that: TypeScript's client would fetch it for each. */
   const nodeOf = async (declaration: NodeHandle): Promise<Node | undefined> => {
@@ -66,6 +70,10 @@ const placesIn = (program: Program, isAppFile: TsProject["isAppFile"]): Pick<TsP
       if (own || isInstalled(declaration.path)) return own;
       const file = await program.getSourceFileMetadataByPath(declaration.path);
       return file?.isDefaultLibrary || file?.isFromExternalLibrary ? undefined : nodeOf(declaration);
+    },
+    inPackage: async (declaration) => {
+      const file = await program.getSourceFileMetadataByPath(declaration.path);
+      return file && !file.isDefaultLibrary && (file.isFromExternalLibrary || isInstalled(declaration.path)) ? nodeOf(declaration) : undefined;
     },
   };
 };
@@ -93,6 +101,7 @@ export async function withProject<R>(at: string, tsc: string | undefined, read: 
       isAppFile,
       ...placesIn(program, isAppFile),
       parsed: async (files) => (await Promise.all(files.map(({ fileName }) => program.getSourceFile(fileName)))).filter((file) => file !== undefined),
+      parsedAlone: async ({ fileName, text }) => (await api.createSourceFile(fileName, text)).sourceFile,
     });
   } finally {
     await api.close();
