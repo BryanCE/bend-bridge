@@ -6,6 +6,7 @@
 import { basename, dirname, join } from "node:path";
 import { atMost } from "../at-most.ts";
 import { readBendOutcome } from "../bend-failure.ts";
+import { freshName } from "../bend-names.ts";
 import { checksAtOnce } from "../bend.ts";
 import type { BendLaw } from "../bend-term.ts";
 import type { FoundProof } from "../proof.ts";
@@ -40,12 +41,19 @@ function sidesOf(equality: string): Pick<OpenGoal, "expected" | "observed" | "ty
   return undefined;
 }
 
-/** A law no def proves by chance, to ask Bend for a type with: it refuses a name alone as its proof, and prints the name's type. */
-const unprovable = (proven: readonly FoundProof[]): BendLaw => {
-  const taken = new Set(proven.map(({ law }) => law.name));
-  let name = "type_of";
-  while (taken.has(name)) name += "_";
-  return { doc: [], name, params: [], given: [], lhs: { t: "lit", text: "0n" }, rhs: { t: "lit", text: "1n" }, type: "Nat" };
+/**
+ * Types by what `check` says. Bend has no command for one, but prints the type of all that is in scope where it refuses a proof. So the term gets a name, in a proof of a law
+ * that no proof holds for.
+ */
+export const typesBy = (check: ProofChecker["check"]): ProofChecker["typeOf"] => async (term, scope, proven) => {
+  const local = freshName("term", new Set(scope.map((p) => p.name)));
+  const law: BendLaw = {
+    doc: [], name: freshName("type_of", new Set(proven.map((p) => p.law.name))), params: scope, given: [],
+    lhs: { t: "lit", text: "0n" }, rhs: { t: "lit", text: "1n" }, type: "Nat",
+  };
+  // Without the `;` the `{` of the next line would go with a name at the end of this one.
+  const answer = await check(law, [`  ${local} = ${term};`, "  {==}"], proven);
+  return answer.kind === "refused" && answer.outcome.kind === "mismatch" ? answer.outcome.context.find(({ name }) => name === local)?.type : undefined;
 };
 
 /** Checks each attempt with the installed Bend, as many at once as the machine takes. */
@@ -93,10 +101,7 @@ export function openBendChecker(input: CheckerInput): ProofChecker {
       }
       return { kind: "goals", goals };
     },
-    typeOf: async (name, proven) => {
-      const answer = await check(unprovable(proven), [`  ${name}`], proven);
-      return answer.kind === "refused" && answer.outcome.kind === "wrong-proof" ? answer.outcome.observed : undefined;
-    },
+    typeOf: typesBy(check),
     close: () => Promise.resolve(),
   };
 }

@@ -4,7 +4,7 @@
  * @module
  */
 import type { BendOutcome } from "./bend-failure.ts";
-import type { BendLaw } from "./bend-term.ts";
+import type { BendLaw, Param } from "./bend-term.ts";
 import type { TranslationImports } from "./emit-translation.ts";
 import type { FoundProof } from "./proof.ts";
 import type { Files, StartBend } from "./workspace.ts";
@@ -32,8 +32,8 @@ export type ProofChecker = {
   readonly check: (law: BendLaw, body: readonly string[], proven: readonly FoundProof[]) => Promise<CheckAnswer>;
   /** What each `?TODO` in `body` still has to prove, all from one check. */
   readonly goals: (law: BendLaw, body: readonly string[], proven: readonly FoundProof[]) => Promise<GoalsAnswer>;
-  /** The type of a def, lemma or proven law as Bend prints it; undefined when there is none of that name. */
-  readonly typeOf: (name: string, proven: readonly FoundProof[]) => Promise<string | undefined>;
+  /** The type of `term`, one line, over the variables in `scope`, as Bend prints it: computed. Undefined where Bend infers none: it knows no name in it, or it is a value such as `Nil{}`, which has many types. */
+  readonly typeOf: (term: string, scope: readonly Param[], proven: readonly FoundProof[]) => Promise<string | undefined>;
   readonly close: () => Promise<void>;
 };
 

@@ -2,16 +2,17 @@
 import { cpSync, mkdtempSync, readdirSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { LIST_BEND_PATH, NAT_BEND_PATH, nodeFiles, startNodeBend, STRING_BEND_PATH, type CheckerInput } from "../../src/index.ts";
+import { bendLibrary, shippedPath, type CheckerInput } from "../../src/index.ts";
+import { nodeBend, nodeFiles } from "../../src/host.ts";
 
 export const files = nodeFiles(process.platform);
-export const installed = startNodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+export const installed = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }).run;
 
 /** A new folder with the Bend files of `folders`, each in this folder, and the libraries they import. */
 export function moduleFolder(...folders: readonly string[]): string {
   const folder = mkdtempSync(join(tmpdir(), "bend-checker-"));
   for (const from of folders) for (const file of readdirSync(join(import.meta.dir, from))) cpSync(join(import.meta.dir, from, file), join(folder, file));
-  for (const library of [NAT_BEND_PATH, STRING_BEND_PATH, LIST_BEND_PATH]) cpSync(library, join(folder, library.slice(library.lastIndexOf("/") + 1)));
+  for (const library of [bendLibrary("lemmas"), bendLibrary("strings"), bendLibrary("lists")]) cpSync(shippedPath(library), join(folder, library.file));
   return folder;
 }
 

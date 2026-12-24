@@ -64,6 +64,11 @@ describe("Bend's output as text", () => {
     });
   });
 
+  test("a variable that another of the same name hides is not one of them", () => {
+    const hidden = sample.replace("- c : T.Color", "- c  : Nat (shadowed)\n- h1 : {c == 0n : Nat} (shadowed)\n- c  : T.Color\n- h1 : {f(\" (shadowed)\") == c : T.Color}");
+    expect(readBendOutcome(hidden)).toEqual({ ...read, context: [{ name: "c", type: "T.Color" }, { name: "h1", type: "{f(\" (shadowed)\") == c : T.Color}" }] });
+  });
+
   const SORRY = "Sorry - this is a mismatch between the TypeScript implementation, and the formalized BendTT kernel. Your proofs may or may not be correct, and we cannot validate them yet. This will be addressed in a future update. Meanwhile, feel free to open an issue to report this bug.";
 
   test.each([
@@ -114,6 +119,7 @@ describe("two sides that can never be equal", () => {
     ["two successors", "1n+a", "2n+b"],
     ["equal sides", "Paid{1n}", "Paid{1n}"],
     ["text no term is read from", "a => Red{}", "Green{}"],
+    ["two types, where one may have the other's variable", "Box{List<&2, A>}", "Box{List<&2, Nat>}"],
   ])("not for %s", (_, a, b) => expect(never(a, b)).toBe(false));
 });
 
@@ -180,6 +186,14 @@ describe("with the bend binary", () => {
       "      {==}",
     );
     expect(outcome).toEqual({ kind: "mismatch", expected: "x", observed: "c", context: [{ name: "x", type: "T.Color" }, { name: "y", type: "Nat" }, { name: "c", type: "T.Color" }], def: "arm", line: 16 });
+  }, T);
+
+  test("a variable an arm hides is left out, whichever of the two that is", async () => {
+    const { out, outcome } = await run("hidden.bend", "law hidden:", "  for b: T.Box", "  for c: T.Color", "  {b == T.Full{c, 0n} : T.Box}", "def hidden(b, c):", "  match b:", "    case T.Full{c, size}:", "      {==}", "    case T.Empty{}:", "      {==}");
+    expect(out).toContain(" : T.Color (shadowed)\n");
+    expect(outcome).toMatchObject({ kind: "mismatch" });
+    const context = "context" in outcome ? outcome.context : [];
+    expect(context.map(({ name, type }) => `${name}: ${type}`).toSorted()).toEqual(["c: T.Color", "size: Nat"]);
   }, T);
 
   test("a law used where it states something else gives both statements and its line", async () => {

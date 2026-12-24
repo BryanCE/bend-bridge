@@ -9,6 +9,7 @@ import type { BendLaw } from "../bend-term.ts";
 import { emitAttempt } from "../emit-translation.ts";
 import type { FoundProof } from "../proof.ts";
 import type { CheckAnswer, CheckerInput, GoalsAnswer } from "../proof-checker.ts";
+import { oncePer } from "../remember.ts";
 import type { AttemptText } from "./loaded-book.ts";
 
 /** The file an attempt goes by in what Bend prints. */
@@ -23,8 +24,6 @@ export type Layout = {
   /** What every attempt starts with. */
   readonly imports: string;
   readonly attempt: (law: BendLaw, body: readonly string[], proven: readonly FoundProof[]) => Attempt;
-  /** The text of each proven law with its proof. */
-  readonly proven: (proven: readonly FoundProof[]) => Omit<AttemptText, "tried">;
 };
 
 const linesOf = (text: string): number => text.split("\n").length - 1;
@@ -38,21 +37,14 @@ export function layoutOf({ folder, module, imports }: Pick<CheckerInput, "folder
     return [text.slice(0, cut), text.slice(cut)];
   };
   const [head] = parts({ doc: [], name: "", params: [], given: [], lhs: { t: "lit", text: "" }, rhs: { t: "lit", text: "" }, type: "" }, []);
-  const printed = new WeakMap<FoundProof, string>();
-  const provenText = (proof: FoundProof): string => {
-    // An empty line comes before the next law.
-    const text = printed.get(proof) ?? `${parts(proof.law, proof.body)[1]}\n`;
-    printed.set(proof, text);
-    return text;
-  };
-  const proven: Layout["proven"] = (laws) => ({ head: linesOf(head), proven: laws.map(provenText) });
+  // An empty line comes before the next law.
+  const provenText = oncePer((proof: FoundProof): string => `${parts(proof.law, proof.body)[1]}\n`);
   return {
     entry: join(folder, ATTEMPT_FILE),
     imports: head,
-    proven,
     attempt: (law, body, laws) => {
       const [own, tried] = parts(law, body);
-      return { ...proven(laws), imports: own, tried, name: `${TRANSLATION_ALIASES.laws}.${law.name}` };
+      return { head: linesOf(head), proven: laws.map(provenText), imports: own, tried, name: `${TRANSLATION_ALIASES.laws}.${law.name}` };
     },
   };
 }

@@ -20,7 +20,6 @@ export type LoadedBook = {
   readonly check: (attempt: AttemptText) => CheckAnswer;
   /** What each `?TODO` in the def `name` still has to prove. */
   readonly goals: (attempt: AttemptText, name: string) => GoalsAnswer;
-  readonly typeOf: (name: string, attempt: Omit<AttemptText, "tried">) => string | undefined;
 };
 
 /** Declarations Bend accepted, never changed: a check works on a copy. `trusted` has the names in it that rely on `@unsafe` or foreign code, `isBroken` whether one outside Base does. */
@@ -65,13 +64,12 @@ function placeOf({ file, beg }: Span): { readonly line: number; readonly column:
   return { line: before.split("\n").length, column: beg - before.lastIndexOf("\n") };
 }
 
-/** What is in scope, as Bend prints it under `Context:`. */
+/** What a proof can name there, as Bend prints it under `Context:`. */
 function scopeOf(book: Book, ctx: Ctx, file: File | undefined): OpenGoal["context"] {
   const names = ctx_scope(ctx);
-  return pmap_to_array(ctx).toSorted(([a], [b]) => a - b).map(([at, { k: name, T }]) => ({
-    name,
-    type: `${expr_show(book, T, names.slice(0, at), file)}${names.lastIndexOf(name) === at ? "" : " (shadowed)"}`,
-  }));
+  return pmap_to_array(ctx).toSorted(([a], [b]) => a - b).flatMap(([at, { k: name, T }]) =>
+    // A proof can't name a variable that a later one of the same name hides.
+    names.lastIndexOf(name) === at ? [{ name, type: expr_show(book, T, names.slice(0, at), file) }] : []);
 }
 
 /** `al` with nothing but its own names, as Bend makes one: Bend asks whether a name is `in` it, and any other object has a `toString`. */
@@ -206,14 +204,6 @@ export function loadBook(sources: Sources): LoadedBook | Refused {
       book.tlds[name] = { ...def, v: null };
       const goals = holesIn(book, def.e).map((hole) => goalAt(book, hole));
       return goals.every((goal) => goal !== undefined) ? { kind: "goals", goals } : todo(book.hols);
-    },
-    typeOf: (name, attempt) => {
-      const known = after(attempt);
-      const [, alias = "", rest = ""] = /^(\w+)\.(.+)$/.exec(name) ?? [];
-      const ns = al[alias];
-      const def = known && ((ns === undefined ? undefined : known.book.tlds[`${ns}:${rest}`]) ?? known.book.tlds[name]);
-      // A template has a type only once it is given its arguments.
-      return known && def?.$ === "Def" && def.x === 0 ? expr_show(known.book, def.T, [], { str: "", ns: "", al }) : undefined;
     },
   };
 }

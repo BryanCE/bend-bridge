@@ -7,7 +7,7 @@ import { Worker } from "node:worker_threads";
 import { atMost } from "../at-most.ts";
 import type { CheckerInput, ProofChecker } from "../proof-checker.ts";
 import { fromBody, layoutOf } from "./attempt.ts";
-import { openBendChecker } from "./bend-checker.ts";
+import { openBendChecker, typesBy } from "./bend-checker.ts";
 import { sourcesOf } from "./sources.ts";
 import type { Question, Reply } from "./worker.ts";
 
@@ -25,28 +25,41 @@ const CLOSED = "bend-bridge: this checker is closed";
 /** The thread's file: TypeScript in this repo, JavaScript once built. */
 const WORKER = new URL(import.meta.url.endsWith(".ts") ? "./worker.ts" : "./worker.js", import.meta.url);
 
-/** A running thread. `ask` gives undefined where it has no answer in time, or died. Only one question may be open. */
+/** Starts the thread, whose code is `worker.ts`. */
+export const startWorker = (): Worker => new Worker(WORKER, { resourceLimits: RESOURCES });
+
+/** A running thread. `ask` gives undefined where it has no answer in time, or died, and throws where the thread's own code can't run. Only one question may be open. */
 type Thread = { readonly ask: (question: Question, limit: number) => Promise<Reply | undefined>; readonly stop: () => Promise<void> };
 
-function startThread(): Thread {
-  const worker = new Worker(WORKER, { resourceLimits: RESOURCES });
+function threadOf(worker: Worker): Thread {
   let isDead = false;
+  let hasAnswered = false;
+  /** Set where the thread failed before its first answer. A broken install must say so: the installed Bend would hide it, and only be slow. */
+  let broken: Error | undefined;
   let answer: ((reply: Reply | undefined) => void) | undefined;
   const settle = (reply: Reply | undefined): void => answer?.(reply);
   const die = (): void => {
     isDead = true;
     settle(undefined);
   };
-  worker.on("message", settle);
-  worker.on("error", die);
+  worker.on("message", (reply: Reply) => {
+    hasAnswered = true;
+    settle(reply);
+  });
+  worker.on("error", (error) => {
+    const isFull = "code" in error && error.code === "ERR_WORKER_OUT_OF_MEMORY";
+    if (!hasAnswered && !isFull) broken = new Error(`bend-bridge: the thread that runs Bend's checker could not start: ${error.message}`, { cause: error });
+    die();
+  });
   worker.on("exit", die);
   return {
-    ask: (question, limit) => new Promise((resolve) => {
+    ask: (question, limit) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => settle(undefined), limit);
       answer = (reply) => {
         clearTimeout(timer);
         answer = undefined;
-        resolve(reply);
+        if (broken) reject(broken);
+        else resolve(reply);
       };
       if (isDead) die();
       else worker.postMessage(question);
@@ -59,9 +72,9 @@ function startThread(): Thread {
 
 /**
  * Checks each attempt with the checker this package ships (`vendor/bend`), one at a time. Where that has no answer (its stack was too small, it took longer than the limit, its
- * thread died) a new thread is started for the next one, and the installed Bend is asked, once.
+ * thread died) a new thread is started for the next one, and the installed Bend is asked, once. `start` starts each thread.
  */
-export function openLoadedChecker(input: CheckerInput): ProofChecker {
+export function openLoadedChecker(input: CheckerInput, start: () => Worker = startWorker): ProofChecker {
   const { files, limit } = input;
   const layout = layoutOf(input);
   const installed = openBendChecker(input);
@@ -97,29 +110,26 @@ export function openLoadedChecker(input: CheckerInput): ProofChecker {
     if (!isRead) sources = sourcesOf(files, layout.entry, layout.imports);
     isRead = true;
     if (!sources) return undefined;
-    thread ??= startThread();
+    thread ??= threadOf(start());
     opened ??= await answerOf(thread, { kind: "open", sources }, Math.max(limit, OPENING));
     // Imports it had no answer for once would stop every thread.
     if (!opened) sources = undefined;
     return opened?.kind === "ready" ? answerOf(thread, question, limit) : opened;
   });
 
+  const check: ProofChecker["check"] = async (law, body, proven) => {
+    const attempt = layout.attempt(law, body, proven);
+    const reply = await ask({ kind: "check", attempt });
+    return reply?.kind === "accepted" || reply?.kind === "refused" ? fromBody(attempt, reply) : installed.check(law, body, proven);
+  };
   return {
-    check: async (law, body, proven) => {
-      const attempt = layout.attempt(law, body, proven);
-      const reply = await ask({ kind: "check", attempt });
-      return reply?.kind === "accepted" || reply?.kind === "refused" ? fromBody(attempt, reply) : installed.check(law, body, proven);
-    },
+    check,
     goals: async (law, body, proven) => {
       const attempt = layout.attempt(law, body, proven);
       const reply = await ask({ kind: "goals", attempt, name: attempt.name });
       return reply?.kind === "goals" || reply?.kind === "refused" ? fromBody(attempt, reply) : installed.goals(law, body, proven);
     },
-    typeOf: async (name, proven) => {
-      const reply = await ask({ kind: "typeOf", name, attempt: layout.proven(proven) });
-      if (reply?.kind === "refused") return undefined;
-      return reply?.kind === "type" ? reply.type : installed.typeOf(name, proven);
-    },
+    typeOf: typesBy(check),
     close: async () => {
       isClosed = true;
       await stop();

@@ -12,13 +12,11 @@ import type { Sources } from "./sources.ts";
 export type Question =
   | { readonly kind: "open"; readonly sources: Sources }
   | { readonly kind: "check"; readonly attempt: AttemptText }
-  | { readonly kind: "goals"; readonly attempt: AttemptText; readonly name: string }
-  | { readonly kind: "typeOf"; readonly attempt: Omit<AttemptText, "tried">; readonly name: string };
+  | { readonly kind: "goals"; readonly attempt: AttemptText; readonly name: string };
 
 /** What it answers: to `open` that it is ready, or why Bend refuses the imports, and so every attempt. `lost` says nothing of what was asked: the checker itself failed, as where its stack was too small. */
 export type Reply =
   | { readonly kind: "ready" }
-  | { readonly kind: "type"; readonly type: string | undefined }
   | { readonly kind: "lost"; readonly why: string }
   | CheckAnswer
   | GoalsAnswer;
@@ -37,7 +35,6 @@ function answerer(): (question: Question) => Reply {
     switch (question.kind) {
       case "check": return book.check(question.attempt);
       case "goals": return book.goals(question.attempt, question.name);
-      case "typeOf": return { kind: "type", type: book.typeOf(question.name, question.attempt) };
     }
   };
 }

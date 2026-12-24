@@ -5,7 +5,7 @@
  */
 import { childrenOf, natOf, readTerm, type Term } from "./bend-read.ts";
 
-/** What Bend wanted and what it got, the variables in scope, and where: the def, and the line of the file. */
+/** What Bend wanted and what it got, the variables a proof can name there, and where: the def, and the line of the file. */
 export type Refusal = { readonly expected: string; readonly observed: string; readonly context: readonly { readonly name: string; readonly type: string }[]; readonly def: string; readonly line: number };
 
 /** What Bend said about a file. */
@@ -55,6 +55,12 @@ function entriesOf(section: string): (readonly [name: string, said: string])[] {
   });
 }
 
+/** What Bend adds to the type of a variable that a later one of the same name hides. */
+const SHADOWED = " (shadowed)";
+
+/** The variables in a `Context:` section, each name once: a proof can't name a shadowed one, and what is known of it isn't known of the variable that has its name. */
+const scopeIn = (section: string): Refusal["context"] => entriesOf(section).flatMap(([name, type]) => (type.endsWith(SHADOWED) ? [] : [{ name, type }]));
+
 /**
  * A refused proof. A type error or an unknown name prints `expected` and `observed` too: it is
  * neither the two sides of an equality nor a place where an equality had to be proven.
@@ -69,7 +75,7 @@ function readRefusal(output: string): BendOutcome | undefined {
   const line = MARKED_LINE.exec(source)?.[1];
   if (expected === undefined || observed === undefined || line === undefined) return undefined;
   const kind = SIDES.test(source) ? "mismatch" : expected.startsWith("{") ? "wrong-proof" : undefined;
-  return kind && { kind, expected, observed, context: entriesOf(context).map(([name, type]) => ({ name, type })), def, line: Number(line) };
+  return kind && { kind, expected, observed, context: scopeIn(context), def, line: Number(line) };
 }
 
 /** Read what Bend printed for one file. Text of no known shape is `other`. */
@@ -101,12 +107,15 @@ function boundOf(x: Term): { readonly least: number; readonly exact: boolean } |
 /** The constructor a value starts with; undefined for a variable, a call and a literal. */
 const headOf = (x: Term): string | undefined => (x.t === "ctor" ? x.ctor : x.t === "cons" ? "Con" : undefined);
 
+/** Whether a literal's text is a type, such as `List<&2, A>`, which may have a variable in it. */
+const isType = (text: string): boolean => /^[A-Za-z_]/.test(text);
+
 /** Whether two finished terms differ at a place where both have a constructor or a literal. */
 function differ(a: Term, b: Term): boolean {
   const [m, n] = [boundOf(a), boundOf(b)];
   if (m && n) return (m.exact && m.least < n.least) || (n.exact && n.least < m.least);
   // Bend prints one value one way, so literals that read differently are different values.
-  if (a.t === "lit" && b.t === "lit") return a.text !== b.text;
+  if (a.t === "lit" && b.t === "lit") return a.text !== b.text && !isType(a.text) && !isType(b.text);
   const [head, other] = [headOf(a), headOf(b)];
   if (head === undefined || other === undefined) return false;
   const others = childrenOf(b);

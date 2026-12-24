@@ -88,7 +88,7 @@ class TermReader {
     const n = SUCC.exec(token)?.[1];
     if (n !== undefined) {
       const rest = this.term();
-      return rest && plus(Number(n), rest);
+      return rest && Number.isSafeInteger(Number(n)) ? plus(Number(n), rest) : undefined;
     }
     if (LITERAL.test(token)) return { t: "lit", text: token };
     return NAME.test(token) ? this.#named(token) : undefined;
@@ -172,14 +172,17 @@ export const showTerm = oncePer((x: Term): string => {
 
 // --- rewriting -----------------------------------------------------------------
 
-/** The value of a `Nat` literal; undefined for any other term. */
-export const natOf = (x: Term): number | undefined => (x.t === "lit" && /^\d+n$/.test(x.text) ? Number.parseInt(x.text, 10) : undefined);
+/** The value of a `Nat` literal; undefined for any other term, and for a number too large to be exact here. */
+export function natOf(x: Term): number | undefined {
+  const nat = x.t === "lit" && /^\d+n$/.test(x.text) ? Number.parseInt(x.text, 10) : undefined;
+  return Number.isSafeInteger(nat) ? nat : undefined;
+}
 
 /** `x` plus `n`, as one literal or one `succ`. */
 function plus(n: number, x: Term): Term {
   if (x.t === "succ") return plus(n + x.n, x.rest);
   const nat = natOf(x);
-  if (nat !== undefined) return { t: "lit", text: `${nat + n}n` };
+  if (nat !== undefined && Number.isSafeInteger(nat + n)) return { t: "lit", text: `${nat + n}n` };
   return n === 0 ? x : { t: "succ", n, rest: x };
 }
 
@@ -384,14 +387,13 @@ export function valuesAt(pattern: Pattern, x: Term): ReadonlyMap<string, Term> |
   return values && new Map(pattern.params.map((name) => [name, values.get(name)!]));
 }
 
-/** The heads each of a list of lemmas needs a term to have. */
-const headsOfEach = oncePer((lemmas: readonly Lemma[]) => lemmas.map((lemma) => factsOf(lemma).heads));
-
-/** Those of `lemmas` that may rewrite one of `sides` of `goal`, in order: every head of the left side is there. The one place to ask before trying each. */
+/** Those of `lemmas` that may rewrite one of `sides` of `goal`, in order: every head of the left side is there. */
 export function lemmasFor(lemmas: readonly Lemma[], goal: Goal, sides: readonly Side[]): readonly Lemma[] {
-  const needed = headsOfEach(lemmas);
   const there = sides.map((side) => goal[side]);
-  return lemmas.filter((_, i) => there.some((x) => mayHave(x, needed[i]!)));
+  return lemmas.filter((lemma) => {
+    const { heads } = factsOf(lemma);
+    return there.some((x) => mayHave(x, heads));
+  });
 }
 
 /** Where a lemma rewrites a term, by the lemma and then the term: the first place its left side is that the rewrite would change, with the terms there before and after. */
@@ -413,10 +415,10 @@ export function rewriteWith(lemma: Lemma, goal: Goal, side: Side): Rewrite | und
   if (!place) return undefined;
   const { values, said: { at, to }, put } = place;
   const written = (): string => {
-      // `%e : P` with `e : {a == b : T}` turns a goal `P[b]` into `P[a]`, so the lemma is used right to left.
-      const fact = `${lemma.name}(${lemma.params.map((name) => showTerm(values.get(name)!)).join(", ")})`;
-      const { lhs, rhs, type }: Goal = { ...goal, [side]: put(HOLE) };
-      return `%Equal.sym(${withValues(lemma.type, values)}, ${showTerm(at)}, ${showTerm(to)}, ${fact}) : {${showTerm(lhs)} == ${showTerm(rhs)} : ${type}}`;
+    // `%e : P` with `e : {a == b : T}` turns a goal `P[b]` into `P[a]`, so the lemma is used right to left.
+    const fact = `${lemma.name}(${lemma.params.map((name) => showTerm(values.get(name)!)).join(", ")})`;
+    const { lhs, rhs, type }: Goal = { ...goal, [side]: put(HOLE) };
+    return `%Equal.sym(${withValues(lemma.type, values)}, ${showTerm(at)}, ${showTerm(to)}, ${fact}) : {${showTerm(lhs)} == ${showTerm(rhs)} : ${type}}`;
   };
   let line: string | undefined;
   return { goal: { ...goal, [side]: put(to) }, get line() { return (line ??= written()); } };
@@ -456,7 +458,7 @@ const readStatement = oncePerText((statement): Omit<Lemma, "name"> | undefined =
 });
 
 /** The lemmas {@link printedLemma} has read of each statement, by name: the same one each time, so what is kept of a lemma is kept. */
-const lemmasSaying = oncePer((_statement: Omit<Lemma, "name">) => new Map<string, Lemma>());
+const lemmasSaying = oncePer((statement: Omit<Lemma, "name">) => oncePerText((name): Lemma => ({ name, ...statement })));
 
 /**
  * The lemma `name` from its statement as Bend prints it, e.g. `@+a:Nat -> {Cmp.is_gt(Nat.cmp(a, a)) == False{} : Bool}`: its sides
@@ -464,11 +466,7 @@ const lemmasSaying = oncePer((_statement: Omit<Lemma, "name">) => new Map<string
  */
 export function printedLemma(name: string, statement: string): Lemma | undefined {
   const read = readStatement(statement);
-  if (!read) return undefined;
-  const lemmas = lemmasSaying(read);
-  const lemma = lemmas.get(name) ?? { name, ...read };
-  lemmas.set(name, lemma);
-  return lemma;
+  return read && lemmasSaying(read)(name);
 }
 
 /** What the name of a law meant as a rewrite holds, as in `Nat.lemma.gt_self`. A lemma file's other laws are steps for its own proofs. */

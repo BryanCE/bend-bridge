@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { nodeBend } from "../src/bend.ts";
 import { readBendOutcome } from "../src/bend-failure.ts";
-import { lemmasOf, printedLemma, readTerm, rewriteWith, showTerm, type Goal, type Lemma, type Side, type Term } from "../src/bend-read.ts";
+import { lemmasOf, natOf, printedLemma, readTerm, rewriteWith, showTerm, type Goal, type Lemma, type Side, type Term } from "../src/bend-read.ts";
 
 const T = { timeout: 600_000 };
 const NAT_BEND_PATH = fileURLToPath(new URL("../bend/nat.bend", import.meta.url));
@@ -61,7 +61,7 @@ describe("a term as text", () => {
     expect(read("f(\"s\")")).toEqual({ t: "call", fn: "f", args: [{ t: "lit", text: "\"s\"" }] });
   });
 
-  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "()", "(a, b", "- 1.5", "(x + 1 : U32)", "List<&2, Nat", "List<&2 Nat>"])("%p isn't read", (text) => {
+  test.each(["", "f(a", "f(a))", "T.Paid{a", "[a, b", "(a", "a)", "f(a]", "\"open", "f(a,)", "f(a b)", "a <>", "1n+", "x => x", "()", "(a, b", "- 1.5", "f(a^0)", "99999999999999999999n+a", "(x + 1 : U32)", "List<&2, Nat", "List<&2 Nat>"])("%p isn't read", (text) => {
     expect(readTerm(text)).toBeUndefined();
   });
 });
@@ -75,6 +75,12 @@ describe("terms as Bend builds them", () => {
   test("a number above another is one step, however it is written", () => {
     expect(read("1n+2n+a")).toEqual(read("3n+a"));
     expect(read("1n+2n")).toEqual(read("3n"));
+  });
+
+  test("a number too large to be exact is kept as it is written", () => {
+    for (const text of ["9007199254740993n", "f(1n+9007199254740991n)"]) expect(showTerm(read(text))).toBe(text);
+    expect(natOf(read("9007199254740991n"))).toBe(9007199254740991);
+    expect(natOf(read("9007199254740993n"))).toBeUndefined();
   });
 });
 

@@ -32,6 +32,9 @@ export function readLaw(text: string): Pick<FoundProof, "law" | "body"> {
   };
 }
 
+/** The law `text` states. */
+export const lawOf = (text: string): BendLaw => readLaw(`${text}\n\ndef x():\n  {==}`).law;
+
 /** The parts of an attempt file: its import lines, and each law with its proof. */
 export function partsOf(file: string): { readonly imports: string; readonly laws: readonly string[] } {
   const cut = file.indexOf("\nlaw ") + 1;
