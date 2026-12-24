@@ -1,9 +1,9 @@
 // How `replace`, `replaceAll` and `concat` on a string, its order, its characters and a test of `indexOf` read into the host IR, which forms of them are refused, and a build of each.
 import { expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { buildBeside, projectOf } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 600_000 };
@@ -109,11 +109,7 @@ test("what JavaScript finds by UTF-16 position, or reads in a replacement, is re
   expect(sorted.problems.map((p) => p.problem)).toEqual(["- on string isn't translated yet (only +, -, *, **, %, Math.floor(a / b) and Math.trunc(a / b) on Nat and Int are, Math.ceil(a / b) on Nat, and + on string)"]);
 }, T);
 
-test("each form builds, proves its law and agrees with the original on every case", () => {
-  const dir = workCopy("forms-build", "access");
-  const src = (name: string) => join(dir, "src", name);
-  for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
-  writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/forms.ts"] }\n');
+test("each form builds, proves its law and agrees with the original on every case", async () => {
   const forms = {
     snake: ["(s: string): string", 's.replaceAll("-", "_")'],
     first: ["(s: string): string", 's.replace("-", "_")'],
@@ -128,10 +124,8 @@ test("each form builds, proves its law and agrees with the original on every cas
     no_at: ["(s: string): boolean", 's.lastIndexOf("@") < 0'],
   } as const;
   const names = Object.keys(forms);
-  writeFileSync(src("forms.ts"), Object.entries(forms).map(([name, [signature, code]]) => `export function ${name}${signature} { return ${code}; }\n`).join(""));
-  writeFileSync(
-    src("forms.laws.ts"),
-    `import { eq, law } from "@bend-bridge/ts";
+  const source = Object.entries(forms).map(([name, [signature, code]]) => `export function ${name}${signature} { return ${code}; }\n`).join("");
+  const laws = `import { eq, law } from "@bend-bridge/ts";
 import { ${names.join(", ")} } from "./forms.ts";
 
 export const every_dash = law(() => eq(snake("a-b-c"), "a_b_c"));
@@ -145,9 +139,9 @@ export const letter_by_letter = law((s: string) => eq(letters("a" + s), ["a", ..
 export const same_letters = law((s: string) => eq(letters_from(s), letters(s)));
 export const at_the_start = law((s: string) => eq(has_at("@" + s), true));
 export const none_or_some = law((s: string) => eq(no_at(s), !has_at(s)));
-`,
-  );
-  const b = build(dir);
+`;
+  const dir = projectOf("forms-build", "forms", source, laws);
+  const b = await buildBeside(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
   const { functions: built } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;

@@ -1,9 +1,9 @@
 // Functions that throw: what is read, what is refused, and a real build that proves laws about them.
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { buildBeside, projectOf } from "./helpers.ts";
 import { read, type Fixture } from "./read.ts";
 
 const T = 60_000;
@@ -68,14 +68,9 @@ export const guarded_three = law((n: Nat) => eq(guarded(3), 3));
 export const apart_none = law((a: Nat) => eq(apart(a, a), 0));
 `;
 
-test("laws about functions that throw are proven, and each function agrees with its translation on when it throws", () => {
-  const dir = workCopy("throws", "access");
-  const src = (name: string) => join(dir, "src", name);
-  for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
-  writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/a.ts"] }\n');
-  writeFileSync(src("a.ts"), PAY);
-  writeFileSync(src("a.laws.ts"), LAWS);
-  const b = build(dir);
+test("laws about functions that throw are proven, and each function agrees with its translation on when it throws", async () => {
+  const dir = projectOf("throws", "a", PAY, LAWS);
+  const b = await buildBeside(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
 

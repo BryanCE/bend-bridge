@@ -2,17 +2,18 @@
 // the built CLI and tsc, and fingerprints of generated files (to prove a failed
 // build wrote nothing). They run the built dist/, i.e. what ships.
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { homedir } from "node:os";
 import { pathToFileURL } from "node:url";
-import { nodeBend } from "@bend-bridge/core";
+import { atMost, nodeBend } from "@bend-bridge/core";
+import { cliOf, copyExampleOf, GENERATED_BEND, GENERATED_FOLDER, GENERATED_JSON, type Run } from "./checkout.ts";
 
 export const PKG = resolve(import.meta.dir, "..");
 export const REPO = resolve(PKG, "..", "..");
 /** Where the running test file builds its copies: a folder of its own, so that test files run side by side share none. */
 export const WORK = join(import.meta.dir, ".work", basename(Bun.main, ".test.ts"));
-const CLI = join(PKG, "dist", "cli.js");
+const CLI = cliOf(REPO);
 const TSC = join(REPO, "node_modules", "typescript", "bin", "tsc");
 
 if (!existsSync(CLI)) throw new Error("run `bun run build` first: the tests use the built dist/");
@@ -26,40 +27,8 @@ const walk = (dir: string): string[] =>
     return statSync(p).isDirectory() ? walk(p) : [p];
   });
 
-/** The Bend files a build writes, by name, in the example's bend/. */
-const GENERATED_BEND = ["types", "int", "nat", "proven-ts", "laws-ts", "proofs-ts", "check-ts"];
-const GENERATED_BEND_FILE = new RegExp(`[\\\\/]bend[\\\\/](${GENERATED_BEND.join("|")})\\.bend$`);
-
-/** The JSON files a build writes beside bend-ts.json. */
-const GENERATED_JSON = ["bend-ts.lock.json", "bend-ts.report.json"];
-
-/** The folder a build generates into when the config names no other. */
-const GENERATED_FOLDER = "bend-ts";
-
-/**
- * A fresh copy of `example` in `dir`, WITHOUT any generated file, so every test starts from what
- * a developer writes by hand. Its packages are installed in `installedIn`.
- */
-export function copyExample(example: string, dir: string, installedIn = dir): void {
-  const source = join(REPO, "examples", example);
-  rmSync(dir, { recursive: true, force: true });
-  cpSync(source, dir, {
-    recursive: true,
-    filter: (src) =>
-      !/[\\/]node_modules([\\/]|$)/.test(src) &&
-      !/[\\/]src[\\/]bend([\\/]|$)/.test(src) &&
-      relative(source, src) !== GENERATED_FOLDER &&
-      !GENERATED_BEND_FILE.test(src) &&
-      !GENERATED_JSON.some((n) => src.endsWith(n)),
-  });
-  // The copy sits elsewhere, so repoint its tsconfig at the repo's base config.
-  const ts = join(dir, "tsconfig.json");
-  const base = relative(dir, join(REPO, "tsconfig.base.json")).replace(/\\/g, "/");
-  writeFileSync(ts, readFileSync(ts, "utf8").replace('"../../tsconfig.base.json"', JSON.stringify(base)));
-  // Installs are isolated per workspace: give the copy the example's dependencies.
-  // A junction on Windows: unlike a directory symlink it needs no admin rights (other systems ignore the type).
-  symlinkSync(join(source, "node_modules"), join(installedIn, "node_modules"), "junction");
-}
+/** A fresh copy of `example` in `dir`, without any generated file, with its packages installed in `installedIn`. */
+export const copyExample = (example: string, dir: string, installedIn = dir): void => copyExampleOf(REPO, example, dir, installedIn);
 
 /** A fresh copy of `example` in {@link WORK}, by `name`. */
 export function workCopy(name: string, example = "payments"): string {
@@ -68,7 +37,26 @@ export function workCopy(name: string, example = "payments"): string {
   return dir;
 }
 
-export type Run = { code: number; out: string };
+/** A copy named `name` of the work copy `dir` as it is now, generated files included: a test that changes a built project takes one, and builds the first state only once. */
+export function copyOf(dir: string, name: string): string {
+  const to = join(WORK, name);
+  rmSync(to, { recursive: true, force: true });
+  cpSync(dir, to, { recursive: true, verbatimSymlinks: true });
+  return to;
+}
+
+/** A project whose only source is src/`file`.ts, every function of it selected, with `laws` beside it. */
+export function projectOf(name: string, file: string, source: string, laws: string): string {
+  const dir = workCopy(name, "access");
+  const src = join(dir, "src");
+  rmSync(src, { recursive: true, force: true });
+  mkdirSync(src);
+  writeFileSync(join(dir, "bend-ts.json"), `{ "prove": ["src/${file}.ts"] }\n`);
+  writeFileSync(join(src, `${file}.ts`), source);
+  writeFileSync(join(src, `${file}.laws.ts`), laws);
+  return dir;
+}
+
 const run = (args: string[], cwd: string, env = process.env): Run => {
   const r = spawnSync(process.execPath, args, { cwd, env, encoding: "utf8" });
   return { code: r.status ?? -1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
@@ -77,12 +65,16 @@ const run = (args: string[], cwd: string, env = process.env): Run => {
 /** `bend-ts build` (the built CLI), in `dir`. */
 export const build = (dir: string): Run => run([CLI, "build"], dir);
 
-/** The same build without blocking, so that others can run beside it. */
-export const buildBeside = async (dir: string): Promise<Run> => {
-  const p = Bun.spawn([process.execPath, CLI, "build"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+/** Each build runs several programs of its own, and `bun test --parallel` runs several files, so few builds of one file run side by side. */
+const inTurn = atMost(3);
+
+/** The same build without blocking, so that others run beside it. It waits for its turn. `seed` fixes the inputs its property checks draw. */
+export const buildBeside = (dir: string, seed?: number): Promise<Run> => inTurn(async () => {
+  const env = seed === undefined ? process.env : { ...process.env, BEND_TS_SEED: String(seed) };
+  const p = Bun.spawn([process.execPath, CLI, "build"], { cwd: dir, env, stdout: "pipe", stderr: "pipe" });
   const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
   return { code, out: out + err };
-};
+});
 
 /** The built CLI with any arguments, and with only the programs in the folder `path` on PATH when it is given. */
 export const cli = (args: string[], dir: string, path?: string): Run => run([CLI, ...args], dir, path === undefined ? process.env : { ...process.env, PATH: path });

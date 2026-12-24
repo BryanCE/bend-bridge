@@ -38,5 +38,8 @@ Thumbs.db
 # maintainer-only notes, kept out of git
 *.local.md
 
+# what bench/run.ts writes when no --out is given
+bench-figures.json
+
 # logs
 *.log

@@ -1,0 +1,37 @@
+# Types, lint, line endings and every test, on each push and pull request.
+name: Checks
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The Bend the tests expect. A newer one changes both lines.
+      BEND: "2.0.41"
+      BEND_SHA256: dd76436bd4f9fca944ca3a9afe5c4bfeb1d0049ec82186f174da470ffb73e25b
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.5.0
+      - run: bun install --frozen-lockfile
+      - run: bun run check:lf
+      - run: bun run build
+      - run: bun run check
+      - name: Install Bend
+        run: |
+          curl --proto '=https' -fsSL -o bend.tar.gz "https://github.com/bendlang/bend/releases/download/v$BEND/bend-$BEND-linux-x64.tar.gz"
+          echo "$BEND_SHA256  bend.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.bend"
+          tar -xzf bend.tar.gz -C "$HOME/.bend" --strip-components=1
+          rm bend.tar.gz
+          "$HOME/.bend/bin/bend" version
+      - run: bun run test

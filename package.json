@@ -11,6 +11,8 @@
     "clean": "bun scripts/clean.ts",
     "check:lf": "bun scripts/check-lf.ts",
     "test": "bun run build && bun test --parallel=5 --timeout=600000",
+    "bench": "bun run build && bun bench/run.ts",
+    "bench:compare": "bun bench/compare.ts",
     "pack": "bun run build && bun scripts/pack.ts",
     "compile": "bun run build && bun scripts/compile.ts",
     "changeset": "changeset",

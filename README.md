@@ -17,12 +17,12 @@ export const keeping_everything_refunds_nothing = law((paid: Nat) => eq(refundDu
 | Package | What | |
 |---|---|---|
 | [`@bend-bridge/ts`](packages/ts) | TypeScript: the `bend-ts` CLI, its generator and the runtime | **start here** |
-| [`@bend-bridge/core`](packages/core) | Language-neutral core: the type description, Bend generation, prove/compile steps, `int.bend` | for target authors |
+| [`@bend-bridge/core`](packages/core) | Language-neutral core: the IR a language is read into, its translation to Bend, the proof search, the prove and compile steps | for target authors |
 
 More targets such as Go and Python build on `core`. See [CONTRIBUTING.md](CONTRIBUTING.md#adding-a-language-target).
 
-The plan is in [docs/PROVE-TS.md](docs/PROVE-TS.md). The design notes and the full type coverage table are
-in [docs/DESIGN.md](docs/DESIGN.md).
+[docs/DESIGN.md](docs/DESIGN.md) says how it is built and what you trust. The rules for a translation and the
+plan are in [docs/PROVE-TS.md](docs/PROVE-TS.md).
 
 > Not affiliated with the Bend project.
 

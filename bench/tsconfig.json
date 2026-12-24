@@ -1,0 +1,10 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rewriteRelativeImportExtensions": false,
+    "types": ["bun"]
+  },
+  "include": [".", "../packages/ts/test/checkout.ts", "../packages/ts/test/helpers.ts", "../packages/ts/test/program-maker.ts", "../packages/ts/test/read.ts", "../packages/ts/test/translation-fuzz.ts"],
+  "references": [{ "path": "../packages/core" }, { "path": "../packages/ts" }]
+}

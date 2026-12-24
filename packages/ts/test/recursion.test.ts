@@ -1,10 +1,10 @@
 // How a function that calls itself with one less than a number reads and lowers to Bend, which spellings are refused, and a build of each accepted one.
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { printDef, runHost } from "@bend-bridge/core";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, importGenerated, WORK, workCopy } from "./helpers.ts";
+import { buildBeside, importGenerated, projectOf, WORK } from "./helpers.ts";
 import { lowered, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 600_000 };
@@ -92,15 +92,10 @@ test("is read where its result can pass what JavaScript holds exactly", async ()
   expect(problems).toEqual([]);
 }, T);
 
-test("a build proves a law at 0, 1, 2 and 50 about each accepted spelling, and each agrees with the original", () => {
-  const dir = workCopy("recursion-build", "access");
-  const src = (name: string) => join(dir, "src", name);
-  for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
-  writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/recursion.ts"] }\n');
-  writeFileSync(src("recursion.ts"), RECURSION.imports + sourceOf(ACCEPTED));
+test("a build proves a law at 0, 1, 2 and 50 about each accepted spelling, and each agrees with the original", async () => {
   const laws = ACCEPTED.flatMap(({ name, others, returns }) => ROUNDS.map((n, i) => `export const ${name}_${n} = law(() => eq(${name}(${[n, ...others].join(", ")}), ${String(returns[i])}));\n`));
-  writeFileSync(src("recursion.laws.ts"), `import { eq, law } from "@bend-bridge/ts";\nimport { ${ACCEPTED.map((f) => f.name).join(", ")} } from "./recursion.ts";\n\n${laws.join("")}`);
-  const b = build(dir);
+  const dir = projectOf("recursion-build", "recursion", RECURSION.imports + sourceOf(ACCEPTED), `import { eq, law } from "@bend-bridge/ts";\nimport { ${ACCEPTED.map((f) => f.name).join(", ")} } from "./recursion.ts";\n\n${laws.join("")}`);
+  const b = await buildBeside(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
