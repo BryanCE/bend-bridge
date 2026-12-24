@@ -2,7 +2,7 @@
 // what comes back out, and the exact message for each kind of bad input.
 import { describe, expect, test } from "bun:test";
 import type { Decl } from "@bend-bridge/core";
-import { generator } from "../src/runtime/check.ts";
+import { generator } from "../src/runtime/cases.ts";
 import * as rt from "../src/runtime/index.ts";
 import { natPastMax } from "./fixtures/bend-stop.mjs";
 

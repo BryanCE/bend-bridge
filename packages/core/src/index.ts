@@ -44,8 +44,8 @@ export { helperLaws, searchProofs, type ProofSearch, type Searched } from "./sea
 export type { Disproof, FoundProof, How, Refutation } from "./proof.ts";
 export { lemmasOf, type Lemma } from "./bend-read.ts";
 export { OUTCOME, threw, withOutcomes, type Outcomes } from "./outcomes.ts";
-export { evalHost, runHost, type HostRun } from "./run-host.ts";
-export { mutantsOf, type Mutant } from "./mutate.ts";
+export { hostProgram, hostValue, runHost, type HostProgram, type HostRun, type HostValue } from "./run-host.ts";
+export { mutantCode, mutantsOf, type Mutant } from "./mutate.ts";
 export { readBendOutcome, type BendOutcome } from "./bend-failure.ts";
 export type { CheckAnswer, CheckerInput, GoalsAnswer, OpenGoal, ProofChecker, Refused } from "./proof-checker.ts";
 export { openBendChecker } from "./checker/bend-checker.ts";

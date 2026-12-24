@@ -132,6 +132,27 @@ describe("weakLaws", () => {
     expect(run([], [never]).uncaught.get(never.id)).toEqual(["returns true where it returned false"]);
   });
 
+  test("a change that shows only at a number or string the function is written with is a change, and not one it already made", () => {
+    const TEXT: K = { k: "string" };
+    const text = (value: string): Value => ({ v: "lit", k: TEXT, value, at });
+    // Only an input with an "@" reaches the first side.
+    const host: HostFn = {
+      id: "payments.ts#host", name: "host", doc: [], at, params: [{ name: "email", k: TEXT }], ret: TEXT,
+      body: [{ s: "if", cond: { v: "op", op: "string.includes", args: [v("email"), text("@")], at }, yes: [ret(text("there"))], no: [ret(text("gone"))], at }],
+    };
+    expect(run([], [host]).uncaught.get(host.id)).toEqual(["takes the other side of the if", "returns email where it returned \"there\"", "returns email where it returned \"gone\""]);
+    const exact: HostFn = { ...small, body: [{ s: "if", cond: { v: "op", op: "nat.eq", args: [v("n"), lit(NAT, 77_777)], at }, yes: [ret(lit(BOOL, true))], no: [ret(lit(BOOL, false))], at }] };
+    expect(run([], [exact]).uncaught.get(exact.id)).toContain("returns false where it returned true");
+  });
+
+  test("a law that reaches a function only through another one judges its changes", () => {
+    const twice: HostFn = { ...small, id: "payments.ts#twice", name: "twice", body: [ret({ v: "op", op: "bool.not", args: [{ v: "call", fn: small.id, args: [v("n")], at }], at })] };
+    const large: HostLaw = { ...smallUnder("large_from_5", [{ v: "op", op: "bool.not", args: [under(5)], at }], true), lhs: { v: "call", fn: twice.id, args: [v("n")], at } };
+    const uncaught = run([large], [small, twice]).uncaught;
+    expect(uncaught.get(small.id)).not.toContain("returns true where it returned false");
+    expect(uncaught.get(small.id)).toContain("returns false where it returned true");
+  });
+
   test("the same seed gives the same result", () => {
     expect(run([firstPayWins, refundReturnsTheAmount])).toEqual(run([firstPayWins, refundReturnsTheAmount]));
   });

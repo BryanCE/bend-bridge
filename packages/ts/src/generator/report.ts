@@ -7,7 +7,8 @@
  * @module
  */
 import { INT_ALIAS, SAFE_MAX, TRANSLATION_ALIASES, type FoundProof, type How, type Limit, type LoopBounds } from "@bend-bridge/core";
-import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, PAST_EXACT, type CheckReport, type Pairs } from "../runtime/check.ts";
+import { LOOP_BOUND_MAX } from "../runtime/cases.ts";
+import { PAST_BEND_WHOLE, PAST_EXACT, type CheckReport, type Pairs } from "../runtime/check.ts";
 import { entryOf } from "./checks.ts";
 import type { Frontend } from "./read-functions.ts";
 import { lawTargets, selectedFns } from "./translation.ts";

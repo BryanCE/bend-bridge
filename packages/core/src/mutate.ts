@@ -48,6 +48,9 @@ const around = <T, U>(changes: readonly Change<T>[], put: (to: T) => U): readonl
 /** Statements or a value without their places: two with the same code do the same. */
 const codeOf = (code: readonly Stmt[] | Value): string => JSON.stringify(code, (key, x: unknown) => (key === "at" ? undefined : x instanceof Map ? [...x] : x));
 
+/** The code of the changed function without its places: two mutants of one function with the same code are the same change. */
+export const mutantCode = ({ fn }: Mutant): string => codeOf(fn.body);
+
 /** `v` with its sides swapped, when they differ. */
 const swapped = (v: Extract<Value, { v: "pick" }>): readonly Change<Value>[] =>
   codeOf(v.yes) === codeOf(v.no) ? [] : [{ to: { ...v, yes: v.no, no: v.yes }, at: v.at, change: "picks the other side of the condition" }];

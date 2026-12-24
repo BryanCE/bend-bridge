@@ -3,9 +3,9 @@
 import { describe, expect, test } from "bun:test";
 import { declsByName } from "../src/emit-bend.ts";
 import type { HostFn, Stmt, Value } from "../src/host-ir.ts";
-import type { K, TypeSet } from "../src/ir.ts";
+import type { Decl, K, TypeSet } from "../src/ir.ts";
 import type { OpName } from "../src/ops.ts";
-import { evalHost, runHost, type HostRun } from "../src/run-host.ts";
+import { hostProgram, hostValue, runHost, type HostRun } from "../src/run-host.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };
@@ -55,6 +55,10 @@ const iff = (cond: Value, yes: Stmt[], no: Stmt[] = []): Stmt => ({ s: "if", con
 const call = (fn: string, ...args: Value[]): Value => ({ v: "call", fn, args, at });
 const fn = (name: string, params: Record<string, K>, r: K, ...body: Stmt[]): HostFn => ({ id: name, name, doc: [], at, params: Object.entries(params).map(([n, k]) => ({ name: n, k })), ret: r, body });
 const fns = (...list: HostFn[]) => new Map(list.map((f) => [f.id, f]));
+
+/** `value`, run once with `vars` in scope. */
+const evalHost = (byId: ReadonlyMap<string, HostFn>, types: ReadonlyMap<string, Decl>, value: Value, vars: ReadonlyMap<string, unknown>): HostRun =>
+  hostProgram(byId, types).evaluate(hostValue(value, [...vars.keys()], types), [...vars.values()]);
 
 const step = fn("step", { state: STATE, event: EVENT }, STATE, {
   s: "branch", on: "state", at, otherwise: [],
@@ -557,5 +561,76 @@ describe("a whole number JavaScript can't hold exactly", () => {
     expect(run("nat.add", lit(TOP - 1), lit(1))).toEqual({ kind: "value", value: TOP });
     expect(run("nat.add", lit(TOP), lit(1))).toEqual({ kind: "inexact", why: "`nat.add` gave 9007199254740992, past 2^53 - 1 (app.ts)" });
     expect(run("int.sub", lit(-TOP, INT), lit(1, INT))).toEqual({ kind: "inexact", why: "`int.sub` gave -9007199254740992, past 2^53 - 1 (app.ts)" });
+  });
+});
+
+describe("calls deeper than the JavaScript stack has room for", () => {
+  const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+  const less = op("nat.sub", v("n"), lit(NAT, 1));
+  const zero = op("nat.eq", v("n"), lit(NAT, 0));
+  const run = (f: HostFn, n: number, ...others: HostFn[]) => runHost(fns(f, ...others), decls, f.id, [n]);
+
+  test("a function calls itself up to the limit, and one call more is stuck, however deep its code nests", () => {
+    // `n` added to the answer for one less, inside as many additions of 0 as `padding`.
+    const sum = (padding: number): HostFn => fn("sum", { n: NAT }, NAT, iff(zero, [ret(lit(NAT, 0))]), ret(Array.from({ length: padding }).reduce<Value>((x) => op("nat.add", x, lit(NAT, 0)), op("nat.add", v("n"), call("sum", less)))));
+    for (const padding of [0, 5, 60, 1200]) {
+      expect(run(sum(padding), 10_000)).toEqual({ kind: "value", value: 50_005_000 });
+      expect(run(sum(padding), 10_001)).toEqual({ kind: "stuck", why: "more than 10000 calls deep, at `sum`" });
+    }
+  });
+
+  test("each call of a function that makes several gets its own answer, in a loop and beside others", () => {
+    const twice = fn("twice", { n: NAT }, NAT, ret(op("nat.add", v("n"), v("n"))));
+    // At every depth: twice each of 0, 1 and 2, which are 6 in all, then the answer for one less, then twice `n`.
+    const f = fn("f", { n: NAT }, NAT,
+      iff(zero, [ret(lit(NAT, 0))]),
+      { s: "let", name: "total", k: NAT, value: lit(NAT, 0), at },
+      { s: "count", index: "i", from: lit(NAT, 0), to: lit(NAT, 3), body: [{ s: "set", name: "total", value: op("nat.add", v("total"), call("twice", v("i"))), at }], at },
+      ret(op("nat.sub", op("nat.add", op("nat.add", v("total"), call("f", less)), call("twice", v("n"))), v("n"))),
+    );
+    for (const n of [1, 90, 1000, 5000]) expect(run(f, n, twice)).toEqual({ kind: "value", value: 6 * n + (n * (n + 1)) / 2 });
+  });
+});
+
+describe("a program", () => {
+  const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+  const small = fn("small", { n: NAT }, BOOL, ret(op("nat.lt", v("n"), lit(NAT, 10))));
+  const name = fn("name", { n: NAT }, STRING, ret({ v: "pick", cond: call("small", v("n")), yes: lit(STRING, "small"), no: call("other", v("n")), at }));
+  const other = fn("other", { n: NAT }, STRING, ret(lit(STRING, "large")));
+  const program = hostProgram(fns(small, name, other), decls);
+
+  test("with another function in place of one of its own is another program, and the first stays as it was", () => {
+    const never = program.with({ ...small, body: [ret(lit(BOOL, false))] });
+    expect([program.run("name", [3]), never.run("name", [3]), program.run("name", [3])]).toEqual(["small", "large", "small"].map((value) => ({ kind: "value", value })));
+    const sides = hostValue(op("string.eq", call("name", v("a")), v("b")), ["b", "a"], decls);
+    expect([program, never].map((p) => p.evaluate(sides, ["small", 3]))).toEqual([true, false].map((value) => ({ kind: "value", value })));
+  });
+
+  test("tells the functions a run calls, and only those", () => {
+    const seen: string[] = [];
+    const noted = program.noting((id) => seen.push(id));
+    noted.run("name", [3]);
+    expect(seen).toEqual(["name", "small"]);
+    seen.length = 0;
+    noted.run("name", [30]);
+    expect(seen).toEqual(["name", "small", "other"]);
+  });
+
+  test("gives the numbers and strings a function and those it calls are written with", () => {
+    expect(program.literals("name")).toEqual(new Set(["small", "large", 10]));
+    expect(program.literals("other")).toEqual(new Set(["large"]));
+    expect(program.literals("gone")).toEqual(new Set());
+  });
+
+  test("what a branch finds inside its variable is gone in the next round of a loop", () => {
+    const MAYBE: K = { k: "maybe", inner: NAT, style: "null" };
+    const last = fn("last", { xs: { k: "array", item: MAYBE } }, NAT,
+      { s: "let", name: "last", k: NAT, value: lit(NAT, 0), at },
+      { s: "each", item: "x", k: MAYBE, list: v("xs"), at, body: [{ s: "branch", on: "x", at, arms: [{ tags: ["none"], body: [] }], otherwise: [] }, { s: "set", name: "last", value: v("x present"), at }] },
+      ret(v("last")),
+    );
+    const run = (...xs: (number | null)[]) => runHost(fns(last), decls, "last", [xs]);
+    expect(run(4, 7)).toEqual({ kind: "value", value: 7 });
+    expect(run(4, null)).toEqual({ kind: "stuck", why: "`x present` isn't bound (payments.ts)" });
   });
 });

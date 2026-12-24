@@ -8,7 +8,8 @@
  */
 import { basename, join } from "node:path";
 import { hostToJson, lawAsFn, loopBounds, type Decl, type Files, type HostFn, type LoopBounds } from "@bend-bridge/core";
-import { drawnParams, type CheckReport, type Drawn, type Pairs } from "../runtime/check.ts";
+import { drawnParams, type Drawn } from "../runtime/cases.ts";
+import type { CheckReport, Pairs } from "../runtime/check.ts";
 import { BuildError } from "./build-error.ts";
 import { compiledFiles, type Plan } from "./plan.ts";
 import type { AppReading } from "./read-app.ts";
