@@ -7,8 +7,8 @@ import { answersHint } from "./child-calls.ts";
 import { sourceName } from "./host-ir.ts";
 import { BEND_KEYWORDS } from "./ir.ts";
 
-/** Whether `name` is a plain Bend variable or def name (and no keyword). */
-export const isBendName = (name: string): boolean => /^[a-z_][A-Za-z0-9_]*$/.test(name) && !BEND_KEYWORDS.has(name);
+/** Whether `name` is a plain Bend variable or def name, and no keyword. `_` alone is a place that nothing can read. */
+export const isBendName = (name: string): boolean => name !== "_" && /^[a-z_][A-Za-z0-9_]*$/.test(name) && !BEND_KEYWORDS.has(name);
 
 /** A host name as a Bend variable name. */
 export const bendName = (host: string): string => {

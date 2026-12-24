@@ -8,7 +8,7 @@
  * @module
  */
 import { countedCalls } from "./child-calls.ts";
-import { callsOf, direct, ownValues, partsOf, readsOf, roundVariables, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
+import { callsOf, direct, ownValues, partsOf, readsOf, roundVariables, within, type HostFn, type HostLaw, type Stmt, type Value } from "./host-ir.ts";
 
 /** The parameters that can reach a loop's `from` or `to`, by name: of each function by its id, and of each law by its name. */
 export type LoopBounds = {
@@ -23,9 +23,6 @@ type Flow = { readonly to: string; readonly from: readonly string[] };
 
 /** What one function or law does that can carry a parameter to a loop's bound. */
 type Facts = { readonly flows: readonly Flow[]; readonly calls: readonly Call[]; readonly bounds: readonly Value[] };
-
-/** `v` and every value inside it. */
-const within = (v: Value): readonly Value[] => [v, ...partsOf(v).flatMap(within)];
 
 /** What a fold's body reads besides the value it builds: each round's result becomes that value, so those reach it too. */
 const fedBack = (v: Value, to: string): readonly string[] =>

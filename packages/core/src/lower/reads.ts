@@ -4,9 +4,10 @@
  * @module
  */
 import { bendName } from "../bend-names.ts";
-import { beforeItems, fallsBack, hasBody, isPartRead, type PartRead, partsOf, readsOf, type Value } from "../host-ir.ts";
+import type { Case } from "../cases.ts";
+import { armOf, beforeItems, fallsBack, hasBody, isInside, isPartRead, ownValues, partName, type PartRead, partsOf, readsOf, sidesOf, type Stmt, type Value, valueFor } from "../host-ir.ts";
 import { type Decl, declOf } from "../ir.ts";
-import type { Scope } from "./scope.ts";
+import { partKnown, type Scope } from "./scope.ts";
 
 export type Pick = Extract<Value, { v: "pick" }>;
 export type Is = Extract<Value, { v: "is" }>;
@@ -44,7 +45,7 @@ export const readNames = (v: Value, scope: Scope): string => [...new Set(readsOf
 export const unopened = (v: Value, scope: Scope, decls: ReadonlyMap<string, Decl>): string | undefined => {
   if (isPartRead(v) && v.of.v === "var") {
     const b = scope.vars.get(v.of.name);
-    return b?.kind === "plain" && opensFor(v, declOf(b.k, decls)) ? v.of.name : undefined;
+    return b?.kind === "plain" && !partKnown(b, partName(v)) && opensFor(v, declOf(b.k, decls)) ? v.of.name : undefined;
   }
   for (const x of computedWith(v)) {
     const found = unopened(x, scope, decls);
@@ -62,3 +63,27 @@ export const partReadOf = (name: string, v: Value): PartRead | undefined => {
   }
   return undefined;
 };
+
+/** What `v` reads of variable `name`, as {@link partsNeeded} gives it. */
+const partsNeededBy = (name: string, v: Value, cases: readonly Case[], c: Case | undefined): readonly (string | undefined)[] => {
+  if (v.v === "var") return isInside(name, v.name) && !c?.holds ? [undefined] : [];
+  if (isPartRead(v) && v.of.v === "var" && v.of.name === name) return c?.fields.some((f) => f.ts === partName(v)) ? [] : [partName(v)];
+  if (v.v === "cases" && v.on.v === "var" && v.on.name === name) {
+    // It matches the value again as a new variable, which has no parts but those of the case it finds.
+    const isEnough = (c ? [c] : cases).every((x) => [name, v.name].every((n) => partsNeededBy(n, valueFor(v, x.tag), cases, x).length === 0));
+    return isEnough ? [] : [undefined];
+  }
+  return partsOf(v).flatMap((part) => partsNeededBy(name, part, cases, c));
+};
+
+/**
+ * What `stmts` need of variable `name`, a value of one of `cases`, that matching it again doesn't give them: the fields they read where its case isn't
+ * known, or where they found a case that has no such field, by {@link partName}; and undefined where they need the case itself. `c` is the case it is
+ * known to be.
+ */
+export const partsNeeded = (name: string, stmts: readonly Stmt[], cases: readonly Case[], c?: Case): readonly (string | undefined)[] =>
+  stmts.flatMap((s) => {
+    if (s.s === "branch" && s.on === name) return (c ? [c] : cases).flatMap((x) => partsNeeded(name, armOf(s, x.tag), cases, x));
+    const inside = s.s === "branch" && isInside(name, s.on) && !c?.holds ? [undefined] : [];
+    return [...inside, ...ownValues(s).flatMap((v) => partsNeededBy(name, v, cases, c)), ...sidesOf(s).flatMap((side) => partsNeeded(name, side, cases, c))];
+  });

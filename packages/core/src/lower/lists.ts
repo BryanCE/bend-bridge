@@ -11,7 +11,7 @@ import { answersIn, besideItems, withoutAnswers } from "./answers.ts";
 import { call, carriable, type DefCx, define, once, opening, refuseSelfCall, returning } from "./defs.ts";
 import { fold } from "./loops.ts";
 import { unnamed } from "./reads.ts";
-import { type Scope, unique, withLocal } from "./scope.ts";
+import { readBy, type Scope, unique, withLocal } from "./scope.ts";
 import { ABSENT, calling, COUNTING, integer, itemBefore, LIST, mapResults, natural, nextIndex, NO_ITEMS, putFor, takes, text, UNIT } from "./terms.ts";
 import { fresh, problem, typeOf, value } from "./values.ts";
 
@@ -50,7 +50,7 @@ const eachStep = (cx: DefCx, body: Value, k: K, on: string, scope: Scope, step: 
 export const series = (cx: DefCx, v: Series, scope: Scope): Expr => {
   refuseSelfCall(cx, "series", [{ s: "return", value: v.body, at: v.at }]);
   const reads = new Set(readsOf(v.body));
-  const inner: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
+  const inner: Scope = { ...scope, vars: readBy(reads, scope), nexts: [] };
   const left = fresh(cx, "left", inner);
   const on = fresh(cx, v.index ?? "item", inner, [left]);
   const rest = fresh(cx, "rest", inner, [left, on]);
@@ -74,7 +74,7 @@ export const over = (cx: DefCx, v: OverItems, scope: Scope): Expr => {
   if (v.how === "fold") return fold(cx, v, scope);
   if (v.how === "find" && v.k.k === "maybe") return problem(cx, v.at, "an item that may be absent is looked for, so finding an absent item and finding none look the same", "put the optional value in a record, and make a list of those");
   const reads = new Set(readsOf(v.body));
-  const inner: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
+  const inner: Scope = { ...scope, vars: readBy(reads, scope), nexts: [] };
   const list = fresh(cx, v.list.v === "var" ? v.list.name : "items", inner);
   const item = fresh(cx, v.item, inner, [list]);
   const left = fresh(cx, "rest", inner, [list, item]);

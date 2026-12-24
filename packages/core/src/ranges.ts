@@ -17,13 +17,13 @@
  *
  * @module
  */
-import { casesOfType } from "./cases.ts";
-import { countedCalls } from "./child-calls.ts";
-import { callsOf, direct, type HostFn, type HostLaw, lawAsFn, opened, ownValues, partsOf, type Stmt, type Value } from "./host-ir.ts";
+import { countedFn, openedFn } from "./forms.ts";
+import { callsOf, type HostFn, type HostLaw, lawAsFn, ownValues, partsOf, type Stmt, type Value } from "./host-ir.ts";
 import { exactly, hull } from "./ranges/intervals.ts";
 import type { Around, Checked, Limit, RangeFinding } from "./ranges/path.ts";
 import { capped, type Decls, ofType, raised, type Reach, UNKNOWN } from "./ranges/reach.ts";
 import { LOOP_ROUNDS, walkFunction } from "./ranges/walk.ts";
+import { oncePer, oncePerPair } from "./remember.ts";
 
 /** The operations in `v`, and the lists it makes from a count, in the order they run. */
 const opsIn = (v: Value): readonly Checked[] => [...partsOf(v).flatMap(opsIn), ...(v.v === "op" || v.v === "series" ? [v] : [])];
@@ -47,44 +47,76 @@ const opsOf = (stmts: readonly Stmt[]): readonly Checked[] =>
 /** A function being walked. A call back to it takes `result`, and sets `asked`: its walk then has to stay inside `result`. */
 type Running = { readonly params: readonly Reach[]; readonly result: Reach; asked: boolean };
 
+type Findings = ReadonlyMap<Checked, RangeFinding>;
+
+/**
+ * What one walk gives, with all it found there and in what it calls. `asked` has the functions around it that it called back: what those return was
+ * only a guess so far, so where there are any the walk holds inside them alone. No `asked` is left in one that holds wherever it is called from.
+ */
+type Walked = { readonly reach: Reach; readonly found: Findings; readonly asked: ReadonlySet<string> };
+
 /** One text per function and how far its arguments reach. */
 const callKey = (fn: HostFn, params: readonly Reach[]): string =>
   [fn.id, ...params.map(({ range, over }) => [range && `${range.lo}..${range.hi}`, ...[...over].map(([field, { lo, hi }]) => `${field}:${lo}..${hi}`).toSorted()].join(" "))].join("\n");
 
-/** One check over `fns`: what its walks have found so far, by operation, and how to walk more. */
-type Check = {
-  readonly found: ReadonlyMap<Checked, RangeFinding>;
-  /** Walk a function of `fns` for every input that fits its types. */
-  readonly walkFn: (fn: HostFn) => void;
-  /** Walk a law for every input that fits its types and meets its conditions, and what it calls with the arguments it gives. */
-  readonly walkLaw: (law: HostLaw) => void;
+/** Add `finding` about `op` to `found`. An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
+const note = (found: Map<Checked, RangeFinding>, op: Checked, finding: RangeFinding): void => {
+  const was = found.get(op);
+  if (was?.kind === "needs-guard") return;
+  found.set(op, was?.kind === "may-exceed" && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);
 };
 
-function startCheck(fns: readonly HostFn[], decls: Decls): Check {
+/** The operations of a law's own, and what was found in it and in what it calls. */
+type LawCheck = { readonly ops: readonly Checked[]; readonly found: Findings };
+
+/** The check of one list of functions. Each function is walked once for each reach of its arguments, whichever law or function asks for it. */
+type Check = {
+  /** The operations in the functions, in source order. */
+  readonly ops: readonly Checked[];
+  /** What is found in the functions for every input that fits their types. */
+  readonly alone: () => Findings;
+  /** What is found for every input that fits a law's types and meets its conditions, with the arguments it gives what it calls. */
+  readonly ofLaw: (law: HostLaw) => LawCheck;
+};
+
+const checkOf = oncePerPair((source: readonly HostFn[], decls: Decls): Check => {
+  const fns = source.map((fn) => openedFn(fn, decls));
   const byId = new Map(fns.map((f) => [f.id, f]));
-  const found = new Map<Checked, RangeFinding>();
-  const walked = new Map<string, Reach>();
-  const running = new Map<string, Running>();
-  const counters = new Map(fns.flatMap((fn) => {
+  const counters = new Map(source.flatMap((fn) => {
     if (!callsOf(fn.body).includes(fn.id)) return [];
-    const counted = countedCalls({ ...fn, body: direct(fn.body) }, (k) => casesOfType(k, decls));
+    const counted = countedFn(fn, decls);
     const counter = counted.ok ? fn.params[counted.place] : undefined;
     return counter ? [[fn.id, counter.name] as const] : [];
   }));
 
-  /** An operation is walked again for a wider call: a missing guard outranks a range, and a wider range a narrower one. */
+  /** The walks that hold wherever they are called from. */
+  const settled = new Map<string, Walked>();
+  /** The walks that hold for the check being made, whose results rest on a guess that has held so far. */
+  const guessed = new Map<string, Walked>();
+  const running = new Map<string, Running>();
+  /** What the walks being made have found and asked so far, the innermost last. */
+  const walks: { readonly found: Map<Checked, RangeFinding>; readonly asked: Set<string> }[] = [];
+
   const report = (op: Checked, finding: RangeFinding): void => {
-    const was = found.get(op);
-    if (was?.kind === "needs-guard") return;
-    found.set(op, was?.kind === "may-exceed" && finding.kind === "may-exceed" ? { ...finding, range: hull(was.range, finding.range) } : finding);
+    const here = walks.at(-1);
+    if (here) note(here.found, op, finding);
+  };
+
+  /** Give the walk around it what walk `x` found, and the functions it asked. */
+  const passOn = (x: Walked): Reach => {
+    for (const [op, finding] of x.found) report(op, finding);
+    for (const id of x.asked) walks.at(-1)?.asked.add(id);
+    return x.reach;
   };
 
   /** How far `fn` returns when its parameters reach `params`. */
   const walk = (fn: HostFn, params: readonly Reach[]): Reach => {
     const key = callKey(fn, params);
-    const before = walked.get(key);
-    if (before) return before;
+    const before = settled.get(key) ?? guessed.get(key);
+    if (before) return passOn(before);
     const outer = running.get(fn.id);
+    const own = { found: new Map<Checked, RangeFinding>(), asked: new Set<string>() };
+    walks.push(own);
     let result = ofType(fn.ret, decls);
     for (let rounds = 0; ; rounds++) {
       const here: Running = { params, result, asked: false };
@@ -97,12 +129,16 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
       if (wider === result) {
         if (outer) running.set(fn.id, outer);
         else running.delete(fn.id);
-        walked.set(key, reach);
-        return reach;
+        walks.pop();
+        // What it asked of itself has held.
+        own.asked.delete(fn.id);
+        const done: Walked = { reach, ...own };
+        (own.asked.size ? guessed : settled).set(key, done);
+        return passOn(done);
       }
       // Recursion returns more than its type holds, so what was worked out from that is too narrow.
       result = wider;
-      walked.clear();
+      guessed.clear();
     }
   };
 
@@ -111,6 +147,7 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
     if (!fn) return UNKNOWN;
     const here = running.get(id);
     if (here) {
+      walks.at(-1)?.asked.add(id);
       const params = here.params.map((p, i) => raised(p, args[i] ?? UNKNOWN));
       if (params.some((p, i) => p !== here.params[i])) return walk(fn, params);
       here.asked = true;
@@ -125,28 +162,31 @@ function startCheck(fns: readonly HostFn[], decls: Decls): Check {
 
   const around: Around = { decls, nameOf: (id) => byId.get(id)?.name ?? id, resultOf: (id) => byId.get(id)?.ret, countedBy: (id) => counters.get(id), call, report };
   const typed = (params: HostFn["params"]): readonly Reach[] => params.map((p) => ofType(p.k, decls));
-  return {
-    found,
-    walkFn: (fn) => void walk(fn, typed(fn.params)),
-    // Nothing calls a law, so it stays out of `running`, where its name could be a function's id.
-    walkLaw: (law) => void walkFunction(lawAsFn(law), typed(law.params), around),
+  /** All that `make` finds, with nothing guessed before it. */
+  const finding = (make: () => void): Findings => {
+    const found = new Map<Checked, RangeFinding>();
+    guessed.clear();
+    walks.push({ found, asked: new Set() });
+    make();
+    walks.pop();
+    return found;
   };
-}
-
-/** `fns` as they are walked: the operations found are those of these functions, so one check opens them once. */
-const openedAll = (fns: readonly HostFn[], decls: Decls): readonly HostFn[] => fns.map((fn) => opened(fn, (k) => casesOfType(k, decls)));
-
-const checkFns = (fns: readonly HostFn[], decls: Decls): Check => {
-  const check = startCheck(fns, decls);
-  fns.forEach(check.walkFn);
-  return check;
-};
+  let alone: Findings | undefined;
+  return {
+    ops: fns.flatMap((fn) => opsOf(fn.body)),
+    alone: () => (alone ??= finding(() => fns.forEach((fn) => walk(fn, typed(fn.params))))),
+    ofLaw: oncePer((law: HostLaw): LawCheck => {
+      const fn = lawAsFn(law);
+      // Nothing calls a law, so it stays out of `running`, where its name could be a function's id.
+      return { ops: opsOf(fn.body), found: finding(() => void walkFunction(fn, typed(law.params), around)) };
+    }),
+  };
+});
 
 /** Every operation in `fns` that JavaScript and Bend could compute differently. Empty when all arithmetic is exact for every input that fits the types. */
 export function checkRanges(fns: readonly HostFn[], decls: Decls): readonly RangeFinding[] {
-  const ready = openedAll(fns, decls);
-  const { found } = checkFns(ready, decls);
-  return ready.flatMap((fn) => opsOf(fn.body)).flatMap((op) => found.get(op) ?? []);
+  const { ops, alone } = checkOf(fns, decls);
+  return ops.flatMap((op) => alone().get(op) ?? []);
 }
 
 /**
@@ -155,14 +195,12 @@ export function checkRanges(fns: readonly HostFn[], decls: Decls): readonly Rang
  * go past a parameter's type. What {@link checkRanges} finds in `fns` on their own is left to it.
  */
 export function checkLawRanges(laws: readonly HostLaw[], fns: readonly HostFn[], decls: Decls): readonly RangeFinding[] {
-  const ready = openedAll(fns, decls);
-  const alone = checkFns(ready, decls).found;
-  const inFns = ready.flatMap((fn) => opsOf(fn.body)).filter((op) => !alone.has(op));
+  const { ops, alone, ofLaw } = checkOf(fns, decls);
+  const inFns = ops.filter((op) => !alone().has(op));
   return laws.flatMap((law) => {
-    const { found, walkLaw } = startCheck(ready, decls);
-    walkLaw(law);
-    return [...opsOf(lawAsFn(law).body), ...inFns].flatMap((op) => {
-      const finding = found.get(op);
+    const own = ofLaw(law);
+    return [...own.ops, ...inFns].flatMap((op) => {
+      const finding = own.found.get(op);
       return finding ? [{ ...finding, fn: law.name }] : [];
     });
   });
@@ -173,14 +211,12 @@ export function checkLawRanges(laws: readonly HostLaw[], fns: readonly HostFn[],
  * the exact range for an input that fits its types and meets its conditions. The law is proven of the host function for each input where none of them does.
  */
 export function lawLimits(laws: readonly HostLaw[], fns: readonly HostFn[], decls: Decls): ReadonlyMap<string, readonly Limit[]> {
-  const ready = openedAll(fns, decls);
-  const inFns = ready.flatMap((fn) => opsOf(fn.body));
+  const { ops, ofLaw } = checkOf(fns, decls);
   return new Map(laws.map((law) => {
-    const { found, walkLaw } = startCheck(ready, decls);
-    walkLaw(law);
+    const own = ofLaw(law);
     const limits = new Map<string, Limit>();
-    for (const op of [...opsOf(lawAsFn(law).body), ...inFns]) {
-      const finding = found.get(op);
+    for (const op of [...own.ops, ...ops]) {
+      const finding = own.found.get(op);
       if (finding?.kind === "may-exceed") limits.set(`${finding.at}: ${finding.what}`, finding);
     }
     return [law.name, [...limits.values()]];

@@ -16,27 +16,29 @@ import {
   INT_ALIAS,
   lowerFunctions,
   lowerLaws,
-  nodeBend,
-  nodeFiles,
   OPS,
   printLaw,
   proofStub,
   proveLaws,
   runHost,
   shippedPath,
-  TRANSLATED_MARK,
   TRANSLATION_ALIASES,
   compileModule,
+  type BendDef,
   type BendLaw,
+  type Expr,
   type HostFn,
   type HostLaw,
   type K,
   type OpName,
   type Stmt,
+  type Tail,
   type TranslationImports,
   type TypeSet,
   type Value,
 } from "../src/index.ts";
+import { nodeBend, nodeFiles, TRANSLATED_MARK } from "../src/host.ts";
+import { COPIES } from "../src/lower/branches.ts";
 
 const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
@@ -2562,6 +2564,145 @@ describe("host IR -> Bend", () => {
         expect(problems(placed("i", set("i", nat(9))), ret(nat(1)))).toEqual(["`i` is given a new value in the loop that counts it"]);
         expect(problems(each("e", EVENT, v("events"), ret(callOf("f", v("events"), v("limit")))), ret(nat(1)))).toEqual(["f calls itself on a value that isn't a part of the one it was given, so Bend can't see that it ends"]);
       });
+    });
+  });
+});
+
+describe("what the defs of a function need", () => {
+  const BOOL: K = { k: "bool" };
+  const NATS: K = { k: "array", item: NAT };
+  const MAYBE: K = { k: "maybe", inner: NAT, style: "undefined" };
+  const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
+  const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
+  const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+  const local = (name: string, k: K, value: Value): Stmt => ({ s: "let", name, k, value, at });
+  const branch = (on: string, tags: string[], ...body: Stmt[]): Stmt => ({ s: "branch", on, arms: [{ tags, body }], otherwise: [], at });
+  const fn = (params: Record<string, K>, k: K, ...body: Stmt[]): HostFn => ({ id: "f", name: "f", doc: [], params: Object.entries(params).map(([name, type]) => ({ name, k: type })), ret: k, body, at });
+
+  /** The defs of `f`, which lowers with no problem. */
+  const defsOf = (f: HostFn): readonly BendDef[] => {
+    const { defs, problems } = lowerFunctions([f], decls, (id) => id);
+    expect(problems).toEqual([]);
+    return defs;
+  };
+
+  /** Every name a def reads or calls that nothing binds there, as `def: name`. A name with a dot is a def of Base, of a library or of `defs`. */
+  const unbound = (defs: readonly BendDef[]): readonly string[] => {
+    const own = new Set(defs.map((d) => d.name));
+    const inExpr = (x: Expr, bound: ReadonlySet<string>): readonly string[] => {
+      if (x.t === "lit") return [];
+      if (x.t === "var") return bound.has(x.name) ? [] : [x.name];
+      return [...(x.t === "call" && !x.fn.includes(".") && !own.has(x.fn) && !bound.has(x.fn) ? [x.fn] : []), ...x.args.flatMap((arg) => inExpr(arg, bound))];
+    };
+    const inTail = (x: Tail, bound: ReadonlySet<string>): readonly string[] =>
+      x.t !== "match" ? inExpr(x, bound) : [...(bound.has(x.on) ? [] : [x.on]), ...x.arms.flatMap((arm) => inTail(arm.body, new Set([...bound, ...arm.binds]))), ...(x.rest ? inTail(x.rest, bound) : [])];
+    return defs.flatMap((d) => inTail(d.body, new Set(d.params.map((p) => p.name))).map((name) => `${d.name}: ${name}`));
+  };
+
+  const files = nodeFiles(process.platform);
+  const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
+  const o = { types: "./types.bend", int: undefined, lemmas: undefined };
+  /** A folder that holds the module with `defs`, and the types it imports. */
+  const written = (defs: readonly BendDef[]): string => {
+    const dir = mkdtempSync(join(tmpdir(), "bend-bridge-needs-"));
+    writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
+    writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "app.ts", o));
+    return dir;
+  };
+
+  describe("a present value that is read whole keeps what it holds", () => {
+    const u = v("u");
+    const orC: Value = { v: "when", of: u, name: "held", some: v("held"), none: v("c"), at };
+    const isTwo: Value = { v: "when", of: u, name: "two", some: op("nat.eq", v("two"), nat(2)), none: { v: "lit", k: BOOL, value: false, at }, at };
+    /** Its last statement is written in each arm of the branch before it, where the case of `u` is known. */
+    const afterBranch = (k: K, value: Value): HostFn => fn({ xs: NATS, u: MAYBE }, k, local("c", NAT, nat(0)), branch("u", ["some"], set("c", nat(1))), ret(value));
+
+    const forms: Record<string, HostFn> = {
+      "in the code after a loop": fn({ xs: NATS }, NAT, local("c", NAT, nat(0)), {
+        s: "each", item: "a", k: NAT, list: v("xs"), at, body: [
+          local("u", MAYBE, { v: "over", how: "find", list: v("xs"), item: "w", k: NAT, body: op("nat.gt", v("w"), v("a")), at }),
+          branch("u", ["some"], { s: "each", item: "y", k: NAT, list: v("xs"), body: [set("c", v("y"))], at }),
+          { s: "if", cond: isTwo, yes: [set("c", nat(5))], no: [], at },
+        ],
+      }, ret(v("c"))),
+      "in some": afterBranch(BOOL, { v: "over", how: "some", list: v("xs"), item: "w", k: NAT, body: op("nat.eq", v("w"), orC), at }),
+      "in map": afterBranch(NATS, { v: "over", how: "map", list: v("xs"), item: "w", k: NAT, to: NAT, body: op("nat.add", v("w"), orC), at }),
+      "in toSorted": afterBranch(NATS, { v: "sort", list: v("xs"), first: "a", second: "b", k: NAT, body: op("nat.le", op("nat.add", v("a"), orC), v("b")), at }),
+      "in Array.from": afterBranch(NATS, { v: "series", count: nat(3), index: "i", to: NAT, body: op("nat.add", v("i"), orC), at }),
+    };
+
+    test.each(Object.keys(forms))("%s", async (form) => {
+      const defs = defsOf(forms[form]!);
+      expect(unbound(defs)).toEqual([]);
+      const compiled = await compileModule(files, bend.run, join(written(defs), "m.bend"));
+      expect(compiled.ok ? "compiled" : compiled.output).toBe("compiled");
+    }, T);
+  });
+
+  describe("code that depends on many earlier branches", () => {
+    const flags = (n: number): readonly string[] => Array.from({ length: n }, (_, i) => `b${i}`);
+    /** Adds 1 for each of `n` flags that is set, then again, so all that follows a branch on a flag depends on it. */
+    const twice = (n: number): HostFn => {
+      const adds = flags(n).map((flag) => branch(flag, ["true"], set("c", op("nat.add", v("c"), nat(1)))));
+      return fn(Object.fromEntries(flags(n).map((flag) => [flag, BOOL])), NAT, local("c", NAT, nat(0)), ...adds, ...adds, ret(v("c")));
+    };
+    const armsIn = (x: Tail): number => (x.t === "match" ? x.arms.reduce((sum, arm) => sum + 1 + armsIn(arm.body), 0) + (x.rest ? 1 + armsIn(x.rest) : 0) : 0);
+    const arms = (defs: readonly BendDef[]): number => defs.reduce((sum, d) => sum + armsIn(d.body), 0);
+
+    test("is copied into each arm up to the limit, and is one def past it, so the output grows by the same for each branch", () => {
+      // Each branch doubles the copies, so the limit is reached after `within` of them.
+      const within = Math.log2(COPIES);
+      const small = defsOf(twice(within));
+      expect(small.some((d) => d.role === "after")).toBe(false);
+      const [once, double] = [2, 4].map((times) => defsOf(twice((within + 1) * times)));
+      expect(unbound(double!)).toEqual([]);
+      expect(arms(double!)).toBeLessThan(arms(once!) * 2.5);
+    });
+
+    test("still gives what the function does: Bend computes it", async () => {
+      const f = twice(14);
+      const dir = written(defsOf(f));
+      const law: HostLaw = { name: "counts", doc: [], at, k: NAT, params: [], given: [], lhs: { v: "call", fn: "f", args: flags(14).map((_, i): Value => ({ v: "lit", k: BOOL, value: i % 3 !== 0, at })), at }, rhs: nat(18) };
+      const { laws, problems } = lowerLaws([law], new Map([["f", { params: f.params.map((p) => p.k), ret: f.ret }]]), decls, (id) => id);
+      expect(problems).toEqual([]);
+      writeFileSync(join(dir, "laws.bend"), emitAttempt(laws[0]!, ["  {==}"], "./m.bend", o));
+      const proved = await proveLaws(files, bend.run, join(dir, "laws.bend"));
+      expect(proved.ok ? "proved" : proved.output).toBe("proved");
+    }, T);
+
+    describe("is one def past the limit too where it reads a field that only some cases have", () => {
+      const names = (n: number): readonly string[] => Array.from({ length: n }, (_, i) => `s${i}`);
+      const amountOf = (of: string): Value => ({ v: "field", of: v(of), field: "amountCents", at });
+      /** What `f` returns for `n` payments: 0 where one was not paid, or else what `last` does. */
+      const allPaid = (n: number, ...last: readonly Stmt[]): HostFn => fn(Object.fromEntries(names(n).map((name) => [name, STATE])), NAT, local("c", NAT, nat(0)), ...names(n).map((name) => branch(name, ["pending", "failed"], ret(nat(0)))), ...last);
+      const total = (n: number): Value => names(n).map(amountOf).reduce((a, b) => op("nat.add", a, b));
+      const forms: Record<string, (n: number) => HostFn> = {
+        "with no branch of its own": (n) => allPaid(n, ret(total(n))),
+        "after a branch on the same payment": (n) => allPaid(n, ...names(n).map((name) => branch(name, ["refunded"], set("c", op("nat.add", v("c"), amountOf(name))))), ret(op("nat.add", v("c"), total(n)))),
+        "in a loop": (n) => allPaid(n, { s: "count", index: "i", from: nat(0), to: nat(3), at, body: [set("c", op("nat.add", v("c"), total(n)))] }, ret(v("c"))),
+      };
+
+      test.each(Object.keys(forms))("%s", async (form) => {
+        const [once, double] = [14, 28].map((n) => defsOf(forms[form]!(n)));
+        expect(unbound(double!)).toEqual([]);
+        expect(arms(double!)).toBeLessThan(arms(once!) * 2.5);
+        const compiled = await compileModule(files, bend.run, join(written(once!), "m.bend"));
+        expect(compiled.ok ? "compiled" : compiled.output).toBe("compiled");
+      }, T);
+
+      test("and gives what the function does: Bend computes it", async () => {
+        const n = 10;
+        const f = forms["after a branch on the same payment"]!(n);
+        const dir = written(defsOf(f));
+        // Every third payment is refunded, so its amount counts twice.
+        const args = names(n).map((_, i): Value => ({ v: "make", type: STATE, tag: i % 3 === 0 ? "refunded" : "paid", fields: new Map([["amountCents", nat(i + 1)]]), at }));
+        const law: HostLaw = { name: "adds", doc: [], at, k: NAT, params: [], given: [], lhs: { v: "call", fn: "f", args, at }, rhs: nat(77) };
+        const { laws, problems } = lowerLaws([law], new Map([["f", { params: f.params.map((p) => p.k), ret: f.ret }]]), decls, (id) => id);
+        expect(problems).toEqual([]);
+        writeFileSync(join(dir, "laws.bend"), emitAttempt(laws[0]!, ["  {==}"], "./m.bend", o));
+        const proved = await proveLaws(files, bend.run, join(dir, "laws.bend"));
+        expect(proved.ok ? "proved" : proved.output).toBe("proved");
+      }, T);
     });
   });
 });

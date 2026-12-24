@@ -8,7 +8,7 @@ import { readsOf, type Sort } from "../host-ir.ts";
 import { BOOL } from "../ir.ts";
 import { call, carriable, type DefCx, define, once, opening, refuseSelfCall, returning } from "./defs.ts";
 import { partReadOf, unnamed } from "./reads.ts";
-import { after, type Scope, unique, withLocal } from "./scope.ts";
+import { after, readBy, type Scope, unique, withLocal } from "./scope.ts";
 import { calling, itemBefore, LIST, NO_ITEMS, replaceCalls, takes, text } from "./terms.ts";
 import { fresh, typeOf, value } from "./values.ts";
 
@@ -16,7 +16,7 @@ import { fresh, typeOf, value } from "./values.ts";
 export const sort = (cx: DefCx, v: Sort, scope: Scope): Expr => {
   refuseSelfCall(cx, "sort", [{ s: "return", value: v.body, at: v.at }]);
   const reads = new Set(readsOf(v.body));
-  const outside: Scope = { ...scope, vars: new Map([...scope.vars].filter(([host]) => reads.has(host))), nexts: [] };
+  const outside: Scope = { ...scope, vars: readBy(reads, scope), nexts: [] };
   const params = unique(carriable(cx, outside));
   const item = fresh(cx, v.first, outside);
   const sorted = fresh(cx, "sorted", outside, [item]);

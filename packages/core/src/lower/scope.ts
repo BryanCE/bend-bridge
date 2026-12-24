@@ -5,18 +5,32 @@
  */
 import type { Case } from "../cases.ts";
 import { around, isInside, jumpsIn, presentOf, type Stmt, uses, type Where } from "../host-ir.ts";
-import type { K } from "../ir.ts";
+import type { Field, K } from "../ir.ts";
 
-/** What a host variable is at one point of a path: a Bend variable, or a known case whose fields are bound. */
-export type Bound =
-  | { readonly kind: "plain"; readonly bend: string; readonly k: K }
-  | { readonly kind: "case"; readonly k: K; readonly c: Case; readonly binds: readonly string[] };
+/** A field of a host variable's value, and the Bend variable that has it. */
+export type Part = { readonly field: Field; readonly bend: string };
+
+/**
+ * What a host variable is at one point of a path: a Bend variable, or a known case whose fields are bound. `parts` are fields that every
+ * path to this point found, whichever case each found, so they can be read where the case isn't known.
+ */
+export type Bound = { readonly k: K; readonly parts?: readonly Part[] } & (
+  | { readonly kind: "plain"; readonly bend: string }
+  | { readonly kind: "case"; readonly c: Case; readonly binds: readonly string[] }
+);
+
+/** The fields of `b` that can be read with no `match`. */
+export const partsKnown = (b: Bound): readonly Part[] => [...(b.kind === "case" ? b.c.fields.map((field, i) => ({ field, bend: b.binds[i]! })) : []), ...(b.parts ?? [])];
+
+/** The one of {@link partsKnown} that goes by `name` ({@link partName}). */
+export const partKnown = (b: Bound, name: string): Part | undefined => partsKnown(b).find((p) => p.field.ts === name);
 
 /**
  * What is in scope at one point of a path: the host variables, the Bend variables a `match` may
  * still open, in binder order, the functions that go on with each loop the path is in, and the nearest
  * of those loops. `made` has the locals lowering binds itself, each with the developer's variables its value reads. `own` is how a
  * function that counts down parameter number `place` calls itself here: by `next`, one of `nexts`, which takes its other parameters.
+ * `copies` is how many paths the statements being lowered were written out for, in the def they are in.
  */
 export type Scope = {
   readonly vars: ReadonlyMap<string, Bound>;
@@ -24,6 +38,7 @@ export type Scope = {
   readonly nexts: readonly { readonly name: string; readonly type: string }[];
   readonly loop: Loop | undefined;
   readonly made: ReadonlyMap<string, readonly string[]>;
+  readonly copies: number;
   readonly own?: { readonly fn: string; readonly place: number; readonly next: string };
 };
 
@@ -46,7 +61,7 @@ export type Helper = { readonly name: string; readonly params: readonly Carried[
 export type Then = { readonly go: "helper"; readonly helper: Helper } | { readonly go: "nowhere"; readonly at: Where };
 
 /** Statements a path has left to run, and where it goes after them. */
-type Route = { readonly stmts: readonly Stmt[]; readonly onward: Then };
+export type Route = { readonly stmts: readonly Stmt[]; readonly onward: Then };
 
 /** A loop a path is in: the helper a `continue` calls, the route a `break` takes, and the loop around it, which that route is in. */
 export type Loop = { readonly next: Helper; readonly after: Route; readonly outer: Loop | undefined };
@@ -78,9 +93,9 @@ export const functionType = (params: readonly Carried[], ret: string): string =>
 export const needed = (p: Carried, { stmts, onward }: Route): boolean => {
   const helper = onward.go === "helper" ? onward.helper : undefined;
   const params = helper?.params ?? [];
-  const passed = params.some((q) => q.name === p.name && q.from === p.from);
+  const passed = params.some((q) => q.from === p.from && (q.name === p.name || (q.from === "field" && p.from === "field" && q.host === p.host && q.field === p.field)));
   // A variable read whole is built from what it holds.
-  if ((p.from === "host" || p.from === "field") && around(p.host).some((host) => uses(host, stmts))) return true;
+  if ((p.from === "host" || p.from === "field") && around(p.host).some((host) => uses(host, stmts) || params.some((q) => q.from === "host" && q.host === host))) return true;
   switch (p.from) {
     case "host": return uses(p.host, stmts) || params.some((q) => q.from === "host" && q.host === p.host);
     case "field": return uses(p.host, stmts, p.field) || passed || params.some((q) => q.from === "host" && q.host === p.host);
@@ -88,6 +103,16 @@ export const needed = (p: Carried, { stmts, onward }: Route): boolean => {
     case "unit": return false;
   }
 };
+
+/** What a helper takes that a path on this route goes on to. */
+export const takenOn = ({ onward }: Route): readonly Carried[] => (onward.go === "helper" ? onward.helper.params : []);
+
+/** Whether a path on this route reads host variable `host` or one that holds it, or what it goes on to takes one of them. */
+export const isReadOn = (host: string, route: Route): boolean =>
+  [host, ...around(host)].some((name) => uses(name, route.stmts) || takenOn(route).some((q) => (q.from === "host" || q.from === "field") && q.host === name));
+
+/** The variables of `scope` that a body which `reads` those names needs: each one it reads, and what that holds, since one read whole is built from it. */
+export const readBy = (reads: ReadonlySet<string>, scope: Scope): ReadonlyMap<string, Bound> => new Map([...scope.vars].filter(([host]) => [host, ...around(host)].some((name) => reads.has(name))));
 
 /** `params` with each Bend variable once: two host variables can be one Bend variable. */
 export const unique = (params: readonly Carried[]): readonly Carried[] => [...new Map(params.toReversed().map((p) => [p.name, p])).values()].toReversed();

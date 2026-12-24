@@ -12,7 +12,7 @@ import { type Cases, innerOf, kindOf, type Kinds, optionalOf, type OverItems, pa
 import { type Decl, declOf, type K, NAT, NAT_MAX, type NumKind, type Problem, STRING, U32_MAX } from "../ir.ts";
 import { OPS } from "../ops.ts";
 import { type Bind, type Is, isInBase, type Pick, type When } from "./reads.ts";
-import { after, type Bound, heldBy, type Scope } from "./scope.ts";
+import { after, type Bound, heldBy, partKnown, partsKnown, type Scope } from "./scope.ts";
 import { ABSENT, calling, integer, itemBefore, natural, NO_ITEMS, text, UNIT } from "./terms.ts";
 
 /** The Bend def name of a translated function, from its id; undefined when it isn't translated. */
@@ -82,7 +82,7 @@ export const noElement = (cx: ValueCx, read: Extract<Value, { v: "item" }>): Exp
 
 /** A Bend name for `hint` that no def and no variable visible in `scope` has (arms are separate paths, so they may share names). */
 export const fresh = (cx: ValueCx, hint: string, scope: Scope, also: readonly string[] = []): string => {
-  return freshName(hint, new Set([...cx.taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => (b.kind === "plain" ? [b.bend] : b.binds))]));
+  return freshName(hint, new Set([...cx.taken, ...also, ...scope.nexts.map((n) => n.name), ...[...scope.vars.values()].flatMap((b) => [...(b.kind === "plain" ? [b.bend] : []), ...partsKnown(b).map((p) => p.bend)])]));
 };
 
 export const ctor = (cx: ValueCx, c: Case) => ctorOf(cx.types, c);
@@ -106,7 +106,7 @@ export const open = (cx: ValueCx, scope: Scope, b: Extract<Bound, { kind: "plain
   // A value held with nothing around it takes the variable's own name, which nothing can read once it is matched.
   for (const f of c.fields) binds.push(c.holds ? b.bend : fresh(cx, `${b.bend}_${f.bend}`, scope, binds));
   const isOpened = (x: Bound): boolean => x.kind === "plain" && x.bend === b.bend;
-  const vars = [...scope.vars].map(([host, x]): [string, Bound] => [host, isOpened(x) ? { kind: "case", k: b.k, c, binds } : x]);
+  const vars = [...scope.vars].map(([host, x]): [string, Bound] => [host, isOpened(x) ? { kind: "case", k: b.k, c, binds, ...(x.parts && { parts: x.parts.filter((p) => !c.fields.some((f) => f.ts === p.field.ts)) }) } : x]);
   // What is held comes before the variable itself, which holds the same Bend variable, so a helper takes it by the name its statements read.
   const held = [...scope.vars].flatMap(([host, x]) => (isOpened(x) ? heldBy(host, c, binds[0]) : []));
   return { binds, scope: { ...scope, vars: new Map([...held, ...vars]), matchable: [...binds, ...after(scope, b.bend)] } };
@@ -189,11 +189,11 @@ export const value = (cx: ValueCx, v: Value, want: K, scope: Scope): Expr => {
       const of = sourceName(v.of.name);
       const b = scope.vars.get(v.of.name);
       if (!b) return problem(cx, v.at, `\`${of}\` isn't a parameter or local of this function`, "use only the function's parameters and locals, and the values built from them");
-      const i = b.kind === "case" ? b.c.fields.findIndex((f) => f.ts === partName(v)) : -1;
-      if (v.v === "item" && i < 0) return noElement(cx, v);
+      const part = partKnown(b, partName(v));
+      if (part) return { t: "var", name: part.bend };
+      if (v.v === "item") return noElement(cx, v);
       if (b.kind === "plain") return problem(cx, v.at, `\`${of}.${partName(v)}\` is read where ${of}'s case isn't known`, `branch on ${of}'s tag first, and read the field inside the branch`);
-      if (i < 0) return problem(cx, v.at, `\`${of}.${partName(v)}\` reads the tag (or a field the case doesn't have) as a value`, "return a value built from the case's own fields");
-      return { t: "var", name: b.binds[i]! };
+      return problem(cx, v.at, `\`${of}.${partName(v)}\` reads the tag (or a field the case doesn't have) as a value`, "return a value built from the case's own fields");
     }
     case "pick":
       return cx.lifted ? cx.lifted.pick(v, want, scope) : undefinable(cx, v.at);
@@ -312,8 +312,10 @@ const kindsAt = (cx: ValueCx, scope: Scope): Kinds => ({
   result: (fn) => cx.sigs.get(fn)?.ret,
   field: (of, field) => {
     const b = of.v === "var" ? scope.vars.get(of.name) : undefined;
-    const decl = b?.kind === "case" ? undefined : declOf(typed(cx, of, scope), cx.decls);
-    const fields = b?.kind === "case" ? b.c.fields : decl?.kind === "record" || decl?.kind === "tuple" ? casesOf(decl).flatMap((c) => c.fields) : [];
+    const part = b && partKnown(b, field);
+    if (part || b?.kind === "case") return part?.field.type;
+    const decl = declOf(typed(cx, of, scope), cx.decls);
+    const fields = decl?.kind === "record" || decl?.kind === "tuple" ? casesOf(decl).flatMap((c) => c.fields) : [];
     return fields.find((f) => f.ts === field)?.type;
   },
   inCase: (v, tag) => {
@@ -335,9 +337,9 @@ export const bindParams = (cx: ValueCx, params: readonly { readonly name: string
   const made: Scope["made"] = new Map();
   const bound: { name: string; k: K }[] = [];
   for (const p of params) {
-    const bend = fresh(cx, p.name, { vars, matchable: [], nexts: [], loop: undefined, made });
+    const bend = fresh(cx, p.name, { vars, matchable: [], nexts: [], loop: undefined, made, copies: 1 });
     vars.set(p.name, { kind: "plain", bend, k: p.k });
     bound.push({ name: bend, k: p.k });
   }
-  return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made }, params: bound };
+  return { scope: { vars, matchable: bound.map((p) => p.name), nexts: [], loop: undefined, made, copies: 1 }, params: bound };
 };

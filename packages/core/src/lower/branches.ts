@@ -6,7 +6,7 @@
 import type { Arm, Expr, Tail } from "../bend-term.ts";
 import type { Case } from "../cases.ts";
 import { armOf, looksInside, setIn, sourceName, type Stmt } from "../host-ir.ts";
-import { call, type DefCx, joined, lift } from "./defs.ts";
+import { call, type DefCx, joined, lift, sharedRest } from "./defs.ts";
 import { after, type Bound, onlyEnds, type Scope, type Then, withLocal } from "./scope.ts";
 import { ctor, open, problem, tagged } from "./values.ts";
 
@@ -46,6 +46,9 @@ const scrutinee = (cx: DefCx, s: Branch, scope: Scope): { readonly ok: true; rea
   return { ok: true, b, cases };
 };
 
+/** How many paths of one def the same statements are written out for. Each branch whose cases the statements after it depend on would multiply that. */
+export const COPIES = 64;
+
 export const branch = (cx: DefCx, stmts: readonly Stmt[], first: Branch, rest: readonly Stmt[], scope: Scope, then: Then): Tail => {
   const on = scrutinee(cx, first, scope);
   if (!on.ok) return on.hole;
@@ -54,14 +57,22 @@ export const branch = (cx: DefCx, stmts: readonly Stmt[], first: Branch, rest: r
   if (b.kind === "case") return cx.block(cx, [...armOf(first, b.c.tag), ...rest], scope, then);
   if (!scope.matchable.includes(b.bend)) return call(cx, lift(cx, "on", b.bend, stmts, scope, then, b.bend), scope);
 
-  const arm = (c: Case, body: readonly Stmt[], next: Then): Arm => {
+  const arm = (c: Case, body: readonly Stmt[], next: Then, copies = scope.copies): Arm => {
     const opened = open(cx, scope, b, c);
-    return { ctor: ctor(cx, c), binds: opened.binds, body: cx.block(cx, body, opened.scope, next) };
+    return { ctor: ctor(cx, c), binds: opened.binds, body: cx.block(cx, body, { ...opened.scope, copies }, next) };
   };
   const falling = cases.filter((c) => falls(cx, armOf(first, c.tag), open(cx, scope, b, c).scope));
   const sets = setIn(falling.flatMap((c) => armOf(first, c.tag)));
-  if (falling.length < 2 || onlyEnds(rest) || (looksInside(first.on, rest) && !sets.includes(first.on)))
-    return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
+  if (falling.length < 2 || onlyEnds(rest)) return { t: "match", on: b.bend, arms: cases.map((c) => arm(c, [...armOf(first, c.tag), ...rest], then)) };
+  if (looksInside(first.on, rest) && !sets.includes(first.on)) {
+    const copies = scope.copies * falling.length;
+    return {
+      t: "match", on: b.bend, arms: cases.map((c) => {
+        const once = copies > COPIES && falling.includes(c) ? sharedRest(cx, b.bend, rest, joined(cx, open(cx, scope, b, c).scope, sets), then) : undefined;
+        return once ? arm(c, armOf(first, c.tag), { go: "helper", helper: once }) : arm(c, [...armOf(first, c.tag), ...rest], then, copies);
+      }),
+    };
+  }
 
   const body = armOf(first, falling[0]!.tag);
   if (looksInside(first.on, body) || falling.some((c) => armOf(first, c.tag) !== body)) {

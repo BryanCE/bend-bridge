@@ -6,19 +6,23 @@
 import type { BendDef, Expr, LiftedRole, Tail } from "../bend-term.ts";
 import { casesOf, casesOfType } from "../cases.ts";
 import { COUNTED_RULE, countedCalls } from "../child-calls.ts";
-import { callsOf, type HostFn, type Stmt, type Value } from "../host-ir.ts";
+import { around, callsOf, type HostFn, isInside, type Stmt, type Value } from "../host-ir.ts";
 import { declOf, type K } from "../ir.ts";
-import { unopened } from "./reads.ts";
-import { type Carried, type Helper, type Scope, type Then, unique, withLocal, withoutInside } from "./scope.ts";
+import { partsNeeded, unopened } from "./reads.ts";
+import { type Bound, type Carried, type Helper, isReadOn, type Part, partKnown, partsKnown, type Route, routesFrom, type Scope, takenOn, type Then, unique, withLocal, withoutInside } from "./scope.ts";
 import { takes, timesNeeded, UNIT } from "./terms.ts";
 import { ctor, fresh, open, problem, typeOf, value, type ValueCx } from "./values.ts";
 
-/** What lowering a def of function `fn`, whose statements are {@link direct}, needs beside {@link ValueCx}: the def's name, what the paths being lowered return, and the defs lifted out so far, by name. `block` lowers a statement list. */
+/** Statements that many paths go on to, and the one def that has them ({@link sharedRest}); `helper` is undefined where one def can't serve every path. `known` says what the def takes and knows. */
+export type SharedRest = Route & { readonly loop: Scope["loop"]; readonly returns: K; readonly known: string; readonly helper: Helper | undefined };
+
+/** What lowering a def of function `fn`, whose statements are {@link direct}, needs beside {@link ValueCx}: the def's name, what the paths being lowered return, the defs lifted out so far, by name, and those that many paths share. `block` lowers a statement list. */
 export type DefCx = ValueCx & {
   readonly fn: HostFn;
   readonly name: string;
   readonly returns: K;
   readonly helpers: Map<string, BendDef>;
+  readonly shared: SharedRest[];
   readonly block: (cx: DefCx, stmts: readonly Stmt[], scope: Scope, then: Then) => Tail;
 };
 
@@ -59,9 +63,11 @@ const ROLES: Readonly<Record<LiftedRole, { readonly doc: (on: string) => string;
 
 /** Every variable a def lifted out at `scope` could need, by each host variable that holds it. */
 export const carriable = (cx: DefCx, scope: Scope): readonly Carried[] => [
-  ...[...scope.vars].flatMap(([host, b]): readonly Carried[] =>
+  ...[...scope.vars].flatMap(([host, b]): readonly Carried[] => [
+    ...(b.kind === "plain" ? [{ from: "host", host, name: b.bend, k: b.k, type: typeOf(cx, b.k) } as const] : []),
     // What a case holds with nothing around it is a variable of its own.
-    b.kind === "plain" ? [{ from: "host", host, name: b.bend, k: b.k, type: typeOf(cx, b.k) }] : b.c.holds ? [] : b.binds.map((name, i) => ({ from: "field", host, field: b.c.fields[i]!.ts, name, type: typeOf(cx, b.c.fields[i]!.type) }))),
+    ...(b.kind === "case" && b.c.holds ? [] : partsKnown(b).map((p) => ({ from: "field", host, field: p.field.ts, name: p.bend, type: typeOf(cx, p.field.type) }) as const)),
+  ]),
   ...scope.nexts.map((n): Carried => ({ from: "next", ...n })),
 ];
 
@@ -114,7 +120,11 @@ export const call = (cx: DefCx, h: Helper, scope: Scope, local?: { readonly host
   args: h.params.map((p): Expr => {
     switch (p.from) {
       case "host": return p.host === local?.host ? local.value : value(cx, { v: "var", name: p.host, at: cx.fn.at }, p.k, scope);
-      case "field":
+      case "field": {
+        // Each path that calls the def may have its own name for the field.
+        const b = scope.vars.get(p.host);
+        return { t: "var", name: (b && partKnown(b, p.field))?.bend ?? p.name };
+      }
       case "next": return { t: "var", name: p.name };
       case "unit": return UNIT;
     }
@@ -158,6 +168,59 @@ export const joined = (cx: DefCx, scope: Scope, names: readonly string[]): Scope
     const b = at.vars.get(name);
     return b ? rebind(cx, at, name, b.k).scope : at;
   }, scope);
+
+/** What a path on `route` needs of variable `host`, a value of type `k`, that matching it again doesn't give, as {@link partsNeeded} has it. */
+const partsOnRoute = (cx: DefCx, host: string, k: K, route: Route): readonly (string | undefined)[] => [
+  ...partsNeeded(host, route.stmts, casesOfType(k, cx.decls)),
+  ...takenOn(route).flatMap((q) => (q.from === "field" && q.host === host ? [q.field] : q.from === "host" && isInside(host, q.host) ? [undefined] : [])),
+];
+
+/** `scope` where paths that found different cases of `host` meet: it is a Bend variable of its own, and so is each of `parts`, by names that are the same whichever path it is. */
+const met = (cx: DefCx, scope: Scope, host: string, k: K, parts: readonly Part[]): Scope => {
+  const inner = rebind(cx, scope, host, k);
+  const own: Part[] = [];
+  for (const { field } of parts) own.push({ field, bend: fresh(cx, `${inner.bend}_${field.bend}`, inner.scope, own.map((p) => p.bend)) });
+  return { ...inner.scope, vars: new Map(inner.scope.vars).set(host, { kind: "plain", bend: inner.bend, k, parts: own }) };
+};
+
+/** What a def takes and knows of a variable, as text: two paths with the same can share it. */
+const knownOf = (cx: DefCx, host: string, b: Bound): readonly unknown[] => [host, typeOf(cx, b.k), b.kind === "plain" ? b.bend : [b.c.ctor, b.binds], (b.parts ?? []).map((p) => [p.field.ts, p.bend, typeOf(cx, p.field.type)])];
+
+/**
+ * The one def for `rest`, which every path that gets there with the same variables goes on to; undefined where it can't be lowered apart from them.
+ * It takes each variable whole and matches it again, and beside it the fields `rest` reads with no `match` of its own. So which case a path found is not
+ * in it, and that is what makes the def the same for all. A variable whose case itself has to be known, or that lacks a field here, stays the case the
+ * path found, and each such case has a def. `on` names it.
+ */
+export const sharedRest = (cx: DefCx, on: string, rest: readonly Stmt[], scope: Scope, then: Then): Helper | undefined => {
+  const { loop } = scope;
+  const route: Route = { stmts: rest, onward: then };
+  const routes = routesFrom(route, loop);
+  // Paths bind and set in different orders, so the variables are put in one.
+  const vars = [...scope.vars].filter(([host]) => routes.some((r) => isReadOn(host, r))).toSorted(([a], [b]) => (a < b ? -1 : 1));
+  // What a variable holds inside it goes with the variable.
+  const at = vars.reduce<Scope>((inner, [host, b]) => {
+    if (around(host).length > 0) return inner;
+    const needs = [...new Set(routes.flatMap((r) => partsOnRoute(cx, host, b.k, r)))];
+    const parts = needs.flatMap((name) => (name === undefined ? [] : (partKnown(b, name) ?? [])));
+    return b.kind === "case" && parts.length < needs.length ? inner : met(cx, inner, host, b.k, parts);
+  }, { ...scope, vars: new Map(vars), copies: 1 });
+  const known = JSON.stringify([...at.vars].map(([host, b]) => knownOf(cx, host, b)));
+  const before = cx.shared.find((x) => x.onward === then && x.loop === loop && x.returns === cx.returns && x.known === known && x.stmts.length === rest.length && x.stmts.every((s, i) => s === rest[i]));
+  if (before) return before.helper;
+
+  const [problems, helpers, shared] = [cx.problems.length, cx.helpers.size, cx.shared.length];
+  const lifted = lift(cx, "after", on, rest, at, then);
+  const helper = cx.problems.length === problems ? lifted : undefined;
+  if (!helper) {
+    // A case no path gets there with has no value, or the rest is refused anyway: it is lowered again on each path, so nothing of this try stays.
+    cx.problems.length = problems;
+    for (const name of [...cx.helpers.keys()].slice(helpers)) cx.helpers.delete(name);
+    cx.shared.push(...cx.shared.splice(shared).filter((x) => !x.helper));
+  }
+  cx.shared.push({ ...route, loop, returns: cx.returns, known, helper });
+  return helper;
+};
 
 /** Return `v` from a def of its own; and the call of it. */
 export const once = (cx: DefCx, role: LiftedRole, on: string, v: Value, scope: Scope): Expr => call(cx, lift(cx, role, on, [{ s: "return", value: v, at: v.at }], scope, { go: "nowhere", at: v.at }), scope);

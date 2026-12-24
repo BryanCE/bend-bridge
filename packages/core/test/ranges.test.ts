@@ -1133,6 +1133,18 @@ describe("what a law needs to stay exact", () => {
     expect(said([kept, calls], guarded, product)).toEqual([["kept", []], ["calls", []]]);
   });
 
+  test("is the same whichever laws are checked with it, also through a function that calls itself", () => {
+    const down = fn("down", { n: NAT, by: NAT }, [iff(op("nat.eq", "n", 0), [ret(0)]), ret(op("nat.add", "by", call("down", op("nat.sub", "n", 1), "by")))]);
+    const law = (name: string, lhs: Value, ...given: Value[]): HostLaw => ({ ...LAW, name, given, lhs, rhs: v(0) });
+    const laws = [law("wide", call("down", op("nat.mul", "a", "b"), "b")), law("plain", call("down", "a", "b")), law("small", call("down", "a", "b"), op("nat.le", "a", 10), op("nat.le", "b", 10)), law("both", op("nat.add", call("down", "a", "b"), call("product", "a", "b")))];
+    const fns = [down, product];
+    // Each list of functions is a check of its own.
+    const alone = laws.flatMap((one) => [...lawLimits([one], [...fns], decls)]);
+    expect([...lawLimits(laws, [...fns], decls)]).toEqual(alone);
+    expect([...lawLimits(laws.toReversed(), [...fns], decls)].toReversed()).toEqual(alone);
+    expect(checkLawRanges(laws, [...fns], decls)).toEqual(laws.flatMap((one) => checkLawRanges([one], [...fns], decls)));
+  });
+
   test("is a running total in a loop, once", () => {
     const sum = fn("sum", { ns: NATS }, [local("total", 0), each("ns", set("total", op("nat.add", "total", "x"))), ret("total")]);
     const twice: HostLaw = { ...LAW, name: "twice", params: [{ name: "ns", k: NATS }], lhs: call("sum", "ns"), rhs: call("sum", "ns") };

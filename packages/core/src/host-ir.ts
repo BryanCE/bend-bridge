@@ -21,6 +21,7 @@
  */
 import { BOOL, INT, NAT, type K, type PlainType } from "./ir.ts";
 import { OPS, type OpName } from "./ops.ts";
+import { oncePer } from "./remember.ts";
 
 /** Where in the host source something is, for messages: e.g. `src/payments.ts:12 step`. */
 export type Where = string;
@@ -401,7 +402,15 @@ export const fallsBack = ({ name, some }: Extract<Value, { v: "when" }>): boolea
 };
 
 /** `v` and every value inside it. */
-const within = (v: Value): readonly Value[] => [v, ...partsOf(v).flatMap(within)];
+export const within = (v: Value): readonly Value[] => {
+  const all: Value[] = [];
+  const add = (x: Value): void => {
+    all.push(x);
+    partsOf(x).forEach(add);
+  };
+  add(v);
+  return all;
+};
 
 /** An arm of a branch, or of a `cases`: the tags it is for. */
 type Tags = { readonly tags: readonly string[] };
@@ -419,7 +428,7 @@ export const valueFor = (v: Cases, tag: string | undefined): Value => armFor(v.a
 export const tagsByArm = (arms: readonly Tags[], tags: readonly string[]): readonly (readonly string[])[] => [...arms, undefined].map((arm) => tags.filter((tag) => armFor(arms, tag) === arm));
 
 /** The statement lists inside `s`, one per side it can take. */
-const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
+export const sidesOf = (s: Stmt): readonly (readonly Stmt[])[] => {
   switch (s.s) {
     case "branch": return [...s.arms.map((a) => a.body), s.otherwise];
     case "if": return [s.yes, s.no];
@@ -478,8 +487,41 @@ export const mapOwnValues = (s: Stmt, to: (value: Value, place: number) => Value
   }
 };
 
+/** What a statement does, on any path through it. Statements never change, so each is gone through once, whoever asks: a list is what its statements are. */
+type Summary = {
+  /** The statement, then every one inside it. */
+  readonly all: readonly Stmt[];
+  /** The value each of those computes. */
+  readonly values: readonly Value[];
+  /** The fields they read of each variable, by {@link partName}; `undefined` is one read whole. */
+  readonly reads: ReadonlyMap<string, ReadonlySet<string | undefined>>;
+  /** The variables they branch on. */
+  readonly branches: ReadonlySet<string>;
+  /** The locals they give a new value, in order. */
+  readonly sets: readonly string[];
+  /** The ids of the functions they call, in order. */
+  readonly calls: readonly string[];
+};
+
+const summaryOf = oncePer((s: Stmt): Summary => {
+  const inside = sidesOf(s).flat().map(summaryOf);
+  const own = ownValues(s);
+  const reads = new Map<string, Set<string | undefined>>();
+  const read = (name: string, field: string | undefined): void => void reads.set(name, (reads.get(name) ?? new Set<string | undefined>()).add(field));
+  for (const v of own) for (const r of readsIn(v)) read(r.name, r.field);
+  for (const x of inside) for (const [name, fields] of x.reads) for (const field of fields) read(name, field);
+  return {
+    all: [s, ...inside.flatMap((x) => x.all)],
+    values: [...own, ...inside.flatMap((x) => x.values)],
+    reads,
+    branches: new Set([...(s.s === "branch" ? [s.on] : []), ...inside.flatMap((x) => [...x.branches])]),
+    sets: [...(s.s === "set" ? [s.name] : []), ...inside.flatMap((x) => x.sets)],
+    calls: [...callsIn(...own), ...inside.flatMap((x) => x.calls)],
+  };
+});
+
 /** Every statement in `stmts`, on any path. */
-const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap((s) => [s, ...sidesOf(s).flatMap(statementsIn)]);
+const statementsIn = (stmts: readonly Stmt[]): readonly Stmt[] => stmts.flatMap((s) => summaryOf(s).all);
 
 /** Every `return` in `stmts`, on any path. */
 export const returnsIn = (stmts: readonly Stmt[]): readonly Extract<Stmt, { s: "return" }>[] => statementsIn(stmts).flatMap((s) => (s.s === "return" ? [s] : []));
@@ -489,7 +531,7 @@ export const jumpsIn = (stmts: readonly Stmt[]): ReadonlySet<"continue" | "break
   new Set(stmts.flatMap((s) => (s.s === "continue" || s.s === "break" ? [s.s] : s.s === "each" || s.s === "count" ? [] : sidesOf(s).flatMap((side) => [...jumpsIn(side)]))));
 
 /** The value each statement in `stmts` computes, on any path. */
-const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => statementsIn(stmts).flatMap(ownValues);
+const valuesOf = (stmts: readonly Stmt[]): readonly Value[] => stmts.flatMap((s) => summaryOf(s).values);
 
 /** The values directly inside `v`, as {@link partsOf} gives them, each with the names `v` binds for it alone: the {@link bodyVariables} of an `over` or a `sort`, the inner value of a `when`, the value of a `bind` and the known value of a `cases`. */
 const partsNaming = (v: Value): readonly { readonly part: Value; readonly own: readonly string[] }[] => {
@@ -502,11 +544,11 @@ const partsNaming = (v: Value): readonly { readonly part: Value; readonly own: r
 };
 
 /** What `v` reads of its variables, in order: all of one, or only its `field`, by {@link partName}. The names a value inside it binds are its own, so they are left out. */
-const readsIn = (v: Value): readonly { readonly name: string; readonly field?: string }[] => {
+const readsIn = oncePer((v: Value): readonly { readonly name: string; readonly field?: string }[] => {
   if (v.v === "var") return [{ name: v.name }];
   if (isPartRead(v) && v.of.v === "var") return [{ name: v.of.name, field: partName(v) }];
-  return partsNaming(v).flatMap(({ part, own }) => readsIn(part).filter((r) => !own.includes(sourceName(r.name))));
-};
+  return partsNaming(v).flatMap(({ part, own }) => (own.length ? readsIn(part).filter((r) => !own.includes(sourceName(r.name))) : readsIn(part)));
+});
 
 /** The fields `v` reads of variable `name`, by {@link partName}. */
 export const fieldsRead = (name: string, v: Value): readonly string[] => [...new Set(readsIn(v).flatMap((r) => (r.name === name && r.field !== undefined ? [r.field] : [])))];
@@ -515,7 +557,7 @@ export const fieldsRead = (name: string, v: Value): readonly string[] => [...new
 export const callsIn = (...values: readonly Value[]): readonly string[] => values.flatMap(within).flatMap((v) => (v.v === "call" ? [v.fn] : []));
 
 /** The ids of the functions `stmts` call, on any path. */
-export const callsOf = (stmts: readonly Stmt[]): readonly string[] => callsIn(...valuesOf(stmts));
+export const callsOf = (stmts: readonly Stmt[]): readonly string[] => stmts.flatMap((s) => summaryOf(s).calls);
 
 /** The ids of the functions `stmts` call for an item or a round: in the body of a loop, or of a value computed from the items of a list. */
 export const callsInLoops = (stmts: readonly Stmt[]): readonly string[] => [
@@ -524,23 +566,28 @@ export const callsInLoops = (stmts: readonly Stmt[]): readonly string[] => [
 ];
 
 /** The locals `stmts` give a new value, on any path. */
-export const setIn = (stmts: readonly Stmt[]): readonly string[] => statementsIn(stmts).flatMap((s) => (s.s === "set" ? [s.name] : []));
+export const setIn = (stmts: readonly Stmt[]): readonly string[] => stmts.flatMap((s) => summaryOf(s).sets);
 
 /** The variables `v` reads, each once, in the order it first reads them. */
 export const readsOf = (v: Value): readonly string[] => [...new Set(readsIn(v).map((r) => r.name))];
 
-const branchesOn = (name: string, stmts: readonly Stmt[]): boolean => statementsIn(stmts).some((s) => s.s === "branch" && s.on === name);
+const branchesOn = (name: string, stmts: readonly Stmt[]): boolean => stmts.some((s) => summaryOf(s).branches.has(name));
 
 /** Whether `stmts` read variable `name`: whole, by its tag, or by a field (only `field`, when given). */
 export const uses = (name: string, stmts: readonly Stmt[], field?: string): boolean =>
-  branchesOn(name, stmts) || valuesOf(stmts).flatMap(readsIn).some((r) => r.name === name && (field === undefined || r.field === undefined || r.field === field));
+  stmts.some((s) => {
+    const { branches, reads } = summaryOf(s);
+    const fields = reads.get(name);
+    return branches.has(name) || (fields !== undefined && (field === undefined || fields.has(undefined) || fields.has(field)));
+  });
 
 /** `name` and every local in `stmts` that may hold its value, by being bound or set to it. */
 const holdersOf = (name: string, stmts: readonly Stmt[]): ReadonlySet<string> => {
+  const copiesOf = new Map<string, string[]>();
+  for (const s of statementsIn(stmts)) if ((s.s === "let" || s.s === "set") && s.value.v === "var") copiesOf.set(s.value.name, [...(copiesOf.get(s.value.name) ?? []), s.name]);
   const holders = new Set([name]);
-  const copies = statementsIn(stmts).flatMap((s) => ((s.s === "let" || s.s === "set") && s.value.v === "var" ? [{ to: s.name, from: s.value.name }] : []));
-  // One pass per copy reaches the end of the longest chain of copies.
-  for (const _ of copies) for (const c of copies) if (holders.has(c.from)) holders.add(c.to);
+  // A set grows while it is walked, so each holder found is followed in turn.
+  for (const holder of holders) for (const copy of copiesOf.get(holder) ?? []) holders.add(copy);
   return holders;
 };
 

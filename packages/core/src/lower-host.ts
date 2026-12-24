@@ -4,7 +4,9 @@
  * - A branch on a variable's tag becomes a `match` on it, one arm per constructor in declared
  *   order. Code after the branch is written once: in a `_` arm when the constructors that reach it
  *   do nothing first, else in a helper def `f.after_x`. It is copied into each arm only when it is
- *   just a `return`, or when it depends on which case the variable is.
+ *   just a `return`, or when it depends on which case the variable is. Copies multiply from branch to
+ *   branch, so past {@link COPIES} of them that code is one def `f.after_x` too, which every path calls and
+ *   which matches the variable again.
  * - Bend matches variables only in binder order, so a branch on an earlier variable than the last
  *   one matched moves to a helper def `f.on_x`, where that variable comes first.
  * - A local's value is computed where it is bound and passed to a helper def `f.let_x`, which holds
@@ -98,10 +100,11 @@
  */
 import { isBendName } from "./bend-names.ts";
 import { type BendDef, type BendLaw, type Expr, hypothesesOf } from "./bend-term.ts";
-import { type Case, casesOfType } from "./cases.ts";
-import { childCalls, COUNTED_RULE, countedCalls } from "./child-calls.ts";
+import { casesOfType } from "./cases.ts";
+import { childCalls, COUNTED_RULE } from "./child-calls.ts";
 import { TRANSLATION_ALIASES } from "./bend-libraries.ts";
-import { callsInLoops, callsOf, direct, type HostFn, type HostLaw, opened, overKind, reboundIn, type Value } from "./host-ir.ts";
+import { countedFn, directFn } from "./forms.ts";
+import { callsInLoops, callsOf, type HostFn, type HostLaw, overKind, reboundIn, type Value } from "./host-ir.ts";
 import { BOOL, type Decl, type K, type Problem } from "./ir.ts";
 import { block } from "./lower/blocks.ts";
 import { bind, cases, is, pick, when } from "./lower/choices.ts";
@@ -145,8 +148,7 @@ const moduleOf = (sigs: ReadonlyMap<string, Signature>, decls: ReadonlyMap<strin
 
 /** Lower one function to its def `name`, after the helper defs it needs. */
 const lowerFunction = (fn: HostFn, name: string, role: "function" | "side", module: ModuleCx): LoweredDefs => {
-  const casesIn = (k: K): readonly Case[] => casesOfType(k, module.decls);
-  const read: HostFn = { ...fn, body: direct(opened(fn, casesIn).body) };
+  const read = directFn(fn, module.decls);
   const lifted: LiftedValues = {
     pick: (v, want, scope) => pick(returning(cx, want), v, scope),
     when: (v, want, scope) => when(returning(cx, want), v, scope),
@@ -158,12 +160,12 @@ const lowerFunction = (fn: HostFn, name: string, role: "function" | "side", modu
     sort: (v, scope) => sort(returning(cx, { k: "array", item: v.k }), v, scope),
   };
   const problems: Problem[] = [];
-  const cx: DefCx = { ...module, problems, lifted, fn: read, name, returns: fn.ret, helpers: new Map(), block };
+  const cx: DefCx = { ...module, problems, lifted, fn: read, name, returns: fn.ret, helpers: new Map(), shared: [], block };
 
   const { scope, params } = bindParams(cx, fn.params);
   for (const s of reboundIn(fn.params.map((p) => p.name), fn.body)) problem(cx, s.at, `\`${s.name}\` is bound again where it already has a value`, "give each local a name of its own");
-  const calls = callsInLoops(read.body).includes(fn.id) ? childCalls(read, casesIn) : undefined;
-  const counted = !calls?.ok && callsOf(read.body).includes(fn.id) ? countedCalls(read, casesIn) : undefined;
+  const calls = callsInLoops(read.body).includes(fn.id) ? childCalls(read, (k) => casesOfType(k, module.decls)) : undefined;
+  const counted = !calls?.ok && callsOf(read.body).includes(fn.id) ? countedFn(fn, module.decls) : undefined;
   if (calls && !calls.ok && !counted?.ok) return { defs: [], problems: [...problems, ...calls.problems] };
   const body = calls?.ok ? walk(cx, calls, scope) : counted?.ok ? countDown(cx, counted, scope) : block(cx, read.body, scope, { go: "nowhere", at: fn.at });
   if (counted && !counted.ok && counted.why !== undefined && !problems.length) problem(cx, fn.at, `${fn.name} calls itself where Bend can't see that it ends`, `${COUNTED_RULE}: ${counted.why}`);

@@ -67,7 +67,7 @@ const running = (cx: DefCx, s: LoopStmt, rounds: Rounds, rest: readonly Stmt[], 
   const routes = [{ stmts: s.body, onward: then }, ...routesFrom({ stmts: rest, onward: then }, at.loop)];
   const taken = carriable(cx, withoutAnswers(start, answers)).filter((p) => routes.some((route) => needed(p, route)) || (callsAfter && p.name === at.own?.next));
   const carried = unique(taken);
-  const kept = new Set([...setIn(stmts), ...taken.flatMap((p) => (p.from === "host" ? [p.host] : []))]);
+  const kept = new Set([...setIn(stmts), ...taken.flatMap((p) => (p.from === "host" || p.from === "field" ? [p.host] : []))]);
   const inner: Scope = { ...start, vars: new Map([...start.vars].filter(([host, b]) => b.kind === "case" || kept.has(host))), matchable: carried.map((p) => p.name) };
   const left = fresh(cx, rounds.on, inner);
   const [first, ...position] = roundVariables(s);
