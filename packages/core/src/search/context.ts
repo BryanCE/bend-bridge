@@ -4,8 +4,8 @@
  * @module
  */
 import { readTerm, type Lemma } from "../bend-read.ts";
+import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { printExpr, printLaw, type BendLaw } from "../bend-term.ts";
-import { TRANSLATION_ALIASES } from "../emit-translation.ts";
 import type { FoundProof, SearchInput } from "../find-proof.ts";
 import type { CheckAnswer, GoalsAnswer } from "../proof-checker.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";

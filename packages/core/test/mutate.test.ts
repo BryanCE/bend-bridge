@@ -71,7 +71,7 @@ const stepWith = (r: typeof returns): HostFn => ({
 const step = stepWith(returns);
 
 /** The problems lowering finds in `mutants`, and what Bend says when it refuses the module they lower to. */
-function refused(mutants: readonly Mutant[], called: readonly HostFn[] = []): readonly unknown[] {
+async function refused(mutants: readonly Mutant[], called: readonly HostFn[] = []): Promise<readonly unknown[]> {
   const fns = mutants.map((m, i): HostFn => ({ ...m.fn, id: `m${i}`, name: `m${i}` }));
   const all = [...called, ...fns];
   const { defs, problems } = lowerFunctions(all, decls, (id) => all.find((f) => f.id === id)?.name);
@@ -79,7 +79,7 @@ function refused(mutants: readonly Mutant[], called: readonly HostFn[] = []): re
   const dir = mkdtempSync(join(tmpdir(), "bend-bridge-mutate-"));
   writeFileSync(join(dir, "types.bend"), emitBend(types, "types.ts"));
   writeFileSync(join(dir, "m.bend"), emitTranslatedModule(defs, "x.ts", { types: "./types.bend", int: undefined, lemmas: undefined }));
-  const compiled = compileModule(nodeFiles(process.platform), nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }), join(dir, "m.bend"));
+  const compiled = await compileModule(nodeFiles(process.platform), nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }).run, join(dir, "m.bend"));
   return compiled.ok ? [] : [compiled.output];
 }
 
@@ -105,8 +105,8 @@ describe("mutants of `step`", () => {
     expect(mutants.filter((m) => Bun.deepEquals(answers(m.fn), original)).map((m) => m.change)).toEqual([]);
   });
 
-  test("each lowers and Bend accepts it", () => {
-    expect(refused(mutants)).toEqual([]);
+  test("each lowers and Bend accepts it", async () => {
+    expect(await refused(mutants)).toEqual([]);
   }, T);
 });
 
@@ -181,8 +181,8 @@ describe("mutants of the other shapes", () => {
     ]);
   });
 
-  test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([size, flag, guard, picked, inField, unpaid, settled].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  test("every one of them lowers and Bend accepts it", async () => {
+    expect(await refused([size, flag, guard, picked, inField, unpaid, settled].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 });
 
@@ -248,7 +248,7 @@ describe("mutants of loops", () => {
     expect(changes(events2(picked, v("other")))[0]).toBe("picks the other side of the condition");
   });
 
-  test("an item read by position and part of a list are changed only in their parts", () => {
+  test("an item read by position and part of a list are changed only in their parts", async () => {
     const index: Value = { v: "pick", cond: bool(true), yes: v("n"), no: v("m"), at };
     const swap = "picks the other side of the condition";
     const item: K = { k: "maybe", inner: EVENT, style: "undefined" };
@@ -256,7 +256,7 @@ describe("mutants of loops", () => {
     const part = fn("part", { events, n: NAT, m: NAT }, events, ret({ v: "slice", list: v("events"), from: index, to: index, at }));
     expect(changes(itemAt)).toEqual([swap, "returns undefined where it returned an item read by position", "returns other where it returned an item read by position"]);
     expect(changes(part)).toEqual([swap, swap, "returns events where it returned part of a list"]);
-    expect(refused([itemAt, part].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused([itemAt, part].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
   test("a value read by key and a map are changed only in their parts", () => {
@@ -274,7 +274,7 @@ describe("mutants of loops", () => {
     expect(swapped?.fn.body).toEqual([ret({ v: "entries", k: stock, base: v("stock"), entries: [{ key: v("a"), value: v("event") }, { key: { ...key, yes: v("b"), no: v("a") }, value: v("event") }], at })]);
   });
 
-  test("a tuple and a tuple's item are changed only in their parts, and one a parameter already is gets no change", () => {
+  test("a tuple and a tuple's item are changed only in their parts, and one a parameter already is gets no change", async () => {
     const SPAN: K = { k: "ref", name: "Span" };
     const span = (...items: Value[]): Value => ({ v: "tuple", items, k: SPAN, at });
     const item = (of: Value, index: number): Value => ({ v: "item", of, index, at });
@@ -290,7 +290,7 @@ describe("mutants of loops", () => {
     expect(changes(turned)).toEqual(["returns span where it returned a tuple"]);
     expect(changes(fn("same", params, SPAN, ret(span(item(v("span"), 0), item(v("span"), 1)))))).toEqual([]);
     expect(changes(reset)[0]).toBe("leaves end unchanged where it was set");
-    expect(refused([built, read, turned, reset].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused([built, read, turned, reset].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
   const nat = (value: number): Value => ({ v: "lit", k: NAT, value, at });
@@ -326,8 +326,8 @@ describe("mutants of loops", () => {
     expect(swaps).toEqual([ends(picked(2, 1), picked(3, 4)), ends(picked(1, 2), picked(4, 3))]);
   });
 
-  test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([replay, anyRefund, kept, stays, moved, untilRefund(stop), leaves(stop), leaves(next), counting(v("n"))].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
+  test("every one of them lowers and Bend accepts it", async () => {
+    expect(await refused([replay, anyRefund, kept, stays, moved, untilRefund(stop), leaves(stop), leaves(next), counting(v("n"))].flatMap((f) => mutantsOf(f, decls)), [step])).toEqual([]);
   }, T);
 });
 
@@ -356,14 +356,14 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(others.map((m) => m.change)).toEqual(["keeps the other items"]);
   });
 
-  test("a find and a fold are changed in their bodies, and named in what is returned in their place", () => {
+  test("a find and a fold are changed in their bodies, and named in what is returned in their place", async () => {
     const found: K = { k: "maybe", inner: EVENT, style: "undefined" };
     const first = fn("first", { events }, found, ret({ v: "over", how: "find", list: v("events"), item: "e", k: EVENT, body: isPay, at }));
     expect(changes(first)).toEqual(["tests for the other tags", "returns undefined where it returned the first item that matches"]);
     const body: Value = { v: "pick", cond: isPay, yes: v("n"), no: v("limit"), at };
     const last = fn("last", { events, limit: NAT }, NAT, ret({ v: "over", how: "fold", list: v("events"), item: "e", k: EVENT, acc: "n", init: v("limit"), to: NAT, body, at }));
     expect(changes(last)).toEqual(["picks the other side of the condition", "tests for the other tags", "returns limit where it returned a value built up over a list"]);
-    expect(refused([first, last].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused([first, last].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
   test("a position, an absolute value and a reversed list are changed inside, and named in what is returned in their place", () => {
@@ -377,7 +377,7 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(runHost(new Map([[back.id, mutantsOf(back, decls)[0]!.fn]]), decls, back.id, [[{ type: "refund" }, { type: "pay", amountCents: 1 }, { type: "decline" }]])).toEqual({ kind: "value", value: [{ type: "decline" }, { type: "refund" }] });
   });
 
-  test("a sort goes the other way, once even when its rule is one tag test, is changed inside, and is named in what is returned in its place", () => {
+  test("a sort goes the other way, once even when its rule is one tag test, is changed inside, and is named in what is returned in its place", async () => {
     const sorted = (list: Value, body: Value): Value => ({ v: "sort", list, first: "e", second: "f", k: EVENT, body, at });
     const inOrder = (list: Value, body: Value) => fn("inOrder", { events, limit: NAT }, events, ret(sorted(list, body)));
     const back = "returns events where it returned a list sorted";
@@ -388,16 +388,16 @@ describe("mutants of a value computed from every item of a list", () => {
     const rule: Value = { v: "pick", cond: isPay, yes: same, no: { v: "lit", k: BOOL, value: false, at }, at };
     const filtered = inOrder(over("filter", isPay), rule);
     expect(changes(filtered)).toEqual(["sorts the other way", "keeps the other items", "picks the other side of the condition", "tests for the other tags", back]);
-    expect(refused([inOrder(v("events"), isPay), filtered].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused([inOrder(v("events"), isPay), filtered].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 
-  test("a number as text and a list of lists flattened are changed inside, and named in what is returned in their place", () => {
+  test("a number as text and a list of lists flattened are changed inside, and named in what is returned in their place", async () => {
     const TEXT: K = { k: "string" };
     const label = fn("label", { n: NAT, m: NAT, other: TEXT }, TEXT, ret({ v: "op", op: "nat.show", args: [{ v: "pick", cond: same, yes: v("n"), no: v("m"), at }], at }));
     expect(changes(label)).toEqual(["picks the other side of the condition", "returns other where it returned a number as text"]);
     const flat = fn("flat", { events, limit: NAT }, events, ret({ v: "flat", list: { v: "list", k: events, items: [v("events"), over("filter", isPay)], at }, at }));
     expect(changes(flat)).toEqual(["keeps the other items", "returns events where it returned a list of lists flattened"]);
-    expect(refused(mutantsOf(flat, decls))).toEqual([]);
+    expect(await refused(mutantsOf(flat, decls))).toEqual([]);
   }, T);
 
   test("a map is changed in its body, and a count has nothing to change", () => {
@@ -405,8 +405,8 @@ describe("mutants of a value computed from every item of a list", () => {
     expect(changes(count)).toEqual([]);
   });
 
-  test("every one of them lowers and Bend accepts it", () => {
-    expect(refused([ask("some"), ask("every"), keep(same), keep(isPay), sizes].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+  test("every one of them lowers and Bend accepts it", async () => {
+    expect(await refused([ask("some"), ask("every"), keep(same), keep(isPay), sizes].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
   }, T);
 });
 
@@ -437,9 +437,9 @@ describe("mutants of a value chosen by a union's case", () => {
     expect(changes(due(cases({ paid: field("it") }, v("limit"))))).toEqual(["returns limit where it returned it.amountCents"]);
   });
 
-  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+  test("every one of them lowers and Bend accepts it, and none does what the original does", async () => {
     const all = [due(cases({ paid: field("it") }, nat(0))), due(cases({ "pending failed": nat(3) }, field("it"))), flip, inside];
-    expect(refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
     const states = [{ status: "pending" }, { status: "paid", amountCents: 1 }, { status: "refunded", amountCents: 2 }, { status: "failed" }];
     const answers = (f: HostFn) => states.map((s) => runHost(new Map([[f.id, f]]), decls, f.id, [s, 5]));
     for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
@@ -494,9 +494,9 @@ describe("mutants of optional values", () => {
     expect(changes(kept)).toContain("leaves d unchanged where it was set");
   });
 
-  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+  test("every one of them lowers and Bend accepts it, and none does what the original does", async () => {
     const all = [less, capped, inner, kept];
-    expect(refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused(all.flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
     const answers = (f: HostFn) => [undefined, 0, 1, 5].flatMap((discount) => [0, 3].map((limit) => runHost(new Map([[f.id, f]]), decls, f.id, [discount, limit])));
     for (const f of all) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
   }, T);
@@ -524,10 +524,10 @@ describe("mutants of a function on one of several plain values", () => {
     expect(changes(fn("f", { label: LABEL }, NAT, ret(cases(nat(1), v("it")))))).toEqual([]);
   });
 
-  test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
+  test("every one of them lowers and Bend accepts it, and none does what the original does", async () => {
     const whole = fn("whole", { label: LABEL, other: LABEL }, LABEL, on("label", { string: [ret(v("other"))] }), ret(wrap("number", v("label"))));
     const given = new Map([[amount, [["a", 2], [1, 2]]], [held, [["a", "b"], [1, "b"]]], [whole, [["a", 2], [1, "b"], [1, 2], ["a", "b"]]]]);
-    expect(refused([...given.keys()].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    expect(await refused([...given.keys()].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
     for (const [f, inputs] of given) {
       const answers = (g: HostFn) => inputs.map((args) => runHost(new Map([[g.id, g]]), decls, g.id, args));
       expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
@@ -556,8 +556,8 @@ describe("mutants of a function on one of several plain values", () => {
       expect(changes(again).filter((c) => c === "returns label where it returned n")).toHaveLength(1);
     });
 
-    test("every one of them lowers and Bend accepts it, and none does what the original does", () => {
-      expect(refused([same, amountOr, again].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
+    test("every one of them lowers and Bend accepts it, and none does what the original does", async () => {
+      expect(await refused([same, amountOr, again].flatMap((f) => mutantsOf(f, decls)))).toEqual([]);
       const answers = (f: HostFn) => [undefined, "", "a", 0, 7].flatMap((label) => [2, 5].map((n) => runHost(new Map([[f.id, f]]), decls, f.id, [label, n])));
       for (const f of [same, amountOr]) expect(mutantsOf(f, decls).filter((m) => Bun.deepEquals(answers(m.fn), answers(f))).map((m) => m.change)).toEqual([]);
     }, T);

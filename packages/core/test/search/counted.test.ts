@@ -25,7 +25,7 @@ describe("about counted loops", () => {
     expect(open).toEqual([]);
     expect(found).toEqual(laws.map((l) => ({ law: l, body: ["  {==}"], how: computed })));
     expect(attempts).toBe(2);
-    expect(gate(laws, found)).toBe(PROVEN);
+    expect(await gate(laws, found)).toBe(PROVEN);
   }, T);
 
   test.concurrent("a law about any number of rounds is found with a helper law, whose proof goes on with the next index", async () => {
@@ -39,7 +39,7 @@ describe("about counted loops", () => {
     expect(helper!.how).toEqual({ method: "induction", on: ["left"], uses: [] });
     expect(helper!.body.at(-1)).toContain("L.stays_up.helper1(left_pred, 1n+i)");
     expect(own!.how.uses).toEqual(["L.stays_up.helper1"]);
-    expect(gate([staysUp], found)).toBe(PROVEN);
+    expect(await gate([staysUp], found)).toBe(PROVEN);
   }, T);
 
   test.concurrent("a law that fixes a value the loop only reads is found with a helper law that keeps it and what the loop starts from", async () => {
@@ -52,6 +52,6 @@ describe("about counted loops", () => {
     expect(printExpr(helper!.law.lhs)).toBe("P.repeat.times_i(left, i, 0n, 0n)");
     expect(helper!.how).toEqual({ method: "induction", on: ["left"], uses: [] });
     expect(own!.how.uses).toEqual(["L.adds_nothing.helper1"]);
-    expect(gate([addsNothing], found)).toBe(PROVEN);
+    expect(await gate([addsNothing], found)).toBe(PROVEN);
   }, T);
 });

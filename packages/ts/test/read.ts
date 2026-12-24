@@ -1,7 +1,7 @@
 // Reads a fixture's types, functions and laws the way a build does: in one TS session over its project.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
-import { bendBaseNames, declsByName, lowerFunctions, type HostFn, type TypeSet } from "@bend-bridge/core";
+import { declsByName, lowerFunctions, type HostFn, type TypeSet } from "@bend-bridge/core";
 import { readFunctions, type Frontend } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { proveEntries } from "../src/generator/select.ts";
@@ -18,7 +18,7 @@ export const readProject = (dir: string, prove: readonly string[] = []): Promise
   const selection = proveEntries(prove, dir);
   if ("problem" in selection) throw new Error(selection.problem);
   return withProject(types, undefined, async (project) => {
-    const reading = await readTypes(project, types, bendBaseNames(BEND, dir));
+    const reading = await readTypes(project, types, new Set(await BEND.baseNames()));
     return readFunctions(project, reading.kOf, reading.decls, "@bend-bridge/ts", (f) => relative(dir, f).replace(/\\/g, "/"), selection.entries);
   });
 };

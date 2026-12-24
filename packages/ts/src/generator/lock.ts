@@ -1,37 +1,55 @@
 /**
- * The build's fingerprint, `bend-ts.lock.json`: a hash of every input the proof depends on (the
- * config, the types, the translated sources, the laws and proofs, every app file those take a
- * declaration from, the Bend modules, bend's and bend-ts's versions) and of every file it wrote.
- * `bend-ts check` fails when any of them changed since the last build, so an app can't ship a
- * proven module whose sources moved on.
+ * The build's record, `bend-ts.lock.json`. It answers two questions about the last good build.
+ *
+ * - Is it still right? `inputs` and `outputs` have a hash of every file the proof depends on (the config, the types, the translated
+ *   sources, the laws and proofs, every app file those take a declaration from, the Bend modules and what they import) and of every file
+ *   it wrote. `bend-ts check` lists what changed there, so an app can't ship a proven module whose sources moved on.
+ * - May the next build skip work? `whole` covers everything the build could have looked at (`whole-inputs.ts`), so a build with the
+ *   same one ends at once. `steps` has the key of each step that ran Bend, so a step with the same key keeps its result.
  *
  * @module
  */
-import { createHash } from "node:crypto";
-import type { Files } from "@bend-bridge/core";
+import { digestOfText, type Files } from "@bend-bridge/core";
 
 /** The lock file's name, beside bend-ts.json. */
 export const LOCK_FILE = "bend-ts.lock.json";
 
-/** What a build depended on and wrote: versions, and a hash per file (paths relative to the config folder). */
-export type Lock = { readonly bend: string; readonly bendTs: string; readonly inputs: Readonly<Record<string, string>>; readonly outputs: Readonly<Record<string, string>> };
+type Table = Readonly<Record<string, string>>;
 
-/** A file's content hash; a missing file hashes as "missing". */
-const hashOf = (files: Files, path: string): string => {
-  const text = files.read(path);
-  return text === undefined ? "missing" : createHash("sha256").update(text).digest("hex");
+/** Everything a build could have looked at: the files and the folders of sources, by path, and one digest of all that is in them and of every version and option. */
+export type Whole = { readonly files: readonly string[]; readonly folders: readonly string[]; readonly digest: string };
+
+/** What a build depended on and wrote. Every path is relative to the config's folder. */
+export type Lock = {
+  readonly bend: string;
+  readonly bendTs: string;
+  /** What the build said of its laws, for a build that finds nothing to do. */
+  readonly proofStatus: string;
+  readonly inputs: Table;
+  readonly outputs: Table;
+  /** The key of each step that ran Bend, by the step and its file. */
+  readonly steps: Table;
+  /** Undefined when bend-ts can't tell everything the build depends on: the next one then runs. */
+  readonly whole?: Whole;
 };
 
-/** The lock for these inputs and outputs (absolute paths), shown relative to the config folder by `show`. */
-export function lockOf(files: Files, versions: { readonly bend: string; readonly bendTs: string }, inputs: readonly string[], outputs: readonly string[], show: (f: string) => string): Lock {
-  const table = (paths: readonly string[]) => Object.fromEntries([...new Set(paths)].sort().map((f) => [show(f), hashOf(files, f)]));
-  return { ...versions, inputs: table(inputs), outputs: table(outputs) };
+/** The hash of each file's text, by its path as `show` has it. A missing file hashes as "missing". */
+export const hashesOf = (read: Files["read"], paths: Iterable<string>, show: (f: string) => string): Table =>
+  Object.fromEntries([...new Set(paths)].sort().map((f) => {
+    const text = read(f);
+    return [show(f), text === undefined ? "missing" : digestOfText(text)];
+  }));
+
+/** The lock file's text. `whole` lists every file of the program, so it takes one line. */
+export function lockText({ whole, ...record }: Lock): string {
+  const text = JSON.stringify(record, null, 2);
+  return whole === undefined ? `${text}\n` : `${text.slice(0, -2)},\n  "whole": ${JSON.stringify(whole)}\n}\n`;
 }
 
-/** The lock file's text. */
-export const lockText = (lock: Lock): string => `${JSON.stringify(lock, null, 2)}\n`;
-
-const isTable = (x: unknown): x is Record<string, string> => typeof x === "object" && x !== null && !Array.isArray(x) && Object.values(x).every((v) => typeof v === "string");
+const isRecord = (x: unknown): x is Readonly<Record<string, unknown>> => typeof x === "object" && x !== null && !Array.isArray(x);
+const isTable = (x: unknown): x is Table => isRecord(x) && Object.values(x).every((v) => typeof v === "string");
+const isTexts = (x: unknown): x is readonly string[] => Array.isArray(x) && x.every((v) => typeof v === "string");
+const isWhole = (x: unknown): x is Whole => isRecord(x) && isTexts(x.files) && isTexts(x.folders) && typeof x.digest === "string";
 
 /** A lock file's text as a {@link Lock}, or undefined when it isn't one. */
 export function parseLock(text: string): Lock | undefined {
@@ -41,13 +59,15 @@ export function parseLock(text: string): Lock | undefined {
   } catch {
     return undefined;
   }
-  if (typeof raw !== "object" || raw === null || !("bend" in raw) || !("bendTs" in raw) || !("inputs" in raw) || !("outputs" in raw)) return undefined;
-  const { bend, bendTs, inputs, outputs } = raw;
-  return typeof bend === "string" && typeof bendTs === "string" && isTable(inputs) && isTable(outputs) ? { bend, bendTs, inputs, outputs } : undefined;
+  if (!isRecord(raw)) return undefined;
+  const { bend, bendTs, proofStatus, inputs, outputs, steps, whole } = raw;
+  if (typeof bend !== "string" || typeof bendTs !== "string" || typeof proofStatus !== "string" || !isTable(inputs) || !isTable(outputs) || !isTable(steps)) return undefined;
+  if (whole !== undefined && !isWhole(whole)) return undefined;
+  return { bend, bendTs, proofStatus, inputs, outputs, steps, ...(whole && { whole }) };
 }
 
 /** What differs between the last build's lock and now: each changed, added or removed entry, as a line. */
-export function lockChanges(last: Lock, now: Lock): string[] {
+export function lockChanges(last: Lock, now: Pick<Lock, "bend" | "bendTs" | "inputs" | "outputs">): string[] {
   const out: string[] = [];
   if (last.bend !== now.bend) out.push(`bend changed: ${last.bend} -> ${now.bend}`);
   if (last.bendTs !== now.bendTs) out.push(`bend-ts changed: ${last.bendTs} -> ${now.bendTs}`);

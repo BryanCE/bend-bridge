@@ -30,7 +30,7 @@ test.concurrent.each([
   expect(told?.type).toMatch(/^\{.* == b : Bool\}$/);
   expect(helper!.how.on[0]).toBe("b");
   expect(proof!.how.uses).toContain(`L.${l.name}.helper1`);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 const atMostThree = (name: string, fn: HostFn) => law(name, seats, op("nat.le", of(fn, v("seats")), lit(NAT, 3)), yes, [], BOOL);
@@ -48,7 +48,7 @@ test.concurrent.each([
   expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses });
   expect(stepsWith(proof!.body, `L.${l.name}.helper1`)).toBe(1);
   expect(proof!.body.join("\n")).toContain(", {==})) : {_ == True{} : Bool}");
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law's own condition says what the same condition in its goal computes to", async () => {
@@ -58,7 +58,7 @@ test.concurrent("a law's own condition says what the same condition in its goal 
   expect(found.map((f) => f.how)).toEqual([computed]);
   expect(found[0]!.body).toHaveLength(2);
   expect(found[0]!.body[0]).toMatch(/^ {2}%Equal\.sym\(Bool, .*, True\{\}, h1\) : \{P\.oneInOrder\.pick_\w+\(_\) == 1n : Nat\}$/);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("the helper law is the goal with a variable for the condition", async () => {
@@ -102,7 +102,7 @@ test.concurrent.each([
   expect(s!.type).toContain("cards_tail");
   expect(proof!.how).toMatchObject({ method: "induction", on });
   expect(proof!.body.join("\n")).toContain(`, {==}, L.${l.name}(cards_tail, `);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 const titled = of(removeTitled, v("cards"), v("id"), v("title"));
@@ -116,7 +116,7 @@ test.concurrent.each([
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.law.name)).toEqual([`${l.name}.helper1`, l.name]);
   expect(found[0]!.law.params.find((p) => p.name === "e")?.type).toMatch(/^\{Bool\.and\(String\.eq\(.*\), String\.eq\(.*\)\) == b : Bool\}$/);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law that is false on one side of a condition inside a list method stays open, inside the limit of its own turn and its helper laws'", async () => {

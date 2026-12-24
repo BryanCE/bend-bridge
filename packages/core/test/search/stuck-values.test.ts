@@ -23,7 +23,7 @@ test.concurrent("a list field whose first item and rest the goal reads is split 
   const lines = found[0]!.body.map((line) => line.trim());
   expect(lines).toContain("case Nil{}: {==}");
   expect(lines).toContain("case Con{queue_waiting_head, +queue_waiting_tail}:");
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a goal that waits on the job a helper finds is split on whether there is one, and each side is told which", async () => {
@@ -35,7 +35,7 @@ test.concurrent("a goal that waits on the job a helper finds is split on whether
   expect(helper!.law.params[0]).toEqual({ name: "b", type: "Maybe<&2, T.Job>" });
   expect(helper!.law.params.at(-1)).toEqual({ name: "e", type: "{P.finish.find_j(queue_running, id, Unit{}) == b : Maybe<&2, T.Job>}" });
   expect(helper!.how).toEqual({ method: "cases", on: ["b"], uses: [] });
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a list whose length a condition compares with a number written out is split, and its side with an item refuted", async () => {
@@ -43,7 +43,7 @@ test.concurrent("a list whose length a condition compares with a number written 
   const { found, open } = await searchQueue(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["queue", "queue.failed"], uses: [] }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law whose sides are the same once two list lemmas simplify the goal and its sum is sorted is found, all of it in one arm", async () => {
@@ -52,5 +52,5 @@ test.concurrent("a law whose sides are the same once two list lemmas simplify th
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.law).toEqual(l);
   for (const lemma of ["drop_zero", "length_append"]) expect(found[0]!.how.uses).toContain(`E.List.lemma.${lemma}`);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);

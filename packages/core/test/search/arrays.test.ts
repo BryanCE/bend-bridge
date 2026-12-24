@@ -9,6 +9,7 @@ import { printExpr } from "../../src/bend-term.ts";
 import type { How } from "../../src/find-proof.ts";
 import {
   atMost,
+  bendLibrary,
   checksAtOnce,
   checkText,
   declsByName,
@@ -19,15 +20,12 @@ import {
   emitProofsEntry,
   emitTranslatedModule,
   findProofs,
-  LIST_BEND_PATH,
   lowerFunctions,
   lowerLaws,
-  NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   proveLaws,
-  startNodeBend,
-  STRING_BEND_PATH,
+  shippedPath,
   TRANSLATION_ALIASES,
   type BendLaw,
   type FoundProof,
@@ -38,6 +36,10 @@ import {
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
+
+const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
+const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
+const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
 
 /** Catches a test that hangs. The tests of this file run side by side, so each has only a share of the machine. */
 const T = { timeout: 600_000 };
@@ -125,7 +127,6 @@ const noTasks: Value = { v: "list", k: TASK, items: [], at };
 describe("laws about array methods", () => {
   const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
   const bend = nodeBend(place);
-  const startBend = startNodeBend(place);
   const inTurn = atMost(checksAtOnce());
   const files = nodeFiles(process.platform);
   const imports: TranslationImports = { types: "./types.bend", int: undefined, lemmas: "./nat.bend", strings: "./string.bend", lists: "./list.bend" };
@@ -151,16 +152,16 @@ describe("laws about array methods", () => {
   const search = (law: BendLaw) => {
     const write = workspace();
     const accepts = (l: BendLaw, body: readonly string[], proven: readonly FoundProof[]): Promise<string | undefined> =>
-      inTurn((place) => checkText(files, startBend, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./tasks-ts.bend", imports, proven)));
+      inTurn((place) => checkText(files, bend.run, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./tasks-ts.bend", imports, proven)));
     return findProofs({ laws: [law], decls, lemmas, earlier: new Map(), accepts, limit: LIMIT });
   };
 
   /** What the build's proof gate says of `found`, in the files it reads. */
-  const gate = (law: BendLaw, found: readonly FoundProof[]): string => {
+  const gate = async (law: BendLaw, found: readonly FoundProof[]): Promise<string> => {
     const write = workspace();
     write("tasks-laws.bend", emitLawStatements([law, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "tasks.laws.ts", "./tasks-ts.bend", imports));
     write("tasks-found.bend", emitFoundProofs(found, "./tasks-laws.bend", "./tasks-ts.bend", imports));
-    const r = proveLaws(files, bend, write("tasks-entry.bend", emitProofsEntry("./tasks-found.bend", undefined)), { verdict: true });
+    const r = await proveLaws(files, bend.run, write("tasks-entry.bend", emitProofsEntry("./tasks-found.bend", undefined)), { verdict: true });
     return r.ok ? r.status : r.output;
   };
 
@@ -179,7 +180,7 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.method)).toEqual(["induction"]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
   test.concurrent("reversing a list twice gives the list back: found with a lemma of list.bend", async () => {
@@ -188,7 +189,7 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.uses)).toEqual([["E.List.lemma.reverse_reverse"]]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
   test.each<[string, string, Pick<How, "method" | "uses">, BendLaw]>([
@@ -199,7 +200,7 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map(({ how: { method, uses } }) => ({ method, uses }))).toEqual([how]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
   const chores = (...items: Value[]): Value => ({ v: "list", k: CHORE, items, at });
@@ -211,7 +212,7 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.law.name)).toEqual([law.name]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
   test.concurrent("a fold that reads each position keeps what it has seen: found with a helper law for every position", async () => {
@@ -220,7 +221,7 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => printExpr(f.law.lhs))).toEqual(["P.seenDone.forIndex_task(tasks, index, True{})", "P.seenDone(tasks, True{})"]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 
   test.concurrent.each([
@@ -232,6 +233,6 @@ describe("laws about array methods", () => {
     expect(open.map((o) => o.output)).toEqual([]);
     expect(refuted).toEqual([]);
     expect(found.map((f) => f.how.method)).toEqual(["computation"]);
-    expect(gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
+    expect(await gate(law, found)).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
   }, T);
 });

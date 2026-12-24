@@ -5,6 +5,7 @@ import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
+  bendLibrary,
   declsByName,
   emitAttempt,
   emitBend,
@@ -13,20 +14,16 @@ import {
   emitProofsEntry,
   emitTranslatedModule,
   INT_ALIAS,
-  INT_BEND_PATH,
-  LIST_BEND_PATH,
   lowerFunctions,
   lowerLaws,
-  MAP_BEND_PATH,
-  NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   OPS,
   printLaw,
   proofStub,
   proveLaws,
-  STRING_BEND_PATH,
   runHost,
+  shippedPath,
   TRANSLATED_MARK,
   TRANSLATION_ALIASES,
   compileModule,
@@ -40,6 +37,12 @@ import {
   type TypeSet,
   type Value,
 } from "../src/index.ts";
+
+const INT_BEND_PATH = shippedPath(bendLibrary("int"));
+const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
+const MAP_BEND_PATH = shippedPath(bendLibrary("maps"));
+const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
+const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
 
 const T = { timeout: 600_000 };
 /** What a build that ships every library gives a generated file to import from. */
@@ -211,17 +214,17 @@ describe("host IR -> Bend", () => {
     const { laws } = lowerLaws([firstPayWins], new Map([[step.id, { params: [STATE, EVENT], ret: STATE }]]), decls, names);
     write("payments-laws.bend", emitAttempt(laws[0]!, ["  {==}"], "./payments-ts.bend", { types: "./types.bend", int: undefined, lemmas: undefined }));
 
-    test("Bend proves the law about the translation, also with --verdict, and compiles it", () => {
-      const r = proveLaws(files, bend, join(dir, "payments-laws.bend"), { verdict: true });
+    test("Bend proves the law about the translation, also with --verdict, and compiles it", async () => {
+      const r = await proveLaws(files, bend.run, join(dir, "payments-laws.bend"), { verdict: true });
       expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
-      const c = compileModule(files, bend, join(dir, "payments-ts.bend"));
+      const c = await compileModule(files, bend.run, join(dir, "payments-ts.bend"));
       expect(c.ok && c.js).toContain('"step": run_lib(');
     }, T);
 
-    test("a broken transition fails the proof", () => {
+    test("a broken transition fails the proof", async () => {
       const broken: HostFn = { ...step, body: [ret(make(STATE, "paid", { amountCents: { v: "lit", k: NAT, value: 0, at } }))] };
       write("payments-ts.bend", emitTranslatedModule(lowerFunctions([broken], decls, names).defs, "payments.ts", { types: "./types.bend", int: undefined, lemmas: undefined }));
-      const r = proveLaws(files, bend, join(dir, "payments-laws.bend"));
+      const r = await proveLaws(files, bend.run, join(dir, "payments-laws.bend"));
       expect(r.ok).toBe(false);
     }, T);
   });
@@ -254,7 +257,7 @@ describe("host IR -> Bend", () => {
       return laws[0]!;
     };
 
-    test("a condition is a hypothesis of the law, and a proof uses it where the condition is false", () => {
+    test("a condition is a hypothesis of the law, and a proof uses it where the condition is false", async () => {
       const law = lowerLaw(refundReturns);
       expect(printLaw(law)).toEqual([
         "# For a paid payment, a refund returns the amount.",
@@ -300,11 +303,11 @@ describe("host IR -> Bend", () => {
           `    case T.Failed{}: ${impossible("T.Failed{}", "0n")}`,
           "",
         ].join("\n"));
-        return proveLaws(nodeFiles(process.platform), bend, join(dir, "proofs.bend"), { verdict: true });
+        return proveLaws(nodeFiles(process.platform), bend.run, join(dir, "proofs.bend"), { verdict: true });
       };
-      const r = prove(refuted);
+      const r = await prove(refuted);
       expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
-      expect(prove(() => "{==}").ok).toBe(false);
+      expect((await prove(() => "{==}")).ok).toBe(false);
     }, T);
 
     test("conditions are numbered in order, and a parameter with a hypothesis's name takes another", () => {
@@ -321,7 +324,7 @@ describe("host IR -> Bend", () => {
       expect(proofStub(law, TRANSLATION_ALIASES.laws)[0]).toBe("def L.refund_returns(state, h12, h1, h2):");
     });
 
-    test("every parameter but a function is reusable, as Bend refuses `+` on one", () => {
+    test("every parameter but a function is reusable, as Bend refuses `+` on one", async () => {
       const law: BendLaw = {
         doc: [], name: "holds_at_two", given: [], lhs: { t: "lit", text: "Nat.is_le(2n, n)" }, rhs: { t: "lit", text: "True{}" }, type: "Bool",
         params: [{ name: "n", type: "Nat" }, { name: "e", type: "{n == 2n : Nat}" }, { name: "s", type: "@+at:Nat -> {Nat.is_le(at, n) == True{} : Bool}" }],
@@ -332,11 +335,11 @@ describe("host IR -> Bend", () => {
       const file = join(mkdtempSync(join(tmpdir(), "bend-bridge-function-")), "law.bend");
       const prove = (statement: readonly string[]) => {
         writeFileSync(file, ["import Base", "", ...statement, "", "def holds_at_two(n, e, s):", "  s(2n)", ""].join("\n"));
-        return proveLaws(nodeFiles(process.platform), bend, file);
+        return proveLaws(nodeFiles(process.platform), bend.run, file);
       };
-      const r = prove(printLaw(law));
+      const r = await prove(printLaw(law));
       expect(r.ok ? "" : r.output).toBe("");
-      expect(prove(printLaw(law).map((line) => line.replace("for s:", "for +s:"))).ok).toBe(false);
+      expect((await prove(printLaw(law).map((line) => line.replace("for s:", "for +s:")))).ok).toBe(false);
     }, T);
 
     test("a problem in a condition is reported, and the law is left out", () => {
@@ -367,7 +370,7 @@ describe("host IR -> Bend", () => {
     const lower = (...fns: HostFn[]) => lowerFunctions(fns, declsByName(ways), (id) => fns.find((f) => f.id === id)?.name);
 
     /** The Bend `fns` lower to and the folder it is in, once Bend accepts it and every equation in `holds` (each `lhs == rhs : type`, by computation). */
-    const checked = (fns: HostFn[], holds: string[]): { dir: string; module: string } => {
+    const checked = async (fns: HostFn[], holds: string[]): Promise<{ dir: string; module: string }> => {
       const { defs, problems } = lower(...fns);
       expect(problems).toEqual([]);
       const dir = mkdtempSync(join(tmpdir(), "bend-bridge-shape-"));
@@ -376,16 +379,16 @@ describe("host IR -> Bend", () => {
       writeFileSync(join(dir, "types.bend"), emitBend(ways, "types.ts"));
       writeFileSync(join(dir, "m.bend"), module);
       writeFileSync(join(dir, "LAWS.bend"), ["import Base", "import ./types.bend as T", "import ./m.bend as P", ...holds.flatMap((h, i) => [`law l${i}:`, `  {${h}}`, `def l${i}():`, "  {==}"]), ""].join("\n"));
-      const r = proveLaws(files, bend, join(dir, "LAWS.bend"), { verdict: true });
+      const r = await proveLaws(files, bend.run, join(dir, "LAWS.bend"), { verdict: true });
       expect(r.ok ? "" : r.output).toBe("");
       return { dir, module };
     };
-    const proven = (fns: HostFn[], holds: string[]): string => checked(fns, holds).module;
+    const proven = async (fns: HostFn[], holds: string[]): Promise<string> => (await checked(fns, holds)).module;
 
     /** `fns` checked and compiled by Bend: the Bend text, `call`, which calls a compiled function, and `run`, which does too (a case comes back as its constructor's name). */
     const compiled = async (...fns: HostFn[]) => {
-      const { dir, module } = checked(fns, []);
-      const c = compileModule(files, bend, join(dir, "m.bend"));
+      const { dir, module } = await checked(fns, []);
+      const c = await compileModule(files, bend.run, join(dir, "m.bend"));
       expect(c.ok ? "" : c.output).toBe("");
       writeFileSync(join(dir, "m.mjs"), c.ok ? c.js : "");
       const { default: defs } = (await import(join(dir, "m.mjs"))) as { default: Record<string, (...args: unknown[]) => unknown> };
@@ -467,7 +470,7 @@ describe("host IR -> Bend", () => {
       expect(module).toContain("import ./nat.bend as N\n");
       expect(module).toContain("  N.Nat.div_ceil(total, size)");
       expect([[0, 3], [1, 3], [3, 3], [4, 3], [7, 2]].map(([a, b]) => run("pages", a, b))).toEqual([0, 1, 1, 2, 4]);
-      expect(proven([divided("full", "nat.div")], [])).not.toContain("nat.bend");
+      expect(await proven([divided("full", "nat.div")], [])).not.toContain("nat.bend");
     }, T);
 
     describe("a type that is one of several plain values", () => {
@@ -546,45 +549,45 @@ describe("host IR -> Bend", () => {
       });
     });
 
-    test("early returns in a row share one `_` arm each, so the output grows by the line", () => {
+    test("early returns in a row share one `_` arm each, so the output grows by the line", async () => {
       const params = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`p${i}`, WAY]));
       const f = fn("f", params, NAT, ...Object.keys(params).map((p, i) => when(p, "b", ret(nat(i)))), ret(nat(99)));
       const all = (hit: number) => Array.from({ length: 12 }, (_, i) => (i === hit ? "T.Bb{}" : i % 2 ? "T.Aa{}" : "T.Cc{}")).join(", ");
-      const text = proven([f], [`P.f(${all(0)}) == 0n : Nat`, `P.f(${all(11)}) == 11n : Nat`, `P.f(${all(-1)}) == 99n : Nat`]);
+      const text = await proven([f], [`P.f(${all(0)}) == 0n : Nat`, `P.f(${all(11)}) == 11n : Nat`, `P.f(${all(-1)}) == 99n : Nat`]);
       expect(text.split("\n").length).toBeLessThan(50);
     }, T);
 
-    test("arms that do different things and go on share one helper", () => {
+    test("arms that do different things and go on share one helper", async () => {
       const f = fn("f", { x: WAY, y: WAY, z: WAY }, NAT,
         { s: "branch", on: "x", at, otherwise: [], arms: [{ tags: ["a"], body: [when("y", "a", ret(nat(1)))] }, { tags: ["b"], body: [when("y", "b", ret(nat(2)))] }] },
         when("z", "c", ret(nat(3))),
         ret(nat(4)),
       );
-      const text = proven([f], [
+      const text = await proven([f], [
         "P.f(T.Aa{}, T.Aa{}, T.Cc{}) == 1n : Nat", "P.f(T.Aa{}, T.Bb{}, T.Cc{}) == 3n : Nat", "P.f(T.Bb{}, T.Bb{}, T.Aa{}) == 2n : Nat",
         "P.f(T.Bb{}, T.Aa{}, T.Aa{}) == 4n : Nat", "P.f(T.Cc{}, T.Aa{}, T.Cc{}) == 3n : Nat",
       ]);
       expect(text.match(/def f\.after_x\(z: T\.Way\)/g)).toHaveLength(1);
     }, T);
 
-    test("a branch on an earlier parameter than the last one matched moves to a helper, keeping what the path knows", () => {
+    test("a branch on an earlier parameter than the last one matched moves to a helper, keeping what the path knows", async () => {
       const paid: Value = { v: "field", of: v("event"), field: "amountCents", at };
       const f = fn("f", { state: STATE, event: EVENT }, STATE, when("event", "pay", when("state", "pending", ret(make(STATE, "paid", { amountCents: paid }))), ret(make(STATE, "refunded", { amountCents: paid }))), ret(v("state")));
-      const text = proven([f], [
+      const text = await proven([f], [
         "P.f(T.Pending{}, T.Pay{5n}) == T.Paid{5n} : T.PaymentState", "P.f(T.Failed{}, T.Pay{5n}) == T.Refunded{5n} : T.PaymentState", "P.f(T.Paid{7n}, T.Refund{}) == T.Paid{7n} : T.PaymentState",
       ]);
       expect(text).toContain("def f.on_state(state: T.PaymentState, event_amountCents: Nat) -> T.PaymentState:");
     }, T);
 
-    test("a later branch on the same variable still knows which cases are left", () => {
+    test("a later branch on the same variable still knows which cases are left", async () => {
       const f = fn("f", { x: WAY, y: WAY }, NAT, when("x", "a", ret(nat(1))), when("y", "a", ret(nat(2))), { s: "branch", on: "x", at, otherwise: [], arms: [{ tags: ["b"], body: [ret(nat(3))] }, { tags: ["c"], body: [ret(nat(4))] }] });
-      proven([f], ["P.f(T.Aa{}, T.Aa{}) == 1n : Nat", "P.f(T.Bb{}, T.Aa{}) == 2n : Nat", "P.f(T.Bb{}, T.Bb{}) == 3n : Nat", "P.f(T.Cc{}, T.Bb{}) == 4n : Nat"]);
+      await proven([f], ["P.f(T.Aa{}, T.Aa{}) == 1n : Nat", "P.f(T.Bb{}, T.Aa{}) == 2n : Nat", "P.f(T.Bb{}, T.Bb{}) == 3n : Nat", "P.f(T.Cc{}, T.Bb{}) == 4n : Nat"]);
     }, T);
 
-    test("a function is written after those it calls, and booleans are Bend's", () => {
+    test("a function is written after those it calls, and booleans are Bend's", async () => {
       const caller = fn("caller", { x: WAY }, BOOL, ret({ v: "call", fn: "callee", args: [v("x")], at }));
       const callee = fn("callee", { x: WAY }, BOOL, when("x", "a", ret({ v: "lit", k: BOOL, value: true, at })), ret({ v: "lit", k: BOOL, value: false, at }));
-      proven([caller, callee], ["P.caller(T.Aa{}) == True{} : Bool", "P.caller(T.Cc{}) == False{} : Bool"]);
+      await proven([caller, callee], ["P.caller(T.Aa{}) == True{} : Bool", "P.caller(T.Cc{}) == False{} : Bool"]);
     }, T);
 
     test("functions that call each other are refused, naming the ring", () => {
@@ -1208,7 +1211,7 @@ describe("host IR -> Bend", () => {
       const lowerLaw = (l: HostLaw) => lowerLaws([l], new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }])), declsByName(ways), (id) => fns.find((f) => f.id === id)?.name);
 
       /** What `l` lowers to, once Bend accepts `proof` of its statement, with `above` before it, and refuses `{==}` alone. */
-      const provenLaw = (l: HostLaw, proof: string[], above: string[] = []): { law: string[]; defs: string[] } => {
+      const provenLaw = async (l: HostLaw, proof: string[], above: string[] = []): Promise<{ law: string[]; defs: string[] }> => {
         const { laws, defs, problems } = lowerLaw(l);
         expect(problems).toEqual([]);
         const dir = mkdtempSync(join(tmpdir(), "bend-bridge-law-"));
@@ -1218,18 +1221,18 @@ describe("host IR -> Bend", () => {
         writeFileSync(join(dir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
         const prove = (body: string[]) => {
           writeFileSync(join(dir, "proofs.bend"), ["import Base", "import ./types.bend as T", "import ./laws.bend as L", "", ...above, proofStub(laws[0]!, TRANSLATION_ALIASES.laws)[0]!, ...body, ""].join("\n"));
-          return proveLaws(files, bend, join(dir, "proofs.bend"), { verdict: true });
+          return proveLaws(files, bend.run, join(dir, "proofs.bend"), { verdict: true });
         };
-        const r = prove(proof);
+        const r = await prove(proof);
         expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
-        expect(prove(["  {==}"]).ok).toBe(false);
+        expect((await prove(["  {==}"])).ok).toBe(false);
         return { law: printLaw(laws[0]!), defs: defs.map((d) => d.name) };
       };
       const split = (...arms: string[]) => ["  match state:", ...["T.Placed{n}", "T.Shipped{n}", "T.Cancelled{}"].map((c, i) => `    case ${c}: ${arms[i] ?? "{==}"}`)];
 
-      test("a field of a call's result on the left is a call of the side's def, proved by a split", () => {
+      test("a field of a call's result on the left is a call of the side's def, proved by a split", async () => {
         const points = field(field(callOf("orderOf", v("state"), v("points")), "customer"), "points");
-        const { law: text, defs } = provenLaw(law("keeps_points", { state: SHIPMENT, points: NAT }, NAT, points, v("points")), split());
+        const { law: text, defs } = await provenLaw(law("keeps_points", { state: SHIPMENT, points: NAT }, NAT, points, v("points")), split());
         expect(text).toEqual([
           "law keeps_points:",
           "  for +state: T.Shipment",
@@ -1240,16 +1243,16 @@ describe("host IR -> Bend", () => {
         expect(defs.every((name) => name.startsWith("law.keeps_points.left"))).toBe(true);
       }, T);
 
-      test("a tag test on the right over a union's cases, proved by a split", () => {
-        const { law: text, defs } = provenLaw(law("final_tags", { state: SHIPMENT }, BOOL, callOf("isFinal", v("state")), op("bool.or", is(v("state"), "shipped"), is(v("state"), "cancelled"))), split());
+      test("a tag test on the right over a union's cases, proved by a split", async () => {
+        const { law: text, defs } = await provenLaw(law("final_tags", { state: SHIPMENT }, BOOL, callOf("isFinal", v("state")), op("bool.or", is(v("state"), "shipped"), is(v("state"), "cancelled"))), split());
         expect(text.at(-1)).toBe("  {P.isFinal(state) == P.law.final_tags.right(state) : Bool}");
         expect(defs).toEqual(["law.final_tags.right.is_state", "law.final_tags.right.is_state2", "law.final_tags.right"]);
       }, T);
 
-      test("a `pick` in a condition is a hypothesis about the condition's def", () => {
+      test("a `pick` in a condition is a hypothesis about the condition's def", async () => {
         const yes = { v: "lit", k: BOOL, value: true, at } as const;
         const given: Value = { v: "pick", cond: callOf("isFinal", v("state")), yes: is(v("state"), "cancelled"), no: { ...yes, value: false }, at };
-        const { law: text, defs } = provenLaw(
+        const { law: text, defs } = await provenLaw(
           law("cancelled_is_free", { state: SHIPMENT }, NAT, callOf("totalOf", v("state")), nat(0), yes, given),
           split("refuted(clash(h2), n, 0n)", "refuted(clash(h2), n, 0n)"),
           [
@@ -1266,8 +1269,8 @@ describe("host IR -> Bend", () => {
         expect(defs.at(-1)).toBe("law.cancelled_is_free.given2");
       }, T);
 
-      test("a field of a record parameter is read in the side's def, whose names clash with no function or hypothesis", () => {
-        const { law: text, defs } = provenLaw(law("same_total", { h1: ORDER, same: ORDER }, NAT, field(callOf("same", v("h1")), "total"), field(v("h1"), "total"), { v: "lit", k: BOOL, value: true, at }), ["  match h12:", "    case T.Order{c, t}: {==}"]);
+      test("a field of a record parameter is read in the side's def, whose names clash with no function or hypothesis", async () => {
+        const { law: text, defs } = await provenLaw(law("same_total", { h1: ORDER, same: ORDER }, NAT, field(callOf("same", v("h1")), "total"), field(v("h1"), "total"), { v: "lit", k: BOOL, value: true, at }), ["  match h12:", "    case T.Order{c, t}: {==}"]);
         expect(text.at(-1)).toBe("  {P.law.same_total.left(h12, same) == P.law.same_total.right(h12, same) : Nat}");
         expect(defs).toEqual(["law.same_total.left.let_of_total", "law.same_total.left", "law.same_total.right"]);
       }, T);
@@ -1644,7 +1647,7 @@ describe("host IR -> Bend", () => {
         expect(printLaw(laws[0]!).at(-1)).toBe("  {List.length(&2, Nat, xs) == List.length(&2, Nat, xs) : Nat}");
       });
 
-      test("in a law, it is computed in the side's def, and induction on the list proves it", () => {
+      test("in a law, it is computed in the side's def, and induction on the list proves it", async () => {
         const never: HostLaw = { name: "never", doc: [], at, k: BOOL, params: [{ name: "xs", k: NATS }], given: [], lhs: over("some", v("xs"), "x", NAT, bool(false)), rhs: bool(false) };
         const { laws, defs, problems } = lowerLaws([never], new Map(), hostDecls, () => undefined);
         expect(problems).toEqual([]);
@@ -1655,7 +1658,7 @@ describe("host IR -> Bend", () => {
         writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule(defs, "x.ts", o));
         writeFileSync(join(lawDir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
         writeFileSync(join(lawDir, "proofs.bend"), ["import Base", "import ./laws.bend as L", "", proofStub(laws[0]!, TRANSLATION_ALIASES.laws)[0]!, "  match xs:", "    case Nil{}: {==}", "    case Con{x, rest}: L.never(rest)", ""].join("\n"));
-        const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+        const r = await proveLaws(files, bend.run, join(lawDir, "proofs.bend"), { verdict: true });
         expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
       }, T);
     });
@@ -1817,8 +1820,8 @@ describe("host IR -> Bend", () => {
       const built = (k: K, entries: [Value, Value][], base?: Value): Value => ({ v: "entries", k, entries: entries.map(([key, value]) => ({ key, value })), ...(base && { base }), at });
       const two = built(STOCK, [[text("a"), v("n")], [text("b"), nat(2)]]);
 
-      test("a lookup is map.bend's def, and a built map is Base's Map.set for each entry", () => {
-        const module = proven([
+      test("a lookup is map.bend's def, and a built map is Base's Map.set for each entry", async () => {
+        const module = await proven([
           fn("get", { stock: STOCK, sku: STRING }, orUndefined(NAT), ret(read(v("stock"), v("sku")))),
           fn("item", { items: mapOf(ITEM, "map"), sku: STRING }, orUndefined(ITEM), ret(read(v("items"), v("sku")))),
           fn("two", { n: NAT }, STOCK, ret(two)),
@@ -1855,8 +1858,8 @@ describe("host IR -> Bend", () => {
       const listing = (of: "keys" | "values", k: K = of === "keys" ? STRING : NAT, map = v("stock")): Value => ({ v: "listing", of, map, k, at });
       const count = (list: Value, k: K): Value => ({ v: "over", how: "count", list, k, at });
 
-      test("a map's keys and values are Base's lists of them, and how many there are is Base's Map.size", () => {
-        const module = proven([
+      test("a map's keys and values are Base's lists of them, and how many there are is Base's Map.size", async () => {
+        const module = await proven([
           fn("keys", { stock: STOCK }, { k: "array", item: STRING }, ret(listing("keys"))),
           fn("values", { stock: mapOf(ITEM, "map") }, { k: "array", item: ITEM }, ret(listing("values", ITEM))),
           fn("size", { stock: STOCK }, NAT, ret(count(listing("keys"), STRING))),
@@ -1898,7 +1901,7 @@ describe("host IR -> Bend", () => {
         expect(["a", "b", "bb", "c"].map((sku) => run("counted", cart, sku))).toEqual([4, 3, 2, undefined]);
       }, T);
 
-      test("a law about a key just set, and one about the empty map, are proven by map.bend's lemmas", () => {
+      test("a law about a key just set, and one about the empty map, are proven by map.bend's lemmas", async () => {
         const law = (name: string, map: Value, rhs: Value): HostLaw => ({ name, doc: [], at, k: orUndefined(NAT), params: [{ name: "stock", k: STOCK }, { name: "sku", k: STRING }, { name: "n", k: NAT }], given: [], lhs: read(map, v("sku")), rhs });
         const { laws, defs, problems } = lowerLaws([
           law("set", built(STOCK, [[v("sku"), v("n")]], v("stock")), { v: "some", value: v("n"), k: orUndefined(NAT), at }),
@@ -1911,14 +1914,14 @@ describe("host IR -> Bend", () => {
         copyFileSync(MAP_BEND_PATH, join(lawDir, "map.bend"));
         copyFileSync(STRING_BEND_PATH, join(lawDir, "string.bend"));
         writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule([], "x.ts", o));
-        const prove = (law: (typeof laws)[number], proof: string) => {
+        const prove = async (law: (typeof laws)[number], proof: string) => {
           writeFileSync(join(lawDir, "attempt.bend"), emitAttempt(law, [`  ${proof}`], "./m.bend", o));
-          const r = proveLaws(files, bend, join(lawDir, "attempt.bend"), { verdict: true });
+          const r = await proveLaws(files, bend.run, join(lawDir, "attempt.bend"), { verdict: true });
           return r.ok ? r.status : r.output;
         };
         const proved = "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)";
-        expect(prove(laws[0]!, "M.Map.lemma.lookup_set(Nat, stock, sku, n)")).toBe(proved);
-        expect(prove(laws[1]!, "M.Map.lemma.lookup_new(Nat, sku)")).toBe(proved);
+        expect(await prove(laws[0]!, "M.Map.lemma.lookup_set(Nat, stock, sku, n)")).toBe(proved);
+        expect(await prove(laws[1]!, "M.Map.lemma.lookup_new(Nat, sku)")).toBe(proved);
       }, T);
 
       test("a value that isn't a map, an unknown one, a map whose values may be absent, and a map of another type are refused", () => {
@@ -2069,7 +2072,7 @@ describe("host IR -> Bend", () => {
           expect([run("mixed", [1, 2], 5), run("empty")]).toEqual([[5, 1, 2, 8, 9, 1, 2], []]);
         }, T);
 
-        test("a law about `[x, ...rest]` computes past the first item of a loop", () => {
+        test("a law about `[x, ...rest]` computes past the first item of a loop", async () => {
           const hasFree = fn("hasFree", { items: ITEMS }, BOOL, each("i", ITEM, v("items"), iff(op("nat.eq", { v: "field", of: v("i"), field: "priceCents", at }, nat(0)), [ret(bool(true))])), ret(bool(false)));
           const free = make(ITEM, undefined, { sku: v("sku"), qty: v("qty"), priceCents: nat(0) });
           const law: HostLaw = {
@@ -2085,7 +2088,7 @@ describe("host IR -> Bend", () => {
           writeFileSync(join(lawDir, "m.bend"), emitTranslatedModule(lower(hasFree).defs, "x.ts", o));
           writeFileSync(join(lawDir, "laws.bend"), emitLawStatements(laws, "x.laws.ts", "./m.bend", o));
           writeFileSync(join(lawDir, "proofs.bend"), ["import Base", "import ./laws.bend as L", "", ...proofStub(laws[0]!, TRANSLATION_ALIASES.laws), ""].join("\n"));
-          const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+          const r = await proveLaws(files, bend.run, join(lawDir, "proofs.bend"), { verdict: true });
           expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
         }, T);
       });
@@ -2252,7 +2255,7 @@ describe("host IR -> Bend", () => {
           expect([run("span", { sku: "a", qty: 2, priceCents: 9 }), run("span", { sku: "a", qty: 9, priceCents: 2 })]).toEqual([7, 0]);
         }, T);
 
-        test("a law at 0 computes, and one for every `n` is proven by induction on the rounds left", () => {
+        test("a law at 0 computes, and one for every `n` is proven by induction on the rounds left", async () => {
           const law = (name: string, params: HostLaw["params"], n: Value): HostLaw => ({ name, doc: [], at, k: NAT, given: [], params, lhs: callOf("countTo", n), rhs: n });
           const { laws, problems } = lowerLaws([law("none", [], nat(0)), law("all", [{ name: "n", k: NAT }], v("n"))], new Map([["countTo", { params: [NAT], ret: NAT }]]), hostDecls, (id) => id);
           expect(problems).toEqual([]);
@@ -2288,7 +2291,7 @@ describe("host IR -> Bend", () => {
             "  adds(n, 0n, 0n)",
             "",
           ].join("\n"));
-          const r = proveLaws(files, bend, join(lawDir, "proofs.bend"), { verdict: true });
+          const r = await proveLaws(files, bend.run, join(lawDir, "proofs.bend"), { verdict: true });
           expect(r.ok ? r.status : r.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
         }, T);
 

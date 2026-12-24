@@ -35,5 +35,5 @@ test("a law whose turn was dropped has it again, with the proof found before it 
   expect(open).toEqual([]);
   expect(found.map((f) => f.law.name)).toEqual(["refunded_is_final", "amount_is_kept"]);
   expect(found[1]!.how.uses).toEqual(["L.refunded_is_final"]);
-  expect(gate([refundedIsFinal, amountIsKept], found)).toBe(PROVEN);
+  expect(await gate([refundedIsFinal, amountIsKept], found)).toBe(PROVEN);
 }, T);

@@ -29,14 +29,14 @@ test.concurrent.each([
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how.method)).toEqual(["computation"]);
   expect(found[0]!.how.uses).toContain(fact);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a sum of three is found", async () => {
   const l = law("turns_around", nats, add(add(a, b), c), add(c, add(b, a)), [], NAT);
   const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a minimum in one field and a maximum in another are sorted in one attempt", async () => {
@@ -44,7 +44,7 @@ test.concurrent("a minimum in one field and a maximum in another are sorted in o
   const { found, open } = await search([l], LIMIT, undefined, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["a", "b"], uses: [`${N}.lemma.min_comm`, `${N}.lemma.max_comm`] }]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a sum of Ints is found by sorting the terms", async () => {
@@ -53,7 +53,7 @@ test.concurrent("a sum of Ints is found by sorting the terms", async () => {
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found[0]!.how).toMatchObject({ method: "computation", on: [] });
   expect(found[0]!.how.uses).toContain(`${I}.fact.add_left_comm`);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("the law on a smaller value is brought to normal form as the goal is, and its sum found there in another order", async () => {
@@ -62,7 +62,7 @@ test.concurrent("the law on a smaller value is brought to normal form as the goa
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.how).toMatchObject({ method: "induction", on: ["cards"] });
   expect(found.flatMap((f) => f.how.uses)).toContain("E.List.lemma.length_append");
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a goal whose terms differ is left open, with no attempt at sorting it", async () => {

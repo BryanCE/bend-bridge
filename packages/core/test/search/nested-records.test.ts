@@ -17,7 +17,7 @@ test.concurrent.each([
   const { found, open } = await search([l], LIMIT, module, [...natLemmas, ...stringLemmas]);
   expect(open).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["user", "user.address"], uses }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("opening a record isn't one of the three splits an arm may have", async () => {

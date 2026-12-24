@@ -10,7 +10,7 @@ test.concurrent.each([["after", [refundedIsFinal, amountIsKept]], ["before", [am
   expect(stepsWith(found[1]!.body, "L.refunded_is_final")).toBe(1);
   expect(found[1]!.how.uses).toEqual(["L.refunded_is_final"]);
   expect(printed).toEqual(["L.refunded_is_final"]);
-  expect(gate(laws, found)).toBe(PROVEN);
+  expect(await gate(laws, found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a string joined with an empty one is itself, by the lemma that says so", async () => {
@@ -18,7 +18,7 @@ test.concurrent("a string joined with an empty one is itself, by the lemma that 
   const { found, open } = await search([l], LIMIT, undefined, stringLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses: ["S.String.lemma.append_empty"] }]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 describe("by rewriting with a lemma", () => {
@@ -97,7 +97,7 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
     const { found, open } = await find([l], natLemmas.filter((x) => x.name === "N.Nat.lemma.gt_self"));
     expect(open).toEqual([]);
     expect(found[0]!.body).toEqual([`  %Equal.sym(Bool, Cmp.is_gt(Nat.cmp(${total}, ${total})), False{}, N.Nat.lemma.gt_self(${total})) : {T.Small{} == P.tier.over(_) : T.Size}`, "  {==}"]);
-    expect(gate([l], found, module)).toBe(PROVEN);
+    expect(await gate([l], found, module)).toBe(PROVEN);
   }, T);
 
   test.concurrent("two rewrites in a row, with one lemma, which how the proof goes names once", async () => {
@@ -130,6 +130,6 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
 
   test.concurrent("the proofs check in the files the gate reads, also with --verdict", async () => {
     const { found } = await all();
-    expect(gate(laws, found, module)).toBe(PROVEN);
+    expect(await gate(laws, found, module)).toBe(PROVEN);
   }, T);
 });

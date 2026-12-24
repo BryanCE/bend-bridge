@@ -171,5 +171,5 @@ test.concurrent("a false law stays open when a call is left in every case", asyn
 test.concurrent("the proofs check in the files the gate reads, also with --verdict", async () => {
   const laws = [refundedStays, failedStays, eqSelf, stops, drainsFirst, drainsLast, refundedStart];
   const { found } = await search(laws, 40, module);
-  expect(gate(laws, found, module)).toBe(PROVEN);
+  expect(await gate(laws, found, module)).toBe(PROVEN);
 }, T);

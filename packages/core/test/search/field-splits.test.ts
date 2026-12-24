@@ -44,7 +44,7 @@ test.concurrent.each([
   const { found, open } = await search([l], LIMIT, module);
   expect(open).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on, uses: [] }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 const sameSeats = lawWithDefs("same_seats", { account: MAYBE_ACCOUNT }, of(seatsOf, v("account")), of(seatsOrNone, v("account")), [], NAT);
@@ -67,7 +67,7 @@ test.concurrent("two ways to read an optional record agree: the optional is spli
     ],
     how: { method: "cases", on: ["account"], uses: [] },
   }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent.each([
@@ -78,7 +78,7 @@ test.concurrent.each([
   const { found, open } = await search([l], LIMIT, module);
   expect(open).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on, uses: [] }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 const textStays = lawWithDefs("text_stays", { text: STRING }, of(describeLabel, label("string", v("text"))), v("text"), [], STRING);
@@ -87,7 +87,7 @@ const sameText = lawWithDefs("same_text", { value: LABEL }, of(describeLabel, v(
 test.concurrent("one of several plain values: a law about one case computes, and one about any is split into a goal per case", async () => {
   const known = await search([textStays.l], LIMIT, textStays.module);
   expect(known.found.map((f) => f.how)).toEqual([computed]);
-  expect(gate([textStays.l], known.found, textStays.module)).toBe(PROVEN);
+  expect(await gate([textStays.l], known.found, textStays.module)).toBe(PROVEN);
   const any = await search([sameText.l], LIMIT, sameText.module);
   expect(any.open).toEqual([]);
   expect(any.found).toEqual([{
@@ -95,7 +95,7 @@ test.concurrent("one of several plain values: a law about one case computes, and
     body: ["  match value:", "    case T.LabelString{value_value}: {==}", "    case T.LabelNumber{value_value}: {==}"],
     how: { method: "cases", on: ["value"], uses: [] },
   }]);
-  expect(gate([sameText.l], any.found, sameText.module)).toBe(PROVEN);
+  expect(await gate([sameText.l], any.found, sameText.module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law whose own left side reads more records than a shape splits has each of them opened", async () => {
@@ -104,7 +104,7 @@ test.concurrent("a law whose own left side reads more records than a shape split
   const { found, open } = await search([l], LIMIT, module, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["a", "b", "c"], uses: ["N.Nat.lemma.eq_self"] }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("an arm is split at most three times below its parameters", async () => {
@@ -131,5 +131,5 @@ test.concurrent.each([
   expect(alone!.how.on).toEqual(["queue_running"]);
   expect(alone!.law.type).not.toContain("Queue");
   expect(found.at(-1)!.how).toMatchObject({ method: "cases", on: ["queue"] });
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);

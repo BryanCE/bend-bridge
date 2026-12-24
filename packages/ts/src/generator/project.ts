@@ -5,22 +5,79 @@
  *
  * @module
  */
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
-import { checksAtOnce, nodeBend, nodeFiles, startNodeBend } from "@bend-bridge/core";
-import { build, BuildError, checkBuild, parseConfig, type BuildInput, type BuildResult } from "./build.ts";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { digestOf, listFolder, nodeBend, nodeFiles } from "@bend-bridge/core";
+import { BuildError } from "./build-error.ts";
+import { build, checkBuild, type BuildInput, type BuildResult, type CheckInput } from "./build.ts";
 import type { RunTs } from "./checks.ts";
+import { parseConfig } from "./config.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 
 /** The config file read when none is named. It may be missing: every field then has its default. */
 const CONFIG_FILE = "bend-ts.json";
 
+/** The seed of the property runs when BEND_TS_SEED names none. It is fixed, so the same input gives the same build. */
+const SEED = 1;
+
+/** A package.json's field, when it has one that is text. */
+function fieldOf(packageJson: string, field: "name" | "version"): string | undefined {
+  if (!existsSync(packageJson)) return undefined;
+  const pkg: unknown = JSON.parse(readFileSync(packageJson, "utf8"));
+  const value: unknown = typeof pkg === "object" && pkg !== null ? Object.entries(pkg).find(([key]) => key === field)?.[1] : undefined;
+  return typeof value === "string" ? value : undefined;
+}
+
+/** This package's name, which the generated files import the runtime by, and its version. */
+export function ownPackage(): { readonly name: string; readonly version: string } {
+  const packageJson = fileURLToPath(new URL("../../package.json", import.meta.url));
+  return { name: fieldOf(packageJson, "name") ?? "@bend-bridge/ts", version: fieldOf(packageJson, "version") ?? "0.0.0" };
+}
+
+/** Every file under `folder` with its text, in a fixed order. */
+const textsUnder = (folder: string): readonly (readonly [string, string])[] =>
+  readdirSync(folder, { withFileTypes: true })
+    .toSorted((a, b) => (a.name < b.name ? -1 : 1))
+    .flatMap((e) => (e.isDirectory() ? textsUnder(join(folder, e.name)) : [[e.name, readFileSync(join(folder, e.name), "utf8")] as const]));
+
+/** The folder that holds the package `name`, as bend-ts imports it; undefined in the compiled bend-ts, which holds its packages itself. */
+function installed(name: string): string | undefined {
+  try {
+    return dirname(createRequire(import.meta.url).resolve(`${name}/package.json`));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A digest of the code that runs: a bend-ts rebuilt with no new version is another one. It has this package's code, core's with the
+ * Bend libraries, and the version of the TypeScript client. The compiled bend-ts is one file, told apart by its size and time.
+ */
+function codeDigest(): string {
+  const core = installed("@bend-bridge/core");
+  if (core === undefined) {
+    const { size, mtimeMs } = statSync(process.execPath);
+    return digestOf([size, mtimeMs]);
+  }
+  const client = installed("typescript");
+  const own = fileURLToPath(new URL("..", import.meta.url));
+  return digestOf([client === undefined ? "" : fieldOf(join(client, "package.json"), "version"), ...[own, join(core, "dist"), join(core, "bend"), join(core, "vendor")].map((folder) => (existsSync(folder) ? textsUnder(folder) : []))]);
+}
+
+/** The seed BEND_TS_SEED names, else the fixed one. */
+function seedFrom(text: string | undefined): number {
+  return text !== undefined && /^\d+$/.test(text) ? Number(text) : SEED;
+}
+
 /**
  * The disk, the config, the app's TypeScript and bend, for the project whose config is at `named`,
  * or for the current folder's project when none is named. A named config must exist.
  */
-function projectAt(named: string | undefined): Omit<BuildInput, "runTs" | "seed" | "log"> {
+function projectAt(named: string | undefined): CheckInput {
   const files = nodeFiles(process.platform);
   const configPath = named ?? CONFIG_FILE;
   const path = resolve(configPath);
@@ -29,20 +86,38 @@ function projectAt(named: string | undefined): Omit<BuildInput, "runTs" | "seed"
   const config = parseConfig(text ?? "{}", configPath);
   const found = projectTsc(path);
   if ("missing" in found) throw new BuildError(NO_TYPESCRIPT, found.missing);
-  const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
-  return { config, configPath: path, files, bend: nodeBend(place), startBend: startNodeBend(place), checksAtOnce: checksAtOnce(), tsc: found.tsc };
+  return {
+    config,
+    configPath: path,
+    files,
+    list: listFolder,
+    bend: nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform }),
+    tsc: found.tsc,
+    typescript: fieldOf(join(dirname(found.tsc), "..", "package.json"), "version") ?? found.tsc,
+    pkg: { ...ownPackage(), digest: codeDigest() },
+    seed: seedFrom(process.env.BEND_TS_SEED),
+  };
 }
 
 /** Every change since the last build of the project at `configPath`, by default the current folder's (empty when it is current). Throws {@link BuildError} when the config can't be read. */
 export const checkProject = (configPath?: string): Promise<string[]> => checkBuild(projectAt(configPath));
 
-/** Build the project whose config is at `configPath`, by default the current folder's. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
-export async function buildProject(configPath?: string, log: (line: string) => void = () => undefined): Promise<BuildResult> {
-  const project = projectAt(configPath);
-  const seedText = process.env.BEND_TS_SEED;
-  const seed = seedText !== undefined && /^\d+$/.test(seedText) ? Number(seedText) : Math.floor(Math.random() * 2 ** 31);
-  return build({ ...project, runTs: tsRunner(), seed, log });
-}
+/** `log` gets the progress lines, by default none. `isForced` runs every step, whatever the last build left. */
+export type BuildOptions = Partial<Pick<BuildInput, "log" | "isForced">>;
+
+/** Build the project whose config is at `configPath`, by default the current folder's. Throws {@link BuildError} when the build stops. */
+export const buildProject = (configPath?: string, { log = () => undefined, isForced = false }: BuildOptions = {}): Promise<BuildResult> =>
+  build({ ...projectAt(configPath), runTs: tsRunner(), isForced, log });
+
+/** One run of `exe` on `file`; undefined when there is no such program on PATH. */
+const runWith = (exe: string, file: string, cwd: string): Promise<Awaited<ReturnType<RunTs>> | undefined> =>
+  new Promise((done) => {
+    const child = spawn(exe, [file], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const printed = { stdout: "", stderr: "" };
+    for (const stream of ["stdout", "stderr"] as const) child[stream].setEncoding("utf8").on("data", (text: string) => { printed[stream] += text; });
+    child.on("error", (error) => done("code" in error && error.code === "ENOENT" ? undefined : { ok: false, out: `${printed.stdout}${printed.stderr}\n${error.message}` }));
+    child.on("close", (status) => done({ ok: status === 0, out: printed.stdout + printed.stderr }));
+  });
 
 /**
  * Runs the property runner with `bun` from PATH, else Node (22.18 or newer runs .ts files; then
@@ -50,9 +125,5 @@ export async function buildProject(configPath?: string, log: (line: string) => v
  * it is only bend-ts, and runs no other file.
  */
 function tsRunner(): RunTs {
-  const exe = spawnSync("bun", ["--version"], { encoding: "utf8" }).error ? "node" : "bun";
-  return (file, cwd) => {
-    const r = spawnSync(exe, [file], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    return { ok: !r.error && r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}${r.error ? `\n${r.error.message}` : ""}` };
-  };
+  return async (file, cwd) => (await runWith("bun", file, cwd)) ?? (await runWith("node", file, cwd)) ?? { ok: false, out: "neither bun nor node is on PATH, and bend-ts runs your functions with one of them" };
 }

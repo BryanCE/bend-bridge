@@ -3,29 +3,28 @@ import { linkSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileS
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import {
-  bendBaseNames,
-  bendVersion,
+  bendLibrary,
   emitBend,
   exportsOfMjs,
   compileModule,
-  INT_BEND_PATH,
-  intBendFile,
+  libraryFile,
   lawsOf,
-  NAT_BEND_PATH,
-  natBendFile,
   nodeBend,
   nodeFiles,
   pascal,
   proveLaws,
   readBindings,
   scanBend,
+  shippedPath,
   unprovenLaws,
   usesInt,
-  type Bend,
+  type StartBend,
   type BendFile,
   type Files,
   type TypeSet,
 } from "../src/index.ts";
+
+const [INT_BEND_PATH, NAT_BEND_PATH] = [shippedPath(bendLibrary("int")), shippedPath(bendLibrary("lemmas"))];
 
 const T = { timeout: 600_000 };
 /** The lexical identity: these tests' Bend files live nowhere on disk. */
@@ -365,30 +364,30 @@ describe("with the bend binary", () => {
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
   const files = nodeFiles(process.platform);
 
-  test("bend is found and reports a version", () => {
-    expect(bendVersion(bend, process.cwd())).toMatch(/^\d+\.\d+\.\d+$/);
-    const base = bendBaseNames(bend, process.cwd());
+  test("bend is found and reports a version", async () => {
+    expect(await bend.version()).toMatch(/^\d+\.\d+\.\d+$/);
+    const base = await bend.baseNames();
     for (const n of ["Nat", "List", "Maybe", "Map", "Event"]) expect(base.has(n)).toBe(true);
     // Types Base defines with `def`, which `bend base --types` doesn't list; an app type of the same name must be renamed.
     for (const n of ["Pair", "Or", "IO"]) expect(base.has(n)).toBe(true);
     expect(base.has("Pair.fst")).toBe(false);
   }, T);
 
-  test("int.bend: every law proven, also by the Lean-proven kernel", () => {
-    const r = proveLaws(files, bend, INT_BEND_PATH, { verdict: true });
+  test("int.bend: every law proven, also by the Lean-proven kernel", async () => {
+    const r = await proveLaws(files, bend.run, INT_BEND_PATH, { verdict: true });
     expect(r).toMatchObject({ ok: true, status: "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)" });
   }, T);
 
-  test("a law without a proof is named before Bend runs", () => {
+  test("a law without a proof is named before Bend runs", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-"));
     writeFileSync(join(dir, "LAWS.bend"), "import Base\n\nlaw lonely:\n  {0n == 0n : Nat}\n");
-    expect(proveLaws(files, bend, join(dir, "LAWS.bend"))).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
+    expect(await proveLaws(files, bend.run, join(dir, "LAWS.bend"))).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
   }, T);
 
-  test("a wrong proof fails with Bend's message", () => {
+  test("a wrong proof fails with Bend's message", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-"));
     writeFileSync(join(dir, "LAWS.bend"), "import Base\n\nlaw wrong:\n  {0n == 1n : Nat}\n\ndef wrong():\n  {==}\n");
-    const r = proveLaws(files, bend, join(dir, "LAWS.bend"));
+    const r = await proveLaws(files, bend.run, join(dir, "LAWS.bend"));
     expect(r.ok).toBe(false);
     expect(r.ok === false && r.reason).toBe("failed");
     expect(r.output).toContain("SOME PROOFS FAIL");
@@ -402,72 +401,72 @@ describe("the build steps, on the Files and Bend they are given", () => {
     return { all, read: (p) => all.get(p), write: (p, t) => void all.set(p, t), remove: (p) => void all.delete(p), identity: (p) => resolve(p) };
   };
   /** A Bend that must not run. */
-  const noBend: Bend = (args) => {
+  const noBend: StartBend = async (args) => {
     throw new Error(`bend ran: ${args.join(" ")}`);
   };
   const ownInt = readFileSync(INT_BEND_PATH, "utf8");
 
   test("int.bend goes beside the types, over an older one of bend-bridge's, never over the developer's own (R4 #1)", () => {
-    expect(intBendFile(memFiles({ [INT_BEND_PATH]: ownInt }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
-    expect(intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "# bend-bridge Int: older\n" }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
-    const taken = intBendFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "type MyInt:\n" }), "/app/bend/types.bend");
+    expect(libraryFile(memFiles({ [INT_BEND_PATH]: ownInt }), bendLibrary("int"), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
+    expect(libraryFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "# bend-bridge Int: older\n" }), bendLibrary("int"), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
+    const taken = libraryFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "type MyInt:\n" }), bendLibrary("int"), "/app/bend/types.bend");
     expect("taken" in taken && taken.taken).toContain("a file of your own is there");
   });
 
   test("nat.bend goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
     const ownNat = readFileSync(NAT_BEND_PATH, "utf8");
-    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
-    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "# bend-bridge Nat: older\n" }), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
-    expect(natBendFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "type MyNat:\n" }), "/app/bend/types.bend")).toEqual({
+    expect(libraryFile(memFiles({ [NAT_BEND_PATH]: ownNat }), bendLibrary("lemmas"), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
+    expect(libraryFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "# bend-bridge Nat: older\n" }), bendLibrary("lemmas"), "/app/bend/types.bend")).toEqual({ path: "/app/bend/nat.bend", text: ownNat });
+    expect(libraryFile(memFiles({ [NAT_BEND_PATH]: ownNat, "/app/bend/nat.bend": "type MyNat:\n" }), bendLibrary("lemmas"), "/app/bend/types.bend")).toEqual({
       path: "/app/bend/nat.bend",
       taken: "a file of your own is there (bend-bridge's nat.bend starts with `# bend-bridge Nat:`)",
     });
   });
 
-  test("a compile hands back the module's text and leaves nothing beside it (P1 #5)", () => {
+  test("a compile hands back the module's text and leaves nothing beside it (P1 #5)", async () => {
     const files = memFiles();
-    const bend: Bend = (args, cwd) => {
+    const bend: StartBend = async (args, cwd) => {
       files.write(join(cwd, args[2]!), "export default {};");
       return { ok: true, out: "" };
     };
-    expect(compileModule(files, bend, "/app/bend/payment.bend")).toEqual({ ok: true, js: "export default {};", output: "" });
+    expect(await compileModule(files, bend, "/app/bend/payment.bend")).toEqual({ ok: true, js: "export default {};", output: "" });
     expect([...files.all.keys()]).toEqual([]);
-    const failing: Bend = (args, cwd) => {
+    const failing: StartBend = async (args, cwd) => {
       files.write(join(cwd, args[2]!), "half");
       return { ok: false, out: "parse error" };
     };
-    expect(compileModule(files, failing, "/app/bend/payment.bend")).toEqual({ ok: false, output: "parse error" });
+    expect(await compileModule(files, failing, "/app/bend/payment.bend")).toEqual({ ok: false, output: "parse error" });
     expect([...files.all.keys()]).toEqual([]);
   });
 
-  test("a pattern that names a constructor without braces stops the gate, in the laws or a file they import", () => {
+  test("a pattern that names a constructor without braces stops the gate, in the laws or a file they import", async () => {
     const files = memFiles({
       "/app/bend/LAWS.bend": "import ./m.bend as P\nlaw l:\n  {P.f() == 0n : Nat}\ndef l():\n  {==}\n",
       [join("/app/bend/m.bend")]: 'def f(s: T.S) -> Nat:\n  match s:\n    # case Fine: 0n\n    case T.Paid{n}: n\n    case Some{Failed}: 0n\n    case "A:B": 0n\n    case x <> _: 1n\n',
     });
-    const r = proveLaws(files, noBend, "/app/bend/LAWS.bend");
+    const r = await proveLaws(files, noBend, "/app/bend/LAWS.bend");
     expect(r).toMatchObject({ ok: false, reason: "bare-constructor" });
     expect(r.output).toBe("m.bend:5: `case Failed` matches every case; write the constructor with braces and its import's name, e.g. `T.Failed{}`");
   });
 
-  test("the gate never runs a laws file's main, whose output could pass for a verdict", () => {
+  test("the gate never runs a laws file's main, whose output could pass for a verdict", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-gate-"));
     writeFileSync(join(dir, "LAWS.bend"), 'import Base\nlaw bad:\n  {1n == 2n : Nat}\n@unsafe\ndef bad():\n  bad()\ndef main() -> String:\n  "ALL PROOFS CHECK"\n');
     const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-    expect(proveLaws(nodeFiles(process.platform), bend, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
+    expect(await proveLaws(nodeFiles(process.platform), bend.run, join(dir, "LAWS.bend"))).toMatchObject({ ok: false, reason: "failed" });
   }, 600_000);
 
-  test("a proof the kernel runs out of steps on is told apart from one it refuses", () => {
+  test("a proof the kernel runs out of steps on is told apart from one it refuses", async () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "import ./more/laws.bend as M\nlaw l:\n  {0n == 0n : Nat}\ndef l():\n  {==}\n" });
-    const said = (verdict: string) => proveLaws(files, (args) => (args.includes("--verdict") ? { ok: false, out: verdict } : { ok: true, out: "ALL PROOFS CHECK" }), "/app/bend/LAWS.bend", { verdict: true });
-    expect(said("SOME PROOFS FAIL\nIn l:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "l", file: "/app/bend/LAWS.bend" });
-    expect(said("SOME PROOFS FAIL\nIn more_2f_laws_3a_big__one:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "big_one", file: join("/app/bend/more/laws.bend") });
-    expect(said("SOME PROOFS FAIL\nIn l:\nexpected: a\nobserved: b")).toMatchObject({ ok: false, reason: "verdict-failed" });
+    const said = (out: string) => proveLaws(files, () => Promise.resolve({ ok: false, out }), "/app/bend/LAWS.bend", { verdict: true });
+    expect(await said("SOME PROOFS FAIL\nIn l:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "l", file: "/app/bend/LAWS.bend" });
+    expect(await said("SOME PROOFS FAIL\nIn more_2f_laws_3a_big__one:\nout of fuel")).toMatchObject({ ok: false, reason: "out-of-steps", def: "big_one", file: join("/app/bend/more/laws.bend") });
+    expect(await said("SOME PROOFS FAIL\nIn l:\nexpected: a\nobserved: b")).toMatchObject({ ok: false, reason: "verdict-failed" });
   });
 
-  test("a law without a proof is named without running bend", () => {
+  test("a law without a proof is named without running bend", async () => {
     const files = memFiles({ "/app/bend/LAWS.bend": "law lonely:\n  {0n == 0n : Nat}\n" });
-    expect(proveLaws(files, noBend, "/app/bend/LAWS.bend")).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
+    expect(await proveLaws(files, noBend, "/app/bend/LAWS.bend")).toEqual({ ok: false, reason: "unproven", unproven: ["lonely"], output: "" });
   });
 
 });

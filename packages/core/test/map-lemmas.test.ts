@@ -3,8 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
-import { lemmasOf, nodeBend, type Files } from "../src/index.ts";
-import { MAP_BEND_PATH, mapBendFile } from "../src/steps.ts";
+import { bendLibrary, lemmasOf, libraryFile, nodeBend, shippedPath, type Files } from "../src/index.ts";
+
+const MAP_BEND_PATH = shippedPath(bendLibrary("maps"));
 
 /** Each lemma's name after `Map.lemma.`, with what it states. */
 const LEMMAS: Readonly<Record<string, string>> = {
@@ -26,14 +27,14 @@ describe("map.bend", () => {
 
   test("goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
     const filesWith = (there: Record<string, string>): Files => ({ read: (p) => new Map(Object.entries({ [MAP_BEND_PATH]: source, ...there })).get(p), write: () => undefined, remove: () => undefined, identity: (p) => p });
-    const placed = (there: Record<string, string>) => mapBendFile(filesWith(there), "/app/bend/types.bend");
+    const placed = (there: Record<string, string>) => libraryFile(filesWith(there), bendLibrary("maps"), "/app/bend/types.bend");
     for (const there of [{}, { "/app/bend/map.bend": "# bend-bridge Map: older\n" }]) expect(placed(there)).toEqual({ path: "/app/bend/map.bend", text: source });
     expect(placed({ "/app/bend/map.bend": "type MyMap:\n" })).toEqual({ path: "/app/bend/map.bend", taken: "a file of your own is there (bend-bridge's map.bend starts with `# bend-bridge Map:`)" });
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
-    const { ok, out } = bend([basename(MAP_BEND_PATH), flag], dirname(MAP_BEND_PATH));
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
+    const { ok, out } = await bend.run([basename(MAP_BEND_PATH), flag], dirname(MAP_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 600_000 });

@@ -3,8 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
-import { lemmasOf, nodeBend, type Files } from "../src/index.ts";
-import { STRING_BEND_PATH, stringBendFile } from "../src/steps.ts";
+import { bendLibrary, lemmasOf, libraryFile, nodeBend, shippedPath, type Files } from "../src/index.ts";
+
+const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
 
 /** Each lemma's name after `String.lemma.`, with what it states. */
 const LEMMAS: Readonly<Record<string, string>> = {
@@ -31,14 +32,14 @@ describe("string.bend", () => {
 
   test("goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
     const filesWith = (there: Record<string, string>): Files => ({ read: (p) => new Map(Object.entries({ [STRING_BEND_PATH]: source, ...there })).get(p), write: () => undefined, remove: () => undefined, identity: (p) => p });
-    const placed = (there: Record<string, string>) => stringBendFile(filesWith(there), "/app/bend/types.bend");
+    const placed = (there: Record<string, string>) => libraryFile(filesWith(there), bendLibrary("strings"), "/app/bend/types.bend");
     for (const there of [{}, { "/app/bend/string.bend": "# bend-bridge String: older\n" }]) expect(placed(there)).toEqual({ path: "/app/bend/string.bend", text: source });
     expect(placed({ "/app/bend/string.bend": "type MyString:\n" })).toEqual({ path: "/app/bend/string.bend", taken: "a file of your own is there (bend-bridge's string.bend starts with `# bend-bridge String:`)" });
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
-    const { ok, out } = bend([basename(STRING_BEND_PATH), flag], dirname(STRING_BEND_PATH));
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
+    const { ok, out } = await bend.run([basename(STRING_BEND_PATH), flag], dirname(STRING_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 600_000 });

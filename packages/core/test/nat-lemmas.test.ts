@@ -137,8 +137,8 @@ describe("nat.bend", () => {
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
-    const { ok, out } = bend([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
+    const { ok, out } = await bend.run([basename(NAT_BEND_PATH), flag], dirname(NAT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 600_000 });
@@ -149,7 +149,7 @@ describe("nat.bend", () => {
     ["div", "54321n, 7n", "7760n", "Nat"],
     ["mod", "54321n, 7n", "1n", "Nat"],
     ["show", "54321n", '"54321"', "String"],
-  ])("Nat.%s(%s) is proven to be %s under --verdict, by its cheap form", (op, args, value, type) => {
+  ])("Nat.%s(%s) is proven to be %s under --verdict, by its cheap form", async (op, args, value, type) => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-cheap-"));
     copyFileSync(NAT_BEND_PATH, join(dir, "nat.bend"));
     writeFileSync(join(dir, "large.bend"), [
@@ -164,7 +164,7 @@ describe("nat.bend", () => {
       "  {==}",
       "",
     ].join("\n"));
-    const { ok, out } = bend(["large.bend", "--verdict"], dir);
+    const { ok, out } = await bend.run(["large.bend", "--verdict"], dir);
     expect(out).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 600_000 });

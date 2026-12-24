@@ -180,7 +180,7 @@ describe("with the bend binary", () => {
   type Claim = { readonly params: readonly string[]; readonly lhs: string; readonly rhs: string; readonly type: string };
   let files = 0;
   /** What Bend says of `claim` proven by `proof`. */
-  const check = ({ params, lhs, rhs, type }: Claim, proof: readonly string[], flag = "--check-only"): string => {
+  const check = async ({ params, lhs, rhs, type }: Claim, proof: readonly string[], flag = "--check-only"): Promise<string> => {
     const file = `claim${files++}.bend`;
     const names = params.map((p) => p.replace(/^[+-]|:.*$/g, "")).join(", ");
     writeFileSync(join(dir, file), [
@@ -197,24 +197,24 @@ describe("with the bend binary", () => {
       ...proof.map((l) => `  ${l}`),
       "",
     ].join("\n"));
-    return bend([file, flag], dir).out;
+    return (await bend.run([file, flag], dir)).out;
   };
   /** The two sides of `claim` as Bend prints them, once `{==}` alone has failed. */
-  const printed = (claim: Claim): { readonly lhs: Term; readonly rhs: Term } => {
-    const outcome = readBendOutcome(check(claim, ["{==}"]));
+  const printed = async (claim: Claim): Promise<{ readonly lhs: Term; readonly rhs: Term }> => {
+    const outcome = readBendOutcome(await check(claim, ["{==}"]));
     if (outcome.kind !== "mismatch") throw new Error(`expected a mismatch: ${JSON.stringify(outcome)}`);
     return { lhs: read(outcome.expected), rhs: read(outcome.observed) };
   };
   /** The lemma `name` with its sides as Bend prints them: named alone as a proof of something else, it is refused with its statement. */
-  const inPrintedForm = (name: string): Lemma => {
-    const outcome = readBendOutcome(check({ params: [], lhs: "0n", rhs: "1n", type: "Nat" }, [name]));
+  const inPrintedForm = async (name: string): Promise<Lemma> => {
+    const outcome = readBendOutcome(await check({ params: [], lhs: "0n", rhs: "1n", type: "Nat" }, [name]));
     const lemma = outcome.kind === "wrong-proof" ? printedLemma(name, outcome.observed) : undefined;
     if (!lemma) throw new Error(`expected a statement: ${JSON.stringify(outcome)}`);
     return lemma;
   };
   /** Rewrite one side of `claim` with `lemma` `times` times over, then compute; both of Bend's checkers must accept it. */
-  const expectProven = (claim: Claim, lemma: Lemma, times: number, side: Side = "lhs"): void => {
-    let goal: Goal = { ...printed(claim), type: claim.type };
+  const expectProven = async (claim: Claim, lemma: Lemma, times: number, side: Side = "lhs"): Promise<void> => {
+    let goal: Goal = { ...(await printed(claim)), type: claim.type };
     const lines: string[] = [];
     for (let i = 0; i < times; i++) {
       const step = rewriteWith(lemma, goal, side);
@@ -222,27 +222,27 @@ describe("with the bend binary", () => {
       lines.push(step.line);
       ({ goal } = step);
     }
-    for (const flag of ["--check-only", "--verdict"]) expect(check(claim, [...lines, "{==}"], flag)).toStartWith("ALL PROOFS CHECK");
+    for (const flag of ["--check-only", "--verdict"]) expect(await check(claim, [...lines, "{==}"], flag)).toStartWith("ALL PROOFS CHECK");
   };
 
-  test("a value is never over itself: one rewrite with gt_self", () => {
-    const lemma = inPrintedForm("N.Nat.lemma.gt_self");
-    expectProven({ params: ["+a: Nat"], lhs: "M.over(a, a)", rhs: "False{}", type: "Bool" }, lemma, 1);
+  test("a value is never over itself: one rewrite with gt_self", async () => {
+    const lemma = await inPrintedForm("N.Nat.lemma.gt_self");
+    await expectProven({ params: ["+a: Nat"], lhs: "M.over(a, a)", rhs: "False{}", type: "Bool" }, lemma, 1);
   }, T);
 
-  test("a law with the stuck term on the right: one rewrite there", () => {
-    const lemma = inPrintedForm("N.Nat.lemma.gt_self");
-    expectProven({ params: ["+a: Nat"], lhs: "False{}", rhs: "M.over(a, a)", type: "Bool" }, lemma, 1, "rhs");
+  test("a law with the stuck term on the right: one rewrite there", async () => {
+    const lemma = await inPrintedForm("N.Nat.lemma.gt_self");
+    await expectProven({ params: ["+a: Nat"], lhs: "False{}", rhs: "M.over(a, a)", type: "Bool" }, lemma, 1, "rhs");
   }, T);
 
-  test("a law that needs two rewrites in a row", () => {
-    const lemma = inPrintedForm("N.Nat.lemma.gt_self");
-    expectProven({ params: ["+a: Nat", "+b: Nat"], lhs: "M.either_over(a, a, b, b)", rhs: "False{}", type: "Bool" }, lemma, 2);
+  test("a law that needs two rewrites in a row", async () => {
+    const lemma = await inPrintedForm("N.Nat.lemma.gt_self");
+    await expectProven({ params: ["+a: Nat", "+b: Nat"], lhs: "M.either_over(a, a, b, b)", rhs: "False{}", type: "Bool" }, lemma, 2);
   }, T);
 
-  test("a lemma over any item type is used at the goal's type", () => {
-    const lemma = inPrintedForm("L.append_nil");
+  test("a lemma over any item type is used at the goal's type", async () => {
+    const lemma = await inPrintedForm("L.append_nil");
     const append = (xs: string) => `List.append(&2, M.Item, ${xs}, [])`;
-    expectProven({ params: ["+xs: List<&2, M.Item>"], lhs: append(append("xs")), rhs: "xs", type: "List<&2, M.Item>" }, lemma, 2);
+    await expectProven({ params: ["+xs: List<&2, M.Item>"], lhs: append(append("xs")), rhs: "xs", type: "List<&2, M.Item>" }, lemma, 2);
   }, T);
 });

@@ -6,8 +6,12 @@
  *
  * @module
  */
-import { INT_ALIAS, SAFE_MAX, TRANSLATION_ALIASES, type How } from "@bend-bridge/core";
-import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, PAST_EXACT, type Pairs } from "../runtime/check.ts";
+import { INT_ALIAS, SAFE_MAX, TRANSLATION_ALIASES, type FoundProof, type How, type Limit, type LoopBounds } from "@bend-bridge/core";
+import { LOOP_BOUND_MAX, PAST_BEND_WHOLE, PAST_EXACT, type CheckReport, type Pairs } from "../runtime/check.ts";
+import { entryOf } from "./checks.ts";
+import type { Frontend } from "./read-functions.ts";
+import { lawTargets, selectedFns } from "./translation.ts";
+import type { WeakLaws } from "./weak-laws.ts";
 
 /** The report file's name, beside bend-ts.json. */
 export const REPORT_FILE = "bend-ts.report.json";
@@ -54,6 +58,40 @@ export type BuildReport = {
   readonly laws: readonly LawReport[];
   readonly functions: readonly FunctionReport[];
 };
+
+/** What a build's steps showed: the laws' runs, the proofs found (every other law is proven in `own`, the developer's proofs file), the comparison, the parameters that bound a loop, what each law needs to stay exact, and the changes no law catches. */
+export type Shown = {
+  readonly sampled: CheckReport["laws"];
+  readonly found: readonly FoundProof[];
+  readonly own: string;
+  readonly compared: CheckReport["compared"];
+  readonly bounds: LoopBounds;
+  readonly limits: ReadonlyMap<string, readonly Limit[]>;
+  readonly uncaught: WeakLaws["uncaught"];
+};
+
+/** The build's report: each law and selected function of `frontend`, with what the steps showed about it. */
+export function reportOf(tools: Pick<BuildReport, "bend" | "bendTs" | "verdict">, frontend: Frontend, { sampled, found, own, compared, bounds, limits, uncaught }: Shown): BuildReport {
+  const selected = selectedFns(frontend).map(({ fn }) => fn);
+  const hows = new Map(found.map(({ law, how }) => [law.name, how]));
+  const helpers = new Set(found.flatMap(({ law, helps }) => (helps ? [`${TRANSLATION_ALIASES.laws}.${law.name}`] : [])));
+  const proofOf = (name: string): LawReport["proof"] => {
+    const how = hows.get(name);
+    if (!how) return { by: "you", file: own };
+    const uses = how.uses.filter((used) => !helpers.has(used));
+    return { by: "bend-ts", how: { ...how, uses }, helpers: how.uses.length - uses.length };
+  };
+  const laws = frontend.laws.map((l): LawReport => {
+    const calls = lawTargets(l);
+    const { cases, applied, beyondExact, pairs } = entryOf(sampled, l.name);
+    return { name: l.name, at: l.at, about: selected.filter((f) => calls.has(f.id)).map((f) => f.name), proof: proofOf(l.name), limits: (limits.get(l.name) ?? []).map(({ what, at }) => ({ what, at })), sampled: { cases, applied, beyondExact, pairs } };
+  });
+  const functions = selected.map((f): FunctionReport => {
+    const { cases, reading, agreed, beyondBend, beyondExact, pairs } = entryOf(compared, f.name);
+    return { name: f.name, at: f.at, laws: laws.filter((l) => l.about.includes(f.name)).map((l) => l.name), compared: { cases, reading, agreed, beyondBend, beyondExact, pairs, small: [...(bounds.fns.get(f.id) ?? [])] }, uncaught: uncaught.get(f.id) };
+  });
+  return { ...tools, laws, functions };
+}
 
 /** A number with its noun, plural unless there is one. */
 const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? "" : "s"}`;

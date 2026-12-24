@@ -38,5 +38,5 @@ test.concurrent.each([
   expect(open.map((l) => l.output)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(found.flatMap((f) => f.how.uses)).toContain(`E.List.lemma.${uses}`);
-  expect(gate(laws, found, module)).toBe(PROVEN);
+  expect(await gate(laws, found, module)).toBe(PROVEN);
 }, T);

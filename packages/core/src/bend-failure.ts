@@ -27,6 +27,9 @@ const TODOS = /^SOME PROOFS FAIL\nError: (\d+) TODOs? found\./;
 /** What the kernel prints when it runs out of steps: the def, as {@link kernelName} reads it. */
 const OUT_OF_STEPS = /^SOME PROOFS FAIL\nIn (\S+):\nout of fuel$/m;
 
+/** Whether a failed `--verdict` failed in the kernel. Bend's own checker accepted the file then, and prints none of its `Error:` sections. */
+export const isKernelRefusal = (output: string): boolean => /^SOME PROOFS FAIL\r?\n(?!Error)/.test(output);
+
 /** The def a name in the kernel's output stands for. Bend writes `<file>:<def>` there, the file without its `.bend`, with `_` as `__` and any other character a name can't have as its code in hex between two `_`. */
 function kernelName(name: string): { readonly def: string; readonly file: string | undefined } {
   const plain = name.replace(/_([0-9a-f]*)_/g, (_, code: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : "_"));

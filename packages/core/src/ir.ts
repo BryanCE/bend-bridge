@@ -125,9 +125,6 @@ export const BEND_KEYWORDS: ReadonlySet<string> = new Set([
   "is", "as", "let", "in", "Data", "Type", "Kind", "Quant", "True", "False",
 ]);
 
-/** Where int.bend ships: next to the generated Bend types file, so Bend code can `import ./int.bend as I`. */
-export const intBendFor = (typesBendFile: string): string => typesBendFile.replace(/[^/\\]*$/, "int.bend");
-
 /** Names declared by bend-bridge's own Bend library (bend/int.bend). */
 export const BRIDGE_BEND_NAMES: readonly string[] = ["Int", "IntPos", "IntNeg"];
 

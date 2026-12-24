@@ -33,5 +33,5 @@ test.concurrent("a law whose conditions are never true together is found, howeve
 test.concurrent("the proofs check in the files the gate reads, also with --verdict", async () => {
   const laws = [refundOfPaid, refundOfLivePaid, never];
   const { found } = await search(laws);
-  expect(gate(laws, found)).toBe(PROVEN);
+  expect(await gate(laws, found)).toBe(PROVEN);
 }, T);

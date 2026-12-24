@@ -5,7 +5,7 @@
  */
 import { childrenOf, printedLemma, readTerm, sameHead, sameTerm, showTerm, withValues, type Term } from "../bend-read.ts";
 import type { Param } from "../bend-term.ts";
-import { TRANSLATION_ALIASES } from "../emit-translation.ts";
+import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { oncePer, oncePerText } from "../remember.ts";
 
 export type Call = Extract<Term, { t: "call" }>;

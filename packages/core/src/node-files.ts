@@ -3,9 +3,9 @@
  *
  * @module
  */
-import { lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
-import type { Files } from "./workspace.ts";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+import type { Files, FolderEntry } from "./workspace.ts";
 
 /** How many links one path may pass through before it counts as a loop. */
 const MAX_LINKS = 40;
@@ -39,4 +39,14 @@ export function nodeFiles(platform: NodeJS.Platform): Files {
     remove: (path) => rmSync(path, { force: true }),
     identity: (path) => identity(path),
   };
+}
+
+/** What the folder at `path` holds, each link as what it leads to; nothing for a path that is no folder. */
+export function listFolder(path: string): readonly FolderEntry[] {
+  if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) return [];
+  return readdirSync(path, { withFileTypes: true }).flatMap((entry): FolderEntry[] => {
+    const { name } = entry;
+    const what = entry.isSymbolicLink() ? statSync(join(path, name), { throwIfNoEntry: false }) : entry;
+    return what?.isDirectory() ? [{ name, kind: "folder" }] : what?.isFile() ? [{ name, kind: "file" }] : [];
+  });
 }

@@ -68,7 +68,7 @@ describe("with the bend binary", () => {
     const l = law("same", { b: BOOL, l: ref("Line"), p: ref("Span") }, pending, pending);
     const write = workspace();
     for (const body of (await tried(l))) {
-      const r = proveLaws(files, bend, write("attempt.bend", emitAttempt(l, body.split("\n"), "./payments-ts.bend", o)));
+      const r = await proveLaws(files, bend.run, write("attempt.bend", emitAttempt(l, body.split("\n"), "./payments-ts.bend", o)));
       expect(r.ok ? "" : `${body}\n${r.output}`).toBe("");
     }
   }, T);
@@ -81,16 +81,16 @@ describe("with the bend binary", () => {
     const entry = write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined));
     const check = (proofs: typeof found) => {
       write("payments-found.bend", emitFoundProofs(proofs, "./payments-laws.bend", "./payments-ts.bend", o));
-      return proveLaws(files, bend, entry, { verdict: true });
+      return proveLaws(files, bend.run, entry, { verdict: true });
     };
-    const all = check(found);
+    const all = await check(found);
     expect(all.ok ? all.status : all.output).toBe("ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)");
 
     // A law with no proof fails the entry, until the developer's own file proves it.
-    expect(check(found.slice(1)).ok).toBe(false);
+    expect((await check(found.slice(1))).ok).toBe(false);
     write("payments-proofs.bend", emitFoundProofs(found.slice(0, 1), "./payments-laws.bend", "./payments-ts.bend", o));
     write("payments-entry.bend", emitProofsEntry("./payments-found.bend", "./payments-proofs.bend"));
-    const split = proveLaws(files, bend, entry, { verdict: true });
+    const split = await proveLaws(files, bend.run, entry, { verdict: true });
     expect(split.ok ? "" : split.output).toBe("");
   }, T);
 });

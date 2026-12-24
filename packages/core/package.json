@@ -37,6 +37,7 @@
   "files": [
     "dist",
     "bend",
+    "vendor",
     "README.md",
     "LICENSE",
     "CHANGELOG.md"

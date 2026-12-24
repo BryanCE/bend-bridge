@@ -20,16 +20,13 @@ import {
   emitTranslatedModule,
   findProofs,
   INT_ALIAS,
-  INT_BEND_PATH,
-  LIST_BEND_PATH,
+  bendLibrary,
   lowerFunctions,
   lowerLaws,
-  NAT_BEND_PATH,
   nodeBend,
   nodeFiles,
   proveLaws,
-  startNodeBend,
-  STRING_BEND_PATH,
+  shippedPath,
   TRANSLATION_ALIASES,
   usesAlias,
   type BendLaw,
@@ -42,6 +39,11 @@ import {
   type TypeSet,
   type Value,
 } from "../../src/index.ts";
+
+const NAT_BEND_PATH = shippedPath(bendLibrary("lemmas"));
+const STRING_BEND_PATH = shippedPath(bendLibrary("strings"));
+const LIST_BEND_PATH = shippedPath(bendLibrary("lists"));
+const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 
 /** Catches a test that hangs. The tests of a file run side by side, so each has only a share of the machine. */
 export const T = { timeout: 600_000 };
@@ -436,7 +438,6 @@ export const amountIsKept = law("amount_is_kept", { events: EVENTS, n: NAT }, of
 
 const place = { bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform };
 export const bend = nodeBend(place);
-const startBend = startNodeBend(place);
 /** Lets as many checks run at once as a build does, over every search of a test file. */
 const inTurn = atMost(checksAtOnce());
 export const files = nodeFiles(process.platform);
@@ -477,18 +478,18 @@ export const search = async (laws: readonly BendLaw[], limit = LIMIT, module?: s
     const asked = body.join("\n").trim();
     if (/^\w+(?:\.\w+)+$/.test(asked)) printed.push(asked);
     else tried.push(asked);
-    return inTurn((place) => checkText(files, startBend, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
+    return inTurn((place) => checkText(files, bend.run, write(`attempt-${place}.bend`, ""), emitAttempt(l, body, "./payments-ts.bend", imports, proven)));
   };
   return { ...(await findProofs({ laws, decls, lemmas, earlier, accepts, limit })), attempts: tried.length, printed };
 };
 
 /** What the gate says of the proofs of `found`, in the files it reads. The helper laws are stated with `laws`. */
-export const gate = (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): string => {
+export const gate = async (laws: readonly BendLaw[], found: readonly FoundProof[], module?: string): Promise<string> => {
   const write = workspace(module);
   const imports = importsOf(laws);
   write("payments-laws.bend", emitLawStatements([...laws, ...found.flatMap((f) => (f.helps ? [f.law] : []))], "payments.laws.ts", "./payments-ts.bend", imports));
   write("payments-found.bend", emitFoundProofs(found, "./payments-laws.bend", "./payments-ts.bend", imports));
-  const r = proveLaws(files, bend, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });
+  const r = await proveLaws(files, bend.run, write("payments-entry.bend", emitProofsEntry("./payments-found.bend", undefined)), { verdict: true });
   return r.ok ? r.status : r.output;
 };
 export const PROVEN = "ALL PROOFS CHECK (also --verdict, the Lean-proven kernel)";

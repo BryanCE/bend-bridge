@@ -98,8 +98,8 @@
  */
 import { answersHint, childCalls, COUNTED_RULE, countedCalls, isAnswerFor, type Answer, type ChildCalls, type CountedCalls } from "./child-calls.ts";
 import { hypothesesOf, stringInBend, usesOf, type Arm, type BendDef, type BendLaw, type Expr, type Tail } from "./bend-term.ts";
-import { bendTypeOf, INT_ALIAS } from "./emit-bend.ts";
-import { TRANSLATION_ALIASES } from "./emit-translation.ts";
+import { INT_ALIAS, TRANSLATION_ALIASES } from "./bend-libraries.ts";
+import { bendTypeOf } from "./emit-bend.ts";
 import { armOf, around, beforeItems, callsInLoops, callsOf, direct, fallsBack, foldLoop, hasBody, innerOf, isInside, isPartRead, jumpsIn, kindOf, looksInside, mapOwnValues, mapParts, opened, optionalOf, overKind, ownValues, partName, partsOf, presentOf, readsOf, reboundIn, roundVariables, setIn, sourceName, uses, valueFor, type Cases, type Fold, type HeldCase, type HostFn, type HostLaw, type Kinds, type LoopStmt, type OverItems, type PartRead, type Series, type Sort, type Stmt, type Value, type Where } from "./host-ir.ts";
 import { BEND_KEYWORDS, tagName, type Decl, type Field, type K, type NumKind, type Problem } from "./ir.ts";
 import { NAT, OPS } from "./ops.ts";

@@ -17,7 +17,7 @@ test.concurrent.each([
   const body = found[0]!.body.join("\n");
   for (const side of ["tree_left", "tree_right"]) expect(body).toContain(`L.${l.name}(${side})`);
   expect(attempts).toBe(4);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law that also needs `||` reordered is found: the law on both sides leaves the two sides' answers swapped, and a helper law swaps them", async () => {
@@ -27,7 +27,7 @@ test.concurrent("a law that also needs `||` reordered is found: the law on both 
   expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["mirror_keeps_labels.helper1", "mirror_keeps_labels"], ["mirror_keeps_labels", undefined]]);
   expect(found[0]!.law.params.every((p) => p.type === "Bool")).toBe(true);
   expect(found[1]!.how).toEqual({ method: "induction", on: ["tree"], uses: ["L.mirror_keeps_labels.helper1"] });
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 const [rule, cart] = [v("rule"), v("cart")];
@@ -39,5 +39,5 @@ test.concurrent.each([
 ])("a function that calls itself on a list of children: $name", async ({ l }) => {
   const { found, open } = await search([l], LIMIT);
   expect(open.map((o) => o.output)).toEqual([]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);

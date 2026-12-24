@@ -3,7 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname } from "node:path";
-import { INT_ALIAS, INT_BEND_PATH, lemmasOf, nodeBend } from "../src/index.ts";
+import { bendLibrary, INT_ALIAS, lemmasOf, nodeBend, shippedPath } from "../src/index.ts";
+
+const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 
 /** Each lemma's name after `Int.lemma.`, with what it states. */
 const LEMMAS: Readonly<Record<string, string>> = {
@@ -54,8 +56,8 @@ describe("int.bend", () => {
   });
 
   const bend = nodeBend({ bendBin: process.env.BEND_BIN, home: homedir(), platform: process.platform });
-  test.each(["--check-only", "--verdict"])("every law is proven under %s", (flag) => {
-    const { ok, out } = bend([basename(INT_BEND_PATH), flag], dirname(INT_BEND_PATH));
+  test.each(["--check-only", "--verdict"])("every law is proven under %s", async (flag) => {
+    const { ok, out } = await bend.run([basename(INT_BEND_PATH), flag], dirname(INT_BEND_PATH));
     expect(out.split("\n", 1)[0]).toBe("ALL PROOFS CHECK");
     expect(ok).toBe(true);
   }, { timeout: 600_000 });

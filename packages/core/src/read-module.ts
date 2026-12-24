@@ -8,9 +8,10 @@
  * @module
  */
 import { basename, dirname, resolve } from "node:path";
+import { bendLibrary, pathBesideTypes } from "./bend-libraries.ts";
 import { bendTypeOf, declsByName } from "./emit-bend.ts";
 import { scanBend } from "./bend-source.ts";
-import { intBendFor, usesInt } from "./ir.ts";
+import { usesInt } from "./ir.ts";
 import type { K, TypeSet } from "./ir.ts";
 
 /** A Bend def a host can call, typed in the IR. */
@@ -104,7 +105,7 @@ export function readBindings(module: BendFile, laws: BendFile | undefined, mjsSo
   const byBendName = new Map(types.decls.map((d) => [d.bendName, d]));
   const byName = declsByName(types);
   const typePrefixes = importPrefixes(module, typesBend, identity);
-  const intPrefixes = importPrefixes(module, intBendFor(typesBend), identity);
+  const intPrefixes = importPrefixes(module, pathBesideTypes(bendLibrary("int"), typesBend), identity);
   const localTypes = new Set(items.flatMap((item) => (item.kind === "type" ? [item.name] : [])));
   const NO_HOST = "has no host type (define it in your types, or keep this def internal)";
 

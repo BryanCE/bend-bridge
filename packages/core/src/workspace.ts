@@ -1,7 +1,7 @@
 /**
  * What a build needs from the outside world, as the build steps call it. The
  * composition root (the CLI, or your own script) builds the real ones once
- * (`nodeFiles`, `nodeBend`, `startNodeBend`); tests pass in-memory ones.
+ * (`nodeFiles`, `nodeBend`); tests pass in-memory ones.
  *
  * @module
  */
@@ -22,11 +22,11 @@ export type Files = {
   readonly identity: (path: string) => string;
 };
 
+/** A file or a folder, as the folder that holds it names it. */
+export type FolderEntry = { readonly name: string; readonly kind: "file" | "folder" };
+
 /** One run of the bend binary: whether it succeeded, and what it printed. `isStopped` is there when the run was stopped at its time limit: Bend gave no answer, so it isn't `ok` and `out` is empty. */
 export type BendRun = { readonly ok: boolean; readonly out: string; readonly isStopped?: true };
 
-/** Run the bend binary with `args` in `cwd`: whether it succeeded, and what it printed. */
-export type Bend = (args: readonly string[], cwd: string) => BendRun;
-
-/** Start the bend binary as {@link Bend} runs it, without waiting: what that returns, once it is done. A run that takes longer than `limit`, in milliseconds, is stopped; without one it may take for ever. */
+/** Run the bend binary with `args` in `cwd`: whether it succeeded, and what it printed. A run that takes longer than `limit`, in milliseconds, is stopped; without one it may take for ever. */
 export type StartBend = (args: readonly string[], cwd: string, limit?: number) => Promise<BendRun>;

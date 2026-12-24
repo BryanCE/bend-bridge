@@ -23,7 +23,7 @@ test.concurrent.each([
   const { law } = found[1]!;
   expect(law.params).toEqual([{ name: "v", type: `List<&2, ${item}>` }, { name: "xs_head", type: item }]);
   expect([printExpr(law.lhs), printExpr(law.rhs)]).toEqual([`List.length(&2, ${item}, ${insert})`, `1n+List.length(&2, ${item}, v)`]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a filtered, sorted list is no longer than the list: the insert's helper law is an inequality, from the bound the law gives of the rest", async () => {
@@ -33,7 +33,7 @@ test.concurrent("a filtered, sorted list is no longer than the list: the insert'
   expect(found.map((f) => f.law.name)).toEqual([".helper1.helper1.helper1", ".helper1.helper1", ".helper1", ""].map((helper) => l.name + helper));
   const { law } = found[1]!;
   expect(printExpr(law.lhs)).toMatch(/^Cmp\.is_le\(Nat\.cmp\(List\.length\(&2, T\.Job, P\.freshestFirst\.insert_a\(.*, v\)\), 1n\+List\.length\(&2, T\.Job, v\)\)\)$/);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law true of the sorted rest and false of any other list stays open, inside the limit of its own turn and its helper laws'", async () => {

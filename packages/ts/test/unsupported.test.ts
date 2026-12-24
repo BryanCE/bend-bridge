@@ -3,12 +3,12 @@
 import { describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bendBaseNames, type TypeSet } from "@bend-bridge/core";
+import type { TypeSet } from "@bend-bridge/core";
 import { read, readProject, typesOf } from "./read.ts";
 import { BEND, build, edit, WORK, workCopy } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
-const r = await typesOf(join(FIXTURE, "src", "types.ts"), bendBaseNames(BEND, FIXTURE));
+const r = await typesOf(join(FIXTURE, "src", "types.ts"), new Set(await BEND.baseNames()));
 
 describe("unsupported types", () => {
 

@@ -1,16 +1,28 @@
 /**
- * The property runs a build makes, in a child process with the app's own module resolution, so an
+ * The property runs a build makes, each in a child process with the app's own module resolution, so an
  * app module is never loaded into the build: the runner script it writes, and the report it reads
- * back (parsed at this boundary).
+ * back (parsed at this boundary). The laws run once, before any Bend is written, and the functions are compared once, when there is
+ * a translation to compare them with.
  *
  * @module
  */
-import { hostToJson, type Decl, type HostFn } from "@bend-bridge/core";
-import type { CheckReport, Drawn, Pairs } from "../runtime/check.ts";
+import { basename, join } from "node:path";
+import { hostToJson, lawAsFn, loopBounds, type Decl, type Files, type HostFn, type LoopBounds } from "@bend-bridge/core";
+import { drawnParams, type CheckReport, type Drawn, type Pairs } from "../runtime/check.ts";
+import { BuildError } from "./build-error.ts";
+import { compiledFiles, type Plan } from "./plan.ts";
+import type { AppReading } from "./read-app.ts";
+import type { Translation } from "./translation.ts";
 import { relativeSpecifier } from "./ts-text.ts";
 
 /** Runs a TypeScript file with the app's own module resolution, in `cwd`: whether it exited 0, and what it printed. */
-export type RunTs = (file: string, cwd: string) => { readonly ok: boolean; readonly out: string };
+export type RunTs = (file: string, cwd: string) => Promise<{ readonly ok: boolean; readonly out: string }>;
+
+/** Property cases per law and per translated function. */
+export const RUNS = 200;
+
+/** The runner script's name, beside bend-ts.json while a run lasts. */
+const RUNNER = ".bend-ts-check.ts";
 
 /** The line the runner prints its report on, so the app's own output around it doesn't matter. */
 const REPORT = "bend-ts-report ";
@@ -88,4 +100,78 @@ export function parseReport(out: string): CheckReport | string {
     compared.push({ name: c.name, cases: c.cases, pairs, reading: c.reading, agreed: c.agreed, beyondBend: c.beyondBend, beyondExact: c.beyondExact, ...outcome });
   }
   return { seed: raw.seed, laws, compared };
+}
+
+/** What the property runner reported about `name`. */
+export const entryOf = <E extends { readonly name: string }>(entries: readonly E[], name: string): E => {
+  const entry = entries.find((e) => e.name === name);
+  if (!entry) throw new BuildError(`the property runner reported nothing about ${name}`);
+  return entry;
+};
+
+/** The entries of `checked` that failed, as the build reports them, each under what `label` calls it. */
+const failedLines = <C extends { readonly name: string }>(checked: readonly C[], entries: CheckReport["laws"] | CheckReport["compared"], label: (c: C) => string): string[] =>
+  checked.flatMap((c) => {
+    const e = entryOf<(typeof entries)[number]>(entries, c.name);
+    return e.ok ? [] : [`  - ${label(c)}: ${e.why}\n      on: ${e.args}`];
+  });
+
+/** The property runs of one build. */
+export type PropertyRuns = {
+  /** The parameters that bound a loop. Every run draws them small: the laws on your TS, the comparison, and the changed copies. */
+  readonly bounds: LoopBounds;
+  /** Run every law on the app's own functions. Throws {@link BuildError} with a case for each that fails. */
+  readonly laws: () => Promise<CheckReport["laws"]>;
+  /** Compare each selected function with bend-ts's reading of it and with its translation, which the app's side must hold. Throws {@link BuildError} with a case for each that differs. */
+  readonly compared: (translation: Translation) => Promise<CheckReport["compared"]>;
+};
+
+/** What the runs need: the disk, how to run a file, the runtime package's name and the seed. */
+export type RunTools = { readonly files: Files; readonly runTs: RunTs; readonly runtime: string; readonly seed: number };
+
+export function propertyRuns({ files, runTs, runtime, seed }: RunTools, { root, translation: { out } }: Plan, { types, frontend }: Pick<AppReading, "types" | "frontend">): PropertyRuns {
+  const bounds = loopBounds(frontend.fns, frontend.laws);
+  const run = async (what: Pick<Run, "reading" | "laws" | "compare">): Promise<CheckReport> => {
+    const runner = join(root, RUNNER);
+    files.write(runner, emitRunner({ runner, runtime, decls: types.decls, seed, runs: RUNS, ...what }));
+    try {
+      const { out: printed } = await runTs(runner, root);
+      const report = parseReport(printed);
+      if (typeof report === "string") throw new BuildError(`${report}; the property runner failed`, printed.trim());
+      return report;
+    } finally {
+      files.remove(runner);
+    }
+  };
+  return {
+    bounds,
+    laws: async () => {
+      const { laws } = await run({
+        reading: [...frontend.fns, ...frontend.laws.map(lawAsFn)],
+        laws: frontend.laws.map((l) => ({ name: l.name, params: drawnParams(l.params, bounds.laws.get(l.name)), law: { file: l.file, name: l.name } })),
+        compare: [],
+      });
+      const failed = failedLines(frontend.laws, laws, (l) => `${l.name} (${l.at})`);
+      if (failed.length) throw new BuildError(`${failed.length} law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+      return laws;
+    },
+    compared: async ({ selected }) => {
+      const { gen } = compiledFiles(out);
+      const { compared } = await run({
+        reading: frontend.fns,
+        laws: [],
+        compare: selected.map(({ fn, target, def }) => ({
+          name: fn.name,
+          fn: fn.id,
+          canThrow: frontend.throwing.has(fn.id),
+          params: drawnParams(fn.params, bounds.fns.get(fn.id)),
+          original: { file: target.file, name: target.declared },
+          candidate: { file: gen, name: basename(out), key: def },
+        })),
+      });
+      const failed = failedLines(selected.map(({ fn }) => fn), compared, (f) => f.name);
+      if (failed.length) throw new BuildError(`bend-ts's reading or translation disagrees with your TS (the TS side was put back as it was; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+      return compared;
+    },
+  };
 }

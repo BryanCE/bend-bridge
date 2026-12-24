@@ -22,7 +22,7 @@ test.concurrent("a helper law is checked before the law that uses it, and neithe
   expect(next.found.slice(0, 2).map(({ law: { name }, body, how, helps }) => ({ name, body, how, helps }))).toEqual(found.map(({ law: { name }, body, how, helps }) => ({ name, body, how, helps })));
   expect(next.reused).toBe(1);
   expect(next.open).toEqual([]);
-  expect(gate([refundedStays, amountIsKept], next.found)).toBe(PROVEN);
+  expect(await gate([refundedStays, amountIsKept], next.found)).toBe(PROVEN);
   expect((await again([amountIsKept], readBack(found))).attempts).toBe(2);
 }, T);
 

@@ -22,5 +22,5 @@ test.each<{ name: string; l: BendLaw; uses: readonly string[] }>([
   expect(open.map((o) => o.output)).toEqual([]);
   expect(refuted).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "computation", on: [], uses }]);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);

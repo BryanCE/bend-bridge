@@ -24,7 +24,7 @@ test.concurrent.each([
   expect([helper!.law.lhs, helper!.law.rhs].map(printExpr)).toEqual([lhs, rhs]);
   expect(helper!.how).toEqual({ method: "cases", on: names, uses: [] });
   expect(proof!.how).toEqual({ method: "computation", on: [], uses: [`L.${l.name}.helper1`] });
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("the place that differs may be inside a call", async () => {
@@ -33,7 +33,7 @@ test.concurrent("the place that differs may be inside a call", async () => {
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.at(-1)!.law).toEqual(l);
   expect(printExpr(found[0]!.law.lhs)).toBe("Bool.or(p, q)");
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent.each([

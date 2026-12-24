@@ -18,7 +18,7 @@ test.concurrent("a call whose type its def computes from a step is split as what
   expect(found.map((f) => f.law.name)).toEqual([`${l.name}.helper1`, l.name]);
   expect(found[0]!.law.params[0]).toEqual({ name: "b", type: "Bool" });
   expect(printExpr(found[0]!.law.rhs)).toBe("b");
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law's condition that waits on the condition split is told of its value, and refutes the side where it is false", async () => {
@@ -31,7 +31,7 @@ test.concurrent("a law's condition that waits on the condition split is told of 
   expect(e!.type).toBe("{String.eq(x, y) == b : Bool}");
   expect(s!.type).toContain("(b)");
   expect(s!.type).not.toContain("String.eq");
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("three conditions of an induction arm, one inside another, are each told what the law says of the rest of the list", async () => {
@@ -40,7 +40,7 @@ test.concurrent("three conditions of an induction arm, one inside another, are e
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.law.name)).toEqual([`${l.name}.helper1.helper1.helper1`, `${l.name}.helper1.helper1`, `${l.name}.helper1`, l.name]);
   for (const { law } of found.slice(0, -1)) expect(law.params.at(-1)!.type).toContain("cards_tail");
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("one side of a condition that waits on what a helper finds is split on that, then on a field of it", async () => {
@@ -50,7 +50,7 @@ test.concurrent("one side of a condition that waits on what a helper finds is sp
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found[0]!.law.params[0]).toEqual({ name: "b", type: "Maybe<&2, T.Card>" });
   expect(found[0]!.how).toEqual({ method: "cases", on: ["b", "b.progress"], uses: [] });
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("one side of a condition about a whole list that needs induction on it is stated alone, told nothing", async () => {
@@ -60,7 +60,7 @@ test.concurrent("one side of a condition about a whole list that needs induction
   const alone = found.find((f) => f.how.method === "induction" && f.helps);
   expect(alone!.law.params.map((p) => p.name).toSorted()).toEqual(["cards", "id"]);
   expect(alone!.how.on).toEqual(["cards"]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);
 
 test.concurrent("an arm is split on the field its goal waits on once a lemma has rewritten it", async () => {
@@ -68,5 +68,5 @@ test.concurrent("an arm is split on the field its goal waits on once a lemma has
   const { found, open } = await searchAll(l, module);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => f.how)).toEqual([{ method: "cases", on: ["account", "account.suspended"], uses: ["S.String.lemma.eq_self"] }]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);

@@ -69,7 +69,7 @@ describe("about real loops", () => {
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["amount_is_kept.helper1", "amount_is_kept"], ["amount_is_kept", undefined]]);
     expect(found[0]!.law.params).toEqual([{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n", type: "Nat" }]);
     expect(printExpr(found[0]!.law.lhs)).toBe("P.replay.for_e(events, T.Refunded{n})");
-    expect(gate([amountIsKept], found)).toBe(PROVEN);
+    expect(await gate([amountIsKept], found)).toBe(PROVEN);
   }, T);
 
   test.concurrent("a law that fixes a value the loop only reads needs no helper law: with no index, the law on the rest of the list is the goal", async () => {
@@ -79,7 +79,7 @@ describe("about real loops", () => {
     expect(open).toEqual([]);
     expect(found.map((f) => [f.law.name, f.helps?.name])).toEqual([["adds_nothing", undefined]]);
     expect(found[0]!.how).toEqual({ method: "induction", on: ["events"], uses: [] });
-    expect(gate([addsNothing], found)).toBe(PROVEN);
+    expect(await gate([addsNothing], found)).toBe(PROVEN);
   }, T);
 
   describe("with a computed `if` in its body", () => {
@@ -100,7 +100,7 @@ describe("about real loops", () => {
       expect(printExpr(found[0]!.law.rhs)).toBe("T.CountSome{}");
       expect(stepsWith(found[1]!.body, "L.pays_give_some.helper1")).toBe(1);
       expect(found[1]!.how.uses).toEqual(["L.pays_give_some.helper1"]);
-      expect(gate([paysGiveSome], found)).toBe(PROVEN);
+      expect(await gate([paysGiveSome], found)).toBe(PROVEN);
     }, T);
 
     test.concurrent("a false law about the loop stays open, inside the limit of its own turns and its helper laws'", async () => {
@@ -119,7 +119,7 @@ describe("about real loops", () => {
       expect(open).toEqual([]);
       expect(found.map((f) => f.law.name)).toEqual(["none_of_nothing", "some_stays", "pays_give_some"]);
       expect(stepsWith(found[2]!.body, "L.some_stays")).toBe(1);
-      expect(gate(laws, found)).toBe(PROVEN);
+      expect(await gate(laws, found)).toBe(PROVEN);
     }, T);
   });
 });
@@ -131,7 +131,7 @@ test.concurrent("a loop with a `break` that only raises a number gives at least 
   expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "cases"], [l.name, "induction"]]);
   expect(found[0]!.law.params.at(-1)?.type).toBe("@+start2:Nat -> {Cmp.is_ge(Nat.cmp(P.reach.for_x(xs_tail, start2), start2)) == True{} : Bool}");
   for (const lemma of ["le_trans", "le_max_left"]) expect(found[0]!.how.uses).toContain(`N.Nat.lemma.${lemma}`);
-  expect(gate([l], found)).toBe(PROVEN);
+  expect(await gate([l], found)).toBe(PROVEN);
 }, T);
 
 test.concurrent("a law that reads none of the counters a loop carries is stated for every value of both", async () => {
@@ -140,5 +140,5 @@ test.concurrent("a law that reads none of the counters a loop carries is stated 
   expect(open.map((o) => o.output)).toEqual([]);
   expect(found.map((f) => [f.law.name, f.how.method])).toEqual([[`${l.name}.helper1`, "induction"], [l.name, "computation"]]);
   expect(found[0]!.law.params.map((p) => p.type)).toEqual(["List<&2, T.Flags>", "Nat", "Nat", "List<&2, T.Flags>"]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
 }, T);

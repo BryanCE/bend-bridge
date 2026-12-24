@@ -4,11 +4,9 @@
  *
  * @module
  */
+import { INT_ALIAS } from "./bend-libraries.ts";
 import { oneLine } from "./bend-term.ts";
 import { usesInt, type Decl, type Field, type K, type TypeSet } from "./ir.ts";
-
-/** The alias the generated types file imports int.bend under. */
-export const INT_ALIAS = "BendBridgeInt";
 
 /** The Bend type expression for `k`. `types` qualifies a declared type, e.g. `T.` in a module that imports the types file as T. */
 export const bendTypeOf = (k: K, decls: ReadonlyMap<string, Decl>, types = ""): string => {

@@ -140,29 +140,29 @@ describe("with the bend binary", () => {
   ]);
 
   /** Bend's output for a file of `lines`, and what is read from it. */
-  const run = (name: string, ...lines: string[]) => {
+  const run = async (name: string, ...lines: string[]) => {
     write(name, [...imports, ...lines]);
-    const { out } = bend([name, "--check-only"], dir);
+    const { out } = await bend.run([name, "--check-only"], dir);
     return { out, outcome: readBendOutcome(out) };
   };
 
-  test("a file whose proofs hold checks", () => {
-    expect(run("pass.bend", "law red:", "  {T.flip(T.Red{}) == T.Green{} : T.Color}", "def red():", "  {==}").outcome).toEqual({ kind: "checks" });
+  test("a file whose proofs hold checks", async () => {
+    expect((await run("pass.bend", "law red:", "  {T.flip(T.Red{}) == T.Green{} : T.Color}", "def red():", "  {==}")).outcome).toEqual({ kind: "checks" });
   }, T);
 
-  test("laws without a proof are counted", () => {
+  test("laws without a proof are counted", async () => {
     const open = (name: string) => [`law ${name}:`, "  for c: T.Color", "  {T.flip(c) == c : T.Color}", ""];
-    expect(run("one.bend", ...open("a")).outcome).toEqual({ kind: "todo", count: 1 });
-    expect(run("two.bend", ...open("a"), ...open("b")).outcome).toEqual({ kind: "todo", count: 2 });
+    expect((await run("one.bend", ...open("a"))).outcome).toEqual({ kind: "todo", count: 1 });
+    expect((await run("two.bend", ...open("a"), ...open("b"))).outcome).toEqual({ kind: "todo", count: 2 });
   }, T);
 
-  test("a proof by computation that fails on a union", () => {
-    const { outcome } = run("union.bend", "law flip_twice:", "  for c: T.Color", "  {T.flip(T.flip(c)) == c : T.Color}", "def flip_twice(c):", "  {==}");
+  test("a proof by computation that fails on a union", async () => {
+    const { outcome } = await run("union.bend", "law flip_twice:", "  for c: T.Color", "  {T.flip(T.flip(c)) == c : T.Color}", "def flip_twice(c):", "  {==}");
     expect(outcome).toEqual({ kind: "mismatch", expected: "T.flip(T.flip(c))", observed: "c", context: [{ name: "c", type: "T.Color" }], def: "flip_twice", line: 8 });
   }, T);
 
-  test("a proof that fails inside a match arm has the arm's binders in scope", () => {
-    const { outcome } = run("arm.bend",
+  test("a proof that fails inside a match arm has the arm's binders in scope", async () => {
+    const { outcome } = await run("arm.bend",
       "def inner(b: T.Box) -> T.Color:",
       "  match b:",
       "    case T.Full{inner, size}: inner",
@@ -182,30 +182,30 @@ describe("with the bend binary", () => {
     expect(outcome).toEqual({ kind: "mismatch", expected: "x", observed: "c", context: [{ name: "x", type: "T.Color" }, { name: "y", type: "Nat" }, { name: "c", type: "T.Color" }], def: "arm", line: 16 });
   }, T);
 
-  test("a law used where it states something else gives both statements and its line", () => {
+  test("a law used where it states something else gives both statements and its line", async () => {
     const law = (name: string, claim: string) => [`law ${name}:`, "  for +c: T.Color", `  {${claim} : T.Color}`];
     const lines = [...law("twice", "T.flip(T.flip(c)) == c"), "def twice(c):", "  match c:", "    case T.Red{}: {==}", "    case T.Green{}: {==}", "", ...law("once", "T.flip(c) == c"), "def once(c):"];
     const read = { kind: "wrong-proof", expected: "{T.flip(c) == c : T.Color}", context: [{ name: "c", type: "T.Color" }], def: "once", line: 16 } as const;
-    expect(run("call.bend", ...lines, "  twice(c)").outcome).toEqual({ ...read, observed: "{T.flip(T.flip(c)) == c : T.Color}" });
+    expect((await run("call.bend", ...lines, "  twice(c)")).outcome).toEqual({ ...read, observed: "{T.flip(T.flip(c)) == c : T.Color}" });
     // Without its arguments, the law is printed with its parameters.
-    expect(run("bare.bend", ...lines, "  twice").outcome).toEqual({ ...read, observed: "@+c:T.Color -> {T.flip(T.flip(c)) == c : T.Color}" });
+    expect((await run("bare.bend", ...lines, "  twice")).outcome).toEqual({ ...read, observed: "@+c:T.Color -> {T.flip(T.flip(c)) == c : T.Color}" });
   }, T);
 
-  test("a long side and long variable names are read whole", () => {
+  test("a long side and long variable names are read whole", async () => {
     const names = ["a_rather_long_first_parameter_name", "a_longer_still_second_parameter_name", "third"];
     const side = `[${names.flatMap((n) => Array.from({ length: 4 }, () => `T.flip(T.flip(${n}))`)).join(", ")}]`;
-    const { outcome } = run("long.bend", "law wide:", ...names.map((n) => `  for +${n}: T.Color`), `  {${side} == [] : List<T.Color>}`, `def wide(${names.join(", ")}):`, "  {==}");
+    const { outcome } = await run("long.bend", "law wide:", ...names.map((n) => `  for +${n}: T.Color`), `  {${side} == [] : List<T.Color>}`, `def wide(${names.join(", ")}):`, "  {==}");
     expect(outcome).toEqual({ kind: "mismatch", expected: side, observed: "[]", context: names.map((name) => ({ name, type: "T.Color" })), def: "wide", line: 10 });
   }, T);
 
-  test("a syntax error, an unknown name and a wrong type are kept whole", () => {
+  test("a syntax error, an unknown name and a wrong type are kept whole", async () => {
     const broken = {
       "syntax.bend": ["def f( -> Nat:", "  0n"],
       "unknown.bend": ["def f(n: Nat) -> Nat:", "  g(n)"],
       "type.bend": ["def f(n: Nat) -> Bool:", "  n"],
     };
     for (const [name, lines] of Object.entries(broken)) {
-      const { out, outcome } = run(name, ...lines);
+      const { out, outcome } = await run(name, ...lines);
       expect(out).toStartWith("SOME PROOFS FAIL");
       expect(outcome).toEqual({ kind: "other", text: out });
     }

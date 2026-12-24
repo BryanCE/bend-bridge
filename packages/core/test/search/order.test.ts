@@ -16,7 +16,7 @@ const proofsOf = async (l: BendLaw, module?: string) => {
   const { found, open, refuted } = await search([l], LIMIT, module, natLemmas);
   expect(open.map((o) => o.output)).toEqual([]);
   expect(refuted).toEqual([]);
-  expect(gate([l], found, module)).toBe(PROVEN);
+  expect(await gate([l], found, module)).toBe(PROVEN);
   return found;
 };
 

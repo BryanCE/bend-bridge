@@ -4,7 +4,7 @@
  * @module
  */
 import { natOf, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
-import { INT_ALIAS } from "../emit-bend.ts";
+import { INT_ALIAS } from "../bend-libraries.ts";
 import { OPS } from "../ops.ts";
 import { oncePer } from "../remember.ts";
 import type { Fact } from "./context.ts";

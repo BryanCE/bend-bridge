@@ -6,8 +6,7 @@
  *
  * @module
  */
-import { INT_ALIAS } from "./emit-bend.ts";
-import { TRANSLATION_ALIASES } from "./emit-translation.ts";
+import { INT_ALIAS, TRANSLATION_ALIASES } from "./bend-libraries.ts";
 import type { K } from "./ir.ts";
 
 export type OpName =
