@@ -13,7 +13,7 @@ import { type Decl, declOf } from "../ir.ts";
 import { building, called, type Code, compiledOnce, type FnCode, type HostProgram, type HostValue, programOf, stuck } from "../run/calls.ts";
 import { allCode, countCode, entriesCode, fieldCode, flatCode, itemCode, itemsCode, joinCode, listingCode, lookupCode, makeCode, opCode, overCode, reverseCode, seriesCode, sliceCode, sortCode, variableCode, wholeCode } from "../run/codes.ts";
 import { absentOf, tagReader } from "../run/values.ts";
-import { type Binder, type BlockFn, type BlockLaw, boundByRounds, type Exp, type Label, type Name, type Rounds, type Term } from "./block.ts";
+import { type Binder, type BlockFn, type BlockLaw, boundByRounds, claimOf, type Exp, type Label, type Name, type Rounds, type Term } from "./block.ts";
 import type { BlockProgram, Types } from "./pass.ts";
 
 type Decls = ReadonlyMap<string, Decl>;
@@ -221,7 +221,7 @@ function compiler(decls: Decls, owner: string) {
       case "return": return exp(t.value);
       case "match": return match(t);
       case "jump": return jump(t);
-      case "stop": return () => stops(`a path runs that was said never to: ${t.why}`, t.at);
+      case "stop": return () => stops(`a path runs that was said never to: ${claimOf(t.why)}`, t.at);
     }
   };
 

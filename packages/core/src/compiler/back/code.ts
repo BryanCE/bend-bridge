@@ -100,10 +100,10 @@ export type Code =
   | { readonly c: "give"; readonly value: Val }
   /** `rest` is the code of each case with no arm. */
   | { readonly c: "match"; readonly on: Var; readonly arms: readonly CodeArm[]; readonly rest?: Code }
-  /** `then`, with the record or tuple `on` opened first where a `match` can do that here. */
-  | { readonly c: "open"; readonly on: Var; readonly then: Code }
-  /** `then`, which runs `fun` in more than one place. */
-  | { readonly c: "first"; readonly fun: Fun; readonly then: Code }
+  /** `inner`, with the record or tuple `on` opened first where a `match` can do that here. */
+  | { readonly c: "open"; readonly on: Var; readonly inner: Code }
+  /** `inner`, which runs `fun` in more than one place. */
+  | { readonly c: "first"; readonly fun: Fun; readonly inner: Code }
   /** What `to` makes of the value `each` gives. That is computed here where what it reads can be opened here, and `isWhole` says it never can. */
   | { readonly c: "step"; readonly each: Fun; readonly isWhole: boolean; readonly to: (value: Val) => Val }
   /** The code of `fun`, the body or the end of a round: written here, or a call of its def. */
@@ -113,7 +113,7 @@ export type Code =
 export type Ordered =
   | { readonly c: "give"; readonly value: Val }
   | { readonly c: "match"; readonly on: Var; readonly arms: readonly { readonly ctor: string; readonly binds: readonly Var[]; readonly body: Ordered }[]; readonly rest?: Ordered }
-  | { readonly c: "first"; readonly fun: Fun; readonly then: Ordered }
+  | { readonly c: "first"; readonly fun: Fun; readonly inner: Ordered }
   | { readonly c: "in"; readonly fun: Fun; readonly open: Open };
 
 /** A {@link Fun} with its code. `scope` are the variables around it, in the order a def takes them, and `loops` the functions it is a round of, from the outside in. */

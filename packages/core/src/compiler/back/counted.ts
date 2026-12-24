@@ -107,7 +107,7 @@ const atNumber = (body: Term, n: Name, less: Name, above: boolean): Term => {
       const on = exp(t.on);
       const truth = truthOf(on);
       const arm = truth === undefined ? undefined : t.arms.find((x) => x.tag === String(truth));
-      if (truth !== undefined) return arm ? term(arm.body) : { t: "stop", why: `the test here is always ${truth}`, at: t.at };
+      if (truth !== undefined) return arm ? term(arm.body) : { t: "stop", why: { kind: "excluded", claim: `the test here is always ${truth}` }, at: t.at };
       return { ...t, on, arms: t.arms.map((x) => ({ ...x, body: term(x.body) })) };
     }
     if (t.t === "block") {

@@ -158,7 +158,7 @@ const inCase = (fn: BlockFn, place: number, on: Binder, c: Case, fresh: Fresh, b
   const term = (t: Term): Term => {
     if (t.t === "match" && isOn(resolved(t.on))) {
       const arm = t.arms.find((x) => x.tag === c.tag);
-      if (!arm) return { t: "stop", why: `\`${on.name}\` can't be ${JSON.stringify(c.tag)} here`, at: t.at };
+      if (!arm) return { t: "stop", why: { kind: "excluded", claim: `\`${on.name}\` can't be ${JSON.stringify(c.tag)} here` }, at: t.at };
       const whole: Exp = { e: "name", name: on.name, at: t.at };
       if (arm.as) stands.set(arm.as.name, c.holds ? { e: "field", of: whole, field: "value", at: t.at } : whole);
       return term(arm.body);

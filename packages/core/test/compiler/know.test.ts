@@ -2,10 +2,10 @@
 import { describe, expect, test } from "bun:test";
 import { type Binder, eachInside, type Exp, type Term } from "../../src/compiler/block.ts";
 import { faultsIn } from "../../src/compiler/check.ts";
-import { know, NO_RETURN } from "../../src/compiler/know.ts";
+import { know } from "../../src/compiler/know.ts";
 import type { Types } from "../../src/compiler/pass.ts";
 import { BOOL, type Decl, type K, NAT, type Problem, STRING } from "../../src/ir.ts";
-import { arm, at, b, bind, block, bool, doing, each, field, fn, jump, law, listOf, loop, make, match, nat, none, op, optional, programOf, ret, SHAPE, SIZE, some, stop, text, v, when } from "./build.ts";
+import { arm, at, b, bind, block, bool, doing, each, field, fn, jump, law, listOf, loop, make, match, nat, NO_RETURN, none, op, optional, programOf, ret, SHAPE, SIZE, some, stop, text, v, when } from "./build.ts";
 
 const ORDER: K = { k: "ref", name: "Order" };
 const STEP: K = { k: "ref", name: "Step" };
@@ -73,14 +73,14 @@ describe("a test, on each of its sides", () => {
   const and = doing(BOOL, when(not(is(p, "dot")), ret(op("nat.gt", n, nat(0))), ret(bool(false))));
 
   test("guard-else-switch: neither side of an `||` holds where it is false, and it says nothing where it is true", () => {
-    const { body, problems } = known([P, N], when(either, ret(nat(0)), byShape(p, ret(field(p, "r")), ret(field(p, "side")), stop(NO_RETURN))));
+    const { body, problems } = known([P, N], when(either, ret(nat(0)), byShape(p, ret(field(p, "r")), ret(field(p, "side")), NO_RETURN)));
     expect(problems).toEqual([]);
     expect(armsOn(body, "p")).toEqual([ALL, "circle|square"]);
     expect(armsOn(known([P, N], when(either, answers(), ret(nat(0)))).body, "p")).toEqual([ALL, ALL]);
   });
 
   test("guard-and-switch: both sides of an `&&` hold where it is true, and it says nothing where it is false", () => {
-    const { body, problems } = known([P, N], when(and, byShape(p, ret(nat(1)), ret(nat(2)), stop(NO_RETURN)), ret(nat(0))));
+    const { body, problems } = known([P, N], when(and, byShape(p, ret(nat(1)), ret(nat(2)), NO_RETURN), ret(nat(0))));
     expect(problems).toEqual([]);
     expect(armsOn(body, "p")).toEqual([ALL, "circle|square"]);
     expect(armsOn(known([P, N], when(and, ret(nat(0)), answers())).body, "p")).toEqual([ALL, ALL]);
@@ -224,7 +224,7 @@ describe("a loop", () => {
       loop("outer", rows, [[b("exit", SHAPE), circle]],
         block("in", [b("exit.3", SHAPE)], loop("inner", inRow, [], when(rare, jump("in", square), jump("inner")), jump("in", v("exit"))), when(is(v("exit.3"), "square"), jump("out", dot), jump("outer", v("exit.3")))),
         jump("out", v("exit"))),
-      byShape(v("exit.4"), ret(nat(0)), stop(NO_RETURN), ret(nat(5)))));
+      byShape(v("exit.4"), ret(nat(0)), NO_RETURN, ret(nat(5)))));
     expect(problems).toEqual([]);
     expect(armsOn(body, "exit.4")).toEqual(["circle|dot"]);
     expect(armsOn(body, "exit.3")).toEqual(["circle|square"]);
@@ -277,9 +277,9 @@ describe("a problem", () => {
   const noReturn = { where: at, problem: "a path through this function reaches its end without returning", fix: "return a value on every path" };
 
   test("a path that ends without a return, but not where no path gets", () => {
-    expect(known([N], when(rare, ret(n), stop(NO_RETURN))).problems).toEqual([noReturn]);
-    expect(known([P], byShape(p, ret(nat(1)), ret(nat(2)), stop(NO_RETURN))).problems).toEqual([noReturn]);
-    expect(known([P], when(is(p, "dot"), ret(nat(0)), byShape(p, ret(nat(1)), ret(nat(2)), stop(NO_RETURN)))).problems).toEqual([]);
+    expect(known([N], when(rare, ret(n), NO_RETURN)).problems).toEqual([noReturn]);
+    expect(known([P], byShape(p, ret(nat(1)), ret(nat(2)), NO_RETURN)).problems).toEqual([noReturn]);
+    expect(known([P], when(is(p, "dot"), ret(nat(0)), byShape(p, ret(nat(1)), ret(nat(2)), NO_RETURN))).problems).toEqual([]);
   });
 
   test("a field that a case it can be doesn't have", () => {

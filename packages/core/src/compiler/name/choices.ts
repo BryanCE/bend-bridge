@@ -61,7 +61,7 @@ export const choose = (cx: Cx, { on, type, source, sides, enter, at }: Choice): 
     for (const tag of side.tags) bodies.set(tag, () => jump(label, [], at));
   }
 
-  const isGone = (tag: string): Term => ({ t: "stop", why: `\`${source}\` can't be ${JSON.stringify(tag)} here`, at });
+  const isGone = (tag: string): Term => ({ t: "stop", why: { kind: "excluded", claim: `\`${source}\` can't be ${JSON.stringify(tag)} here` }, at });
   return {
     ends,
     term: (rests) => shared.reduce<Term>((start, block) => block(start, rests), {

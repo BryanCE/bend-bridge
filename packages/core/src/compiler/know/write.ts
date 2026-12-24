@@ -4,21 +4,16 @@
  * @module
  */
 import type { K, Problem } from "../../ir.ts";
-import { type Binder, type Exp, insideExp, insideTerm, type Name, sourceOf, type Term } from "../block.ts";
+import { type Binder, claimOf, type Exp, insideExp, insideTerm, type Name, sourceOf, type Term } from "../block.ts";
 import { bindIn, scopeOf, typeOfExp } from "../type-of.ts";
 import type { Code } from "./code.ts";
 import type { Facts, Key } from "./facts.ts";
 import { type Can, type Flow, tagsIn } from "./flow.ts";
 
-/** The `why` of a `stop` for a path that ends without a `return`. */
-export const NO_RETURN = "a path through this function reaches its end without returning";
+/** What stands in place of code that was shown to run on no path. */
+const unreached = (at: Term["at"]): Term => ({ t: "stop", why: { kind: "unreached" }, at });
 
-/** The `why` of a `stop` in place of code that was shown to run on no path. */
-const UNREACHED = "no path comes here";
-
-const unreached = (at: Term["at"]): Term => ({ t: "stop", why: UNREACHED, at });
-
-const isUnreached = (t: Term): boolean => t.t === "stop" && t.why === UNREACHED;
+const isUnreached = (t: Term): boolean => t.t === "stop" && t.why.kind === "unreached";
 
 /** The name an arm for case `tag` gives the value it matched. */
 type Shown = { readonly name: Name; readonly tag: string };
@@ -164,9 +159,9 @@ export const writerOf = (code: Code, flow: Flow, report: (problem: Problem) => v
         return made.t === "loop" ? { ...made, params: made.params.map(bound) } : made;
       }
       case "stop":
-        report(t.why === NO_RETURN
-          ? { where: t.at, problem: t.why, fix: "return a value on every path" }
-          : { where: t.at, problem: `nothing shows that ${t.why}`, fix: "test for it on every path that gets here" });
+        report(t.why.kind === "no return"
+          ? { where: t.at, problem: "a path through this function reaches its end without returning", fix: "return a value on every path" }
+          : { where: t.at, problem: `nothing shows that ${claimOf(t.why)}`, fix: "test for it on every path that gets here" });
         return t;
     }
   };

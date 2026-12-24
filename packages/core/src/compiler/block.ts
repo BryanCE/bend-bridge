@@ -76,6 +76,18 @@ export type Rounds =
   | { readonly by: "items"; readonly list: Exp; readonly item: Binder; readonly index?: Binder }
   | { readonly by: "numbers"; readonly from: Exp; readonly to: Exp; readonly index: Binder };
 
+/** Why no path comes to a `stop`: the path would end without a `return`, `claim` says what excludes it, or the data-flow pass showed it. */
+export type Stop = { readonly kind: "no return" } | { readonly kind: "excluded"; readonly claim: string } | { readonly kind: "unreached" };
+
+/** What `why` rests on, as text. */
+export const claimOf = (why: Stop): string => {
+  switch (why.kind) {
+    case "no return": return "every path through this function returns";
+    case "excluded": return why.claim;
+    case "unreached": return "no path comes here";
+  }
+};
+
 /** The rest of a path through a function. */
 export type Term =
   | { readonly t: "return"; readonly value: Exp; readonly at: Where }
@@ -94,8 +106,8 @@ export type Term =
    */
   | { readonly t: "loop"; readonly label: Label; readonly rounds: Rounds; readonly params: readonly Binder[]; readonly init: readonly Exp[]; readonly body: Term; readonly done: Term; readonly at: Where }
   | { readonly t: "jump"; readonly to: Label; readonly args: readonly Exp[]; readonly at: Where }
-  /** No path comes here. `why` says what that rests on, for the message where it can't be shown. */
-  | { readonly t: "stop"; readonly why: string; readonly at: Where };
+  /** No path comes here. */
+  | { readonly t: "stop"; readonly why: Stop; readonly at: Where };
 
 /** A function in block form. */
 export type BlockFn = { readonly id: string; readonly name: string; readonly doc: readonly string[]; readonly params: readonly Binder[]; readonly ret: K; readonly body: Term; readonly at: Where };

@@ -188,11 +188,11 @@ export const order = (module: Module, main: Fun, bodies: ReadonlyMap<Fun, Code>)
       case "open": {
         const x = sameAs(code.on, at.open);
         const sole = at.open.has(x) || !at.matchable.includes(x) ? undefined : soleCase(x);
-        return sole ? opened(x, sole, at, (inside) => codeIn(code.then, inside)) : codeIn(code.then, at);
+        return sole ? opened(x, sole, at, (inside) => codeIn(code.inner, inside)) : codeIn(code.inner, at);
       }
       case "first": {
         place(code.fun, at);
-        return { c: "first", fun: code.fun, then: codeIn(code.then, at) };
+        return { c: "first", fun: code.fun, inner: codeIn(code.inner, at) };
       }
       case "step": {
         const inFun = (here: At): Ordered => ({ c: "give", value: valueIn(code.to(run(code.each)), here) });

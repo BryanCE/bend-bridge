@@ -72,7 +72,7 @@ export const namesIn = (main: Fun, placed: ReadonlyMap<Fun, Placed>, parts: Part
       }
       case "first": {
         nameFun(c.fun);
-        return walk(c.then, used);
+        return walk(c.inner, used);
       }
       case "in": return nameInside(c.fun, used);
     }

@@ -94,7 +94,7 @@ export const walkCode = (cx: Cx, fn: BlockFn, name: string, given: readonly Var[
       const first = { item: hiddenVar("item", on.type), rest: hiddenVar("rest", type) };
       return { c: "match", on: partOf(ts), arms: [{ c: NIL, binds: [], body: inner(new Map(open).set(ts, undefined)) }, { c: CONS, binds: [first.item, first.rest], body: inner(new Map(open).set(ts, first)) }] };
     }, steps);
-    const code = [...before, does].reduceRight<Code>((then, fun) => ({ c: "first", fun, then }), opened(new Map()));
+    const code = [...before, does].reduceRight<Code>((inner, fun) => ({ c: "first", fun, inner }), opened(new Map()));
     return { c, binds: parts, body: code };
   };
 

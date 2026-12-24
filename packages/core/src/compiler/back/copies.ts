@@ -144,7 +144,7 @@ export const copyOf = (body: Term, given: ReadonlyMap<Binder, Exp>, facts: Facts
     const on = exp(t.on);
     const fact = knownOf(on, known);
     const arm = fact && t.arms.find((x) => x.tag === fact.tag);
-    if (fact && !arm) return { t: "stop", why: `a value can't be ${JSON.stringify(fact.tag)} here`, at: t.at };
+    if (fact && !arm) return { t: "stop", why: { kind: "excluded", claim: `a value can't be ${JSON.stringify(fact.tag)} here` }, at: t.at };
     if (arm) {
       const value = arm.as && holdsBare(t, arm.as) ? fact.inside : (fact.same ?? on);
       if (!arm.as) return term(arm.body);

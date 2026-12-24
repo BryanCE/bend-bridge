@@ -117,7 +117,7 @@ export const lift = (module: Module, main: Fun, all: ReadonlyMap<Fun, Placed>, w
         t: "match", on: nameOf(code.on), arms: code.arms.map(({ ctor, binds, body }) => ({ ctor, binds: binds.map(nameOf), body: tailOf(body, owner) })),
         ...(code.rest && { rest: tailOf(code.rest, owner) }),
       };
-      case "first": return tailOf(code.then, owner);
+      case "first": return tailOf(code.inner, owner);
       case "in": {
         const { fun, open } = code;
         const end = endCalls.get(fun);
@@ -155,7 +155,7 @@ export const lift = (module: Module, main: Fun, all: ReadonlyMap<Fun, Placed>, w
   };
   const noteCode = (code: Ordered): void => {
     if (code.c === "give") noteRuns(code.value);
-    if (code.c === "first") noteCode(code.then);
+    if (code.c === "first") noteCode(code.inner);
     if (code.c !== "match") return;
     for (const arm of code.arms) noteCode(arm.body);
     if (code.rest) noteCode(code.rest);
@@ -238,7 +238,7 @@ export const lift = (module: Module, main: Fun, all: ReadonlyMap<Fun, Placed>, w
       }
       case "first": {
         emit(code.fun);
-        return emitInside(code.then, owner);
+        return emitInside(code.inner, owner);
       }
       case "in": {
         if (code.fun !== owner.rounds?.body) return emitEnds(code.fun, owner);

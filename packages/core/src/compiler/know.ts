@@ -17,8 +17,6 @@ import { writerOf } from "./know/write.ts";
 import type { BlockProgram, Passed, Types } from "./pass.ts";
 import { asTerm, asValue } from "./places.ts";
 
-export { NO_RETURN } from "./know/write.ts";
-
 type Report = (problem: Problem) => void;
 
 const knownFn = (fn: BlockFn, types: Types, report: Report): BlockFn => {

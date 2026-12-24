@@ -13,7 +13,6 @@
 import type { HostFn, HostLaw } from "../host-ir.ts";
 import type { Problem } from "../ir.ts";
 import type { BlockFn, BlockLaw } from "./block.ts";
-import { NO_RETURN } from "./know.ts";
 import { listOf } from "./name/statements.ts";
 import { bound, contextOf } from "./name/table.ts";
 import { valueOf } from "./name/values.ts";
@@ -25,7 +24,7 @@ const functionOf = (fn: HostFn, types: Types, problems: Problem[]): BlockFn => {
   const params = fn.params.map((p) => bound(cx, p.name, p.k, at));
   const body = listOf(cx, fn.body, undefined);
   cx.settle();
-  return { id, name, doc, params, ret, body: body.goesOn ? body.before({ t: "stop", why: NO_RETURN, at }) : body.term(), at };
+  return { id, name, doc, params, ret, body: body.goesOn ? body.before({ t: "stop", why: { kind: "no return" }, at }) : body.term(), at };
 };
 
 const lawOf = (law: HostLaw, types: Types, problems: Problem[]): BlockLaw => {

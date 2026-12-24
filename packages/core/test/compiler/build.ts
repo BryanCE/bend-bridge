@@ -77,7 +77,10 @@ export const match = (on: Exp, type: K, arms: readonly Arm[], ...dead: readonly 
 export const when = (cond: Exp, yes: Term, no: Term): Term => match(cond, BOOL, [arm("true", yes), arm("false", no)]);
 export const block = (label: string, params: readonly Binder[], start: Term, body: Term): Term => ({ t: "block", label, params, start, body, at });
 export const jump = (to: string, ...args: readonly Exp[]): Term => ({ t: "jump", to, args, at });
-export const stop = (why: string): Term => ({ t: "stop", why, at });
+/** A path that `claim` excludes. */
+export const stop = (claim: string): Term => ({ t: "stop", why: { kind: "excluded", claim }, at });
+/** The end of a path that has no `return`. */
+export const NO_RETURN: Term = { t: "stop", why: { kind: "no return" }, at };
 /** The items of `of`. */
 export const each = (of: Exp, by: Binder, index?: Binder): Rounds => ({ by: "items", list: of, item: by, ...(index && { index }) });
 export const numbers = (from: Exp, to: Exp, index: Binder): Rounds => ({ by: "numbers", from, to, index });

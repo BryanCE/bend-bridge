@@ -1,8 +1,7 @@
 // The naming pass: host IR in, block form out. What it makes is written out as text here, and run beside the host IR it was made from.
 import { describe, expect, test } from "bun:test";
-import { eachInside, type Exp, type Rounds, type Term } from "../../src/compiler/block.ts";
+import { claimOf, eachInside, type Exp, type Rounds, type Term } from "../../src/compiler/block.ts";
 import { faultsIn } from "../../src/compiler/check.ts";
-import { NO_RETURN } from "../../src/compiler/know.ts";
 import { nameProgram } from "../../src/compiler/name.ts";
 import type { Types } from "../../src/compiler/pass.ts";
 import { blockProgram } from "../../src/compiler/run.ts";
@@ -88,7 +87,7 @@ const linesOf = (t: Term): readonly string[] => {
     case "return": return [`return ${exp(t.value)}`];
     case "let": return [`let ${t.binder.name} = ${exp(t.value)}`, ...linesOf(t.body)];
     case "jump": return [`jump ${t.to}(${t.args.map(exp).join(", ")})`];
-    case "stop": return [`stop: ${t.why}`];
+    case "stop": return [`stop: ${claimOf(t.why)}`];
     case "match": return [`match ${exp(t.on)}`, ...t.arms.flatMap((arm) => {
       const head = `  ${arm.tag}${arm.as ? ` ${arm.as.name}` : ""}:`;
       const body = linesOf(arm.body);
@@ -262,7 +261,7 @@ describe("branches", () => {
   });
 
   test("the end of the function is a `stop`", () => {
-    expect(shown(fnOf("f", { c: BOOL }, NAT, iff(v("c"), [ret(n(1))])), [true])).toEqual(["match c", "  true: return 1", `  false: stop: ${NO_RETURN}`]);
+    expect(shown(fnOf("f", { c: BOOL }, NAT, iff(v("c"), [ret(n(1))])), [true])).toEqual(["match c", "  true: return 1", "  false: stop: every path through this function returns"]);
   });
 });
 

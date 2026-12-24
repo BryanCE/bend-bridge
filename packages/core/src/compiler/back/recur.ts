@@ -52,7 +52,7 @@ const blockCode = (cx: Cx, t: Of<"block">): Code => {
   if (t.start.t === "let") bound(cx, t.start.binder);
   const fun = functionOf(cx, { ...comesFrom(cx, t.start), back: params, ret: cx.ret, at: t.at }, () => cx.code(cx, t.body));
   cx.labels.set(t.label, (args) => run(fun, params.map((p, i) => [p, args[i]!] as const)));
-  return { c: "first", fun, then: cx.code(cx, t.start) };
+  return { c: "first", fun, inner: cx.code(cx, t.start) };
 };
 
 /** `args` with `value` in place of `name`, where that is all one of them is and no other reads it. */

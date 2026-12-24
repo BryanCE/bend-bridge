@@ -40,7 +40,7 @@ const usesOf = (code: Ordered): Uses => {
         if (c.rest) walk(c.rest);
         return;
       }
-      case "first": return walk(c.then);
+      case "first": return walk(c.inner);
       case "in": uses.inside.push(c);
     }
   };

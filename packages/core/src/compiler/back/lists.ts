@@ -130,7 +130,7 @@ export const sortValue = (cx: Cx, e: Of<"sort">): Val => {
   const [item, other] = [bound(cx, e.first), bound(cx, e.second)];
   const [sorted, left, list] = [hiddenVar("sorted", listType), hiddenVar("rest", listType), hiddenVar(listHint(e.list), listType)];
   const isWhole = needsName(cx, returned(e.body, BOOL));
-  const opened = (of: Var, binder: Binder, then: Code): Code => (!isWhole && readsPart(e.body, binder) ? { c: "open", on: of, then } : then);
+  const opened = (of: Var, binder: Binder, inner: Code): Code => (!isWhole && readsPart(e.body, binder) ? { c: "open", on: of, inner } : inner);
   const insert: Fun = functionOf(cx, { role: "insert", on: item, front: [item, sorted], isFixed: true, ret: listType, at: e.at }, (own) => {
     const again = run(own, [[item, read(item)], [sorted, read(left)]], true);
     // The item goes before the other one where the test holds, else after it and further on.
