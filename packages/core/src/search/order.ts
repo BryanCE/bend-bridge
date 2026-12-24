@@ -4,10 +4,11 @@
  *
  * @module
  */
-import { printedLemma, replaceTerm, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
+import { fitted, printedLemma, replaceTerm, sameTerm, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
+import type { Param } from "../bend-term.ts";
+import { oncePerText } from "../remember.ts";
 import { isEquation } from "./candidate.ts";
 import { fitTogether, NO_USES, together, usesOf, type Known, type Uses } from "./in-hand.ts";
-import { all, valuesFor } from "./instances.ts";
 import { NAT_LAWS, readSignature, termsIn, type PrintedType } from "./terms.ts";
 
 /** A comparison of two Nats as Bend prints it, and whether it holds. */
@@ -92,23 +93,42 @@ function givenBy(known: Known): Given | undefined {
   return { says, proof: unwrapped(spelling.rhs, comparison.holds, proof), facts: [...facts, spelling.law], hypotheses, smaller };
 }
 
-/** Every way to take `n` of `items`, in every order. */
-const takes = <Item>(items: readonly Item[], n: number): readonly (readonly Item[])[] =>
-  n === 0 ? [[]] : items.flatMap((item, i) => takes(items.toSpliced(i, 1), n - 1).map((others) => [item, ...others]));
+/** A lemma as an order step uses it, from its statement as Bend prints it: that `claim` is `holds` for every value of `names`, given that each of `needs` is true. */
+type Rule = { readonly params: readonly Param[]; readonly names: ReadonlySet<string>; readonly claim: Term; readonly holds: boolean; readonly needs: readonly Lemma[] };
 
-/** The calls of `lemma` that prove `says` is `holds`, from as many of `given` as it needs facts, where `statement` is the lemma's as Bend prints it. */
-function* callsOf(lemma: string, statement: string, says: Term, holds: boolean, given: readonly Given[]): Generator<Proof> {
+/** The rule a statement is; undefined for one that doesn't say whether something holds, or needs another kind of fact. */
+const ruleOf = oncePerText((statement): Rule | undefined => {
   const { params, ret } = readSignature(statement) ?? { params: [], ret: "" };
-  const claim = printedLemma(lemma, ret);
+  const claim = printedLemma("claim", ret);
+  if (!claim) return undefined;
+  const holds = boolOf(claim.rhs);
   const needs = params.filter(isEquation).flatMap((p) => printedLemma(p.name, p.type) ?? []);
-  if (!claim || boolOf(claim.rhs) !== holds || needs.some(({ rhs }) => boolOf(rhs) !== true)) return;
-  const values = params.filter((p) => !isEquation(p)).map((p) => p.name);
-  const about = { name: lemma, params: values, lhs: all([claim, ...needs].map((x) => x.lhs)), type: "Bool" };
-  for (const taken of takes(given, needs.length)) {
-    const found = fitTogether(taken) ? valuesFor(about, { lhs: all([says, ...taken.map((f) => f.says)]), rhs: TRUE, type: "Bool" }, "lhs") : undefined;
-    if (!found) continue;
-    const args = new Map([...[...found].map(([name, x]) => [name, showTerm(x)] as const), ...needs.map(({ name }, i) => [name, taken[i]?.proof ?? name] as const)]);
-    yield { proof: `${lemma}(${params.map((p) => args.get(p.name) ?? p.name).join(", ")})`, facts: [lemma, ...taken.flatMap((f) => f.facts)], ...usesOf(taken) };
+  if (holds === undefined || needs.some(({ rhs }) => boolOf(rhs) !== true)) return undefined;
+  return { params, names: new Set(params.filter((p) => !isEquation(p)).map((p) => p.name)), claim: claim.lhs, holds, needs };
+});
+
+/** Facts that are what some needs of a rule say, one for each in order, and the values its names have there. */
+type Taken = { readonly facts: readonly Given[]; readonly values: ReadonlyMap<string, Term> };
+
+/** Every way to go on from `taken` with a fact of `given`, each used once, for each of `needs`. */
+function* takes(needs: readonly Lemma[], given: readonly Given[], names: Rule["names"], taken: Taken): Generator<Taken> {
+  const [need, ...others] = needs;
+  if (!need) return yield taken;
+  for (const [i, fact] of given.entries()) {
+    const facts = [...taken.facts, fact];
+    const values = fitTogether(facts) ? fitted(need.lhs, fact.says, names, taken.values) : undefined;
+    if (values) yield* takes(others, given.toSpliced(i, 1), names, { facts, values });
+  }
+}
+
+/** The calls of `lemma` that prove `says` is what `rule`, the lemma's, says it is, from as many of `given` as it needs facts. */
+function* callsOf(lemma: string, { params, names, claim, needs }: Rule, says: Term, given: readonly Given[]): Generator<Proof> {
+  const values = fitted(claim, says, names, new Map());
+  if (!values) return;
+  for (const taken of takes(needs, given, names, { facts: [], values })) {
+    if (taken.values.size < names.size) continue;
+    const args = new Map([...[...taken.values].map(([name, x]) => [name, showTerm(x)] as const), ...needs.map(({ name }, i) => [name, taken.facts[i]!.proof] as const)]);
+    yield { proof: `${lemma}(${params.map((p) => args.get(p.name) ?? p.name).join(", ")})`, facts: [lemma, ...taken.facts.flatMap((f) => f.facts)], ...usesOf(taken.facts) };
   }
 }
 
@@ -142,7 +162,7 @@ export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Ti
   const larger = b.t === "succ" ? b.rest : b;
   for (const fact of inHand.flatMap((known) => givenBy(known) ?? [])) {
     const [least, most] = numbersIn(fact.says) ?? [];
-    if (!least || !most || fact.says.t !== "call" || fact.says.fn !== "Cmp.is_le" || showTerm(most) !== showTerm(larger)) continue;
+    if (!least || !most || fact.says.t !== "call" || fact.says.fn !== "Cmp.is_le" || !sameTerm(most, larger)) continue;
     const nearer = replaceTerm(b, most, least);
     yield {
       says: compare(def, a, nearer), gives: plain.says, proofFrom: (proof) => `${lemma}(${[a, nearer, b].map(showTerm).join(", ")}, ${proof}, ${fact.proof})`,
@@ -154,10 +174,21 @@ export function* tighterThan(goal: Goal, inHand: readonly Known[]): Generator<Ti
 /** What an order step may use: the facts in hand, those of them the goal isn't rewritten with already, and the lemmas that say something holds, or doesn't, by name. */
 export type Order = { readonly inHand: readonly Known[]; readonly unreached: readonly Known[]; readonly lemmas: readonly string[] };
 
-/** The proof that `x` is `holds` by the first of `lemmas` that says so of it as it is, from no fact; undefined where none does. */
-async function saidOf(x: Term, holds: boolean, lemmas: readonly string[], printedType: PrintedType): Promise<Proof | undefined> {
-  for (const lemma of lemmas) for (const proof of callsOf(lemma, (await printedType(lemma)) ?? "", x, holds, [])) return proof;
+/** Whether `x` holds by the first of `lemmas` that says one of `wanted` of it as it is, from no fact, and the proof of that; undefined where none does. */
+async function saidOf(x: Term, wanted: readonly boolean[], lemmas: readonly string[], printedType: PrintedType): Promise<(Proof & { readonly holds: boolean }) | undefined> {
+  for (const lemma of lemmas) {
+    const rule = ruleOf((await printedType(lemma)) ?? "");
+    if (rule && wanted.includes(rule.holds)) for (const proof of callsOf(lemma, rule, x, [])) return { ...proof, holds: rule.holds };
+  }
   return undefined;
+}
+
+/** The calls of each of `lemmas` that prove `says` is true, from `given`. */
+async function* provenBy(lemmas: readonly string[], says: Term, given: readonly Given[], printedType: PrintedType): AsyncGenerator<Proof> {
+  for (const lemma of lemmas) {
+    const rule = ruleOf((await printedType(lemma)) ?? "");
+    if (rule?.holds) yield* callsOf(lemma, rule, says, given);
+  }
 }
 
 /**
@@ -167,15 +198,16 @@ async function saidOf(x: Term, holds: boolean, lemmas: readonly string[], printe
 async function betweenOf(says: Term, given: readonly Given[], lemmas: readonly string[], printedType: PrintedType): Promise<readonly Given[]> {
   const numbers = numbersIn(says);
   if (!numbers) return [];
-  const [a, c] = numbers.map(showTerm);
+  const [a, c] = numbers;
   const steps = given.flatMap((fact): Term[] => {
     const [from, to] = numbersIn(fact.says) ?? [];
     if (!from || !to) return [];
-    return showTerm(to) === c && showTerm(from) !== a ? [compare("Cmp.is_le", numbers[0], from)] : showTerm(from) === a && showTerm(to) !== c ? [compare("Cmp.is_le", to, numbers[1])] : [];
+    if (sameTerm(to, c) === sameTerm(from, a)) return [];
+    return [sameTerm(to, c) ? compare("Cmp.is_le", a, from) : compare("Cmp.is_le", to, c)];
   });
   const between: Given[] = [];
   for (const step of steps) {
-    const said = await saidOf(step, true, lemmas, printedType);
+    const said = await saidOf(step, [true], lemmas, printedType);
     if (said) between.push({ ...said, says: step });
   }
   return between;
@@ -186,10 +218,10 @@ async function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printe
   const givenIn = (known: readonly Known[]): readonly Given[] => known.flatMap((fact) => givenBy(fact) ?? []);
   const given = givenIn(inHand);
   const ways = async function* (): AsyncGenerator<Proof> {
-    yield* givenIn(unreached).filter((fact) => showTerm(fact.says) === showTerm(says));
-    for (const lemma of lemmas) yield* callsOf(lemma, (await printedType(lemma)) ?? "", says, true, given);
+    yield* givenIn(unreached).filter((fact) => sameTerm(fact.says, says));
+    yield* provenBy(lemmas, says, given, printedType);
     const between = await betweenOf(says, given, lemmas, printedType);
-    if (between.length > 0) for (const lemma of lemmas) yield* callsOf(lemma, (await printedType(lemma)) ?? "", says, true, [...given, ...between]);
+    if (between.length > 0) yield* provenBy(lemmas, says, [...given, ...between], printedType);
   };
   const proofs: Proof[] = [];
   for await (const proof of ways()) {
@@ -201,23 +233,18 @@ async function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printe
 
 /** The comparisons of two Nats in `goal`, each once, the outermost first. */
 const comparisonsIn = ({ lhs, rhs }: Goal): readonly Term[] =>
-  [...new Map([lhs, rhs].flatMap((side) => [...termsIn(side)]).map((x) => [showTerm(x), x])).values()].filter((x) => x.t === "call" && x.fn !== "Bool.not" && readComparison(x, true));
+  [...new Map([lhs, rhs].flatMap((side) => termsIn(side)).filter((x) => x.t === "call" && x.fn !== "Bool.not" && readComparison(x, true)).map((x) => [showTerm(x), x])).values()];
 
 /** What `x`, a comparison in `goal`, computes to by a lemma that says so of it as it is, from no fact; undefined where none does. */
 async function computedBy(x: Term, lemmas: readonly string[], printedType: PrintedType): Promise<Known | undefined> {
-  for (const lemma of lemmas) {
-    for (const holds of [true, false]) {
-      const said = await saidOf(x, holds, [lemma], printedType);
-      if (said) return { name: said.proof, params: [], lhs: x, rhs: bool(holds), type: "Bool", facts: said.facts, hypotheses: said.hypotheses, smaller: said.smaller };
-    }
-  }
-  return undefined;
+  const said = await saidOf(x, [true, false], lemmas, printedType);
+  return said && { name: said.proof, params: [], lhs: x, rhs: bool(said.holds), type: "Bool", facts: said.facts, hypotheses: said.hypotheses, smaller: said.smaller };
 }
 
 /** What `x`, a comparison in `goal`, may be, as the lemmas say it: that it holds, then that it doesn't, but only what the goal says of one that is all of a side. */
 function claimsOf(x: Term, goal: Goal): readonly Plain[] {
   const whole = comparisonIn(goal);
-  const isWhole = whole !== undefined && showTerm(compare(whole.def, whole.a, whole.b)) === showTerm(x);
+  const isWhole = whole !== undefined && sameTerm(compare(whole.def, whole.a, whole.b), x);
   return [true, false].flatMap((holds): Plain[] => {
     const comparison = isWhole && whole.holds !== holds ? undefined : readComparison(x, holds);
     const plain = comparison && plainOf(comparison);

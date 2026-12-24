@@ -3,44 +3,38 @@
  *
  * @module
  */
-import { childrenOf, printedLemma, readTerm, showTerm, type Term } from "../bend-read.ts";
+import { childrenOf, printedLemma, readTerm, sameHead, sameTerm, showTerm, withValues, type Term } from "../bend-read.ts";
 import type { Param } from "../bend-term.ts";
 import { TRANSLATION_ALIASES } from "../emit-translation.ts";
+import { oncePer, oncePerText } from "../remember.ts";
 
 export type Call = Extract<Term, { t: "call" }>;
 
 /** `x` and every term in it, outermost first and left to right. */
-export function* termsIn(x: Term): Generator<Term> {
-  yield x;
-  for (const term of childrenOf(x)) yield* termsIn(term);
-}
+export const termsIn = oncePer((x: Term): readonly Term[] => {
+  const terms: Term[] = [];
+  const add = (at: Term): void => {
+    terms.push(at);
+    for (const child of childrenOf(at)) add(child);
+  };
+  add(x);
+  return terms;
+});
 
 /** What the laws of nat.bend are named under, as a proof names them. */
 export const NAT_LAWS = `${TRANSLATION_ALIASES.lemmas}.Nat`;
 
 /** The names in `x` that stand alone: its variables, and the types it passes to a def, as in `List.append(&2, T.Card, xs, ys)`. */
-export const namesIn = (x: Term): Set<string> => new Set([...termsIn(x)].flatMap((at) => (at.t === "var" ? [at.name] : [])));
-
-/** What `x` is but for the terms right inside it. */
-function headOf(x: Term): string {
-  switch (x.t) {
-    case "call": return `${x.fn}()`;
-    case "ctor": return `${x.ctor}{}`;
-    case "succ": return `${x.n}n+`;
-    case "cons": return "<>";
-    case "var":
-    case "lit": return showTerm(x);
-  }
-}
+export const namesIn = oncePer((x: Term): ReadonlySet<string> => new Set(termsIn(x).flatMap((at) => (at.t === "var" ? [at.name] : []))));
 
 /** What `settle` says of each place `a` and `b` differ, outermost first; undefined when they differ at a place it says nothing of. */
 export function differencesBetween<Said>(a: Term, b: Term, settle: (a: Term, b: Term) => Said | undefined): readonly Said[] | undefined {
-  if (showTerm(a) === showTerm(b)) return [];
+  if (sameTerm(a, b)) return [];
   const said = settle(a, b);
   if (said !== undefined) return [said];
-  const [inA, inB] = [childrenOf(a), childrenOf(b)];
-  if (headOf(a) !== headOf(b) || inA.length !== inB.length) return undefined;
-  const inside = inA.map((x, i) => differencesBetween(x, inB[i] ?? x, settle));
+  if (!sameHead(a, b)) return undefined;
+  const others = childrenOf(b);
+  const inside = childrenOf(a).map((x, i) => differencesBetween(x, others[i]!, settle));
   return inside.every((places) => places !== undefined) ? inside.flat() : undefined;
 }
 
@@ -66,7 +60,7 @@ export type Signature = { readonly params: readonly Param[]; readonly ret: strin
 const PRINTED_PARAM = /^@[+-]?(\w+):(.*)$/s;
 
 /** A def's or a law's signature from its type as Bend prints it, `@a:A -> @f:(@_:B -> C) -> D`; undefined for any other text. */
-export function readSignature(type: string): Signature | undefined {
+export const readSignature = oncePerText((type): Signature | undefined => {
   const parts = [""];
   let depth = 0;
   for (const piece of type.split(/( -> |[()])/)) {
@@ -80,7 +74,7 @@ export function readSignature(type: string): Signature | undefined {
     return name !== undefined && of !== undefined ? [{ name, type: of }] : [];
   });
   return params.length === parts.length ? { params, ret } : undefined;
-}
+});
 
 /** The type of a def, or of a proof, as Bend prints it, once it has; undefined when Bend prints none. */
 export type PrintedType = (fn: string) => Promise<string | undefined>;
@@ -90,13 +84,6 @@ async function computedType(type: string, printedType: PrintedType): Promise<str
   const equal = printedLemma(type, (await printedType(`Equal.sym(Type, ${type}, ${type}, {==})`)) ?? "");
   return equal ? showTerm(equal.lhs) : type;
 }
-
-/** The Bend type `type` with the value of each parameter in `values` in its place. */
-export const withValues = (type: string, values: ReadonlyMap<string, Term | undefined>): string =>
-  type.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
-    const value = values.get(name);
-    return value ? showTerm(value) : name;
-  });
 
 /** The Bend type of what a call gives, by its def's type; undefined for one short of arguments, which is a function. */
 export async function resultOf({ fn, args }: Call, printedType: PrintedType): Promise<string | undefined> {

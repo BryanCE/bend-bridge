@@ -10,7 +10,7 @@
  * @module
  */
 import { scanBend } from "./bend-source.ts";
-import { printExpr } from "./bend-term.ts";
+import { oncePer, oncePerText } from "./remember.ts";
 
 /** A Bend term as the checker prints it. */
 export type Term =
@@ -30,8 +30,8 @@ export type Lemma = { readonly name: string; readonly params: readonly string[];
 
 const NIL = { t: "ctor", ctor: "Nil", args: [] } satisfies Term;
 
-/** The mark for the rewritten place in a `%` step's goal. */
-const HOLE: Term = { t: "var", name: "_" };
+/** The mark for a rewritten place in a `%` step's goal. */
+export const HOLE: Term = { t: "var", name: "_" };
 
 // --- reading -------------------------------------------------------------------
 
@@ -54,6 +54,10 @@ class TermReader {
   /** The tokens not read yet. */
   get rest(): readonly RegExpExecArray[] {
     return this.#tokens.slice(this.#at);
+  }
+
+  get isDone(): boolean {
+    return this.#at === this.#tokens.length;
   }
 
   /** Step over the next token when it is `token`. */
@@ -80,7 +84,7 @@ class TermReader {
     const n = SUCC.exec(token)?.[1];
     if (n !== undefined) {
       const rest = this.term();
-      return rest && { t: "succ", n: Number(n), rest };
+      return rest && plus(Number(n), rest);
     }
     if (LITERAL.test(token)) return { t: "lit", text: token };
     return NAME.test(token) ? this.#named(token) : undefined;
@@ -116,12 +120,15 @@ class TermReader {
   }
 }
 
-/** A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, a tuple, an operator, or a function type. */
-export function readTerm(text: string): Term | undefined {
+/**
+ * A term from Bend's text, or undefined when the text is something this reader doesn't cover: a lambda, a tuple, an operator, or a function type.
+ * The same text gives the same term object, so what is kept of a term is kept of a goal that is read again.
+ */
+export const readTerm = oncePerText((text): Term | undefined => {
   const reader = new TermReader(text);
   const term = reader.term();
-  return reader.rest.length === 0 ? term : undefined;
-}
+  return reader.isDone ? term : undefined;
+});
 
 // --- writing -------------------------------------------------------------------
 
@@ -134,7 +141,7 @@ function itemsOf(x: Term): readonly Term[] | undefined {
 }
 
 /** A term as Bend text; `readTerm(showTerm(x))` gives `x` back. */
-export function showTerm(x: Term): string {
+export const showTerm = oncePer((x: Term): string => {
   const items = itemsOf(x);
   if (items) return `[${items.map(showTerm).join(", ")}]`;
   switch (x.t) {
@@ -144,12 +151,12 @@ export function showTerm(x: Term): string {
       const open = x.head.t === "succ" || (x.head.t === "cons" && !itemsOf(x.head));
       return `${open ? `(${head})` : head} <> ${showTerm(x.tail)}`;
     }
-    case "call":
-    case "ctor": return printExpr({ ...x, args: x.args.map((a) => ({ t: "lit", text: showTerm(a) })) });
-    case "var":
-    case "lit": return printExpr(x);
+    case "call": return `${x.fn}(${x.args.map(showTerm).join(", ")})`;
+    case "ctor": return `${x.ctor}{${x.args.map(showTerm).join(", ")}}`;
+    case "var": return x.name;
+    case "lit": return x.text;
   }
-}
+});
 
 // --- rewriting -----------------------------------------------------------------
 
@@ -184,29 +191,101 @@ export function childrenOf(x: Term): readonly Term[] {
   }
 }
 
-/** `x` with each child put through `change`. */
-function mapChildren(x: Term, change: (child: Term, index: number) => Term): Term {
+/** `x` with `children` in place of its own, which there are as many of. */
+function withChildren(x: Term, children: readonly Term[]): Term {
+  const [first, second] = children;
   switch (x.t) {
     case "call":
-    case "ctor": return { ...x, args: x.args.map(change) };
-    case "succ": return plus(x.n, change(x.rest, 0));
-    case "cons": return { t: "cons", head: change(x.head, 0), tail: change(x.tail, 1) };
+    case "ctor": return { ...x, args: children };
+    case "succ": return plus(x.n, first ?? x.rest);
+    case "cons": return { t: "cons", head: first ?? x.head, tail: second ?? x.tail };
     case "var":
     case "lit": return x;
   }
 }
 
-/** Terms read back from their text, so equal text is an equal term. */
-const same = (a: Term, b: Term): boolean => showTerm(a) === showTerm(b);
+/** `x` with each child put through `change`; `x` itself where that changes none. */
+function mapChildren(x: Term, change: (child: Term) => Term): Term {
+  const before = childrenOf(x);
+  let after: Term[] | undefined;
+  for (const [i, child] of before.entries()) {
+    const changed = change(child);
+    if (changed !== child) (after ??= [...before])[i] = changed;
+  }
+  return after ? withChildren(x, after) : x;
+}
 
-/** `x` with a hole for every child: what is left is its own name, kind and number of children. */
-const shellOf = (x: Term): Term => mapChildren(x, () => HOLE);
+// --- comparing -----------------------------------------------------------------
+
+/** Whether `a` and `b` have the same name, kind and number of children, whatever those are. */
+export function sameHead(a: Term, b: Term): boolean {
+  switch (a.t) {
+    case "call": return b.t === "call" && a.fn === b.fn && a.args.length === b.args.length;
+    case "ctor": return b.t === "ctor" && a.ctor === b.ctor && a.args.length === b.args.length;
+    case "succ": return b.t === "succ" && a.n === b.n;
+    case "cons": return b.t === "cons";
+    case "var": return b.t === "var" && a.name === b.name;
+    case "lit": return b.t === "lit" && a.text === b.text;
+  }
+}
+
+/** `hash` with `text` mixed in (FNV-1a). */
+function mixText(hash: number, text: string): number {
+  let mixed = hash;
+  for (let i = 0; i < text.length; i++) mixed = Math.imul(mixed ^ text.charCodeAt(i), 0x01000193);
+  return mixed;
+}
+
+/** A number that is equal for heads {@link sameHead} says are the same. */
+function hashOfHead(x: Term): number {
+  switch (x.t) {
+    case "call": return mixText(x.args.length + 1, x.fn);
+    case "ctor": return mixText(x.args.length + 101, x.ctor);
+    case "succ": return Math.imul(x.n + 201, 0x9e3779b1);
+    case "cons": return 0x3c6ef372;
+    case "var": return mixText(301, x.name);
+    case "lit": return mixText(401, x.text);
+  }
+}
+
+/** The bit a head has in a set of heads. Two heads may share one, so a set says for sure only that a head isn't there. */
+const bitOf = (hash: number): number => 1 << (((hash >>> 16) ^ hash) & 31);
+
+/** What tells terms apart without a walk of them: a number that is equal for equal terms, and the set of the heads in one, as {@link bitOf} has them. */
+const printOf = oncePer((x: Term): { readonly hash: number; readonly heads: number } => {
+  let hash = hashOfHead(x);
+  let heads = bitOf(hash);
+  for (const child of childrenOf(x)) {
+    const inside = printOf(child);
+    hash = Math.imul(hash ^ inside.hash, 0x01000193) + 0x1b873593;
+    heads |= inside.heads;
+  }
+  return { hash, heads };
+});
+
+/** Whether `a` and `b` are the same term. */
+export function sameTerm(a: Term, b: Term): boolean {
+  if (a === b) return true;
+  if (printOf(a).hash !== printOf(b).hash || !sameHead(a, b)) return false;
+  const others = childrenOf(b);
+  return childrenOf(a).every((child, i) => sameTerm(child, others[i]!));
+}
+
+/** Whether `x` may have every head of `heads` in it; false only where it lacks one. */
+const mayHave = (x: Term, heads: number): boolean => (printOf(x).heads & heads) === heads;
+
+/** The heads a term has wherever `pattern` fits a place in it, as a set: all but its parameters, and `<n>n+`, which fits a larger number too. */
+function headsNeeded(pattern: Term, params: ReadonlySet<string>): number {
+  if (pattern.t === "var" && params.has(pattern.name)) return 0;
+  const own = pattern.t === "succ" ? 0 : bitOf(hashOfHead(pattern));
+  return childrenOf(pattern).reduce((heads, child) => heads | headsNeeded(child, params), own);
+}
 
 /** Whether `x` is `pattern` for some value of `params`; `bound` collects those values. */
 function matches(pattern: Term, x: Term, params: ReadonlySet<string>, bound: Map<string, Term>): boolean {
   if (pattern.t === "var" && params.has(pattern.name)) {
     const value = bound.get(pattern.name);
-    if (value) return same(value, x);
+    if (value) return sameTerm(value, x);
     bound.set(pattern.name, x);
     return true;
   }
@@ -214,31 +293,33 @@ function matches(pattern: Term, x: Term, params: ReadonlySet<string>, bound: Map
     const rest = minus(pattern.n, x);
     return rest !== undefined && matches(pattern.rest, rest, params, bound);
   }
+  if (!sameHead(pattern, x)) return false;
   const children = childrenOf(x);
-  return same(shellOf(pattern), shellOf(x)) && childrenOf(pattern).every((p, i) => matches(p, children[i]!, params, bound));
+  return childrenOf(pattern).every((p, i) => matches(p, children[i]!, params, bound));
+}
+
+/** The values `names` have where `x` is `pattern`, with those `known` has; undefined where `x` isn't it for any such values. */
+export function fitted(pattern: Term, x: Term, names: ReadonlySet<string>, known: ReadonlyMap<string, Term>): ReadonlyMap<string, Term> | undefined {
+  const values = new Map(known);
+  return matches(pattern, x, names, values) ? values : undefined;
 }
 
 /** `x` with each bound variable replaced by its value. */
 export const substitute = (x: Term, bound: ReadonlyMap<string, Term>): Term =>
   x.t === "var" ? (bound.get(x.name) ?? x) : mapChildren(x, (child) => substitute(child, bound));
 
-/** `x` with `to` at every place `from` is. */
-export const replaceTerm = (x: Term, from: Term, to: Term): Term => (same(x, from) ? to : mapChildren(x, (child) => replaceTerm(child, from, to)));
+/** `x` with `to` at every place `from` is; `x` itself where that is nowhere. */
+export function replaceTerm(x: Term, from: Term, to: Term): Term {
+  if (!mayHave(x, printOf(from).heads)) return x;
+  return sameTerm(x, from) ? to : mapChildren(x, (child) => replaceTerm(child, from, to));
+}
 
-/** Bend type text with each bound variable replaced by its value. */
-const substituteType = (type: string, bound: ReadonlyMap<string, Term>): string =>
+/** Bend type text with the value of each name in `values` in its place. */
+export const withValues = (type: string, values: ReadonlyMap<string, Term | undefined>): string =>
   type.replace(/[A-Za-z_]\w*(?:\.\w+)*/g, (name) => {
-    const value = bound.get(name);
+    const value = values.get(name);
     return value ? showTerm(value) : name;
   });
-
-/** Every place in `x`, outermost first and left to right: the term there, and `x` with another term in its place. */
-function* placesIn(x: Term): Generator<{ readonly at: Term; readonly put: (y: Term) => Term }> {
-  yield { at: x, put: (y) => y };
-  for (const [i, child] of childrenOf(x).entries()) {
-    for (const { at, put } of placesIn(child)) yield { at, put: (y) => mapChildren(x, (c, j) => (j === i ? put(y) : c)) };
-  }
-}
 
 /** An equality still to prove: `lhs` equals `rhs`, of Bend type `type`. */
 export type Goal = { readonly lhs: Term; readonly rhs: Term; readonly type: string };
@@ -246,29 +327,87 @@ export type Goal = { readonly lhs: Term; readonly rhs: Term; readonly type: stri
 /** One side of a {@link Goal}. */
 export type Side = "lhs" | "rhs";
 
-/** A goal as the claim of a `%` step. */
-const showGoal = (goal: Goal): string => `{${showTerm(goal.lhs)} == ${showTerm(goal.rhs)} : ${goal.type}}`;
+/** What a rewrite looks for: a left side, over parameters. */
+type Pattern = Pick<Lemma, "params" | "lhs">;
 
 /**
- * One rewrite of one `side` of `goal` with `lemma`, at the first place the lemma's left side occurs there: the proof line, and the goal after it.
- * Undefined when it occurs nowhere. A place the rewrite would leave as it is doesn't count, nor does a lemma whose left side
- * is a lone parameter or lacks one of its parameters: that fits anywhere, or says nothing of the missing value.
+ * What there is to know of a pattern before it is looked for. `isUsable` is false for one whose left side is a lone parameter or lacks one of its parameters:
+ * that fits anywhere, or says nothing of the missing value.
  */
-export function rewriteWith(lemma: Lemma, goal: Goal, side: Side): { readonly line: string; readonly goal: Goal } | undefined {
-  const params = new Set(lemma.params);
-  if (lemma.lhs.t === "var" && params.has(lemma.lhs.name)) return undefined;
-  for (const { at, put } of placesIn(goal[side])) {
-    const bound = new Map<string, Term>();
-    if (!matches(lemma.lhs, at, params, bound)) continue;
-    if (bound.size < params.size) return undefined;
-    const to = substitute(lemma.rhs, bound);
-    if (same(at, to)) continue;
-    // `%e : P` with `e : {a == b : T}` turns a goal `P[b]` into `P[a]`, so the lemma is used right to left.
-    const fact = `${lemma.name}(${lemma.params.map((p) => showTerm(substitute({ t: "var", name: p }, bound))).join(", ")})`;
-    const flipped = `Equal.sym(${substituteType(lemma.type, bound)}, ${showTerm(at)}, ${showTerm(to)}, ${fact})`;
-    return { line: `%${flipped} : ${showGoal({ ...goal, [side]: put(HOLE) })}`, goal: { ...goal, [side]: put(to) } };
-  }
-  return undefined;
+const factsOf = oncePer(({ params, lhs }: Pattern) => {
+  const names = new Set(params);
+  const bound = new Map<string, Term>();
+  // A pattern fits itself, and that binds each parameter it has.
+  matches(lhs, lhs, names, bound);
+  return { names, heads: headsNeeded(lhs, names), isUsable: !(lhs.t === "var" && names.has(lhs.name)) && bound.size === names.size };
+});
+
+/** A place in a term a pattern fits: the values its parameters have there, what is said of it, and the whole term with another in its place. */
+type Place<Said> = { readonly values: ReadonlyMap<string, Term>; readonly said: Said; readonly put: (y: Term) => Term };
+
+/** The first place in `x` that `pattern` fits and `say` says something of, outermost first and left to right. */
+function placeOf<Said>(pattern: Pattern, x: Term, say: (at: Term, values: ReadonlyMap<string, Term>) => Said | undefined): Place<Said> | undefined {
+  const { names, heads, isUsable } = factsOf(pattern);
+  const { lhs } = pattern;
+  const inside = (at: Term): Place<Said> | undefined => {
+    if (!mayHave(at, heads)) return undefined;
+    if (lhs.t === "succ" || sameHead(lhs, at)) {
+      const values = new Map<string, Term>();
+      const said = matches(lhs, at, names, values) ? say(at, values) : undefined;
+      if (said !== undefined) return { values, said, put: (y) => y };
+    }
+    const children = childrenOf(at);
+    for (const [i, child] of children.entries()) {
+      const place = inside(child);
+      if (place) return { ...place, put: (y) => withChildren(at, children.with(i, place.put(y))) };
+    }
+    return undefined;
+  };
+  return isUsable ? inside(x) : undefined;
+}
+
+/** The value each parameter of `pattern` has at the first place in `x` it fits, in the order of the parameters; undefined where it fits nowhere. */
+export function valuesAt(pattern: Pattern, x: Term): ReadonlyMap<string, Term> | undefined {
+  const values = placeOf(pattern, x, () => true)?.values;
+  return values && new Map(pattern.params.map((name) => [name, values.get(name)!]));
+}
+
+/** The heads each of a list of lemmas needs a term to have. */
+const headsOfEach = oncePer((lemmas: readonly Lemma[]) => lemmas.map((lemma) => factsOf(lemma).heads));
+
+/** Those of `lemmas` that may rewrite one of `sides` of `goal`, in order: every head of the left side is there. The one place to ask before trying each. */
+export function lemmasFor(lemmas: readonly Lemma[], goal: Goal, sides: readonly Side[]): readonly Lemma[] {
+  const needed = headsOfEach(lemmas);
+  const there = sides.map((side) => goal[side]);
+  return lemmas.filter((_, i) => there.some((x) => mayHave(x, needed[i]!)));
+}
+
+/** Where a lemma rewrites a term, by the lemma and then the term: the first place its left side is that the rewrite would change, with the terms there before and after. */
+const rewritesBy = oncePer((lemma: Lemma) => oncePer((x: Term) => placeOf(lemma, x, (at, values) => {
+  const to = substitute(lemma.rhs, values);
+  return sameTerm(at, to) ? undefined : { at, to };
+})));
+
+/** A goal after one rewrite, and the proof line that makes it, written when it is read. */
+export type Rewrite = { readonly line: string; readonly goal: Goal };
+
+/**
+ * One rewrite of one `side` of `goal` with `lemma`, at the first place the lemma's left side occurs there.
+ * Undefined when it occurs nowhere. A place the rewrite would leave as it is doesn't count, nor does a lemma whose left side
+ * is a lone parameter or lacks one of its parameters.
+ */
+export function rewriteWith(lemma: Lemma, goal: Goal, side: Side): Rewrite | undefined {
+  const place = rewritesBy(lemma)(goal[side]);
+  if (!place) return undefined;
+  const { values, said: { at, to }, put } = place;
+  const written = (): string => {
+      // `%e : P` with `e : {a == b : T}` turns a goal `P[b]` into `P[a]`, so the lemma is used right to left.
+      const fact = `${lemma.name}(${lemma.params.map((name) => showTerm(values.get(name)!)).join(", ")})`;
+      const { lhs, rhs, type }: Goal = { ...goal, [side]: put(HOLE) };
+      return `%Equal.sym(${withValues(lemma.type, values)}, ${showTerm(at)}, ${showTerm(to)}, ${fact}) : {${showTerm(lhs)} == ${showTerm(rhs)} : ${type}}`;
+  };
+  let line: string | undefined;
+  return { goal: { ...goal, [side]: put(to) }, get line() { return (line ??= written()); } };
 }
 
 // --- lemmas --------------------------------------------------------------------
@@ -292,11 +431,8 @@ function readEquality(claim: string): Pick<Lemma, "lhs" | "rhs" | "type"> | unde
 /** One `@a:Nat -> ` of a printed statement: a parameter and its type. */
 const FORALL = /^@[+-]?([A-Za-z_]\w*):[^{}@]*? -> (?=[@{])/;
 
-/**
- * The lemma `name` from its statement as Bend prints it, e.g. `@+a:Nat -> {Cmp.is_gt(Nat.cmp(a, a)) == False{} : Bool}`: its sides
- * are unfolded the way a printed goal is. Undefined when the statement isn't an equality over plain parameters.
- */
-export function printedLemma(name: string, statement: string): Lemma | undefined {
+/** The parameters of a printed statement, and the equality it is of them; undefined when it is another thing. */
+const readStatement = oncePerText((statement): Omit<Lemma, "name"> | undefined => {
   const params: string[] = [];
   let claim = statement;
   for (let param = FORALL.exec(claim); param; param = FORALL.exec(claim)) {
@@ -304,7 +440,23 @@ export function printedLemma(name: string, statement: string): Lemma | undefined
     claim = claim.slice(param[0].length);
   }
   const equality = readEquality(claim);
-  return equality && { name, params, ...equality };
+  return equality && { params, ...equality };
+});
+
+/** The lemmas {@link printedLemma} has read of each statement, by name: the same one each time, so what is kept of a lemma is kept. */
+const lemmasSaying = oncePer((_statement: Omit<Lemma, "name">) => new Map<string, Lemma>());
+
+/**
+ * The lemma `name` from its statement as Bend prints it, e.g. `@+a:Nat -> {Cmp.is_gt(Nat.cmp(a, a)) == False{} : Bool}`: its sides
+ * are unfolded the way a printed goal is. Undefined when the statement isn't an equality over plain parameters.
+ */
+export function printedLemma(name: string, statement: string): Lemma | undefined {
+  const read = readStatement(statement);
+  if (!read) return undefined;
+  const lemmas = lemmasSaying(read);
+  const lemma = lemmas.get(name) ?? { name, ...read };
+  lemmas.set(name, lemma);
+  return lemma;
 }
 
 /** What the name of a law meant as a rewrite holds, as in `Nat.lemma.gt_self`. A lemma file's other laws are steps for its own proofs. */

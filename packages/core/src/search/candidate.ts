@@ -37,13 +37,16 @@ export type Ending = { readonly by: "smaller"; readonly value: string; readonly 
 export type Computed = { readonly by: "computation"; readonly steps: readonly Step[]; readonly smaller: readonly Known[]; readonly open: readonly Open[] };
 
 /** A proof body as Bend lines, and the arm each line belongs to (undefined for a line above the arms it opens). */
-type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
+export type Body = { readonly lines: readonly string[]; readonly arms: readonly (number | undefined)[] };
 
-/** A proof: how it goes, how each of its arms ends, and its body. */
-export type Proof = { readonly how: How; readonly endings: readonly Ending[]; readonly body: Body };
+/** A proof: how it goes, and its body. */
+export type Proof = { readonly how: How; readonly body: Body };
 
 /** Proof by computation: both sides reduce to the same value. */
 export const COMPUTE = { t: "lit", text: "{==}" } satisfies Expr;
+
+/** An arm left open: Bend accepts it, and says what is left to prove there. */
+const HOLE = { t: "lit", text: "?TODO" } satisfies Expr;
 
 /**
  * Where an arm is. `matched` has the constructor each matched variable is there, over the names the arm binds, in the order they are
@@ -183,21 +186,22 @@ export function onSmaller(law: BendLaw, arm: Arm, value: string, given: Readonly
   return { t: "call", fn: provenName(law), args: [...args, ...hypothesesOf(law.given).map((name): Expr => ({ t: "var", name }))] };
 }
 
-/** The body of the proof with these matches, each arm ending as `endings` says. */
-function bodyWith(law: BendLaw, matches: Matches, endings: readonly Ending[]): Body {
+/** The body of the proof with these matches, each arm ending as `endings` says, by its place among the arms: one with no ending there is left open. */
+export function bodyWith(law: BendLaw, matches: Matches, endings: ReadonlyMap<number, Ending>): Body {
   // A rewrite, or what the law is called with, may name a variable several times, and Bend wants such a binder marked.
-  const reused = new Set(endings.flatMap(writtenIn).flatMap((text) => text.match(/[A-Za-z_]\w*/g) ?? []));
+  const reused = new Set([...endings.values()].flatMap(writtenIn).flatMap((text) => text.match(/[A-Za-z_]\w*/g) ?? []));
   let leaf = 0;
   const tail = matchOn(law, matches, reused, (arm) => {
-    const ending = endings[leaf++];
-    return ending?.by === "smaller" ? onSmaller(law, arm, ending.value, ending.given) : COMPUTE;
+    const ending = endings.get(leaf++);
+    if (!ending) return HOLE;
+    return ending.by === "smaller" ? onSmaller(law, arm, ending.value, ending.given) : COMPUTE;
   });
   const lines: string[] = [];
   const arms: (number | undefined)[] = [];
   let arm = 0;
   for (const line of printTail(tail, "  ")) {
     const own = line.endsWith(":") ? undefined : arm++;
-    const steps = own === undefined ? [] : stepsOf(endings[own]).map((step) => step.line);
+    const steps = own === undefined ? [] : stepsOf(endings.get(own)).map((step) => step.line);
     // An arm is one line, `case X: {==}`; with steps, they and the `{==}` go on lines of their own under it.
     const [indent = ""] = /^ */.exec(line) ?? [];
     const head = line.slice(indent.length, -COMPUTE.text.length).trimEnd();
@@ -210,4 +214,4 @@ function bodyWith(law: BendLaw, matches: Matches, endings: readonly Ending[]): B
 }
 
 /** The proof with these matches, each arm ending as `endings` says. */
-export const proofWith = (law: BendLaw, matches: Matches, endings: readonly Ending[]): Proof => ({ how: howOf(law, matches, endings), endings, body: bodyWith(law, matches, endings) });
+export const proofWith = (law: BendLaw, matches: Matches, endings: readonly Ending[]): Proof => ({ how: howOf(law, matches, endings), body: bodyWith(law, matches, new Map(endings.entries())) });

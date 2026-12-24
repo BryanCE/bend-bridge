@@ -6,6 +6,7 @@
 import { natOf, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
 import { INT_ALIAS } from "../emit-bend.ts";
 import { OPS } from "../ops.ts";
+import { oncePer } from "../remember.ts";
 import type { Fact } from "./context.ts";
 import { differencesBetween, NAT_LAWS, termsIn } from "./terms.ts";
 
@@ -41,7 +42,7 @@ const OPERATORS: readonly Operator[] = [
 export const isSummed = (def: string): boolean => OPERATORS.some((operator) => operator.def === def);
 
 /** Whether a side of `goal` has one of those operators in it. */
-export const hasSum = ({ lhs, rhs }: Goal): boolean => [lhs, rhs].some((side) => [...termsIn(side)].some((at) => at.t === "call" && isSummed(at.fn)));
+export const hasSum = ({ lhs, rhs }: Goal): boolean => [lhs, rhs].some((side) => termsIn(side).some((at) => at.t === "call" && isSummed(at.fn)));
 
 /** What the operator is on in `x`; undefined where `x` is one term of it. */
 function operandsOf({ def, counts }: Operator, x: Term): readonly [Term, Term] | undefined {
@@ -88,10 +89,10 @@ function sortingOf(operator: Operator, x: Term, last: ReadonlySet<string> = new 
 }
 
 /** The operators whose lemmas are in `facts`: only those are sorted. */
-function operatorsBy(facts: readonly Fact[]): readonly Operator[] {
+const operatorsBy = oncePer((facts: readonly Fact[]): readonly Operator[] => {
   const names = new Set(facts.flatMap((fact) => (fact.kind === "lemma" ? [fact.lemma.name] : [])));
   return OPERATORS.filter(({ assoc, comm }) => names.has(assoc) && names.has(comm));
-}
+});
 
 /** The next rewrite that sorts the terms of `x`, one operator put together; undefined when they are sorted, or it is no such operator. */
 export function nextSorted(x: Term, facts: readonly Fact[]): Sorting | undefined {
@@ -107,7 +108,7 @@ export function nextGathered({ lhs, rhs }: Goal, part: Term, facts: readonly Fac
   const operator = operatorsBy(facts).find((o) => operandsOf(o, part));
   if (!operator) return undefined;
   const wanted = termsOf(operator, part).map(showTerm);
-  for (const x of [lhs, rhs].flatMap((side) => [...termsIn(side)])) {
+  for (const x of [lhs, rhs].flatMap((side) => termsIn(side))) {
     if (!operandsOf(operator, x)) continue;
     const others = termsOf(operator, x).map(showTerm);
     const hasAll = wanted.every((term) => {

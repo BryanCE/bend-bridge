@@ -4,7 +4,7 @@
  * @module
  */
 import type { Refusal } from "../bend-failure.ts";
-import { printedLemma, readTerm, replaceTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
+import { printedLemma, readTerm, replaceTerm, sameTerm, showTerm, substitute, type Lemma, type Term } from "../bend-read.ts";
 import type { BendLaw, Param } from "../bend-term.ts";
 import { freshName } from "../lower-host.ts";
 import { toldTo, type Arm, type Computed } from "./candidate.ts";
@@ -30,7 +30,7 @@ export function rewritten(known: Known, by: Lemma & Pick<Known, "facts">): Known
   for (const side of ["lhs", "rhs"] as const) {
     const before = made[side];
     const after = replaceTerm(before, by.lhs, by.rhs);
-    if (showTerm(after) === showTerm(before)) continue;
+    if (sameTerm(after, before)) continue;
     const same = `Equal.cong(${by.type}, ${known.type}, ${hole} => ${showTerm(replaceTerm(before, by.lhs, { t: "var", name: hole }))}, ${showTerm(by.lhs)}, ${showTerm(by.rhs)}, ${by.name})`;
     const name = side === "lhs"
       ? trans(after, before, made.rhs, `Equal.sym(${known.type}, ${showTerm(before)}, ${showTerm(after)}, ${same})`, made.name)
@@ -66,7 +66,7 @@ export const together = <Used extends Uses>(known: readonly Used[]): readonly Us
 export function openFact(over: readonly Param[], at: Open["at"]): Open | undefined {
   const { lhs, rhs, hypotheses, smaller } = at(new Map());
   const takes = (x: Call, name: string): boolean => x.args.some((arg) => arg.t === "var" && arg.name === name);
-  const by = [lhs, rhs].flatMap((side) => [...termsIn(side)]).find((x): x is Call => x.t === "call" && isTranslated(x) && over.every(({ name }) => takes(x, name)));
+  const by = [lhs, rhs].flatMap((side) => termsIn(side)).find((x): x is Call => x.t === "call" && isTranslated(x) && over.every(({ name }) => takes(x, name)));
   return by && over.length > 0 ? { over, by, at, hypotheses, smaller } : undefined;
 }
 
@@ -80,19 +80,19 @@ export function givenTo(by: Call, x: Term, names: ReadonlySet<string>): Readonly
 }
 
 /** Every term in the two sides of a refused goal. */
-const termsOf = ({ expected, observed }: Refusal): readonly Term[] => [expected, observed].flatMap((side) => [...termsIn(readTerm(side) ?? { t: "lit", text: side })]);
+const termsOf = ({ expected, observed }: Refusal): readonly Term[] => [expected, observed].flatMap((side) => termsIn(readTerm(side) ?? { t: "lit", text: side }));
 
 /** `open` for the values each call in `goal` gives what it is about, such as the tail and what the next round of a loop carries. */
 const instancesOf = ({ over, by, at }: Open, goal: Refusal): readonly Known[] =>
   termsOf(goal).flatMap((x) => {
     const values = givenTo(by, x, new Set(over.map((p) => p.name)));
-    return values && showTerm(substitute(by, values)) === showTerm(x) ? [at(values)] : [];
+    return values && sameTerm(substitute(by, values), x) ? [at(values)] : [];
   });
 
 /** Those of the open facts whose call the goal has short of what it carries, as `loop(rest)` handed to the loop's body: the values come only when Bend computes further. */
 export const awaitingValues = (stuck: Stuck): readonly Open[] => {
   const calls = termsOf(stuck);
-  return stuck.open.filter(({ by }) => calls.some((x) => x.t === "call" && x.fn === by.fn && x.args.length < by.args.length && x.args.every((arg, i) => showTerm(arg) === showTerm(by.args[i] ?? arg))));
+  return stuck.open.filter(({ by }) => calls.some((x) => x.t === "call" && x.fn === by.fn && x.args.length < by.args.length && x.args.every((arg, i) => sameTerm(arg, by.args[i] ?? arg))));
 };
 
 /** What each open fact a proof is told says, by the name and the type of it, as Bend prints that. */
@@ -117,6 +117,6 @@ export function stuckOf(law: BendLaw, refused: Refusal, { steps, smaller, open: 
   const isLeft = (uses: Uses): boolean => fitTogether([usesOf(steps), uses]);
   const open = [...assumed, ...told.flatMap((p) => toldOpen(p) ?? [])].filter(isLeft);
   const known = [...smaller, ...open.flatMap((fact) => instancesOf(fact, refused)), ...hypotheses].filter(isLeft);
-  const saying = ({ lhs, rhs }: Known): string => `${showTerm(lhs)} == ${showTerm(rhs)}`;
-  return { ...refused, fields, inHand: known.filter((fact, i) => known.findIndex((other) => saying(other) === saying(fact)) === i), open };
+  const sayTheSame = (a: Known, b: Known): boolean => sameTerm(a.lhs, b.lhs) && sameTerm(a.rhs, b.rhs);
+  return { ...refused, fields, inHand: known.filter((fact, i) => known.findIndex((other) => sayTheSame(other, fact)) === i), open };
 }

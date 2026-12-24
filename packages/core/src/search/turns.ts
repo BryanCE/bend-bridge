@@ -4,8 +4,8 @@
  * @module
  */
 import type { BendLaw } from "../bend-term.ts";
-import type { Disproof, FoundProof } from "../find-proof.ts";
-import { attempts, type Answer, type Pass } from "./attempts.ts";
+import type { FoundProof, Refutation } from "../find-proof.ts";
+import { armKey, nothingLearned, proofOf, type Answer, type Budget, type Learned, type Pass } from "./attempts.ts";
 import { isAboutCondition, provenName } from "./candidate.ts";
 import { splitResultFor, type Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
@@ -18,49 +18,46 @@ import type { PrintedType } from "./terms.ts";
 const MAX_HELPERS = 3;
 
 /**
- * A law not found yet: the shapes its proof may have, Bend's answers so far, in the order they came, how many found laws its last
- * turn could rewrite with (undefined before its first), how many proofs had been found when that turn or a later one that splits
- * further began, how many attempts it has left, and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ * A law not found yet: the shapes its proof may have, what is known of its arms, how many found laws its last
+ * turn could rewrite with (undefined before its first), how many tries it has left, and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
  */
-export type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly answers: Map<string, Answer>; facts: number | undefined; proven: number | undefined; left: number; helpers: number };
+export type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly learned: Learned; readonly budget: Budget; facts: number | undefined; helpers: number };
 
 /** `law` before its first turn, to be proven in one of `shapes`. */
-export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shape[]): Unproven => ({ law, shapes, answers: new Map(), facts: undefined, proven: undefined, left: limit, helpers: 0 });
+export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shape[]): Unproven => ({ law, shapes, learned: nothingLearned(), budget: { left: limit }, facts: undefined, helpers: 0 });
 
-/** Bend's last answer about a law; undefined before its first. */
-export const lastAnswer = ({ answers }: Unproven): Answer | undefined => [...answers.values()].at(-1);
+/** Bend's last refusal of a proof of a law; undefined before its first. */
+const lastRefusal = ({ learned }: Unproven): Answer | undefined => [...learned.refused.values()].at(-1);
+
+/** What Bend prints for the last proof it refused of a law still open. */
+export async function lastOutput({ goals }: Context, open: Unproven): Promise<string> {
+  const last = lastRefusal(open);
+  if (!last || last.output !== undefined) return last?.output ?? "";
+  const { answer } = await goals(open.law, last.body);
+  return answer.kind === "refused" ? answer.output : "";
+}
 
 /** Give `open` a turn, one that splits further when `deeper`: whether a proof was found, or the case that makes the law false. */
-export async function prove(context: Context, open: Unproven, deeper = false): Promise<boolean | Disproof> {
-  const { accepts, facts, found, keep, known, limit, ways } = context;
-  const { law, answers } = open;
+export async function prove(context: Context, open: Unproven, deeper = false): Promise<boolean | Refutation> {
+  const { facts, keep, known, limit, ways } = context;
+  const { law, helps, budget } = open;
   if (!deeper && open.facts === facts.length) return false;
   const withFound = rewritesFor(context, law, { facts: [...facts, ...known], sides: ["lhs", "rhs"] });
   const first: readonly Pass[] = open.facts === undefined ? [{ rewrites: rewritesFor(context, law, { facts: [], sides: [] }) }, { rewrites: rewritesFor(context, law, { facts: known, sides: ["lhs"] }) }] : [];
   const passes: readonly Pass[] = deeper ? [{ rewrites: withFound, choices: ways.choices }] : [...first, { rewrites: withFound }];
-  const moved = open.proven !== found.length;
-  open.proven = found.length;
   if (!deeper) {
     open.facts = facts.length;
-    open.left = limit;
+    budget.left = limit;
   }
-  const search = attempts(law, open.shapes, passes, answers, moved);
-  let next = await search.next();
-  for (; !next.done && open.left > 0; open.left--) {
-    const { how, body: { lines } } = next.value;
-    const refused = await accepts(law, lines, found);
-    if (refused === undefined) {
-      keep({ law, body: lines, how, ...(open.helps && { helps: open.helps }) });
-      return true;
-    }
-    next = await search.next(refused);
-  }
-  return next.done ? (next.value ?? false) : false;
+  const made = await proofOf(context, law, open.shapes, passes, open.learned, budget);
+  if (!made || "when" in made) return made ?? false;
+  keep({ law, body: made.body.lines, how: made.how, ...(helps && { helps }) });
+  return true;
 }
 
-/** The first `<law>.helper<n>` that no proof in `found` has. */
-function helperName(law: BendLaw, found: readonly FoundProof[]): string {
-  const taken = new Set(found.map((p) => p.law.name));
+/** The first `<law>.helper<n>` that no law has, found or given. */
+function helperName(law: BendLaw, { given, found }: Context): string {
+  const taken = new Set([...given, ...found.map((p) => p.law.name)]);
   let n = 1;
   while (taken.has(`${law.name}.helper${n}`)) n++;
   return `${law.name}.helper${n}`;
@@ -68,19 +65,16 @@ function helperName(law: BendLaw, found: readonly FoundProof[]): string {
 
 /**
  * The goals of `open` Bend refused, those of the simplest shape first. A simpler shape splits fewer parameters, so its goals say more: a helper law from an induction arm would be about zero alone.
- * An arm that some candidate of the same shape closed needs no helper law, so none of its goals are here.
+ * An arm of the same shape that was closed needs no helper law, so none of its goals are here.
  */
-function refusedGoals({ answers }: Unproven): readonly Stuck[] {
-  const all = [...answers.values()];
-  const keyOf = (shape: number, at: string | undefined): string => `${shape}: ${at}`;
-  const closed = new Set(all.flatMap((answer) => answer.closed.map((at) => keyOf(answer.shape, at))));
-  return all.filter(({ shape, at }) => !closed.has(keyOf(shape, at))).toSorted((a, b) => a.shape - b.shape).flatMap(({ stuck }) => stuck ?? []);
+function refusedGoals({ learned: { refused, closed } }: Unproven): readonly Stuck[] {
+  return [...refused.values()].filter(({ shape, at }) => !closed.has(armKey(shape, at))).toSorted((a, b) => a.shape - b.shape).flatMap(({ stuck }) => stuck ?? []);
 }
 
 /** The helper laws for the goals `open` is stuck on, first the one to try. */
 export async function* helpersFor({ typeOf }: Context, open: Unproven): AsyncGenerator<Helper> {
   const { law } = open;
-  const last = lastAnswer(open)?.outcome;
+  const last = lastRefusal(open)?.outcome;
   const goals = refusedGoals(open);
   const printedType = (fn: string): Promise<string | undefined> => typeOf(fn, law);
   if (last?.kind === "mismatch") yield* loopHelpers(last, printedType);
@@ -151,7 +145,7 @@ async function* helpersIn(context: Context, open: Unproven, { general }: Helper)
  * its own. One about a condition, or told no fact, that isn't found gets helper laws in turn, out of the same number, and another turn after each that is. One still not found has a turn that splits further, and helper laws for the goals of that.
  */
 export async function help(context: Context, open: Unproven, helpers: Iterable<Helper> | AsyncIterable<Helper>, stuck: Unproven = open): Promise<boolean> {
-  const { found, stated, ways } = context;
+  const { stated, ways } = context;
   const { law } = open;
   for await (const helper of helpers) {
     if (open.helpers === MAX_HELPERS) return false;
@@ -159,7 +153,7 @@ export async function help(context: Context, open: Unproven, helpers: Iterable<H
     if (stated.has(claim)) continue;
     stated.add(claim);
     open.helpers++;
-    const named: BendLaw = { ...helper.law, name: helperName(stuck.law, found) };
+    const named: BendLaw = { ...helper.law, name: helperName(stuck.law, context) };
     const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
     for (const deeper of [false, true]) {
       const isFound = async (): Promise<boolean> => (await prove(context, tried)) === true || (deeper && (await prove(context, tried, true)) === true);
@@ -170,6 +164,6 @@ export async function help(context: Context, open: Unproven, helpers: Iterable<H
   return false;
 }
 
-/** `proofs` without the helper laws that no proof after them uses. */
-export const withoutUnused = (proofs: readonly FoundProof[]): readonly FoundProof[] =>
-  proofs.reduceRight<readonly FoundProof[]>((later, p) => (p.helps && !later.some((q) => q.how.uses.includes(provenName(p.law))) ? later : [p, ...later]), []);
+/** `proofs` without the helper laws that no proof after them uses, but for those stated for a law in `open`: the next search goes on from them. */
+export const withoutUnused = (proofs: readonly FoundProof[], open: ReadonlySet<BendLaw>): readonly FoundProof[] =>
+  proofs.reduceRight<readonly FoundProof[]>((later, p) => (p.helps && !open.has(p.helps) && !later.some((q) => q.how.uses.includes(provenName(p.law))) ? later : [p, ...later]), []);
