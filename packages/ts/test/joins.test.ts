@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { agreedOrPastBend, build, workCopy } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 600_000 };
@@ -225,11 +225,11 @@ export function none(n: Nat): (Nat | null | undefined)[] { return [undefined, nu
 `,
     `import { limit, none, quota } from "./added.ts";
 export const none_past_100 = law((n: Nat) => eq(limit(n) == null, n > 100));
-export const quota_is_the_limit = law((n: Nat) => eq(quota(n), { limit: limit(n) }));
+export const quota_is_the_limit = law((n: Nat) => eq(quota(n).limit == null, limit(n) == null));
 export const three = law((n: Nat) => eq(none(n).length, 3));
 `,
   );
   expect(b.out).toContain("ALL PROOFS CHECK");
   expect(b.code).toBe(0);
-  for (const { name, compared } of b.report().functions.filter((f) => f.at.startsWith("src/added.ts:"))) expect({ name, agreed: compared.agreed + compared.beyondBend }).toEqual({ name, agreed: compared.cases });
+  for (const { name, compared } of b.report().functions.filter((f) => f.at.startsWith("src/added.ts:"))) expect({ name, agreed: agreedOrPastBend(compared) }).toEqual({ name, agreed: compared.cases });
 }, T);

@@ -10,7 +10,7 @@ export type Action =
   | { type: "remove"; id: string };
 
 const ORDER = { todo: 0, doing: 1, done: 2 } as const;
-const NEXT: Record<Status, Status> = { todo: "doing", doing: "done", done: "done" };
+const NEXT: Readonly<Record<Status, Status>> = { todo: "doing", doing: "done", done: "done" };
 
 /** @bend-ts */
 export function reduce(board: Board, action: Action): Board {

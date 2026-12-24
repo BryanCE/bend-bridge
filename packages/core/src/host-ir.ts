@@ -337,7 +337,7 @@ export const innerOf = (k: K): K => (k.k === "maybe" ? k.inner : k);
 export const optionalOf = (inner: K): K => ({ k: "maybe", inner, style: "undefined" });
 
 /** The type of a value that is one of type `a` or one of type `b`, which differ at most in how they spell absent. Where only one is known, it is that one. */
-const eitherKind = (a: K | undefined, b: K | undefined): K | undefined => (a?.k === "maybe" && b?.k === "maybe" && a.style !== b.style ? { ...a, style: "nullish" } : (a ?? b));
+export const eitherKind = (a: K | undefined, b: K | undefined): K | undefined => (a?.k === "maybe" && b?.k === "maybe" && a.style !== b.style ? { ...a, style: "nullish" } : (a ?? b));
 
 /**
  * What {@link kindOf} can't read off a value: the type of a variable, of what a function returns and of a field, or a tuple's element by its {@link partName}.

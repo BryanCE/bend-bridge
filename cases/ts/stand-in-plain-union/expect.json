@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "pending and free are ruled out in the switch, so each needs a stand-in that is a string or a number; one that isn't wrapped as its case makes Bend refuse the file"
+}

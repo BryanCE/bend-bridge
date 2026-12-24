@@ -15,7 +15,8 @@ import { askAhead } from "./read/ahead.ts";
 import { overArray } from "./read/arrays.ts";
 import { declaredBy } from "./read/calls.ts";
 import { type Context, contextFor, type Found } from "./read/context.ts";
-import { lawCalls, readLaws } from "./read/laws.ts";
+import { lawCalls } from "./read/law-calls.ts";
+import { readLaws } from "./read/laws.ts";
 import { calculated, extreme, joinedText, operation } from "./read/operators.ts";
 import { reportRanges } from "./read/ranges.ts";
 import { isGeneric, selectTargets, signatureOf } from "./read/select.ts";
@@ -28,8 +29,8 @@ import type { AppFile, TsProject } from "./ts-project.ts";
 /** The JSDoc tag that selects one function for translation. */
 export const TARGET_TAG = "bend-ts";
 
-/** The tag where a doc comment can write it: first on its line. It is looked for in the text, so a syntax error around it doesn't hide it. */
-const WRITTEN_TAG = new RegExp(`^\\s*(?:/\\*\\*|\\*)\\s*@${TARGET_TAG}(?![\\w-])`, "m");
+/** The tag where a doc comment can write it: anywhere on a line of one. It is looked for in the text, so a syntax error around it doesn't hide it. */
+const WRITTEN_TAG = new RegExp(`^\\s*(?:/\\*\\*|\\*).*@${TARGET_TAG}(?![\\w-])`, "m");
 
 /** Whether the app asks bend-ts to read `file`: it is a laws file, `prove` lists it, or it tags a function. The files of the helpers those call are known only once they are read. */
 export const isAskedFor = (file: AppFile, prove: readonly ProveEntry[]): boolean => isLawsFile(file.fileName) || listed(prove, file.fileName) || WRITTEN_TAG.test(file.text);
@@ -45,7 +46,7 @@ export type DeclaredLaw = HostLaw & { readonly file: string };
 
 /** What the frontend read: the functions, the laws, and every problem. */
 export type Frontend = {
-  /** The functions the app selected, by a tag or a file. A generic one is here as its instances that a law is about, or as itself when nothing uses it. */
+  /** The functions the app selected, by a tag or a file. A generic one is here as its instances that a law is about, or as itself when there is none. */
   readonly targets: readonly Target[];
   /** The app functions those call, at any depth, that aren't selected themselves, and the instances of selected ones that only a translated function uses. */
   readonly helpers: readonly Target[];
@@ -56,6 +57,8 @@ export type Frontend = {
   readonly throwing: ReadonlySet<string>;
   /** Every law the app declares, a refused one too: a build depends on what each mentions, whether or not it could be read. */
   readonly lawExports: readonly Exported[];
+  /** The exports by which the app's own files pass the runtime's `law` on. */
+  readonly lawPassedOn: readonly Exported[];
   readonly problems: readonly Problem[];
 };
 
@@ -83,7 +86,10 @@ const rolesOf = ({ instances, helpers }: Pick<Context, "instances" | "helpers">,
     if (own) own.push(f);
     else ownOf.set(f.symbol.id, [f]);
   }
-  const targets = selected.flatMap((f) => ownOf.get(f.symbol.id)?.filter(isProven) ?? [f]);
+  const targets = selected.flatMap((f) => {
+    const proven = (ownOf.get(f.symbol.id) ?? []).filter(isProven);
+    return proven.length ? proven : [f];
+  });
   const called = [...helpers.values(), ...used.filter((f) => !isProven(f))];
   return { targets: targets.map((f) => f.target), helpers: called.map((f) => f.target) };
 };
@@ -104,12 +110,12 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
   });
   await selectTargets(cx, prove);
   const selected = [...cx.selected.values()];
-  const calls = await lawCalls(cx);
-  const lawExports = calls.flatMap(({ exported }) => exported ?? []);
+  const declared = await lawCalls(cx);
+  const lawExports = declared.calls.flatMap(({ exported }) => exported ?? []);
   // Every named type is known before a type written in place is named, so one of the same structure uses it.
   await kOf.expect([...selected.map(({ target: { file, declared } }) => ({ file, name: declared })), ...lawExports]);
   const plain = selected.filter((f) => !isGeneric(f));
-  await askAhead(cx, plain, calls);
+  await askAhead(cx, plain, declared.calls);
   for (const f of plain) await signatureOf(cx, f);
   const fns: HostFn[] = [];
   /** Read each of `functions`, and say how many there were. */
@@ -133,11 +139,11 @@ export async function readFunctions(project: TsProject, kOf: KindReader, decls: 
   };
   await readAll(plain);
   await readCalled();
-  const laws = await readLaws(cx, calls);
+  const laws = await readLaws(cx, declared);
   await readCalled();
   // From here a function that can throw is one that returns its outcome.
   const settled = withOutcomes(fns, laws, kOf.outcomes);
   cx.problems.push(...settled.problems);
   reportRanges(cx, settled.fns, settled.laws);
-  return { ...rolesOf(cx, selected, settled.laws), fns: settled.fns, laws: settled.laws, throwing: settled.throwing, lawExports, problems: cx.problems };
+  return { ...rolesOf(cx, selected, settled.laws), fns: settled.fns, laws: settled.laws, throwing: settled.throwing, lawExports, lawPassedOn: declared.passedOn, problems: cx.problems };
 }

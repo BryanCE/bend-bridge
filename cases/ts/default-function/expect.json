@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "own name",
+  "why": "The module exports the function only as `default`, so nothing can import it as `same`; it needs a refusal that says so, not a crash."
+}

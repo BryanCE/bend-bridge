@@ -1,18 +1,17 @@
 /**
  * A test of a `length` that only asks whether a string or an array is empty, and what it says of an array: that its first and last items are there, which a `!` after it relies on.
+ * A `!` relies the same way on `Object.hasOwn(record, key)`, which says that the record has a value at the key.
  *
  * @module
  */
 import { SyntaxKind } from "typescript/ast";
-import type { BinaryExpression, Expression, Node, NonNullExpression } from "typescript/ast";
+import type { BinaryExpression, Expression, Node } from "typescript/ast";
 import { isArrowFunction, isBinaryExpression, isCallExpression, isElementAccessExpression, isFunctionDeclaration, isNonNullExpression, isOptionalChain, isPropertyAccessExpression } from "typescript/ast/is";
 import { innerOf, optionalOf } from "@bend-bridge/core";
-import type { K, Stmt, Value } from "@bend-bridge/core";
-import { type Context, heldKind, hold, nameFor, NAT, type Operand, type Refusal, refuseForm, type Scope } from "./context.ts";
-import { openedIn, sameRead, whenPresent } from "./narrowing.ts";
-import { bare, fieldPathIn, methodIn, negativeIn, numberIn, onlyArgumentIn } from "./syntax.ts";
-
-export const NON_NULL: Refusal = { what: "a non-null assertion (`!`)", fix: "test xs.length > 0 (or the value against undefined) first" };
+import type { Stmt, Value } from "@bend-bridge/core";
+import { type Context, heldKind, hold, nameFor, NAT, type Operand, ownAskedIn, type Scope } from "./context.ts";
+import { openedIn, sameRead } from "./narrowing.ts";
+import { alternativesIn, bare, fieldPathIn, methodIn, negativeIn, numberIn, onlyArgumentIn } from "./syntax.ts";
 
 export type Comparison = "eq" | "ne" | "lt" | "le" | "gt" | "ge";
 
@@ -69,7 +68,7 @@ const isLastPosition = (e: Expression, array: Expression): boolean => {
 type EndRead = { readonly of: Expression; readonly end: "first" | "last" };
 
 /** The array, and which end of it, that `e` reads the item at: `xs[0]`, `xs.at(0)`, `xs[xs.length - 1]` or `xs.at(-1)`. Undefined for any other expression. */
-const endIn = (e: Expression): EndRead | undefined => {
+export const endIn = (e: Expression): EndRead | undefined => {
   const read = bare(e);
   const method = methodIn(read);
   const isAt = method?.name.text === "at" && !isOptionalChain(read);
@@ -82,13 +81,9 @@ const endIn = (e: Expression): EndRead | undefined => {
   return (isAt ? negativeIn(position) === -1 : isLastPosition(position, of)) ? { of, end: "last" } : undefined;
 };
 
-/** Whether anything after `test`, in the function or the callback around it, says by a `!` that `array` has an item at one of its ends. */
-const isReliedOn = (array: Expression, test: Node): boolean => {
-  const path = pathText(array);
-  const relies = (n: Node): true | undefined => {
-    const end = n.pos >= test.end && isNonNullExpression(n) ? endIn(n.expression) : undefined;
-    return end && pathText(end.of) === path ? true : n.forEachChild(relies);
-  };
+/** Whether anything after `test`, in the function or the callback around it, says by a `!` that what it reads is present, where that `isSought`. */
+const isReliedOn = (test: Node, isSought: (read: Expression) => boolean): boolean => {
+  const relies = (n: Node): true | undefined => (n.pos >= test.end && isNonNullExpression(n) && isSought(bare(n.expression)) ? true : n.forEachChild(relies));
   let around: Node = test;
   while (around.parent && !isArrowFunction(around) && !isFunctionDeclaration(around)) around = around.parent;
   return relies(around) ?? false;
@@ -98,12 +93,24 @@ const isReliedOn = (array: Expression, test: Node): boolean => {
 const reliedOnIn = async (cx: Context, e: Expression): Promise<{ readonly array: Expression; readonly tag: "none" | "some" } | undefined> => {
   const test = bare(e);
   const asked = isBinaryExpression(test) ? emptinessIn(test) : undefined;
-  if (!asked || !isReliedOn(asked.of, test) || !(await cx.checker.isArrayType(await cx.checker.getTypeAtLocation(asked.of)))) return undefined;
+  const path = asked && pathText(asked.of);
+  const isEnd = (read: Expression): boolean => { const end = endIn(read); return end !== undefined && pathText(end.of) === path; };
+  if (!asked || !isReliedOn(test, isEnd) || !(await cx.checker.isArrayType(await cx.checker.getTypeAtLocation(asked.of)))) return undefined;
   return { array: asked.of, tag: asked.by === "eq" ? "none" : "some" };
 };
 
+/** The test `Object.hasOwn(record, key)` that `e` is, or is the opposite of, where a `!` on `record[key]` after it relies on that, and the tag that the value there has where `e` is true; undefined for any other expression. */
+const ownReliedOnIn = async (cx: Context, e: Expression): Promise<{ readonly test: Expression; readonly tag: "none" | "some" } | undefined> => {
+  const [asked, ...others] = alternativesIn(e);
+  const own = asked && !others.length ? await ownAskedIn(cx, asked.e) : undefined;
+  if (!asked || !own) return undefined;
+  const [record, key] = [pathText(own.record), bare(own.key).getText()];
+  const isValue = (read: Expression): boolean => isElementAccessExpression(read) && pathText(read.expression) === record && bare(read.argumentExpression).getText() === key;
+  return isReliedOn(e, isValue) ? { test: asked.e, tag: asked.holds ? "some" : "none" } : undefined;
+};
+
 /** The first item of `list` as `scope` has it: read from there, or the variable that holds it. Undefined where the list isn't one that a name or a path of fields reads, or its items may be absent themselves, so an absent one says nothing of the length. */
-const firstOf = ({ value: list, k }: Operand, scope: Scope): Operand | undefined => {
+export const firstOf = ({ value: list, k }: Operand, scope: Scope): Operand | undefined => {
   if (k.k !== "array" || k.item.k === "maybe" || !sameRead(list, list)) return undefined;
   const { at } = list;
   const value = openedIn(scope, { v: "at", list, index: { v: "lit", k: NAT, value: 0, at }, at });
@@ -120,41 +127,43 @@ export const filledTest = async (cx: Context, e: BinaryExpression, scope: Scope)
   return first?.k.k === "maybe" ? { is: { v: "is", of: first.value, type: first.k, tags: [relied.tag], at: cx.where(e) } } : undefined;
 };
 
-/** Whether `e` tests an array for being empty where a `!` after it relies on that. */
-export const testsFilled = async (cx: Context, e: Expression): Promise<boolean> => (await reliedOnIn(cx, e)) !== undefined;
+/** Whether `e` tests that an array is empty, or that a record has a key, where a `!` after it relies on that. */
+export const testsFilled = async (cx: Context, e: Expression): Promise<boolean> => ((await reliedOnIn(cx, e)) ?? (await ownReliedOnIn(cx, e))) !== undefined;
 
-/** The variable that the list `v` is, or is a field of; undefined for any other list. */
-const rootOf = (v: Value): string | undefined => (v.v === "var" ? v.name : v.v === "field" || v.v === "item" ? rootOf(v.of) : undefined);
+/** The variables that a list, a record or a key `v` is read from: itself, or what it is a field of, and none for a literal. Undefined for any other value. */
+const rootsOf = (v: Value): readonly string[] | undefined => (v.v === "lit" ? [] : v.v === "var" ? [v.name] : v.v === "field" || v.v === "item" ? rootsOf(v.of) : undefined);
 
-/** The variable that holds the first item of the array that condition `e` tests for being empty, where a `!` after it relies on that: the statement that binds it before the test, and the scope that has it. Undefined for any other condition, and where a variable holds it already. */
-export const firstHeld = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly bound: Stmt; readonly scope: Scope } | undefined> => {
+/** The value that a test asks the presence of: that as a scope has it, the variables it is read `from`, and the tag it has where the test is true. */
+type Relied = { readonly read: Operand; readonly from: readonly string[]; readonly tag: "none" | "some" };
+
+/** What `e` tests the presence of, an array's first item or what a record has at a key, where a `!` after it relies on that; undefined for any other expression. */
+const presenceReliedOn = async (cx: Context, e: Expression, scope: Scope): Promise<Relied | undefined> => {
   const relied = await reliedOnIn(cx, e);
-  const list = relied && (await cx.read.operand(cx, relied.array, undefined, scope));
-  const first = list && firstOf(list, scope);
-  const of = list && rootOf(list.value);
-  if (first?.value.v !== "at" || of === undefined) return undefined;
-  const { value: read, k } = first;
+  if (relied) {
+    const list = await cx.read.operand(cx, relied.array, undefined, scope);
+    const [read, from] = [list && firstOf(list, scope), list && rootsOf(list.value)];
+    return read && from && { read, from, tag: relied.tag };
+  }
+  const own = await ownReliedOnIn(cx, e);
+  const test = own && (await cx.read.condition(cx, own.test, scope));
+  if (!own || test?.v !== "is") return undefined;
+  const { of, type: k } = test;
+  if (of.v === "var") return { read: { value: of, k }, from: [of.name], tag: own.tag };
+  const [map, key] = of.v === "lookup" ? [rootsOf(of.map), rootsOf(of.key)] : [];
+  return map && key && { read: { value: of, k }, from: [...map, ...key], tag: own.tag };
+};
+
+/** The variable that holds what condition `e` tests the presence of, an array's first item or what a record has at a key, where a `!` after it relies on that: the statement that binds it before the test, and the scope that has it. Undefined for any other condition, and where a variable holds it already. */
+export const firstHeld = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly bound: Stmt; readonly scope: Scope } | undefined> => {
+  const relied = await presenceReliedOn(cx, e, scope);
+  if (!relied || relied.read.value.v === "var") return undefined;
+  const { read: { value: read, k }, from: of } = relied;
   const { name, scope: held } = hold(scope, nameFor(innerOf(k)), { k, by: "const" });
   return { bound: { s: "let", name, k, value: read, at: cx.where(e) }, scope: { ...held, firsts: [...scope.firsts, { of, read, name }] } };
 };
 
-/** The variable that says by its presence what `e` tests, an array for being empty, and the tag that has where `e` is true; undefined for any other expression, and where no variable holds the first item. */
+/** The variable that says by its presence what `e` tests, an array for being empty or a record for having a key, and the tag that has where `e` is true; undefined for any other expression, and where no variable holds the value. */
 export const heldTest = async (cx: Context, e: Expression, scope: Scope): Promise<{ readonly on: string; readonly tag: "none" | "some" } | undefined> => {
-  const relied = scope.firsts.length ? await reliedOnIn(cx, e) : undefined;
-  const list = relied && (await cx.read.operand(cx, relied.array, undefined, scope));
-  const first = list && firstOf(list, scope);
-  return relied && first?.value.v === "var" && first.k.k === "maybe" ? { on: first.value.name, tag: relied.tag } : undefined;
-};
-
-/** `x!`: `x`, where a test around it or before it says that it is present. The last item of an array is present where the first is, so it is read with that one in its place where it would be absent, which it never is. */
-export const asserted = async (cx: Context, e: NonNullExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
-  const read = await cx.read.operand(cx, e.expression, want, scope);
-  if (!read) return undefined;
-  const { value, k } = read;
-  if (k.k !== "maybe") return value;
-  const end = endIn(e.expression);
-  const list = end && (await cx.read.operand(cx, end.of, undefined, scope));
-  const first = list && firstOf(list, scope);
-  if (!first || first.k.k === "maybe") return refuseForm(cx, e, NON_NULL);
-  return end.end === "first" ? first.value : whenPresent(cx, e, { value, k }, scope, (inner) => Promise.resolve({ some: inner.value, none: first.value }));
+  const relied = scope.firsts.length ? await presenceReliedOn(cx, e, scope) : undefined;
+  return relied?.read.value.v === "var" && relied.read.k.k === "maybe" ? { on: relied.read.value.name, tag: relied.tag } : undefined;
 };

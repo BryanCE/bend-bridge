@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The read uses the very key that Object.hasOwn tested; a refusal says to add the test that is already there."
+}

@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 boxed gives total 0, but the law is read as checked(n) === n, so a false law is proven"
+}

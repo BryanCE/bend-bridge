@@ -1,0 +1,4 @@
+{
+  "expect": "refuse",
+  "why": "The tagged statement declares `same` and `next`, and `next`, a function expression, is dropped with no message."
+}

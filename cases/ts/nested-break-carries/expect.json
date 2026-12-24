@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 an inner break leaves hit, the outer loop turns that to gone and breaks, and the switch returns 5; if either break is lost, gone is ruled out and the law is proven"
+}

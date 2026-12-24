@@ -13,14 +13,14 @@ import { textOf } from "./constants.ts";
 import { type Context, declOf, hold, kindName, nameFor, nameIn, NAT, numberOf, onlyArgument, type Operand, PASS_RESULT, refusedMethod, refuseForm, type Refusal, sameKind, type Scope } from "./context.ts";
 import { arrayReordered, type Reordering, reorderingSeen } from "./fresh.ts";
 import { itemAt, type Items, saidAbsent } from "./items.ts";
-import { valueAt } from "./maps.ts";
 import { BOOL, equality, INT, noComparison, pickedBy, related, STRING, unlike } from "./operators.ts";
-import { readOnce, sameRead, usedIn, whenPresent } from "./narrowing.ts";
+import { isRead, readOnce, sameRead, usedIn, whenPresent } from "./narrowing.ts";
 import { forPlace, isOpenable, lifted, natIn, noneOf, plainOnly, widened } from "./optional.ts";
+import { ownValueAt } from "./owned.ts";
 import { ordered } from "./sorting.ts";
 import { charactersOf, refuseByUnits, textsJoined } from "./strings.ts";
 import { bare, methodIn, negativeIn, numberIn, objectIn } from "./syntax.ts";
-import { isInside } from "./tested.ts";
+import { insideTest, isInside } from "./tested.ts";
 import { tupleIn, tupleIndexed } from "./tuples.ts";
 
 /** The array methods that read as an `over` of the same name. */
@@ -64,14 +64,6 @@ export const arraySpread: SpreadReader = async (cx, e, hint, scope) => {
   return k.k === "array" ? { value, k } : cx.refuse(e, `\`${e.getText()}\` is a ${kindName(k)}, and only an array or a string can be spread into an array`, "spread an array, or build one in TypeScript and pass it in");
 };
 
-/** The one item that `e` writes into an array of `k`s. TypeScript takes a union's value for one of its cases where it knows which it is, and Bend doesn't. */
-const itemIn = async (cx: Context, e: Expression, k: K, scope: Scope): Promise<Value | undefined> => {
-  const item = await cx.read.value(cx, e, k, scope);
-  const own = item && (await cx.read.kindOf(cx, item, e, scope));
-  if (!own || sameKind(cx, own, k)) return own && item;
-  return cx.refuse(e, `\`${e.getText()}\` is a ${kindName(own)}, and it is put in a ${kindName({ k: "array", item: k })}`, `give the array the type of its items, e.g. a typed local: \`const held: ${kindName({ k: "array", item: own })} = [...]\``);
-};
-
 /** The lists that `elements` write for an array of type `want`, in order: each spread array, which `spread` reads, and each run of items between them. */
 export const listsIn = async (cx: Context, elements: readonly Expression[], want: ArrayKind, scope: Scope, spread: SpreadReader): Promise<readonly Value[] | undefined> => {
   const parts: Value[] = [];
@@ -90,7 +82,7 @@ export const listsIn = async (cx: Context, elements: readonly Expression[], want
       endRun();
       parts.push(part);
     } else {
-      const item = await itemIn(cx, element, want.item, scope);
+      const item = await cx.read.value(cx, element, want.item, scope);
       if (!item) return undefined;
       run.push(item);
     }
@@ -145,7 +137,7 @@ const fromEnd = (cx: Context, read: Expression, items: Items, back: number): Ope
 
 /** What `e` reads of `of`, the value before its brackets: an array's or a tuple's item by position, or a `Record`'s value by key. */
 const partAt = async (cx: Context, e: ElementAccessExpression, { value: of, k }: Operand, scope: Scope): Promise<Operand | undefined> => {
-  if (k.k === "map" && k.style === "record") return valueAt(cx, e, of, k, e.argumentExpression, scope);
+  if (k.k === "map" && k.style === "record") return ownValueAt(cx, e, { value: of, k }, { record: e.expression, key: e.argumentExpression }, scope);
   const tuple = tupleIn(cx, k);
   if (tuple) return tupleIndexed(cx, e, of, tuple);
   if (k.k === "string" || declOf(cx, k)?.kind === "enum") return refuseByUnits(cx, e);
@@ -262,10 +254,10 @@ const replaced: MethodReader = async (cx, { e, of, scope }) => {
   if (!position || !written || more.length) return cx.refuse(e, `\`with\` takes a position and an item, and it is given ${e.arguments.length} argument(s)`, "write `xs.with(i, x)`");
   const items = await of();
   const from = items && (await positionIn(cx, position, scope));
-  const item = from && (await itemIn(cx, written, items.item, scope));
+  const item = from && (await cx.read.value(cx, written, items.item, scope));
   if (!item) return undefined;
   const array = objectIn(e);
-  const test = `${bare(position).getText()} < ${array.getText()}.length`;
+  const test = await insideTest(cx, array, position);
   if (!(await isInside(cx, e, array, position, scope))) return cx.refuse(e, `\`${e.getText()}\` throws where the array has no such position, and no test here says that it has`, scope.law === undefined ? `test it first: \`if (${test}) { ... }\`` : `say it in the law: \`implies(${test}, () => eq(...))\``);
   const at = cx.where(e);
   return withCut(cx, e, { ...items, list: uncopied(items.list) }, { from, count: { v: "lit", k: NAT, value: 1, at }, added: [{ v: "list", k: items.item, items: [item], at }] }, scope);
@@ -274,7 +266,7 @@ const replaced: MethodReader = async (cx, { e, of, scope }) => {
 /** `items`, each replaced by the one item that `e`, a call of `fill`, is given. */
 export const filledBy = async (cx: Context, e: CallExpression, { list, item: k }: Items, scope: Scope): Promise<Value | undefined> => {
   const given = onlyArgument(cx, e, "write `xs.fill(x)`, or build the array from its parts to fill only some of it");
-  const read = given && (await itemIn(cx, given, k, scope));
+  const read = given && (await cx.read.value(cx, given, k, scope));
   const at = cx.where(e);
   return read && readOnce(at, { value: read, k }, scope, ({ value: body }, inside) => ({ v: "over", how: "map", list, item: itemHeld(k, at, inside).name, k, to: k, body, at }), "filled");
 };
@@ -432,9 +424,15 @@ const seeking = (name: keyof typeof SEEKING): MethodReader => async (cx, { e, of
     const why = unlike(token, k, sought.k);
     return why ? cx.refuse(e, ...why) : { v: "is", of: sought.value, type: k, tags, at };
   }
-  const item = itemHeld(k, at, scope);
-  const body = await isSought(cx, e, token, { value: item, k }, sought, scope);
-  return body && { v: "over", how: SEEKING[name], list, item: item.name, k, body, at };
+  const look = ({ value: from }: Operand, here: Scope): Promise<Value | undefined> =>
+    readOnce(at, sought, here, async (once, inside) => {
+      const item = itemHeld(k, at, inside);
+      const body = await isSought(cx, e, token, { value: item, k }, once, inside);
+      return body && { v: "over", how: SEEKING[name], list: from, item: item.name, k, body, at };
+    });
+  const whole: Operand = { value: list, k: { k: "array", item: k } };
+  // JavaScript computes the array, then the argument, and only then looks at the items.
+  return isRead(sought.value) ? look(whole, scope) : readOnce(at, whole, scope, look);
 };
 
 /** The list that `argument` of a `concat` adds to an array of type `want`. */
@@ -493,14 +491,18 @@ const fromStart = (cx: Context, e: CallExpression, items: Items, found: Value, s
   }, "place");
 };
 
-/** A method that looks from an array's end: `look` in its items last first, and `placed`, where it finds a position, turns that into one from the start. */
+/** A method that looks from an array's end: `look` in its items last first, and `placed`, where it finds a position, turns that into one from the start by how many items there are. */
 const fromLast = (look: MethodReader, placed?: typeof fromStart): MethodReader => async (cx, call) => {
   const { e } = call;
   const read = await call.of();
   if (!read) return undefined;
-  const items: Items = { ...read, list: uncopied(read.list) };
-  const found = await look(cx, { ...call, of: () => Promise.resolve({ ...items, list: lastFirst(cx, e, items.list) }) });
-  return found && placed ? placed(cx, e, items, found, call.scope) : found;
+  const list = uncopied(read.list);
+  const found = (from: Value, scope: Scope): Promise<Value | undefined> => look(cx, { ...call, scope, of: () => Promise.resolve({ ...read, list: lastFirst(cx, e, from) }) });
+  if (!placed) return found(list, call.scope);
+  return readOnce(cx.where(e), { value: list, k: { k: "array", item: read.item } }, call.scope, async ({ value: once }, inside) => {
+    const place = await found(once, inside);
+    return place && placed(cx, e, { ...read, list: once }, place, inside);
+  });
 };
 
 /** `look`, whose callback can't take the item's position: that counts from the start, and in the items last first it would count from the end. */

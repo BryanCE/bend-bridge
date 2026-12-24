@@ -8,6 +8,7 @@
 import { API, flattenDiagnosticMessage } from "typescript/async";
 import type { NodeHandle, Program } from "typescript/async";
 import type { Node } from "typescript/ast";
+import type { FileSystemCallbacks } from "typescript/fs";
 import { dirname } from "node:path";
 import type { Problem } from "@bend-bridge/core";
 import { type Facts, factsOf } from "./facts.ts";
@@ -82,9 +83,10 @@ const placesIn = (program: Program, isAppFile: TsProject["isAppFile"]): Pick<TsP
  * Open a TS project, run `read` on it, and close it.
  * @param at a source file, for the project whose tsconfig contains it, or a tsconfig.json, for its own
  * @param tsc the TypeScript binary to read with (`projectTsc`); default: the one next to the typescript package bend-ts imports
+ * @param fs what TypeScript asks about the disk (`askedOf`); default: nothing, it asks the disk itself
  */
-export async function withProject<R>(at: string, tsc: string | undefined, read: (project: TsProject) => Promise<R>): Promise<R> {
-  const api = new API({ cwd: dirname(at), tsserverPath: tsc });
+export async function withProject<R>(at: string, tsc: string | undefined, read: (project: TsProject) => Promise<R>, fs?: FileSystemCallbacks): Promise<R> {
+  const api = new API({ cwd: dirname(at), tsserverPath: tsc, fs });
   try {
     const isConfig = at.endsWith(".json");
     const snapshot = await api.createSnapshot(isConfig ? { openProjects: [at] } : { openFiles: [at] });

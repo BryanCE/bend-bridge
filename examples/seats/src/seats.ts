@@ -4,7 +4,7 @@ export type Plan = "free" | "team" | "business";
 export type Account = { plan: Plan; seats: Nat; used: Nat; trial: boolean };
 export type Change = { kind: "upgrade"; to: Plan } | { kind: "addSeats"; count: Nat } | { kind: "release"; count: Nat };
 
-const LIMIT: Record<Plan, Nat> = { free: 3, team: 25, business: 500 };
+const LIMIT: Readonly<Record<Plan, Nat>> = { free: 3, team: 25, business: 500 };
 
 /** @bend-ts */
 export function limit(plan: Plan): Nat {

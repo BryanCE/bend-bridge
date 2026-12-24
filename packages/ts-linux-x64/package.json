@@ -2,7 +2,7 @@
   "name": "@bend-bridge/ts-linux-x64",
   "version": "0.1.0",
   "description": "The bend-ts CLI compiled ahead of time for Linux x64. @bend-bridge/ts installs and runs it; don't install it yourself.",
-  "license": "MIT",
+  "license": "MIT AND Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/BryanCE/bend-bridge.git",
@@ -15,7 +15,7 @@
   "os": ["linux"],
   "cpu": ["x64"],
   "libc": ["glibc"],
-  "files": ["bend-ts", "README.md", "LICENSE", "CHANGELOG.md"],
+  "files": ["bend-ts", "README.md", "LICENSE", "licenses", "CHANGELOG.md"],
   "publishConfig": {
     "access": "public"
   }

@@ -1,0 +1,4 @@
+{
+  "expect": "refuse",
+  "why": "This follows the fix that with-last-item is given, and set_last([], x) throws a RangeError: -1 < 0 is true and [] has no position -1."
+}

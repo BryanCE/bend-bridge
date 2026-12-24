@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Each arm that alone goes on is opened twice, once for its own and once with what follows, so 26 nested ifs take 2^26 steps and the build never ends"
+}

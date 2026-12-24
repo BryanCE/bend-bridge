@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the first round sets cur to a refund, though it was narrowed to a paid one before the loop, and the second returns 5; if what cur holds inside it keeps its old cases, the law is proven"
+}

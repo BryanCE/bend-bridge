@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { relative } from "node:path";
-import { bendFilesFrom } from "./bend-files.ts";
+import { filesBehind } from "./bend-files.ts";
 import type { Files } from "./workspace.ts";
 
 /** The hash of these parts, which can't be read as any other list of parts. */
@@ -15,6 +15,6 @@ export const digestOf = (parts: readonly unknown[]): string => createHash("sha25
 /** The hash of a file's text. A byte order mark at its start doesn't count: some readers drop it. */
 export const digestOfText = (text: string): string => createHash("sha256").update(text.replace(/^\uFEFF/, "")).digest("hex");
 
-/** The key of a step that runs Bend on `entry`: the text of it and of every file it imports, at any depth, each by its path from `root`, and `tools`, what else the result depends on (versions, options). */
-export const bendStepKey = (files: Pick<Files, "read">, entry: string, root: string, tools: readonly (string | boolean)[]): string =>
-  digestOf([tools, [...bendFilesFrom(files, entry)].map(([path, source]) => [relative(root, path), digestOfText(source)])]);
+/** The key of a step that runs Bend on `entry`: the text of every file behind it ({@link filesBehind}), each by its path from `root`, and `tools`, what else the result depends on (versions, options). */
+export const bendStepKey = (files: Pick<Files, "read" | "real">, entry: string, root: string, tools: readonly (string | boolean)[]): string =>
+  digestOf([tools, [...filesBehind(files, entry)].map(([path, source]) => [relative(root, path), digestOfText(source)])]);

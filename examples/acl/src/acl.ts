@@ -6,7 +6,7 @@ export type Member = { userId: string; role: Role; invitedBy?: string };
 export type Doc = { id: string; ownerId: string; members: Member[]; locked: boolean; publicRead: boolean };
 export type Entry = { at: Nat; userId: string; action: Action; allowed: boolean };
 
-const GRANTS: Record<Role, readonly Action[]> = {
+const GRANTS: Readonly<Record<Role, readonly Action[]>> = {
   viewer: ["read"],
   editor: ["read", "write"],
   owner: ["read", "write", "delete", "share"],

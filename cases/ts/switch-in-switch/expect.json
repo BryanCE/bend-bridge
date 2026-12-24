@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The inner switch has an arm for each case that gets there, so nothing falls through to free's clause; a refusal says a path has no return where TypeScript knows there is none"
+}

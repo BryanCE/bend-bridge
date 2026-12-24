@@ -7,19 +7,14 @@
 import { existsSync, realpathSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { textOf } from "@bend-bridge/core/host";
 
 /** Why `bend-ts build` can't start when the app's project has no TypeScript. */
 export const NO_TYPESCRIPT = "`bend-ts build` needs TypeScript 7.1 or newer in your project: npm i -D typescript@^7.1";
 
-/** The text of a source file, decoded as TypeScript does: UTF-16 where it starts with that byte order mark, else UTF-8. */
-const decoded = (bytes: Uint8Array): string => {
-  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" : bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
-  return new TextDecoder(encoding).decode(bytes);
-};
-
 /** Each of the source files `names`, in order, with its text. */
 export const readSources = (names: readonly string[]): Promise<readonly { readonly fileName: string; readonly text: string }[]> =>
-  Promise.all(names.map(async (fileName) => ({ fileName, text: decoded(await readFile(fileName)) })));
+  Promise.all(names.map(async (fileName) => ({ fileName, text: textOf(await readFile(fileName)) })));
 
 /** The `node_modules` folders Node looks in for a package imported from `dir`, nearest first. */
 function packageFolders(dir: string): readonly string[] {

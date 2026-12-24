@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The README accepts a list that is readonly by `as const`; here it is counted and looped over, with no place to give it a type."
+}

@@ -61,14 +61,14 @@ export function openBendChecker(input: CheckerInput): ProofChecker {
   const { files, bend, folder, limit } = input;
   const layout = layoutOf(input);
   const inTurn = atMost(checksAtOnce());
-  const check: ProofChecker["check"] = (law, body, proven) => inTurn(async (place): Promise<CheckAnswer> => {
+  const check: ProofChecker["check"] = (law, body, proven) => inTurn(async (): Promise<CheckAnswer> => {
     const attempt = layout.attempt(law, body, proven);
-    const at = join(folder, ATTEMPT_FILE.replace(/(?=\.bend$)/, `-${place}`));
+    const at = files.passing(join(folder, ATTEMPT_FILE));
     try {
       files.write(at, fileOf(attempt));
       const run = await bend([basename(at), "--check-only"], dirname(at), limit);
       if (run.isStopped) return RAN_OUT;
-      // Which place a check had is chance, so its answer doesn't say.
+      // The file's name is another in each check, so its answer doesn't say it.
       const output = run.out.replaceAll(basename(at), ATTEMPT_FILE);
       const outcome = readBendOutcome(output);
       if (run.ok && outcome.kind === "checks") return { kind: "accepted" };

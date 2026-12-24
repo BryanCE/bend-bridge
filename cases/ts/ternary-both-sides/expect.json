@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the inner ?: gives b, a refund, though cur was narrowed to a paid one; if one side of a ?: is left out of the cases, the law is proven"
+}

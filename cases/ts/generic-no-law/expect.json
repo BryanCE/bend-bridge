@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "first_of has no law",
+  "why": "`first_of` is tagged and no law calls it, which the README says fails the build; only has_first, which calls it, has laws."
+}

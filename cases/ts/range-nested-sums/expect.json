@@ -1,0 +1,5 @@
+{
+  "expect": "pass",
+  "says": "for every input where JavaScript holds",
+  "why": "The sum of products passes Number.MAX_SAFE_INTEGER, and the report must say the law holds only below that"
+}

@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the function gives a, but in Bend s reads the value v was set to later, so a false law is proven"
+}

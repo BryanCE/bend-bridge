@@ -26,8 +26,8 @@ Core code that reads a file or starts a program takes it as a parameter. The lin
 | Seam | Type | What fills it |
 |---|---|---|
 | Disk | `Files` | `nodeFiles`, or a map in memory in tests |
-| Installed Bend | `StartBend` | `startNodeBend`, or a stub in tests |
-| Checking a guess | `ProofChecker` | `openLoadedChecker`: Bend's own checker, loaded once in a worker thread. `openBendChecker`: one run of the installed `bend` a check. |
+| Installed Bend | `InstalledBend`: `run`, `version`, `baseNames` | `nodeBend`, or a stub in tests |
+| Checking a guess | `ProofChecker` | `openLoadedChecker`: Bend's own checker, loaded once in a worker thread, used when the installed Bend is the same version. `openBendChecker`: one run of the installed `bend` a check. |
 | Host language | `HostFn`, `HostLaw`, `TypeSet` | The TypeScript reader today. A second language reads into the same IR. |
 
 The checker seam exists because the two sides have different trust. The loaded checker answers in milliseconds
@@ -41,15 +41,19 @@ and gives hints. The installed Bend decides.
 3. **Translate** functions and laws to Bend.
 4. **Prove.** The last build's proofs are tried first, then the search looks for the rest. The installed Bend
    checks every proof in one file, with `--verdict` also by its kernel, which is itself proven in Lean.
-5. **Compile** the translation with Bend's own compiler, output untouched.
+5. **Compile** the translation with Bend's own compiler, output untouched. This runs beside the proving.
 6. **Compare** original, core's reading of it and compiled Bend on the same inputs, and try the laws on
    deliberately broken copies of each function. Then write the report and the lock.
 
 The Bend files are written before the proof, because Bend reads them. Files the app sees are written only after
 every proof and compile passed, and are put back if the comparison fails.
 
+The proofs found are saved even when a law stays open, so the next build searches only for the rest.
+
 A build with nothing changed ends before step 1. "Nothing" means every source file, every tsconfig in the
-chain, the package lock file, the config, the versions of Bend, TypeScript and bend-ts, and the hash of every output.
+chain, the package lock file, the config, the seed, the versions of Bend, TypeScript and bend-ts, and the hash of every
+output. Where something did change, proving and compiling still keep their last result when the Bend files they read are
+the same.
 
 ## What is trusted
 
@@ -83,6 +87,7 @@ unknown tag passed to compiled Bend runs the last branch in silence, which is wh
 |---|---|
 | Each form that is read, refused and lowered | `packages/*/test`, no Bend where none is needed |
 | Whole builds | `packages/ts/test/*.test.ts` on fresh copies of `examples/`, and every example in `examples.test.ts` |
+| Both checkers answer alike | `packages/core/test/checker/parity.test.ts`, on recorded checks of two examples |
 | Wrong translations | `translation-fuzz.test.ts` on a fixed seed, `bun bench/fuzz.ts` for long runs |
 | Codecs against hostile input | `fuzz.test.ts` |
 | Speed | `speed.test.ts` limits how often a build starts Bend. `bun run bench` measures every example, and `bun run bench:compare` fails when one got slower or lost a proof. |

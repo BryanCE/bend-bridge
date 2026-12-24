@@ -31,7 +31,7 @@ compares the translation with the original. `examples/access` is the test bed, a
   about one compares outcomes. The error's class and message are not read, and `try` is refused.
 - **Proof search.** core `findProofs` tries `{==}`, a split on one parameter, a split on two, and
   induction on a `Nat`, a list or one of the developer's own recursive types. Then it rewrites the goal
-  Bend prints with the proven lemmas in `packages/core/bend/` (`nat.bend`, `int.bend`, `string.bend`,
+  that is left with the proven lemmas in `packages/core/bend/` (`nat.bend`, `int.bend`, `string.bend`,
   `list.bend`, `map.bend`), with the project's
   own laws it has already proved, and with a law's own conditions. For a `for...of` loop or a counted
   loop it states and proves the helper law itself. When a goal is stuck on a condition it can't compute,
@@ -46,17 +46,38 @@ compares the translation with the original. `examples/access` is the test bed, a
   do. A goal that is only
   boolean algebra over stuck terms is closed by its truth table, and one that differs only in how a sum
   or product is grouped and ordered by a written chain of rewrites. It closes a case a law's condition
-  rules out by refuting the condition. A law Bend shows false in one case is reported as false, with the
-  case. Bend checks every candidate, and each found proof says how it was found. A rebuild checks each
-  law's proof from the last build first and searches only for the rest. The steps are one file each
-  under `packages/core/src/search/`.
-- **Proof files.** `laws-ts.bend` holds the open statements, `proofs-ts.bend` the found proofs, and
-  `check-ts.bend` is the entry the gate checks. The entry also imports the developer's optional
-  `bend/proofs.bend`.
+  rules out by refuting the condition. Each found proof says how it was found. The steps are one file each
+  under `packages/core/src/search/`, and the order they run in is `ROUNDS` in `passes.ts`.
+- **Checking a guess.** The search asks a `ProofChecker`. bend-bridge ships the checker of one Bend version
+  in `packages/core/vendor/bend` and loads it once, in a worker thread. It gives goals and refusals as data, and one check
+  of a proof with a `?TODO` in each open place gives every goal left. Where it has no answer, because a check
+  took over 60 seconds or ran out of stack, the installed Bend is asked. When another version of Bend is installed, the
+  search asks only that one, which is slower, and the build says so.
+- **What decides.** The installed Bend checks every found proof in one run at the end. A law the search calls
+  false is reported as false, with the case, only when the installed Bend refuses the same proof with the same two sides.
+  Otherwise the law stays open, and the build asks for a bug report. A check that was stopped proves nothing and refutes nothing.
+- **Proof files.** `laws-ts.bend` holds the open statements, with the helper laws the search stated.
+  `proofs-ts.bend` holds the found proofs, and `check-ts.bend` is the entry the gate checks. The entry also imports the
+  developer's optional `bend/proofs.bend`. All three are written even when a law stays open. The next build checks
+  the saved proofs first, all in one check, drops each one that no longer holds with those that use it, and searches only for the rest.
+- **Generated inputs.** Each law and each function runs on 200 inputs, or on every input where there are fewer. First come
+  the combinations of the parameters' top-level cases, then each case of each part inside them, then random rows. The
+  numbers and strings in the code that runs, and the numbers beside them, are among the cases and are drawn often, as a
+  comparison changes its answer there. A value is often drawn twice in one row, so two keys or two amounts are equal. A
+  number that bounds a loop is at most 64. No row comes twice. The seed is 1 unless `BEND_TS_SEED` names another, so
+  the same code gives the same build.
 - **Comparison.** The original TS runs against bend-ts's reading of it (the host IR) and against the
-  compiled translation, on every combination of the parameters' top-level cases, then on random inputs. A
+  compiled translation, on those inputs. A
   difference says whether the reader or the translator is wrong. An input past what compiled Bend holds
-  (2^48 - 1) is compared with the reading only.
+  (2^48 - 1) is compared with the reading only. Each law runs against its reading too, on its own inputs: whether its
+  conditions hold, and the value of each side. A law that holds and is read as another one stops the build, since the reading is what gets proven.
+- **Skipping work.** `bend-ts.lock.json` has a digest of everything a build could have looked at: every file TypeScript read,
+  every path it looked for, found or not, with where each link leads (TypeScript itself says what it asks), the names of all sources
+  in the project's folders, the package lock files, the developer's Bend files, the config, the seed, and the versions of Bend, TypeScript and bend-ts. When
+  that digest and every output are the same, a build ends at once, and so does `bend-ts check`. Else every step runs but two:
+  proving and compiling keep their result when the Bend files they read are the same. `--force` runs those too. When something
+  TypeScript asked about changed while the build read, no digest is written and the next build runs. A build also removes what the
+  last one wrote and it doesn't, and waits for another build of the same config.
 - **Report.** The build prints, and writes to `bend-ts.report.json`, each function's laws, how each was
   proven, the comparison counts, and the deliberate changes to the function that no law catches.
 
@@ -79,7 +100,7 @@ One way to do each thing. The build fails on anything else.
 5. **The app always runs the original function.** A law is claimed only where every number it computes
    stays exact in JavaScript, because `a < a + 1` is provable in Bend and false in JS at 2^53.
 6. **npm code is not proven.** A proven function takes a package's result as a parameter.
-7. **bend-ts finds the proofs** by computation, case splits, induction and rewriting, and commits them as
+7. **bend-ts finds the proofs** by computation, case splits, induction and rewriting, and writes them to
    generated files. When it is stuck it asks for a helper law. A handwritten Bend proof is the last resort.
 
 The evidence is in WebResearch/ (start with its README).
@@ -118,7 +139,7 @@ a comparison test.
 
 **What runs is what was checked**.
 - Every TS-side file is written only after every proof and compile passed.
-- The build writes the fingerprint (`bend-ts.lock.json`) and promotes the whole staged bundle. Still to
+- The build promotes the whole staged bundle, puts it back if the comparison fails, and writes `bend-ts.lock.json` last. Still to
   build: blocking the dependents of a refused target while unaffected targets keep their diagnostics. The
   last good bundle is kept for rollback, never as evidence about the current source.
 

@@ -6,10 +6,11 @@
  * @module
  */
 import { spawn } from "node:child_process";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { digestOf, nodeBend, nodeDisk, nodeFiles, type Disk, type Files } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
@@ -17,10 +18,11 @@ import { build, checkBuild, type BuildInput, type BuildResult, type CheckInput }
 import type { RunTs } from "./checks.ts";
 import { CONFIG_FILE, parseConfig } from "./config.ts";
 import { fileHashes, type HashOf } from "./file-hashes.ts";
-import { filesUnder, PASSING } from "./files-under.ts";
+import { filesUnder, sweep } from "./files-under.ts";
 import { hashesOf } from "./lock.ts";
 import { NO_TYPESCRIPT, projectTsc } from "./project-typescript.ts";
 import { traceOf } from "./trace.ts";
+import { takeTurn } from "./turn.ts";
 
 /** The seed of the property runs when BEND_TS_SEED names none. It is fixed, so the same input gives the same build. */
 const SEED = 1;
@@ -76,20 +78,46 @@ function seedFrom(text: string | undefined): number {
   return text !== undefined && /^\d+$/.test(text) ? Number(text) : SEED;
 }
 
-/** Where a project's file hashes are kept for its next build: with its installed packages, so git and TypeScript leave them alone. */
-const hashesFile = (packages: string, configPath: string): string => join(packages, ".cache", "bend-ts", `${digestOf([configPath])}.json`);
+/** Where bend-ts keeps what it notes of a config for its other builds: with the installed packages, so git and TypeScript leave it alone. The file's hashes end in `.json`, a build's turn in `.lock`. */
+const notesOn = (packages: string, configPath: string): string => join(packages, ".cache", "bend-ts", digestOf([configPath]));
+
+/** Whether an error of the system's has this code. */
+const isCode = (error: unknown, code: string): boolean => error instanceof Error && "code" in error && error.code === code;
+
+/** Whether the process `id` is there. One that belongs to another user is. */
+function isRunning(id: number): boolean {
+  try {
+    process.kill(id, 0);
+    return true;
+  } catch (error) {
+    return isCode(error, "EPERM");
+  }
+}
+
+/** Make the file `path`; false when one is there. Where no file can be made there, no build can tell another that it runs, so none waits. */
+function create(path: string, text: string): boolean {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, text, { flag: "wx" });
+    return true;
+  } catch (error) {
+    return !isCode(error, "EEXIST");
+  }
+}
 
 /**
- * The time now by the clock that stamps the files in `folder`: when a file written there now was changed. That clock need not be this
- * machine's. Undefined when no file can be written there.
+ * The time now by the clock that stamps the files in `folder`: when a file written there now, and removed, changed that folder. The
+ * folder changes later only when something else in it does. That clock need not be this machine's. Undefined when no file can be
+ * written there.
  */
-async function timeOn(files: Pick<Files, "write" | "remove">, disk: Pick<Disk, "stateOf">, folder: string): Promise<number | undefined> {
-  const path = join(folder, `${PASSING}time-${process.pid}`);
+async function timeOn(files: Pick<Files, "write" | "remove" | "passing">, disk: Pick<Disk, "changedAt">, folder: string): Promise<number | undefined> {
+  const path = files.passing(join(folder, "time"));
   try {
     files.write(path, "bend-ts reads the time from this file, and removes it\n");
-    const state = await disk.stateOf(path);
+    const made = await disk.changedAt(path);
     files.remove(path);
-    return state?.changed;
+    const left = await disk.changedAt(folder);
+    return made === undefined || left === undefined ? undefined : Math.max(made, left);
   } catch {
     return undefined;
   }
@@ -101,7 +129,7 @@ async function timeOn(files: Pick<Files, "write" | "remove">, disk: Pick<Disk, "
  * Afterwards the hashes it learned are kept, and with BEND_TS_TRACE set, what it asked of the disk is printed. With `isOnlyLooking`
  * it writes nothing, so it learns none.
  */
-async function inProject<Result>(named: string | undefined, { isForced, isOnlyLooking }: { readonly isForced: boolean; readonly isOnlyLooking: boolean }, use: (project: CheckInput) => Promise<Result>): Promise<Result> {
+async function inProject<Result>(named: string | undefined, { isForced, isOnlyLooking }: { readonly isForced: boolean; readonly isOnlyLooking: boolean }, use: (project: CheckInput, notes: string) => Promise<Result>): Promise<Result> {
   const trace = process.env.BEND_TS_TRACE ? traceOf(() => performance.now()) : undefined;
   const [realFiles, realDisk] = [nodeFiles(process.platform), nodeDisk()];
   const [files, disk] = trace ? [trace.files(realFiles), trace.disk(realDisk)] : [realFiles, realDisk];
@@ -113,7 +141,8 @@ async function inProject<Result>(named: string | undefined, { isForced, isOnlyLo
   const config = parseConfig(text ?? "{}", configPath);
   const found = projectTsc(path);
   if ("missing" in found) throw new BuildError(NO_TYPESCRIPT, found.missing);
-  const keptAt = hashesFile(found.packages, path);
+  const notes = notesOn(found.packages, path);
+  const keptAt = `${notes}.json`;
   const hashes = fileHashes(disk, isForced ? Promise.resolve(undefined) : disk.read(keptAt), async () => (isOnlyLooking ? undefined : timeOn(files, disk, dirname(path))));
   try {
     return await use({
@@ -128,7 +157,7 @@ async function inProject<Result>(named: string | undefined, { isForced, isOnlyLo
       typescript: fieldsOf(join(dirname(found.tsc), "..", "package.json")).version ?? found.tsc,
       pkg: { ...ownPackage(), digest: () => codeDigest(disk.list, hashes.now()) },
       seed: seedFrom(process.env.BEND_TS_SEED),
-    });
+    }, notes);
   } finally {
     const learned = hashes.learned();
     if (learned !== undefined) keep(files, keptAt, learned);
@@ -153,7 +182,14 @@ export type BuildOptions = Partial<Pick<BuildInput, "log" | "isForced">>;
 
 /** Build the project whose config is at `configPath`, by default the current folder's. Throws {@link BuildError} when the build stops. */
 export const buildProject = (configPath?: string, { log = () => undefined, isForced = false }: BuildOptions = {}): Promise<BuildResult> =>
-  inProject(configPath, { isForced, isOnlyLooking: false }, (project) => build({ ...project, runTs: tsRunner(), isForced, log }));
+  inProject(configPath, { isForced, isOnlyLooking: false }, (project, notes) => {
+    const { files, disk } = project;
+    const turn: BuildInput["turn"] = async (onWait) => {
+      await sweep(disk.list, files, [dirname(notes)], isRunning);
+      return takeTurn({ path: `${notes}.lock`, id: process.pid, create, files, isRunning, sleep }, onWait);
+    };
+    return build({ ...project, runTs: tsRunner(), turn, isRunning, isForced, log });
+  });
 
 /** One run of `exe` on `file`; undefined when there is no such program on PATH. */
 const runWith = (exe: string, file: string, cwd: string): Promise<Awaited<ReturnType<RunTs>> | undefined> =>
@@ -161,7 +197,7 @@ const runWith = (exe: string, file: string, cwd: string): Promise<Awaited<Return
     const child = spawn(exe, [file], { cwd, stdio: ["ignore", "pipe", "pipe"] });
     const printed = { stdout: "", stderr: "" };
     for (const stream of ["stdout", "stderr"] as const) child[stream].setEncoding("utf8").on("data", (text: string) => { printed[stream] += text; });
-    child.on("error", (error) => done("code" in error && error.code === "ENOENT" ? undefined : { ok: false, out: `${printed.stdout}${printed.stderr}\n${error.message}` }));
+    child.on("error", (error) => done(isCode(error, "ENOENT") ? undefined : { ok: false, out: `${printed.stdout}${printed.stderr}\n${error.message}` }));
     child.on("close", (status) => done({ ok: status === 0, out: printed.stdout + printed.stderr }));
   });
 

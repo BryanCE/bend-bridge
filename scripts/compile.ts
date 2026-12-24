@@ -15,7 +15,8 @@ if (!existsSync(pkgDir)) {
 // Every Bend file core ships: these folders are the list, so a new library is bundled by being there.
 const bendIn = (folder: string): readonly string[] => readdirSync(join(ROOT, folder)).filter((f) => f.endsWith(".bend")).flatMap((f) => ["--asset", `${folder}/${f}`]);
 const assets = ["packages/core/bend", "packages/core/vendor/bend"].flatMap(bendIn);
-// `bun compile` takes one entry and is short for this; the checker's thread is an entry of its own.
-const entries = ["packages/ts/src/cli.ts", "packages/core/src/checker/worker.ts"];
+// `bun compile` takes one entry and is short for this; the checker's thread is an entry of its own. The CLI holds core's
+// built files, and its checker starts the worker beside it, so the entry is the built one too.
+const entries = ["packages/ts/src/cli.ts", "packages/core/dist/checker/worker.js"];
 const r = spawnSync("bun", ["build", "--compile", "--aot", ...entries, ...assets, "--trim", "--outfile", join(pkgDir, "bend-ts")], { cwd: ROOT, stdio: "inherit" });
 process.exit(r.status ?? 1);

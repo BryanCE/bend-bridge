@@ -1,3 +1,6 @@
 # Bend and the generator expect LF; keep Windows checkouts from converting.
 * text=auto eol=lf
 *.tgz binary
+# Bend's own files, copied by scripts/vendor-bend.ts.
+packages/core/vendor/bend/bend.mjs linguist-vendored
+packages/core/vendor/bend/base.bend linguist-vendored

@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The table is a constant that is readonly at every depth, and `?? 0` covers the plans it leaves out, which TypeScript gives as undefined."
+}

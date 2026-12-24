@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "A value known to be present on one path must be opened again in code that paths where it is absent share"
+}

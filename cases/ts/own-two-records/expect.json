@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Both keys are tested with Object.hasOwn before either is read, so both reads find the record's own value."
+}

@@ -71,12 +71,12 @@ export function outputsFrom(files: Files, plan: Plan, types: TypeSet, translatio
     outputs.push(...moduleOutputs(paths.out, own, paths.module, compiled.translation, translation.bindings));
     log(`    -> ${show(own.gen)}: ${translation.bindings.map((b) => `${b.def} (${lawCount(b)})`).join(", ")}`);
   }
-  const ownLaws = laws === undefined ? undefined : { path: laws, source: files.read(laws) ?? "" };
+  const ownLaws = laws === undefined ? undefined : { path: files.real(laws), source: files.read(laws) ?? "" };
   for (const [i, m] of modules.entries()) {
     const js = compiled.modules[i] ?? "";
     log(`[5] compiling ${show(m.bend)} with Bend's own compiler`);
     log(`    -> ${show(m.mjs)}`);
-    const { bindings, skipped } = readBindings({ path: m.bend, source: files.read(m.bend) ?? "" }, ownLaws, js, types, bendTypes, files.identity);
+    const { bindings, skipped } = readBindings({ path: files.real(m.bend), source: files.read(m.bend) ?? "" }, ownLaws, js, types, bendTypes, files.identity);
     outputs.push(...moduleOutputs(m.out, m, m.bend, js, bindings));
     log(`    -> ${show(m.gen)}: ${bindings.map((b) => (b.laws.length ? `${b.def} (${lawCount(b)})` : b.def)).join(", ")}`);
     for (const s of skipped) log(`    not exported to TS: ${s.def}: ${s.why}`);

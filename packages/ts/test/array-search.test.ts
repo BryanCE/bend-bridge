@@ -87,7 +87,7 @@ describe("a search from the end", () => {
       ["Int", "[...ns].lastIndexOf(a)", fromStart(v("ns"), NAT, equal)],
       ["Int", "flags.lastIndexOf(true)", fromStart(v("flags"), BOOL, over("findIndex", reverse(v("flags")), "boolean", BOOL, v("boolean")))],
       ["Int", 'roles.lastIndexOf("owner")', fromStart(v("roles"), ROLE, over("findIndex", reverse(v("roles")), "role2", ROLE, isOwner))],
-      ["Int", "ns.filter((n) => n > 1).lastIndexOf(a)", fromStart(big, NAT, over("findIndex", reverse(big), "nat", NAT, op("nat.eq", v("nat"), v("a"))))],
+      ["Int", "ns.filter((n) => n > 1).lastIndexOf(a)", { v: "bind", name: "nat[]", k: { k: "array", item: NAT }, value: big, body: fromStart(v("nat[]"), NAT, over("findIndex", reverse(v("nat[]")), "nat", NAT, op("nat.eq", v("nat"), v("a")))) }],
     ]);
   }, T);
 });

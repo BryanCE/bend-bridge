@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the first round sets armed, the second fired, and the third returns 5; if true is ruled out for either flag, the law is proven"
+}

@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "free throws at the start, but at n = 123456 cur is set to free after that and 5 is returned; if the throw rules free out for good, nothing returns 5"
+}

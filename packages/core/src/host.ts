@@ -3,7 +3,8 @@
  *
  * - `Files` / `Disk` / `StartBend`: what the build steps need from the outside world
  * - `nodeFiles` / `nodeDisk` / `nodeBend`: the real disk and bend binary, for the composition root
- * - `bendFilesFrom` / `TRANSLATED_MARK`: which Bend files a file imports, and which bend-bridge wrote
+ * - `filesBehind` / `isOurs` / `TRANSLATED_MARK`: which files a Bend file rests on, and which bend-bridge wrote
+ * - `PASSING` / `writerOf`: the files a build writes for a moment, and which process writes one
  * - `digestOf` / `digestOfText` / `bendStepKey`: whether a build's or a step's inputs are as they were
  *
  * A command loads this at once, and the rest of the package only when there is something to build: nothing here may import the
@@ -11,8 +12,9 @@
  *
  * @module
  */
-export { bendFilesFrom, TRANSLATED_MARK } from "./bend-files.ts";
+export { filesBehind, isOurs, TRANSLATED_MARK } from "./bend-files.ts";
 export { BendNotFoundError, checksAtOnce, nodeBend, type BendPlace, type InstalledBend } from "./bend.ts";
-export { nodeDisk, nodeFiles } from "./node-files.ts";
+export { nodeDisk, nodeFiles, textOf } from "./node-files.ts";
+export { PASSING, writerOf } from "./passing-files.ts";
 export { bendStepKey, digestOf, digestOfText } from "./step-key.ts";
-export type { BendRun, Disk, Files, FileState, Folder, FolderEntry, StartBend } from "./workspace.ts";
+export type { BendRun, Disk, Files, FileState, Folder, FolderEntry, NameKind, StartBend } from "./workspace.ts";

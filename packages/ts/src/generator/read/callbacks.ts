@@ -4,15 +4,14 @@
  * @module
  */
 import { ModifierFlags, getCombinedModifierFlags } from "typescript/ast";
-import { SyntaxKind } from "typescript/ast";
 import type { ArrowFunction, BindingName, CallExpression, Expression, Identifier, Node } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBindingElement, isCallExpression, isIdentifier, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isShorthandPropertyAssignment, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isBindingElement, isCallExpression, isIdentifier, isParenthesizedExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isShorthandPropertyAssignment, isVariableDeclaration } from "typescript/ast/is";
 import type { K, Stmt } from "@bend-bridge/core";
 import { bind, type Context, type Held, hold, type Local, NAT, type Refusal, refuseForm, type Scope, symbolRead } from "./context.ts";
 import { reachOf } from "./fresh.ts";
-import { COMPOUND } from "./operators.ts";
 import { receivedInPlace } from "./patterns.ts";
-import { bare, methodIn, returnedBy, stepIn } from "./syntax.ts";
+import { bare, methodIn, returnedBy } from "./syntax.ts";
+import { assignedBy, namedIn, usesIn, variablesOf } from "./uses.ts";
 
 /** What a callback is given: an item of the array, the item's position, or the value a `reduce` has so far. */
 type Given = "item" | "index" | "running";
@@ -105,46 +104,28 @@ export const functionAmong = async (cx: Context, parts: readonly Expression[], s
   return undefined;
 };
 
-/** The variable that `n` gives a new value, whole. */
-const assignedBy = (n: Node): Identifier | undefined => {
-  const isSet = isBinaryExpression(n) && (n.operatorToken.kind === SyntaxKind.EqualsToken || COMPOUND.has(n.operatorToken.kind));
-  const target = isSet ? n.left : isPostfixUnaryExpression(n) || isPrefixUnaryExpression(n) ? stepIn(n)?.target : undefined;
-  const to = target && bare(target);
-  return to && isIdentifier(to) ? to : undefined;
-};
-
-/** Each identifier in `n` that `picks` finds in one of its nodes. */
-const identifiersIn = (n: Node, picks: (n: Node) => Identifier | undefined): readonly Identifier[] => {
-  const found: Identifier[] = [];
+/** Each place in `n` that gives a variable a new value, whole, by the name it gives it to. */
+const assignedIn = (n: Node): readonly Identifier[] => {
+  const targets: Identifier[] = [];
   const visit = (part: Node): void => {
-    const id = picks(part);
-    if (id) found.push(id);
+    targets.push(...assignedBy(part).map(bare).filter(isIdentifier));
     part.forEachChild(visit);
   };
   visit(n);
-  return found;
+  return targets;
 };
 
 /** The names that `to` binds. */
 const namesIn = (to: BindingName): readonly Identifier[] => (isIdentifier(to) ? [to] : [...to.elements].flatMap((element) => (isBindingElement(element) && element.name ? namesIn(element.name) : [])));
 
 /** How many times `body`, that of a function, reads the names that its parameter `to` binds. */
-export const timesRead = async (cx: Context, body: Node, to: BindingName): Promise<number> => {
-  const names = new Map<string, number | undefined>();
-  for (const id of namesIn(to)) names.set(id.text, (await cx.checker.getSymbolAtLocation(id))?.id);
-  let times = 0;
-  for (const id of identifiersIn(body, (n) => (isIdentifier(n) && names.has(n.text) ? n : undefined))) if ((await symbolRead(cx, id))?.id === names.get(id.text)) times++;
-  return times;
-};
+export const timesRead = async (cx: Context, body: Node, to: BindingName): Promise<number> => (await namedIn(cx, body, await variablesOf(cx, namesIn(to)))).length;
 
-/** A variable that the function `held` reads and that can be set between where that is declared and its use at `e`; undefined when there is none. */
+/** A variable that the function `held` uses, itself or by another local function, and that can be set between where that is declared and its use at `e`; undefined when there is none. */
 const setBefore = async (cx: Context, { arrow, declared }: Held, e: Expression): Promise<Identifier | undefined> => {
   const reach = reachOf(e, declared);
-  const read = new Map(identifiersIn(arrow.body, (n) => (isIdentifier(n) ? n : undefined)).map((id) => [id.text, id]));
-  for (const target of identifiersIn(declared.parent.parent.parent, assignedBy)) {
-    const id = target.pos >= declared.end && target.pos < reach ? read.get(target.text) : undefined;
-    if (id && (await symbolRead(cx, id))?.id === (await symbolRead(cx, target))?.id) return target;
-  }
+  for (const target of assignedIn(declared.parent.parent.parent))
+    if (target.pos >= declared.end && target.pos < reach && (await usesIn(cx, arrow.body, target)).length) return target;
   return undefined;
 };
 

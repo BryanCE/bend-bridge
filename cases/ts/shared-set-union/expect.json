@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Each path leaves another payment in cur, and the shared code must read the one its own path left"
+}

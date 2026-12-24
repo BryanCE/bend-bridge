@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "`continue` leaves the round where the key isn't the record's own, so the read after it is guarded."
+}

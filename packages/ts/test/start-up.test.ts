@@ -39,7 +39,7 @@ function loadedWith(first: string): readonly string[] {
 }
 
 /** What only a build with something to do needs: core's main entry, its translation, search and checker, and the steps with the reading of TypeScript. */
-const ONLY_TO_BUILD = /^packages\/core\/src\/(index|lower|search|checker|emit-|find-proof|run-host|mutate)|^packages\/ts\/src\/(runtime\/|generator\/(run-build|read|ts-project|translation|prove|checks|compile|emit|weak-laws|report)\b)/;
+const ONLY_TO_BUILD = /^packages\/core\/src\/(index|lower|search|checker|emit-|find-proof|run-host|run\/|compiler\/|mutate)|^packages\/ts\/src\/(runtime\/|generator\/(run-build|read|ts-project|translation|prove|checks|compile|emit|weak-laws|report)\b)/;
 
 describe("starting bend-ts", () => {
   test.each(["bin.ts", "cli.ts"])("%s loads nothing that only a build with something to do needs, and no other package", (first) => {

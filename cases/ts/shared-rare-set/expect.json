@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "The shared code past 64 copies ends in a switch that finds free only at n = 123456 and returns 5; if free is ruled out there, its stand-in 0 proves the law"
+}

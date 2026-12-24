@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "set after",
+  "why": "With stock {\"x!\": 1}, sku \"x\" and pick undefined, the test asks about \"x!\", then `??=` makes key() \"toString\", so JavaScript returns Object.prototype.toString and the law's 0 is false."
+}

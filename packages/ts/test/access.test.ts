@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { buildBeside, copyOf, edit, generated, workCopy } from "./helpers.ts";
+import { agreedOrPastBend, buildBeside, copyOf, edit, generated, workCopy } from "./helpers.ts";
 
 const T = { timeout: 600_000 };
 
@@ -58,8 +58,8 @@ describe("the access example", () => {
       expect(b.out).toContain(`\n${name} (${at})\n`);
       expect(compared.cases).toBeGreaterThan(0);
       expect({ name, reading: compared.reading }).toEqual({ name, reading: compared.cases });
-      // The translation can't run on inputs past compiled Bend's whole-number limit; it agrees on every other one.
-      expect({ name, compared: compared.agreed + compared.beyondBend }).toEqual({ name, compared: compared.cases });
+      // The translation can't run on inputs past compiled Bend's limits; it agrees on every other one.
+      expect({ name, compared: agreedOrPastBend(compared) }).toEqual({ name, compared: compared.cases });
       expect(compared.agreed).toBeGreaterThan(0);
     }
     const lines = b.out.split("\n").filter((l) => l.startsWith("  compared with "));

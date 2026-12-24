@@ -5,13 +5,13 @@ export type Item = { sku: string; qty: Nat };
 
 /** @bend-ts */
 export function inStock(stock: Stock, sku: string): boolean {
-  const have = stock[sku];
-  return have === undefined ? false : have > 0;
+  return Object.hasOwn(stock, sku) && stock[sku]! > 0;
 }
 
 /** @bend-ts */
 export function available(stock: Stock, item: Item): boolean {
-  return (stock[item.sku] ?? 0) >= item.qty;
+  const have = Object.hasOwn(stock, item.sku) ? stock[item.sku]! : 0;
+  return have >= item.qty;
 }
 
 /** @bend-ts */

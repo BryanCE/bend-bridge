@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the first round sets cur to a paid 7, and the second adds that 7; if paid is ruled out in the ?: because cur starts free, the stand-in 0 is carried on in the list and the law is proven"
+}

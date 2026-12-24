@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Valid TypeScript is refused because the copy goes by a name that is gone once u is set"
+}

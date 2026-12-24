@@ -7,10 +7,12 @@
 import { basename, join } from "node:path";
 import type { TypeSet } from "@bend-bridge/core";
 import type { Disk, Files } from "@bend-bridge/core/host";
+import { askedOf, type Asked } from "./asked.ts";
 import { BuildError, stopAt } from "./build-error.ts";
 import type { Plan } from "./plan.ts";
 import { isAskedFor, readFunctions, TARGET_TAG, type Frontend } from "./read-functions.ts";
 import { readTypes } from "./read-types.ts";
+import { lawOf, lawPassedOnBy } from "./read/law-calls.ts";
 import { leftOutFiles } from "./read/left-out.ts";
 import { errorsIn, withProject } from "./ts-project.ts";
 
@@ -22,8 +24,8 @@ export type AppReading = {
   readonly sources: readonly string[];
   /** The packages' files that declare a type those use. The lock has them, and nothing else about them matters. */
   readonly packageFiles: readonly string[];
-  /** What TypeScript read to say so: the config it used, when there is one, every file of the program, and the texts read: of the app's own files, and of those the config leaves out. */
-  readonly program: { readonly config: string | undefined; readonly files: readonly string[]; readonly texts: ReadonlyMap<string, string> };
+  /** What was read to say so: every file of the program, all that TypeScript asked of the disk, and the texts bend-ts read: of the app's own files, and of those the config leaves out. */
+  readonly program: { readonly files: readonly string[]; readonly asked: Asked; readonly texts: ReadonlyMap<string, string> };
 };
 
 /** What reading the app needs. `baseNames`, the names Bend's Base uses, may still be on its way while TypeScript opens. */
@@ -41,6 +43,7 @@ export async function readApp({ files, disk, plan, tsc, runtime, baseNames }: Ap
   baseNames.catch(() => undefined);
   const tsconfig = join(root, "tsconfig.json");
   if (typesFile === undefined && files.read(tsconfig) === undefined) throw new BuildError(`there is no tsconfig.json in ${root}, so bend-ts can't tell which files are your project's (nothing was written)`);
+  const { fs, asked } = askedOf();
   return withProject(typesFile ?? tsconfig, tsc, async (project) => {
     const stopAtErrors = async (names: readonly string[]): Promise<void> => {
       if (!strict) return;
@@ -49,24 +52,23 @@ export async function readApp({ files, disk, plan, tsc, runtime, baseNames }: Ap
     await stopAtErrors([...(typesFile === undefined ? [] : [typesFile]), ...project.appFiles.filter((f) => isAskedFor(f, prove)).map((f) => f.fileName)]);
     const reading = await readTypes(project, typesFile, new Set(await baseNames));
     const read = await readFunctions(project, reading.kOf, reading.decls, runtime, show, prove);
-    const leftOut = await leftOutFiles({ ...disk, identity: files.identity }, plan, project, { tag: TARGET_TAG, runtime });
+    const leftOut = await leftOutFiles({ ...disk, identity: files.identity }, plan, project, { tag: TARGET_TAG, laws: [lawOf(runtime), ...read.lawPassedOn.map(lawPassedOnBy)] });
     const frontend = { ...read, problems: [...read.problems, ...leftOut.problems] };
     await stopAtErrors(frontend.helpers.map(({ file }) => file));
     const types = reading.finish();
     const behind = await reading.filesBehind([...frontend.targets.map(({ file, declared }) => ({ file, name: declared })), ...frontend.lawExports]);
-    const { configFilePath } = project.program.getCompilerOptions();
     return {
       types,
       frontend,
       sources: [...behind.files],
       packageFiles: [...behind.packageFiles],
       program: {
-        config: typeof configFilePath === "string" ? configFilePath : undefined,
         files: await project.program.getSourceFileNames(),
+        asked: asked(),
         texts: new Map([...project.appFiles, ...leftOut.files].map((f) => [f.fileName, f.text])),
       },
     };
-  });
+  }, fs);
 }
 
 /** Stop at what the reading refused, and at an app that selects nothing. Throws {@link BuildError}. */

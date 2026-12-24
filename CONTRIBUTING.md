@@ -37,8 +37,8 @@ bun run compile    # bend-ts compiled ahead of time -> packages/ts-<platform>-<a
 A target is a package `packages/<lang>` that:
 1. reads the host language's types into core's `TypeSet` (with a `Problem` and a fix for
    everything that can't cross),
-2. calls core's `emitBend`, `proveLaws`, `compileModule` and `readBindings` with the `Files` and
-   `Bend` its composition root built (`nodeFiles`, `nodeBend`),
+2. calls core's `emitBend`, `searchProofs`, `proveLaws`, `compileModule` and `readBindings` with the `Files`
+   and the bend its composition root built (`nodeFiles`, `nodeBend`),
 3. emits host code for the codecs and bindings, plus a small runtime that checks values at
    the boundary.
 
@@ -50,6 +50,13 @@ Use `packages/ts` as the reference. Its tests show what a target must guarantee.
 - A test that only reads a build shares it. One that changes a built project takes `copyOf` it. `projectOf` makes a
   project of one source file and its laws. `buildBeside` lets the builds of a file run side by side.
 - A test of the reader or the translator uses `read.ts` and starts no build.
+
+## A new version of Bend
+
+core ships a copy of Bend's checker, for the proof search. When Bend releases a version, make the copy again
+from a checkout of its source: `bun scripts/vendor-bend.ts <checkout>`. Commit what it changes in
+`packages/core/vendor/bend` and `packages/core/src/checker/version.ts`. `packages/core/test/checker/parity.test.ts`
+compares the copy's answers with those of the installed Bend.
 
 ## Changes
 

@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the inner loop's last round leaves c for the outer loop's next round, which returns 5; if that is lost, c is ruled out there and the law is proven"
+}

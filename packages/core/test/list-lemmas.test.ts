@@ -46,7 +46,7 @@ describe("list.bend", () => {
   });
 
   test("goes beside the types, over an older one of bend-bridge's, never over the developer's own", () => {
-    const filesWith = (there: Record<string, string>): Files => ({ read: (p) => new Map(Object.entries({ [LIST_BEND_PATH]: source, ...there })).get(p), write: () => undefined, remove: () => undefined, identity: (p) => p });
+    const filesWith = (there: Record<string, string>): Files => ({ read: (p) => new Map(Object.entries({ [LIST_BEND_PATH]: source, ...there })).get(p), write: () => undefined, remove: () => undefined, identity: (p) => p, real: (p) => p, passing: (p) => p });
     const placed = (there: Record<string, string>) => libraryFile(filesWith(there), bendLibrary("lists"), "/app/bend/types.bend");
     for (const there of [{}, { "/app/bend/list.bend": "# bend-bridge List: older\n" }]) expect(placed(there)).toEqual({ path: "/app/bend/list.bend", text: source });
     expect(placed({ "/app/bend/list.bend": "type MyList:\n" })).toEqual({ path: "/app/bend/list.bend", taken: "a file of your own is there (bend-bridge's list.bend starts with `# bend-bridge List:`)" });

@@ -1,10 +1,10 @@
 /**
- * The one walk of a folder's files.
+ * The one walk of a folder's files, and which of them are sources of the app.
  *
  * @module
  */
 import { join } from "node:path";
-import type { Disk, Folder } from "@bend-bridge/core/host";
+import { PASSING, writerOf, type Disk, type Files, type Folder } from "@bend-bridge/core/host";
 import { CONFIG_FILE } from "./config.ts";
 import type { Plan } from "./plan.ts";
 
@@ -36,9 +36,6 @@ export async function filesUnder(list: Disk["list"], folder: string, isWanted: (
   return found.sort();
 }
 
-/** The start of the name of each file bend-ts writes for a moment and removes. */
-export const PASSING = ".bend-ts-";
-
 /** A TypeScript file that can hold a function to prove, or a law. */
 const TS_SOURCE = /(?<!\.d)\.[cm]?tsx?$/;
 
@@ -50,4 +47,15 @@ export async function sourcesOf(list: Disk["list"], { root, prove }: Pick<Plan, 
     ...prove.map(async ({ kind, path }) => (kind === "folder" ? filesUnder(list, path, isSource) : [])),
   ]);
   return [...new Set(found.flat())];
+}
+
+/** Remove from `folders` what a build that was killed left there: files that one writes for a moment, of a process that isn't running. */
+export async function sweep(list: Disk["list"], { remove }: Pick<Files, "remove">, folders: Iterable<string>, isRunning: (id: number) => boolean): Promise<void> {
+  const isLeft = (name: string): boolean => {
+    const writer = writerOf(name);
+    return name.startsWith(PASSING) && (writer === undefined || !isRunning(writer));
+  };
+  await Promise.all([...new Set(folders)].map(async (folder) => {
+    for (const { name, kind } of (await list(folder))?.entries ?? []) if (kind === "file" && isLeft(name)) remove(join(folder, name));
+  }));
 }

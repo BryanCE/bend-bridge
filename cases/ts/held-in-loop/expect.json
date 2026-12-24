@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "before is the item before x, but once prev is set it reads x or a name that is gone"
+}

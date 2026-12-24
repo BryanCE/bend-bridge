@@ -12,7 +12,6 @@ export { parseConfig, type Config } from "./config.ts";
 export { buildProject, checkProject, type BuildOptions } from "./project.ts";
 export { emitBindings, emitCodecs, type EmitOptions } from "./emit.ts";
 export { fileHashes, type FileHashes } from "./file-hashes.ts";
-export { LOCK_FILE } from "./lock.ts";
 export { readFunctions, TARGET_TAG } from "./read-functions.ts";
 export { readTypes } from "./read-types.ts";
 export { withProject } from "./ts-project.ts";

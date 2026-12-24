@@ -1,7 +1,7 @@
 // Which functions a build proves, and which laws it accepts: a tag or a "prove" entry selects,
 // what a selected function calls is read with it, a law lives beside its source, and every way to get it wrong names the place and the fix.
 import { describe, expect, test } from "bun:test";
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Frontend } from "../src/generator/read-functions.ts";
 import type { K } from "@bend-bridge/core";
@@ -95,9 +95,75 @@ describe("which functions are selected", () => {
     ]);
   }, T);
 
+  test("a tag on a const of several names is for each, and one that isn't an arrow function fails", async () => {
+    const { dir, payments } = withSettle("select-several");
+    appendFileSync(payments, "\n/** @bend-ts */\nexport const keep = (on: boolean): boolean => on,\n  other = function (on: boolean): boolean { return on; },\n  LIMIT = 5;\n");
+    const f = await readProject(dir);
+    expect(f.problems.map((p) => [p.where, p.problem])).toEqual(["other = function", "LIMIT = 5"].map((at) => [`src/payments.ts:${lineOf(payments, at)}`, "@bend-ts marks something that isn't a named function"]));
+    expect(names(f)).toEqual(["step", "keep"]);
+  }, T);
+
+  test("a tag counts in any of the doc comments above a function", async () => {
+    const { dir, payments } = withSettle("select-comments");
+    appendFileSync(payments, "\n/** @bend-ts */ /** Keeps it. */\nexport const keep = (on: boolean): boolean => on;\n/** Turns it. @bend-ts */\n/** Twice. */\nexport const turn = (on: boolean): boolean => !!on;\n");
+    const f = await readProject(dir);
+    expect(f.problems).toEqual([]);
+    expect(names(f)).toEqual(["step", "keep", "turn"]);
+  }, T);
+
+  test("a tag in a comment that is no doc comment of what follows fails, and one in prose or a string is only text", async () => {
+    const G = "export function g(on: boolean): boolean { return on; }";
+    const strays = [["block", `/* @bend-ts */ ${G}`, "/* @bend-ts */"], ["line", `// @bend-ts\n${G}`, "// @bend-ts"], ["inside", `export /** @bend-ts */ ${G.replace("export ", "")}`, "export /** @bend-ts */"], ["end", `${G}\n/** @bend-ts at the end */`, "@bend-ts at the end"]] as const;
+    for (const [name, text, at] of strays) {
+      const { dir, payments } = withSettle(`select-stray-${name}`);
+      appendFileSync(payments, `\nexport const SAID = "// @bend-ts", MORE = \`\n/** @bend-ts */\n\`;\n// Each @bend-ts function has a law.\n${text}\n`);
+      const found = readFileSync(payments, "utf8").lastIndexOf(at);
+      const line = readFileSync(payments, "utf8").slice(0, found).split("\n").length;
+      expect((await readProject(dir)).problems).toEqual([
+        { where: `src/payments.ts:${line}`, problem: "this @bend-ts is in no function's doc comment, so it selects nothing", fix: "write it in a doc comment right above the function: `/** @bend-ts */`" },
+      ]);
+    }
+  }, T);
+
+  test("a tag on a method, or on a function inside another, fails", async () => {
+    const { dir, payments } = withSettle("select-inside");
+    appendFileSync(payments, "\nexport class Till {\n  /** @bend-ts */\n  count(): number { return 1; }\n}\n");
+    expect((await readProject(dir)).problems.map((p) => [p.where, p.problem])).toEqual([[`src/payments.ts:${lineOf(payments, "count(): number")}`, "@bend-ts marks something that isn't a named function"]]);
+  }, T);
+
+  test("an exported function that a listed file writes in another form, or takes from another file, fails", async () => {
+    const forms: readonly (readonly [text: string, at: string, problem: string, fix: string])[] = [
+      ["export const g = function (n: number): number { return n; };", "g = function", 'g is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it isn\'t written in a form bend-ts reads', "write it as `export function g(...)`"],
+      ["export let g = (n: number): number => n;", "export let g", 'g is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it isn\'t written in a form bend-ts reads', "write it as `export function g(...)`"],
+      ["export default (n: number): number => n;", "export default", 'the default export is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it isn\'t written in a form bend-ts reads', "write it as `export function name(...)`"],
+      ["export default function g(n: number): number { return n; }", "export default function g", "g is exported only as default, and its laws need its own name", "export it as `g`"],
+      ["function g(n: number): number { return n; }\nexport default g;", "function g", "g is exported only as default, and its laws need its own name", "export it as `g`"],
+      ['export { other } from "./other.ts";', "export { other }", 'other is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it is declared in src/other.ts, where it isn\'t selected', 'list src/other.ts under "prove" too, or add @bend-ts above other there'],
+      ['export * from "./other.ts";', "export *", 'other is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it is declared in src/other.ts, where it isn\'t selected', 'list src/other.ts under "prove" too, or add @bend-ts above other there'],
+      ['export { isAbsolute } from "node:path";', "export { isAbsolute }", 'isAbsolute is a function that src/payments.ts exports, which "prove" in bend-ts.json lists, and it is declared in a package, where it isn\'t selected', 'export it from a file that "prove" doesn\'t list'],
+    ];
+    for (const [i, [text, at, problem, fix]] of forms.entries()) {
+      const { dir, payments } = withSettle(`select-form-${i}`);
+      untag(payments);
+      writeFileSync(join(dir, "src", "other.ts"), "export function other(n: number): number { return n; }\n");
+      appendFileSync(payments, `\n${text}\n`);
+      expect((await readProject(dir, ["src/payments.ts"])).problems).toEqual([{ where: `src/payments.ts:${lineOf(payments, at)}`, problem, fix }]);
+    }
+  }, T);
+
+  test("a listed file reads an arrow in parentheses, and one it exports from another selected file is proven there", async () => {
+    const { dir, payments } = withSettle("select-read-forms");
+    untag(payments);
+    writeFileSync(join(dir, "src", "other.ts"), 'import type { PaymentState } from "./types.ts";\n/** @bend-ts */\nexport function other(state: PaymentState): PaymentState { return state; }\n');
+    appendFileSync(payments, '\nexport const kept = ((state: PaymentState): PaymentState => state);\nexport { other } from "./other.ts";\n');
+    const f = await readProject(dir, ["src/payments.ts"]);
+    expect(f.problems).toEqual([]);
+    expect(names(f).toSorted()).toEqual(["kept", "other", "settle", "step"]);
+  }, T);
+
   test('a "prove" entry with no source file fails', async () => {
     const { dir } = withSettle("select-missing");
-    const missing = (path: string) => ({ where: "bend-ts.json", problem: `"prove" lists ${path}, and no source file is there`, fix: "fix the path, or remove the entry" });
+    const missing = (path: string) => ({ where: "bend-ts.json", problem: `"prove" lists ${path}, and no source file is there`, fix: "fix the path, include the file in tsconfig.json, or remove the entry" });
     expect((await readProject(dir, ["src/paymnts.ts", "src/billing/**"])).problems).toEqual([missing("src/paymnts.ts"), missing("src/billing/**")]);
   }, T);
 
@@ -274,24 +340,28 @@ describe("a generic function", () => {
     );
     const f = await readProject(dir);
     expect(f.problems).toEqual([]);
-    expect(idsOf(f.targets)).toEqual(["src/util.ts#opening"]);
-    // An instance of a selected function that no law is about is a helper too.
+    // No law is about `first`, which is selected, so it stands as itself, and translating refuses it. The instances a function uses are helpers.
+    expect(idsOf(f.targets)).toEqual(["src/util.ts#first", "src/util.ts#opening"]);
     expect(idsOf(f.helpers).toSorted()).toEqual(["src/util.ts#first<PaymentState>", "src/util.ts#first<string>", "src/util.ts#keep<PaymentState>", "src/util.ts#last<PaymentState>"]);
     const state: K = { k: "ref", name: "PaymentState" };
     expect(signatureOf(f, "last<PaymentState>")).toEqual([[{ k: "array", item: state }], maybe(state)]);
   }, T);
 
-  test("one that no law and no translated function uses is itself, with no law", async () => {
-    const { dir } = withUtil("generic-unused", FIRST, "");
-    const f = await readProject(dir);
-    expect(f.problems).toEqual([]);
-    expect(idsOf(f.targets)).toEqual(["src/util.ts#first"]);
-    expect(f.fns.map((x) => x.name)).toEqual(["step"]);
-    const set = await typesOf(join(dir, "src", "types.ts"), new Set());
-    const translated = translate(f, set);
-    expect(translated.ok ? [] : translated.problems).toEqual([
-      { where: "src/util.ts#first", problem: "first has no law, so nothing about it would be proven", fix: "write one in a laws file: `export const first_law = law((...) => eq(first(...), ...))`" },
-    ]);
+  test("one that no law uses is itself, with no law, whether or not a translated function uses it", async () => {
+    const HAS = "/** @bend-ts */\nexport const has_first = (names: string[]): boolean => first(names) !== undefined;\n";
+    const HAS_LAW = 'import { has_first } from "./util.ts";\nexport const none = law(() => eq(has_first([]), false));\n';
+    for (const [name, more, laws, read] of [["generic-unused", "", "", ["step"]], ["generic-used", HAS, HAS_LAW, ["step", "has_first", "first<string>"]]] as const) {
+      const { dir } = withUtil(name, FIRST + more, laws);
+      const f = await readProject(dir);
+      expect(f.problems).toEqual([]);
+      expect(idsOf(f.targets)).toContain("src/util.ts#first");
+      expect(f.fns.map((x) => x.name)).toEqual([...read]);
+      const set = await typesOf(join(dir, "src", "types.ts"), new Set());
+      const translated = translate(f, set);
+      expect(translated.ok ? [] : translated.problems).toEqual([
+        { where: "src/util.ts#first", problem: "first has no law, so nothing about it would be proven", fix: "write one in a laws file: `export const first_law = law((...) => eq(first(...), ...))`" },
+      ]);
+    }
   }, T);
 
   test("each instance has a def name no other function has", async () => {
@@ -365,6 +435,109 @@ describe("which laws are accepted", () => {
     ]);
   }, T);
 });
+
+describe("laws in every form", () => {
+  const IMPORTS = 'import { eq, implies, law, throws, type Nat } from "@bend-bridge/ts";\nimport { twice } from "./num.ts";\n';
+  /** What a laws file that ends in `text` gives, beside the function it is about. */
+  const lawsOf = async (name: string, text: string, imports = IMPORTS): Promise<Frontend> => {
+    const { dir } = withSettle(name);
+    writeFileSync(join(dir, "src", "num.ts"), 'import type { Nat } from "@bend-bridge/ts";\n/** @bend-ts */\nexport function twice(n: Nat): Nat { return n * 2; }\n');
+    writeFileSync(join(dir, "src", "kit.ts"), 'export { law as claim } from "@bend-bridge/ts";\n');
+    writeFileSync(join(dir, "src", "num.laws.ts"), `${imports}${text}\n`);
+    return readProject(dir);
+  };
+
+  test("in parentheses, through the package's namespace, by another name, and through another module", async () => {
+    const forms: readonly (readonly [text: string, imports?: string])[] = [
+      ["export const found = (law(((n: Nat) => (eq(twice(n), n * 2)))));"],
+      ["export const found = B.law((n: B.Nat) => B.implies(n > 1, () => B.eq(twice(n), n * 2)));", 'import * as B from "@bend-bridge/ts";\nimport { twice } from "./num.ts";\n'],
+      ["const claim = law;\nconst same = eq;\nexport const found = claim((n: Nat) => same(twice(n), n * 2));"],
+      ["export const found = claim((n: Nat) => eq(twice(n), n * 2));", 'import { eq, type Nat } from "@bend-bridge/ts";\nimport { claim } from "./kit.ts";\nimport { twice } from "./num.ts";\n'],
+    ];
+    for (const [i, [text, imports]] of forms.entries()) {
+      const f = await lawsOf(`law-form-${i}`, text, imports);
+      expect(f.problems).toEqual([]);
+      expect(f.laws.map((l) => l.name)).toContain("found");
+    }
+  }, T);
+
+  test("any other call that makes a law is refused where it is, and so is any other use of `law`", async () => {
+    const UNNAMED = ["a law must be exported under its own name", "write `export const law_name = law(...)`"];
+    const FIX = "write `export const law_name = law((a: Nat) => eq(lhs, rhs))`";
+    const asValue = (text: string) => [`\`${text}\` is used here as a value, and bend-ts reads a law only where \`law\` itself is called`, FIX];
+    const MAPPED = "export const all = [(n: Nat) => eq(twice(n), n)]";
+    const forms: readonly (readonly [text: string, ...at: (readonly [text: string, advice: readonly string[]])[]])[] = [
+      ["export default law((n: Nat) => eq(twice(n), n));", ["export default", UNNAMED]],
+      ["export const all = { wrong: law((n: Nat) => eq(twice(n), n)) };", ["wrong:", UNNAMED]],
+      ["export const all = [law((n: Nat) => eq(twice(n), n))];", ["all = [", UNNAMED]],
+      [`${MAPPED}.map(law);`, ["all = [", asValue("law")]],
+      [`const claim = law;\n${MAPPED}.map(claim);`, ["all = [", asValue("claim")]],
+      [`import * as B from "@bend-bridge/ts";\n${MAPPED}.map(B["law"]);`, ["all = [", asValue('B["law"]')]],
+      [`const make = (by: typeof law): unknown => by;\nexport const made = make(law);`, ["made = make", asValue("law")]],
+      ["const held = { law };\nexport const wrong = held.law((n: Nat) => eq(twice(n), n));", ["export const wrong", ["`held.law` makes a law, and bend-ts reads a law only where `law` itself is called", "write `export const law_name = law((a: Nat) => eq(lhs, rhs))`"]], ["const held", asValue("law")]],
+    ];
+    for (const [i, [text, ...found]] of forms.entries()) {
+      const f = await lawsOf(`law-other-${i}`, text);
+      const lineOfPart = (at: string): number => `${IMPORTS}${text}`.split(at)[0]!.split("\n").length;
+      expect(f.problems.map((p) => [p.where, p.problem, p.fix])).toEqual(found.map(([at, advice]) => [`src/num.laws.ts:${lineOfPart(at)}`, ...advice]));
+    }
+  }, T);
+
+  test("two laws of one name, in two files, are refused with both places", async () => {
+    const { dir } = withSettle("law-twice");
+    for (const file of ["one", "two"]) {
+      writeFileSync(join(dir, "src", `${file}.ts`), `/** @bend-ts */\nexport const ${file} = (on: boolean): boolean => on;\n`);
+      writeFileSync(join(dir, "src", `${file}.laws.ts`), `import { eq, law } from "@bend-bridge/ts";\nimport { ${file} } from "./${file}.ts";\nexport const keeps_true = law(() => eq(${file}(true), true));\n`);
+    }
+    expect((await readProject(dir)).problems).toEqual([
+      { where: "src/two.laws.ts:3", problem: "law keeps_true is declared in src/one.laws.ts:3 too", fix: "give each law a name of its own: all of them go in one Bend file" },
+    ]);
+  }, T);
+});
+
+test("eq of values that hold something that can be null or undefined is refused, at any depth", async () => {
+  const { dir } = withSettle("law-both-absent");
+  const types = [["string | null | undefined", "undefined"], ["Note", "{}"], ["(string | null | undefined)[]", "[null]"], ["Record<string, string | null | undefined>", "{ a: null }"], ["Pair", '["a", null]'], ["Tree", "{ under: [] }"]] as const;
+  writeFileSync(
+    join(dir, "src", "notes.ts"),
+    `import type { Nat } from "@bend-bridge/ts";\nexport interface Note { text?: string | null }\nexport type Pair = [string, string | null | undefined];\nexport interface Tree { note?: Note; under: Tree[] }\n${types.map(([type, value], i) => `/** @bend-ts */\nexport function f${i}(n: Nat): ${type} { return ${value}; }\n`).join("")}`,
+  );
+  writeFileSync(join(dir, "src", "notes.laws.ts"), `import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { ${types.map((_, i) => `f${i}`).join(", ")} } from "./notes.ts";\n${types.map((_, i) => `export const same_${i} = law((n: Nat) => eq(f${i}(n), f${i}(0)));\n`).join("")}`);
+  const { problems } = await readProject(dir);
+  expect(problems.map((p) => p.where)).toEqual(types.map((_, i) => `src/notes.laws.ts:${i + 3}`));
+  for (const { problem, fix } of problems) {
+    expect(problem).toMatch(/^eq compares a .*, and Bend has one absent value for null and undefined$/);
+    expect(fix).toBe("let the type have only one of null and undefined, or compare the parts that are never absent");
+  }
+}, T);
+
+/** What `readProject` asks TypeScript: how many messages, and how many whole files. TypeScript's client writes its counts to the folder this names as it closes. */
+const asked = async (dir: string): Promise<{ readonly messages: number; readonly files: number }> => {
+  const into = join(dir, "timing");
+  rmSync(into, { recursive: true, force: true });
+  mkdirSync(into);
+  process.env.TS_API_TIMING_DIR = into;
+  try {
+    await readProject(dir);
+  } finally {
+    delete process.env.TS_API_TIMING_DIR;
+  }
+  const [dump, ...more] = readdirSync(into);
+  if (dump === undefined || more.length) throw new Error(`expected one session's counts, found ${more.length + (dump ? 1 : 0)}`);
+  const { timing } = JSON.parse(readFileSync(join(into, dump), "utf8")) as { timing: { totals: { requestCount: number; sourceFilesFetched: number } } };
+  return { messages: timing.totals.requestCount, files: timing.totals.sourceFilesFetched };
+};
+
+test("files with nothing to prove cost no questions, and a function with a law costs few", async () => {
+  const { dir, payments } = withSettle("select-asked");
+  const before = await asked(dir);
+  for (let i = 0; i < 60; i++) writeFileSync(join(dir, "src", `other${i}.ts`), `export function other${i}(n: number): number { return n + ${i}; }\n`);
+  expect(await asked(dir)).toEqual(before);
+  const more = Array.from({ length: 10 }, (_, i) => i);
+  appendFileSync(payments, more.map((i) => `\n/** @bend-ts */\nexport function more${i}(on: boolean): boolean { return !on; }\n`).join(""));
+  appendFileSync(join(dir, "src", "payments.laws.ts"), `\nimport { ${more.map((i) => `more${i}`).join(", ")} } from "./payments.ts";\n${more.map((i) => `export const flips${i} = law((on: boolean) => eq(more${i}(on), !on));\n`).join("")}`);
+  expect((await asked(dir)).messages - before.messages).toBeLessThan(20);
+}, T);
 
 describe('"prove" patterns', () => {
   test("a star anywhere but a final /** is a problem", () => {

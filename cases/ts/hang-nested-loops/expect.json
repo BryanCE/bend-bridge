@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The walk goes through each loop 6 times until nothing changes, and through every loop inside it from the start each time, so 9 nested loops take 6^9 walks and the build never ends"
+}

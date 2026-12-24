@@ -4,10 +4,15 @@
  * @module
  */
 import { NodeFlags, SyntaxKind } from "typescript/ast";
-import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, Statement, TypeNode, VariableDeclarationList, WhileStatement } from "typescript/ast";
+import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, ObjectLiteralElementLike, PropertyAccessExpression, SourceFile, Statement, TypeNode, VariableDeclarationList, WhileStatement } from "typescript/ast";
 import { isArrayBindingPattern, isArrayLiteralExpression, isArrowFunction, isAsExpression, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isConstTypeReference, isContinueStatement, isElementAccessExpression, isExportDeclaration, isExpressionStatement, isForOfStatement, isForStatement, isFunctionDeclaration, isIdentifier, isImportDeclaration, isNoSubstitutionTemplateLiteral, isNumericLiteral, isObjectLiteralExpression, isOptionalChain, isParenthesizedExpression, isPostfixUnaryExpression, isPrefixUnaryExpression, isPropertyAccessExpression, isPropertyAssignment, isReturnStatement, isSatisfiesExpression, isShorthandPropertyAssignment, isStringLiteral, isSwitchStatement, isTypeOfExpression, isVariableDeclarationList, isWhileStatement } from "typescript/ast/is";
 
-export const isExported = (st: Statement): boolean => st.getModifiers()?.some((m) => m.kind === SyntaxKind.ExportKeyword) ?? false;
+const hasModifier = (st: Statement, kind: SyntaxKind): boolean => st.getModifiers()?.some((m) => m.kind === kind) ?? false;
+
+export const isExported = (st: Statement): boolean => hasModifier(st, SyntaxKind.ExportKeyword);
+
+/** Whether `st` is written `export default`, so what it declares is exported under no name of its own. */
+export const isDefault = (st: Statement): boolean => hasModifier(st, SyntaxKind.DefaultKeyword);
 
 /** How a list declares its names; undefined for `var` and `using`, which bend-ts refuses. */
 export const declaredBy = ({ flags }: VariableDeclarationList): "const" | "let" | undefined => (flags & NodeFlags.Using ? undefined : flags & NodeFlags.Const ? "const" : flags & NodeFlags.Let ? "let" : undefined);
@@ -295,6 +300,40 @@ export const moduleNamedAt = (part: Node): string | undefined => {
   for (let n: Node | undefined = part; n; n = n.parent)
     if (isImportDeclaration(n) || isExportDeclaration(n)) return n.moduleSpecifier && isStringLiteral(n.moduleSpecifier) ? n.moduleSpecifier.text : undefined;
   return undefined;
+};
+
+/** The position `at` in `file`, as messages show it: the file, as `show` has it, and the line. */
+export const placeAt = (file: SourceFile, at: number, show: (file: string) => string): string => `${show(file.fileName)}:${file.getLineAndCharacterOfPosition(at).line + 1}`;
+
+/** Where `n` starts, as messages show it ({@link placeAt}). */
+export const placeOf = (n: Node, show: (file: string) => string): string => placeAt(n.getSourceFile(), n.getStart(), show);
+
+/** Whether `n` itself has a doc comment with the tag `tag`. */
+export const isTagged = (n: Node, tag: string): boolean => n.jsDoc?.some(({ tags }) => tags?.some((t) => t.tagName.text === tag)) ?? false;
+
+/** What writes text, where a `//` or a `/*` starts no comment. */
+const TEXT: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.StringLiteral, SyntaxKind.NoSubstitutionTemplateLiteral, SyntaxKind.TemplateHead, SyntaxKind.TemplateMiddle, SyntaxKind.TemplateTail, SyntaxKind.RegularExpressionLiteral, SyntaxKind.JsxText,
+]);
+
+/** Whether the position `at`, in `n`, is in a text the code writes. */
+const isInText = (n: Node, at: number): boolean => {
+  const part = n.forEachChild((child) => (child.getStart() <= at && at < child.end ? child : undefined));
+  return part ? isInText(part, at) : TEXT.has(n.kind);
+};
+
+/** Where a comment of `file` starts a line with the tag `tag` and TypeScript reads no tag for what the file declares: a plain comment, or a doc comment with nothing under it. */
+export const strayTags = (file: SourceFile, tag: string): readonly number[] => {
+  const mark = `@${tag}`;
+  const written = [...file.text.matchAll(new RegExp(`(?:^[ \\t]*\\*?|//+|/\\*+)[ \\t]*${mark}(?![\\w/-])`, "gm"))].map(({ index, 0: { length } }) => index + length - mark.length);
+  if (!written.length) return [];
+  const read = new Set<number>();
+  const visit = (n: Node): void => {
+    for (const { tags } of n.jsDoc ?? []) for (const each of tags ?? []) read.add(each.pos);
+    n.forEachChild(visit);
+  };
+  file.statements.forEach(visit);
+  return written.filter((at) => !read.has(at) && !isInText(file, at));
 };
 
 /** A declaration's doc comment as lines, without its `@` tags. */

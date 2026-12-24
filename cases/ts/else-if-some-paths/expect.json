@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Each path returns early for other cases, so all four reach the switch; if the cases one path returned for are ruled out for the others, these sums are wrong"
+}

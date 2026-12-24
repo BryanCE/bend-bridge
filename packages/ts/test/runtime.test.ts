@@ -159,6 +159,16 @@ describe("maps", () => {
     expect(Object.getPrototypeOf(out)).toBe(Object.prototype);
   });
 
+  test("a key named as something every object inherits crosses both ways, and isn't there when the record has none", () => {
+    const m = rt.record_map(rt.nat(), build);
+    const named: [string, number][] = [["__proto__", 1], ["toString", 2], ["constructor", 3], ["hasOwnProperty", 4]];
+    for (const entries of [named, ...named.map((entry) => [entry])]) {
+      const back = m.fromBend(m.toBend(Object.fromEntries(entries)));
+      expect(new Map(Object.entries(back))).toEqual(new Map(entries));
+    }
+    expect(Object.keys(m.fromBend(m.toBend({})))).toEqual([]);
+  });
+
   test("Map <-> Bend Map comes back as a Map", () => {
     const m = rt.js_map(rt.nat(), build);
     const back = m.fromBend(m.toBend(new Map([["a", 1]])));

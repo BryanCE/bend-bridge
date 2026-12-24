@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Past 64 copies the last switches are shared, one path leaves cur free where the rest leave it as a, and free is ruled out for a alone; a stand-in or another path's case shows as a wrong sum"
+}

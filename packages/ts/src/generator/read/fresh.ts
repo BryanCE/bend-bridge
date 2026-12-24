@@ -4,10 +4,11 @@
  * @module
  */
 import type { Expression, Identifier, Node, ObjectLiteralExpression, PropertyAccessExpression, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isIdentifier, isNewExpression, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
+import { isArrayLiteralExpression, isArrowFunction, isCallExpression, isConditionalExpression, isElementAccessExpression, isForOfStatement, isIdentifier, isNewExpression, isNonNullExpression, isObjectLiteralExpression, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSpreadElement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
 import { type Advice, type Context, type Local, symbolRead } from "./context.ts";
 import { entriesOf } from "./entries.ts";
-import { bare, fieldsReadFrom, isLoop } from "./syntax.ts";
+import { bare, fieldPathIn, fieldsReadFrom, isLoop, methodIn } from "./syntax.ts";
+import { assignedBy, holds, namedIn, usesIn, variablesOf } from "./uses.ts";
 
 /** How each kind of value that can change in place is made new: whether an expression makes one, the name a message gives a copy that has none, and the copy of what `text` writes, undefined where no copy of it is translated. */
 const MADE = {
@@ -50,6 +51,13 @@ export const lengthSet = (whole: Expression, array: Expression): Change => ({
   did: `\`${array.getText()}.length\` is assigned here`,
 });
 
+/** The variable that `place` is a part of, by fields and items, or is; undefined where it is a part of anything else. */
+const variableOf = (place: Expression): Identifier | undefined => {
+  const { root } = fieldPathIn(place);
+  if (isElementAccessExpression(root) || isNonNullExpression(root)) return variableOf(root.expression);
+  return isIdentifier(root) ? root : undefined;
+};
+
 /** The methods that change an array or a `Map` in place and are translated. */
 const IN_PLACE = ["push", "unshift", "pop", "shift", "splice", "fill", "reverse", "sort", "set"] as const;
 
@@ -58,6 +66,13 @@ export type InPlace = (typeof IN_PLACE)[number];
 
 /** Whether method `name` changes an array or a `Map` in place, and is translated. */
 export const changesInPlace = (name: string): name is InPlace => IN_PLACE.some((one) => one === name);
+
+/** The variable that each change `n` itself makes is to: one it assigns to, sets a field or an item of, or changes in place, a `Set` by `add` too. What no variable holds, such as a new array, changes for no one else. */
+export const changedBy = (n: Node): readonly Identifier[] => {
+  const method = isCallExpression(n) ? methodIn(n) : undefined;
+  const places = method && (changesInPlace(method.name.text) || method.name.text === "add") ? [method.expression] : assignedBy(n);
+  return places.map(variableOf).filter((of) => of !== undefined);
+};
 
 /** A change by `how` to an array in place that gives the array itself, so that its call can be used as a value, and its refusal, whose fix is to change a copy. */
 export type Reordering = Change & { readonly how: Extract<InPlace, "reverse" | "sort" | "fill">; readonly always: Advice };
@@ -97,9 +112,6 @@ export const reachOf = (whole: Expression, declared: Node): number => {
   return end;
 };
 
-/** Whether `inner` is `outer` or a part of it. */
-const holds = (outer: Node, inner: Node): boolean => outer.pos <= inner.pos && inner.end <= outer.end;
-
 /** Whether `n` is the side of a `?:` that isn't computed where `whole`, in the other side, is. */
 const isOtherSide = (n: Node, whole: Expression): boolean => {
   const { parent } = n;
@@ -107,37 +119,33 @@ const isOtherSide = (n: Node, whole: Expression): boolean => {
   return holds(n === parent.whenTrue ? parent.whenFalse : parent.whenTrue, whole);
 };
 
-/** Each use of local `root`, which `declared` declares, apart from those in a node that `skips` leaves out. */
-const usesOf = async (cx: Context, root: Identifier, declared: VariableDeclaration, skips: (n: Node, inArrow: boolean) => boolean): Promise<readonly Identifier[]> => {
-  const named: Identifier[] = [];
-  const visit = (n: Node, inArrow: boolean): void => {
-    if (skips(n, inArrow)) return;
-    if (isIdentifier(n) && n.text === root.text && n.pos >= declared.end) named.push(n);
-    n.forEachChild((part) => visit(part, inArrow || isArrowFunction(n)));
-  };
-  // From the block that holds the statement `declared` is in: the local has no use outside it.
-  visit(declared.parent.parent.parent, false);
-  const local = await symbolRead(cx, root);
-  const uses: Identifier[] = [];
-  for (const id of named) if ((await symbolRead(cx, id))?.id === local?.id) uses.push(id);
-  return uses;
-};
-
-/** Each use of local `root` that can run before `whole` does. A `return` leaves the function, so nothing in one runs before what is outside it. */
-const usesBefore = (cx: Context, root: Identifier, whole: Expression, declared: VariableDeclaration): Promise<readonly Identifier[]> => {
+/** Each place that names local `root` and can run before `whole` does. A `return` leaves the function, so nothing in one runs before what is outside it. */
+const usesBefore = async (cx: Context, root: Identifier, whole: Expression, declared: VariableDeclaration): Promise<readonly Identifier[]> => {
   const reach = reachOf(whole, declared);
-  return usesOf(cx, root, declared, (n, inArrow) => n.pos >= reach || ((isReturnStatement(n) || isThrowStatement(n)) && !inArrow && !holds(n, whole)) || isOtherSide(n, whole));
+  // From the block that holds the statement `declared` is in: the local has no use outside it. What a local function does with it is found in that function.
+  const named = await namedIn(cx, declared.parent.parent.parent, await variablesOf(cx, [root]), (n, inArrow) => n.pos >= reach || ((isReturnStatement(n) || isThrowStatement(n)) && !inArrow && !holds(n, whole)) || isOtherSide(n, whole));
+  return named.filter(({ pos }) => pos >= declared.end);
 };
 
-/** Whether local `root` can be read again once `whole` has run: after it, or by `whole` itself, where a loop or a callback around it runs it again. Nothing outside a `return` runs after one. */
+/** Whether the use `id`, written before the end of `whole`, runs after it all the same. A call computes its arguments first: the function it calls, or is passed, runs once `whole`, in one of them, has. */
+const runsLater = (id: Identifier, whole: Expression): boolean => {
+  if (holds(whole, id)) return false;
+  let around = id.parent;
+  while (!holds(around, whole)) around = around.parent;
+  return isCallExpression(around) && [around.expression, ...around.arguments].some((part) => holds(part, id) && (bare(part) === id || isArrowFunction(bare(part))));
+};
+
+/** Whether local `root` can be read again once `whole` has run, by its name or by a local function called there: after it, or by `whole` itself, where a loop or a callback around it runs it again. Nothing outside a `return` runs after one. */
 const readAgain = async (cx: Context, root: Identifier, whole: Expression, declared: VariableDeclaration): Promise<boolean> => {
   let left: Node | undefined;
   for (let n: Node = whole; n.pos > declared.pos; n = n.parent) {
     if (isArrowFunction(n) || (!left && isLoop(n))) return true;
     if (isReturnStatement(n) || isThrowStatement(n)) left = n;
   }
-  const last = left ?? declared.parent.parent.parent;
-  return (await usesOf(cx, root, declared, (n) => n.end <= whole.end || n.pos >= last.end || isOtherSide(n, whole))).length > 0;
+  const block = declared.parent.parent.parent;
+  const { end } = left ?? block;
+  const uses = await usesIn(cx, block, root, (n) => n.pos >= end || isOtherSide(n, whole));
+  return uses.some((id) => id.end > whole.end || runsLater(id, whole));
 };
 
 /** The declaration of the local that `root` names; undefined when it names none, or one that a pattern binds. */

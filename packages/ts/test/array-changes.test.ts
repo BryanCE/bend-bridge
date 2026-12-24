@@ -1,9 +1,9 @@
 // How a change to a local's own array, a new array made from another, and one made from a count read into the host IR, which forms of them are refused, and a build of a law about a counted one's length.
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { buildBeside, projectOf } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 600_000 };
@@ -67,12 +67,8 @@ export function between(a: Nat, b: Nat): Nat[] { if (a > 100) return []; return 
   }, T);
 });
 
-test("a build proves what arrays made from a count of 0, 4 and 100 hold, and they agree with the original", () => {
-  const dir = workCopy("changes-build", "access");
-  const src = (name: string) => join(dir, "src", name);
-  for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
-  writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/changes.ts"] }\n');
-  writeFileSync(src("changes.ts"), `import type { Nat } from "@bend-bridge/ts";
+test("a build proves what arrays made from a count of 0, 4 and 100 hold, and they agree with the original", async () => {
+  const source = `import type { Nat } from "@bend-bridge/ts";
 
 export function range(n: Nat): Nat[] {
   if (n <= 100) return Array.from({ length: n }, (_, i) => i);
@@ -82,8 +78,8 @@ export function range(n: Nat): Nat[] {
 export function zeros(n: Nat): Nat[] {
   return n <= 100 ? new Array<Nat>(n).fill(0) : [];
 }
-`);
-  writeFileSync(src("changes.laws.ts"), `import { eq, law } from "@bend-bridge/ts";
+`;
+  const laws = `import { eq, law } from "@bend-bridge/ts";
 import { range, zeros } from "./changes.ts";
 
 export const none = law(() => eq(range(0), []));
@@ -91,8 +87,9 @@ export const in_order = law(() => eq(range(4), [0, 1, 2, 3]));
 export const as_many_as_asked = law(() => eq(range(100).length, 100));
 export const past_the_limit = law(() => eq(range(101), []));
 export const filled = law(() => eq(zeros(4), [0, 0, 0, 0]));
-`);
-  const b = build(dir);
+`;
+  const dir = projectOf("changes-build", "changes", source, laws);
+  const b = await buildBeside(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
   const { functions: built } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;

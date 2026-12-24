@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "`on && xs.length > 0` tests the length before `xs[0]!` runs; a refusal says to test xs.length > 0 first, which the code does."
+}

@@ -17,13 +17,27 @@ export const sameRead = (a: Value, b: Value): boolean => {
   if (a.v === "at" && b.v === "at") return sameRead(a.list, b.list) && sameRead(a.index, b.index);
   if (a.v === "lookup" && b.v === "lookup") return sameRead(a.map, b.map) && sameRead(a.key, b.key);
   if (a.v === "lit" && b.v === "lit") return a.value === b.value;
+  // A literal of a set of them, such as "owner" for a role.
+  if (a.v === "make" && b.v === "make") return a.tag === b.tag && a.fields.size === 0 && b.fields.size === 0;
   return a.v === "var" && b.v === "var" && a.name === b.name;
 };
 
 /** Whether reading `v` again computes nothing: it is a literal, or {@link sameRead} can follow what it reads. */
 export const isRead = (v: Value): boolean => sameRead(v, v);
 
-/** What `gives` makes of `read`, which it may read more than once: `read` itself where that {@link isRead}, and else a name for it, so that what is at `at` computes it once. The one owner of a local inside an expression. */
+/** Whether not computing `v` can't be told from computing it: it is written out, {@link isRead}, or put together from such values. Anything else can throw, or be refused for what it calculates. */
+export const isInert = (v: Value): boolean => {
+  if (v.v === "some" || v.v === "wrap") return isInert(v.value);
+  if (v.v === "list" || v.v === "tuple") return v.items.every(isInert);
+  if (v.v === "make") return [...v.fields.values()].every(isInert);
+  return v.v === "none" || isRead(v);
+};
+
+/**
+ * What `gives` makes of `read`, which it may read more than once, only on some paths, or never: `read` itself where that {@link isRead}, and else a name for it, so that what is at `at`
+ * computes it once, whatever `gives` makes of it. JavaScript computes an operand before what uses it, and one that throws does so even where nothing reads it.
+ * The one owner of a local inside an expression, so a reader that drops, repeats or postpones an operand reads it by this.
+ */
 export const readOnce = async (at: Where, read: Operand, scope: Scope, gives: (once: Operand, inside: Scope) => Promise<Value | undefined> | Value | undefined, written = nameFor(innerOf(read.k))): Promise<Value | undefined> => {
   const { value, k } = read;
   if (isRead(value)) return gives(read, scope);

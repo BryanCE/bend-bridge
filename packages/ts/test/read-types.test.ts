@@ -1,6 +1,6 @@
 // The type reader on its own: what it records about each TS shape.
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { declsByName, usesInt, type Decl, type HostFn, type K, type Problem, type TypeSet } from "@bend-bridge/core";
 import type { Codec } from "@bend-bridge/ts";
@@ -9,7 +9,7 @@ import { readFunctions } from "../src/generator/read-functions.ts";
 import { readTypes } from "../src/generator/read-types.ts";
 import { withProject } from "../src/generator/ts-project.ts";
 import { NONE_STANDING } from "../src/generator/type-parameters.ts";
-import { tsc, WORK } from "./helpers.ts";
+import { tsc, WORK, workCopy } from "./helpers.ts";
 import { typesOf } from "./read.ts";
 
 const r = await typesOf(join(import.meta.dir, "fixtures", "shapes", "src", "types.ts"), new Set());
@@ -31,6 +31,13 @@ test("Int used only through exported aliases still ships int.bend", () => {
   expect(r.inline).toContainEqual({ k: "num", bend: "Int" });
   expect(r.inline).toContainEqual({ k: "array", item: { k: "num", bend: "Int" } });
   expect(usesInt(r)).toBe(true);
+});
+
+test("a field named _ gets a name Bend can read, which no other field has", async () => {
+  const file = join(workCopy("types-underscore"), "src", "types.ts");
+  appendFileSync(file, "\nexport interface Held { _: string; f__: string }\n");
+  const held = (await typesOf(file, new Set())).decls.find((d) => d.name === "Held");
+  expect(held?.kind === "record" ? held.fields.map((f) => [f.ts, f.bend]) : []).toEqual([["_", "f__"], ["f__", "f___"]]);
 });
 
 test("readonly arrays and optional keys are recorded (#16, #3)", () => {
@@ -378,6 +385,65 @@ describe("a generic type used at concrete types", () => {
       return "problems" in reading ? reading.problems.map((p) => [p.where, p.problem]) : reading;
     });
     expect(problems).toEqual([["Open.held[]", "a generic type parameter can't cross into Bend"]]);
+  }, 600_000);
+});
+
+describe("`Readonly<X>`", () => {
+  const NAT = 'import type { Nat } from "@bend-bridge/ts";\n';
+  const names = (types: TypeSet): string[] => types.decls.map((d) => d.name).sort();
+
+  test("reads as X in every place a type is read", async () => {
+    const { types, fns, problems } = await reached("readonly-places", {
+      "src/app.ts": `${NAT}
+// The names of a \`Readonly<...>\` come first, so none of them can take the type's own place.
+export type Frozen = Readonly<Terms>;
+export type FrozenEvent = Readonly<Event>;
+export interface Terms { days: Nat }
+export type Event = { type: "pay"; terms: Readonly<Terms> } | { type: "stop" };
+export type Pair = [Nat, string];
+export interface Held { one: Readonly<Terms>; left?: Readonly<Terms>; none: Readonly<Terms> | null; list: readonly Readonly<Terms>[]; by: Readonly<Record<string, Readonly<Terms>>>; last: Readonly<Event> | null }
+/** @bend-ts */
+export function same(held: Held, one: Readonly<Terms>, twice: Readonly<Readonly<Terms>>, frozen: Frozen, list: Readonly<Terms[]>, by: Readonly<Record<string, Nat>>, event: Readonly<Event>, named: FrozenEvent, pair: Readonly<Pair>): Readonly<Terms> { return one; }
+function kept<T>(x: Readonly<T>): Readonly<T> { return x; }
+/** @bend-ts */
+export function through(terms: Terms): Terms { return kept<Terms>(terms); }
+`,
+    });
+    expect([problems, types.problems]).toEqual([[], []]);
+    expect(names(types)).toEqual(["Event", "Held", "Pair", "Terms"]);
+    const shown = (k: K): string => tsTypeOf(k, declsByName(types));
+    const signature = (name: string): readonly string[] => fns.filter((f) => f.name === name).flatMap((f) => [...f.params.map((p) => shown(p.k)), shown(f.ret)]);
+    expect(signature("same")).toEqual(["Held", "Terms", "Terms", "Terms", "readonly Terms[]", "Record<string, Nat>", "Event", "Event", "Pair", "Terms"]);
+    expect(signature("kept<Terms>")).toEqual(["Terms", "Terms"]);
+    const held = types.decls.find((d) => d.name === "Held");
+    expect(held?.kind === "record" ? held.fields.map((f) => shown(f.type)) : []).toEqual(["Terms", "Terms | undefined", "Terms | null", "readonly Terms[]", "Record<string, Terms>", "Event | null"]);
+  }, 600_000);
+
+  test("goes by the app's name for it where X has none, or isn't exported", async () => {
+    const { types, problems } = await reached("readonly-named", {
+      "src/app.ts": `export type Row = Readonly<{ id: string }>;
+type Hidden = { city: string };
+export type Shown = Readonly<Hidden>;
+/** @bend-ts */
+export function same(row: Row, rows: readonly Row[], shown: Shown): Row { return row; }
+`,
+    });
+    expect([problems, types.problems]).toEqual([[], []]);
+    expect(types.decls.map((d) => [d.name, d.tsExpr]).sort((a, b) => String(a[0]).localeCompare(String(b[0])))).toEqual([["Hidden", "$App.Shown"], ["Row", "$App.Row"]]);
+  }, 600_000);
+
+  test("that the types file exports is another name of X, and its codec type-checks", async () => {
+    const { dir } = await reached("readonly-exported", {
+      "src/types.ts": `${NAT}export type Frozen = Readonly<Terms>;\nexport interface Terms { days: Nat; was: Frozen | null }\nexport type Row = Readonly<{ id: string }>;\nexport interface Held { row: Row; terms: Readonly<Terms> }\n`,
+    });
+    const file = join(dir, "src", "types.ts");
+    const types = await typesOf(file, new Set());
+    expect(types.problems).toEqual([]);
+    expect(names(types)).toEqual(["Held", "Row", "Terms"]);
+    expect(types.aliases).toEqual([{ name: "Frozen", of: "Terms" }]);
+    const out = join(dir, "src", "types.gen.ts");
+    writeFileSync(out, emitCodecs(types, out, file, undefined, { runtime: "@bend-bridge/ts", importExtension: ".ts" }));
+    expect(tsc(dir)).toEqual({ code: 0, out: "" });
   }, 600_000);
 });
 

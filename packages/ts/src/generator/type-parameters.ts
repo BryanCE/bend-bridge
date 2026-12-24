@@ -114,7 +114,9 @@ const partsOf = async (checker: Facts, t: Type): Promise<readonly Type[]> => {
   if (t.isIndexedAccessType()) return [await t.getObjectType(), await t.getIndexType()];
   if (!t.isObjectType()) return [];
   if (isReference(t)) return checker.getTypeArguments(t);
-  if (!(await isObjectInPlace(t))) return t.getAliasTypeArguments();
+  // What an alias is given is all it names: `Readonly<T>` has no property to find `T` in.
+  const given = await t.getAliasTypeArguments();
+  if (given.length || !(await isObjectInPlace(t))) return given;
   const [properties, indexes] = await Promise.all([checker.getPropertiesOfType(t), checker.getIndexInfosOfType(t)]);
   return [...(await Promise.all(properties.map(checker.getTypeOfSymbol))), ...indexes.map(({ valueType }) => valueType)];
 };

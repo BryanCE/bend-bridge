@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the second round sets bold and leaves by continue, so the third returns 5; if what a continue carries is lost, bold is ruled out and the law is proven"
+}

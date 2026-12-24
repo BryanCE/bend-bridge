@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "A lookup table that is readonly at every depth is accepted by the README, and `null` is a literal entry of the type Role | null."
+}

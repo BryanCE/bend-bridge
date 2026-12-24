@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { chmodSync, linkSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   bendLibrary,
   emitBend,
@@ -19,7 +19,8 @@ import {
   type BendFile,
   type TypeSet,
 } from "../src/index.ts";
-import { BendNotFoundError, nodeBend, nodeDisk, nodeFiles, type StartBend, type Files } from "../src/host.ts";
+import { bendFilesFrom } from "../src/bend-files.ts";
+import { BendNotFoundError, bendStepKey, filesBehind, nodeBend, nodeDisk, nodeFiles, writerOf, type StartBend, type Files } from "../src/host.ts";
 
 const [INT_BEND_PATH, NAT_BEND_PATH] = [shippedPath(bendLibrary("int")), shippedPath(bendLibrary("lemmas"))];
 
@@ -348,6 +349,8 @@ describe("scanBend", () => {
     expect(scanBend('def s() -> String:\n  "a#b"\n')).toHaveLength(1);
     expect(scanBend("import ./t.bend as T  # generated\n")).toEqual([{ kind: "import", path: "./t.bend", alias: "T" }]);
     expect(scanBend("import Base\n")).toEqual([]);
+    // As Bend's loader reads them: with space around them, and none after the first other line.
+    expect(scanBend("# a\n\n  import /lib/t.bend  as  T\r\n\timport ../s.bend as S#b\ndef f() -> Nat:\n  0n\nimport ./late.bend as L\n").map((item) => (item.kind === "import" ? item.path : item.name))).toEqual(["/lib/t.bend", "../s.bend", "f"]);
   });
 
   test("doc comments are part of law text", () => {
@@ -392,10 +395,10 @@ describe("with the bend binary", () => {
 });
 
 describe("the build steps, on the Files and Bend they are given", () => {
-  /** Files in memory: a path is its own identity. */
-  const memFiles = (seed: Record<string, string> = {}): Files & { readonly all: Map<string, string> } => {
+  /** Files in memory: a path is its own identity. `links` has where each link leads. */
+  const memFiles = (seed: Record<string, string> = {}, links: Readonly<Record<string, string>> = {}): Files & { readonly all: Map<string, string> } => {
     const all = new Map(Object.entries(seed));
-    return { all, read: (p) => all.get(p), write: (p, t) => void all.set(p, t), remove: (p) => void all.delete(p), identity: (p) => resolve(p) };
+    return { all, read: (p) => all.get(p), write: (p, t) => void all.set(p, t), remove: (p) => void all.delete(p), identity: (p) => resolve(p), real: (p) => links[p] ?? p, passing: (p) => join(dirname(p), `.passing-${basename(p)}`) };
   };
   /** A Bend that must not run. */
   const noBend: StartBend = (args) => Promise.reject(new Error(`bend ran: ${args.join(" ")}`));
@@ -444,6 +447,29 @@ describe("the build steps, on the Files and Bend they are given", () => {
     expect(r.output).toBe("m.bend:5: `case Failed` matches every case; write the constructor with braces and its import's name, e.g. `T.Failed{}`");
   });
 
+  test("a Bend file's imports are followed from the folder it is really in, and the files its defs take bodies from count too", () => {
+    const seed = {
+      "/app/bend/LAWS.bend": "import Base\n  import ./shared.bend as S\nimport /lib/abs.bend as A\n",
+      "/app/bend/shared.bend": 'import ./deep.bend as D\n\ndef now() -> Nat:\n  import "now.js" # import "no.js"\n',
+      "/lib/deep.bend": "def one() -> Nat:\n  1n\n",
+      "/lib/abs.bend": "",
+      "/lib/now.js": "export default 1;",
+    };
+    const files = memFiles(seed, { "/app/bend/shared.bend": "/lib/shared.bend" });
+    expect([...bendFilesFrom(files, "/app/bend/LAWS.bend").keys()]).toEqual(["/app/bend/LAWS.bend", "/app/bend/shared.bend", resolve("/lib/deep.bend"), resolve("/lib/abs.bend")]);
+    expect([...filesBehind(files, "/app/bend/LAWS.bend").keys()]).toContain(join("/lib", "now.js"));
+    const key = (): string => bendStepKey(files, "/app/bend/LAWS.bend", "/app", []);
+    const before = key();
+    files.write("/lib/now.js", "export default 2;");
+    const foreign = key();
+    files.write("/lib/deep.bend", "def one() -> Nat:\n  2n\n");
+    expect(new Set([before, foreign, key()]).size).toBe(3);
+  });
+
+  test("an empty file where a library goes is what a stopped build left, not the developer's", () => {
+    expect(libraryFile(memFiles({ [INT_BEND_PATH]: ownInt, "/app/bend/int.bend": "" }), bendLibrary("int"), "/app/bend/types.bend")).toEqual({ path: "/app/bend/int.bend", text: ownInt });
+  });
+
   test("the gate never runs a laws file's main, whose output could pass for a verdict", async () => {
     const dir = mkdtempSync(join(tmpdir(), "bend-bridge-gate-"));
     writeFileSync(join(dir, "LAWS.bend"), 'import Base\nlaw bad:\n  {1n == 2n : Nat}\n@unsafe\ndef bad():\n  bad()\ndef main() -> String:\n  "ALL PROOFS CHECK"\n');
@@ -475,6 +501,47 @@ describe("the build steps, on the Files and Bend they are given", () => {
     expect(compiled.output).toContain("still compiling");
   });
 
+});
+
+describe("nodeDisk", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "bend-bridge-disk-")));
+  const at = (...path: string[]): string => join(dir, ...path);
+  mkdirSync(at("store", "kinds"), { recursive: true });
+  for (const name of ["a.ts", "b.ts", "c.ts", "d.ts"]) writeFileSync(at(name), "");
+  symlinkSync(at("store", "kinds"), at("kinds"), "junction");
+  const disk = nodeDisk();
+
+  test("names what a folder has, each link as a link, whether few or many are asked about", async () => {
+    const few = await disk.named(dir, ["a.ts", "kinds", "none"]);
+    expect([...few]).toEqual([["a.ts", "file"], ["kinds", "link"]]);
+    expect([...await disk.named(dir, ["a.ts", "store", "kinds", "none", "B.TS"])]).toEqual([["a.ts", "file"], ["store", "folder"], ["kinds", "link"], ["B.TS", "file"]]);
+    for (const names of [["a"], ["a", "b", "c", "d"]]) expect((await disk.named(at("none"), names)).size).toBe(0);
+  });
+
+  test("follows links, and says when a folder last had a name come or go", async () => {
+    expect(await disk.realOf(at("kinds"))).toBe(at("store", "kinds"));
+    expect(await disk.realOf(at("none"))).toBeUndefined();
+    const before = await disk.changedAt(at("store", "kinds"));
+    await Bun.sleep(50);
+    writeFileSync(at("store", "kinds", "index.d.ts"), "");
+    expect(await disk.changedAt(at("store", "kinds"))).toBeGreaterThan(before ?? Number.POSITIVE_INFINITY);
+    expect(await disk.changedAt(at("none"))).toBeUndefined();
+  });
+
+  test("a text is decoded as TypeScript does, by both ways to read it", async () => {
+    const text = 'export type Size = "small";';
+    writeFileSync(at("a.ts"), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]));
+    writeFileSync(at("b.ts"), Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]));
+    writeFileSync(at("c.ts"), `\uFEFF${text}`);
+    for (const name of ["a.ts", "b.ts", "c.ts"]) expect([await disk.read(at(name)), nodeFiles("linux").read(at(name))]).toEqual([text, text]);
+  });
+});
+
+test("a file written for a moment has its process in its name, and no other has", () => {
+  const [one, two] = [nodeFiles("linux").passing("/app/check.ts"), nodeFiles("linux").passing("/app/check.ts")];
+  expect(one).not.toBe(two);
+  expect([dirname(one), writerOf(basename(one)), one.endsWith("-check.ts")]).toEqual(["/app", process.pid, true]);
+  for (const name of ["bend-ts.json", ".bend-ts-attempt.bend", "12-1-check.ts"]) expect(writerOf(name)).toBeUndefined();
 });
 
 describe("nodeFiles: identity on a real disk", () => {
@@ -510,6 +577,8 @@ describe("nodeFiles: identity on a real disk", () => {
     expect(readFileSync(at("src/types.ts"), "utf8")).toBe("export {};");
     expect(files.read(at("src/out.ts"))).toBe("generated");
     expect(files.read(at("src/missing.ts"))).toBeUndefined();
+    // Nothing passing is left beside it.
+    expect(readdirSync(at("src")).filter((name) => name.startsWith("."))).toEqual([]);
     expect(files.read(dirname(at("src/types.ts")))).toBeUndefined();
   });
 });

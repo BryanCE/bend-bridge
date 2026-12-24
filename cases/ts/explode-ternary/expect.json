@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Each payment keeps the case its path found, so the shared code is written once per combination, up to 2^16 defs"
+}

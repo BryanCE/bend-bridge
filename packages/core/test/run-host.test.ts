@@ -5,7 +5,8 @@ import { declsByName } from "../src/emit-bend.ts";
 import type { HostFn, Stmt, Value } from "../src/host-ir.ts";
 import type { Decl, K, TypeSet } from "../src/ir.ts";
 import type { OpName } from "../src/ops.ts";
-import { hostProgram, hostValue, runHost, type HostRun } from "../src/run-host.ts";
+import type { HostRun } from "../src/run/calls.ts";
+import { hostProgram, hostValue, runHost } from "../src/run-host.ts";
 
 const NAT: K = { k: "num", bend: "Nat" };
 const BOOL: K = { k: "bool" };

@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The early return guards everything after it, the callback too, and neither the record nor the key changes."
+}

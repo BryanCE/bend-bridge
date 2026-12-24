@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "`implies(xs.length > 0, ...)` says the first item is there; a refusal says to test xs.length > 0 first, which the law does."
+}

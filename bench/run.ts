@@ -44,7 +44,7 @@ function verdicts(built: MeasuredBuild, dir: string): Record<string, Verdict> {
   const folder = bendFolder(dir);
   if (folder === undefined) return {};
   const open = new Set(namesIn(built.out, /couldn't find a proof for: (.+)$/gm));
-  const refuted = new Set(namesIn(built.out, /^this law is false: (\S+)/gm));
+  const refuted = new Set(namesIn(built.out, /^(?:bend-ts: )?this law is false: (\S+)/gm));
   const verdictOf = (law: string): Verdict => {
     if (refuted.has(law)) return "refuted";
     if (open.has(law)) return "open";
@@ -53,10 +53,10 @@ function verdicts(built: MeasuredBuild, dir: string): Record<string, Verdict> {
   return Object.fromEntries(statedLaws(folder, dir, built).map((law) => [law, verdictOf(law)]));
 }
 
-/** The app's own laws: from the report, or, where the build stopped before one, from the statements it wrote. */
+/** The app's own laws: from the report, or, where the build stopped before one, from the statements it wrote, without the helper laws (`name.helper1`) among them. */
 function statedLaws(folder: string, dir: string, built: MeasuredBuild): string[] {
   const report = built.code === 0 ? readFileSync(join(dir, REPORT), "utf8") : undefined;
-  if (report === undefined) return namesIn(readFileSync(join(folder, "laws-ts.bend"), "utf8"), /^law (\w+)/gm);
+  if (report === undefined) return namesIn(readFileSync(join(folder, "laws-ts.bend"), "utf8"), /^law (\w+):/gm);
   const read: unknown = JSON.parse(report);
   if (typeof read !== "object" || read === null || !("laws" in read) || !Array.isArray(read.laws)) throw new Error(`${dir}/${REPORT} lists no laws`);
   return read.laws.map((law: unknown) => {

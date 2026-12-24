@@ -8,7 +8,7 @@ import type { Expression, Node } from "typescript/ast";
 import { isBinaryExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import { casesOfType, innerOf, opened, presentOf, tagsOf } from "@bend-bridge/core";
 import type { HeldCase, K, PlainType, Stmt, Value } from "@bend-bridge/core";
-import { type Advice, type Context, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, declOf, eitherIn, heldAs, heldKind, kindName, type Left, nameIn, NAT, type Operand, type Refusal, sameKind, type Scope, symbolRead } from "./context.ts";
 import { heldTest } from "./emptiness.ts";
 import { plainsLeft } from "./narrowing.ts";
 import { bare, isNamed } from "./syntax.ts";
@@ -16,7 +16,7 @@ import { bare, isNamed } from "./syntax.ts";
 /** An absent value, as TypeScript writes it. */
 type Absent = "undefined" | "null";
 
-type Optional = Extract<K, { k: "maybe" }>;
+export type Optional = Extract<K, { k: "maybe" }>;
 
 /** A value of an optional type. */
 export type Openable = Operand & { readonly k: Optional };
@@ -54,6 +54,8 @@ export const widened = (cx: Context, of: Operand, k: K): Operand => {
   const is = plainType(of.k);
   if (either && is) {
     const type = placeFor(cx, k, of.k);
+    // No case of the place is of that type.
+    if (type === k) return of;
     const { value, k: plain } = widened(cx, of, type);
     return sameKind(cx, plain, type) ? { value: { v: "wrap", type: either.name, is, value, at: value.at }, k } : of;
   }
@@ -77,12 +79,25 @@ export const belowNat = (text: string, k: K, want: K): Advice | undefined =>
 /** The plain values that one of type `k` can be, as a message lists them: `a string or a Nat`. */
 const severalOf = (cx: Context, k: K, tags = tagsOf(k, cx.decls)): string => (eitherIn(cx, k)?.cases ?? []).filter((c) => tags.includes(c.is)).map((c) => `a ${kindName(c.type)}`).join(", ").replace(/, (?=[^,]*$)/, " or ");
 
-/** Why `of`, written `text`, can't go where a `want` is expected; undefined when it can, or when core says why. */
+/** Whether a new object can be written from the fields of a `k`. */
+const isObject = (cx: Context, k: K): boolean => ["record", "union"].includes(declOf(cx, k)?.kind ?? "");
+
+/** How to write a `place` from `text`, which is a `k`: two types that TypeScript takes for each other, and Bend doesn't. */
+const madeFit = (cx: Context, text: string, k: K, place: K): string => {
+  if (eitherIn(cx, place)) return `give it ${severalOf(cx, place)}`;
+  if (k.k === "num" && place.k === "num") return "keep the two apart: bend-ts has no conversion yet";
+  if (k.k === "array" && place.k === "array")
+    return sameKind(cx, innerOf(k.item), innerOf(place.item)) ? `make each item a ${kindName(place.item)} first, e.g. \`${text}.map((x) => x)\`` : `make each item \`x\` a ${kindName(place.item)} first, with \`map\`: ${madeFit(cx, "x", innerOf(k.item), innerOf(place.item))}`;
+  if (declOf(cx, k)?.kind === "enum") return `return the ${kindName(place)} for each of its literals, from a \`switch\` on it`;
+  return isObject(cx, k) && isObject(cx, place) ? `write a new one from its fields: \`{ ...${text} }\`` : `give it a ${kindName(place)}`;
+};
+
+/** Why `of`, written `text`, can't go where a `want` is expected; undefined when it can. TypeScript goes by structure, and takes any number for any other, so it lets by what are two types in Bend. */
 export const misplaced = (cx: Context, text: string, { k }: Operand, want: K): Advice | undefined => {
-  const place = innerOf(want);
-  const below = belowNat(text, k, placeFor(cx, place, innerOf(k)));
-  if (below || !eitherIn(cx, place) || sameKind(cx, innerOf(k), place)) return below;
-  return [`\`${text}\` is a ${kindName(k)} where a ${kindName(want)} is expected`, `give it ${severalOf(cx, place)}`];
+  const [inner, place] = [innerOf(k), innerOf(want)];
+  const below = belowNat(text, k, placeFor(cx, place, inner));
+  if (below || sameKind(cx, inner, place)) return below;
+  return [`\`${text}\` is a ${kindName(k)} where a ${kindName(want)} is expected`, madeFit(cx, text, inner, place)];
 };
 
 /** Two values as one type: each as the other's place takes it ({@link lifted}). */
@@ -192,10 +207,14 @@ export const asksWhetherAbsent = async (cx: Context, n: Node, name: string): Pro
   return false;
 };
 
+/** Whether `test` tells every absent value of type `k` from a present one. */
+export const tellsApart = ({ sought, loose }: AbsenceTest, k: Optional): boolean => loose || k.style === sought;
+
 /** Why `test`, of a value of type `k`, is refused; undefined when it tells every absent value from a present one. */
-const misses = ({ of, sought, absent, loose }: AbsenceTest, k: Optional): Advice | undefined => {
+const misses = (test: AbsenceTest, k: Optional): Advice | undefined => {
+  const { of, sought, absent } = test;
   const text = bare(of).getText();
-  return loose || k.style === sought ? undefined : [`\`${text}\` can be ${spelled(k)}, and this tests only for ${sought}`, `write \`${testOf(text, k, absent ? "=" : "!")}\``];
+  return tellsApart(test, k) ? undefined : [`\`${text}\` can be ${spelled(k)}, and this tests only for ${sought}`, `write \`${testOf(text, k, absent ? "=" : "!")}\``];
 };
 
 /** The tag of an optional value that `test` is true of. */

@@ -23,9 +23,6 @@ export type RunTs = (file: string, cwd: string) => Promise<{ readonly ok: boolea
 /** Property cases per law and per translated function. */
 export const RUNS = 200;
 
-/** The runner script's name, beside bend-ts.json while a run lasts. */
-const RUNNER = ".bend-ts-check.ts";
-
 /** The line the runner prints its report on, so the app's own output around it doesn't matter. */
 const REPORT = "bend-ts-report ";
 
@@ -93,7 +90,7 @@ export function parseReport(out: string): CheckReport | string {
     const outcome = isRecord(l) ? outcomeOf(l) : undefined;
     const pairs = isRecord(l) ? pairsOf(l.pairs) : undefined;
     if (!isRecord(l) || !outcome || !pairs || typeof l.name !== "string" || typeof l.cases !== "number" || typeof l.applied !== "number" || typeof l.beyondExact !== "number") return "a law in the report has the wrong shape";
-    laws.push({ name: l.name, cases: l.cases, applied: l.applied, beyondExact: l.beyondExact, pairs, ...outcome });
+    laws.push({ name: l.name, cases: l.cases, applied: l.applied, beyondExact: l.beyondExact, pairs, ...outcome, ...(l.misread === true && { misread: true as const }) });
   }
   for (const c of raw.compared) {
     const outcome = isRecord(c) ? outcomeOf(c) : undefined;
@@ -134,7 +131,7 @@ export type RunTools = { readonly files: Files; readonly runTs: RunTs; readonly 
 export function propertyRuns({ files, runTs, runtime, seed }: RunTools, { root, translation: { out } }: Plan, { types, frontend }: Pick<AppReading, "types" | "frontend">): PropertyRuns {
   const bounds = loopBounds(frontend.fns, frontend.laws);
   const run = async (what: Pick<Run, "reading" | "laws" | "compare">): Promise<CheckReport> => {
-    const runner = join(root, RUNNER);
+    const runner = files.passing(join(root, "check.ts"));
     files.write(runner, emitRunner({ runner, runtime, decls: types.decls, seed, runs: RUNS, ...what }));
     try {
       const { out: printed } = await runTs(runner, root);
@@ -154,7 +151,9 @@ export function propertyRuns({ files, runTs, runtime, seed }: RunTools, { root, 
         compare: [],
       });
       const failed = failedLines(frontend.laws, laws, (l) => `${l.name} (${l.at})`);
-      if (failed.length) throw new BuildError(`${failed.length} law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
+      const misread = laws.filter((l) => !l.ok && l.misread).length;
+      const wrong = [...(failed.length > misread ? [`${failed.length - misread} law(s) don't hold for your TS, so they can't be proven`] : []), ...(misread ? [`bend-ts read ${misread} law(s) differently from your TypeScript, so a proof would be of another law`] : [])];
+      if (failed.length) throw new BuildError(`${wrong.join("; ")} (nothing was written; replay with BEND_TS_SEED=${seed})`, failed.join("\n\n"));
       return laws;
     },
     compared: async ({ selected }) => {

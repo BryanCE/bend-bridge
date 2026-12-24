@@ -6,7 +6,7 @@
 import { SymbolFlags, type TypeFlags } from "typescript/async";
 import type { Symbol as TsSymbol, Type } from "typescript/async";
 import type { ArrowFunction, BinaryExpression, BindingName, CallExpression, Expression, FunctionDeclaration, Identifier, Node, ParameterDeclaration, PropertyAccessExpression, Statement, TemplateExpression, VariableDeclaration } from "typescript/ast";
-import { isShorthandPropertyAssignment } from "typescript/ast/is";
+import { isCallExpression, isIdentifier, isPropertyAccessExpression, isShorthandPropertyAssignment } from "typescript/ast/is";
 import { bendTypeOf, casesOfType, tagName } from "@bend-bridge/core";
 import type { Decl, K, Problem, Stmt, Value, Where } from "@bend-bridge/core";
 import type { Facts } from "../facts.ts";
@@ -14,7 +14,7 @@ import type { Target } from "../read-functions.ts";
 import { tagOfType, type KindReader, type Site } from "../read-types.ts";
 import type { TsProject } from "../ts-project.ts";
 import { membersOf, NONE_STANDING, type Standing, stoodFor } from "../type-parameters.ts";
-import { methodIn, onlyArgumentIn } from "./syntax.ts";
+import { bare, methodIn, onlyArgumentIn, placeOf } from "./syntax.ts";
 
 /** A variable's type, and how it was declared. An `index` is the one a counted loop's head declares. `setOf` is the type of the items of one that holds a `Set`, which is an array of those in `k`. `part` is what a name in a callback's pattern reads as: that part of the item, and the IR has no variable for it. */
 export type Local = { readonly k: K; readonly by: "parameter" | "const" | "let" | "index"; readonly setOf?: K; readonly part?: Value };
@@ -25,8 +25,8 @@ export type Left = { readonly tags: ReadonlySet<string>; readonly k: K };
 /** The `text` that string variable `of` is known to have at one `end`, by a test of it. */
 export type Affix = { readonly of: string; readonly end: "start" | "end"; readonly text: string };
 
-/** The variable `name`, which the reader made to hold what `read` reads: the first item of an array. That is so until the variable `of`, which the array is or is a field of, is set again. */
-export type First = { readonly of: string; readonly read: Value; readonly name: string };
+/** The variable `name`, which the reader made to hold what `read` reads: the first item of an array, or what a record has at a key. That is so until one of the variables `of`, which those are read from, is set again. */
+export type First = { readonly of: readonly string[]; readonly read: Value; readonly name: string };
 
 /**
  * An arrow function that a `const` local holds. The local is a name for the arrow: each use of it reads as the arrow written there, in the scope of the use. A call
@@ -44,7 +44,7 @@ export type Held = { readonly arrow: ArrowFunction; readonly declared: VariableD
  * `left` holds what each optional variable, and each of several plain values, can still be here. Core says that (`leftAfter` in optional.ts), and not
  * TypeScript's narrowing, which knows more.
  * `affixes` holds what each string variable is known to start or end with here (affixes.ts).
- * `firsts` holds each variable that has an array's first item here, so that a test of the array's length says whether that is present (emptiness.ts).
+ * `firsts` holds each variable that has an array's first item here, or a record's value at a key, so that a test of the array's length, or of the key, says whether that is present (emptiness.ts).
  * `opened` holds each value, a variable or a field path, that a `?:`, `?.`, `&&` or `||` around this opens, with its name here: an optional one that is present, or a
  * union's, with the `cases` it can be.
  * `trials` holds each test of a union's tag around this that is read as if it said nothing, the outermost first (`readUntold` in narrowing.ts).
@@ -79,9 +79,10 @@ export type Signature = { readonly params: readonly Param[]; readonly ret: K };
 
 /**
  * A top-level `const` of the app's, or one entry of an object it is set to: the const's declaration, the type the app gives the value, if any,
- * and the literal the value is, an array or object of literals included; undefined when it is anything else.
+ * and the literal the value is, an array or object of literals included; undefined when it is anything else. One whose value `canChange` has no literal:
+ * it is an array or an object that nothing keeps the app from changing. An entry that is `leftOut` has none either: the object's type lets it be, so it reads as `undefined`.
  */
-export type Constant = { readonly declared: VariableDeclaration; readonly type: Type | undefined; readonly literal: Expression | undefined };
+export type Constant = { readonly declared: VariableDeclaration; readonly type: Type | undefined; readonly literal: Expression | undefined; readonly canChange: boolean; readonly leftOut?: true };
 
 /** A value read from an expression, with its type. */
 export type Operand = { readonly value: Value; readonly k: K };
@@ -219,10 +220,7 @@ export const contextFor = ({ checker, appFiles, parsed, inApp, isAppFile }: TsPr
     parsed,
     inApp,
     isAppFile,
-    where: (n) => {
-      const sf = n.getSourceFile();
-      return `${given.show(sf.fileName)}:${sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1}`;
-    },
+    where: (n) => placeOf(n, given.show),
     selected: new Map(),
     instances: new Map(),
     helpers: new Map(),
@@ -284,6 +282,21 @@ export const symbolRead = (cx: Context, id: Identifier): Promise<TsSymbol | unde
 export const isGlobal = async (cx: Context, id: Identifier, name: string): Promise<boolean> => {
   const named = await cx.checker.getSymbolAtLocation(id);
   return named !== undefined && named.id === (await cx.checker.resolveName(name, SymbolFlags.Value))?.id;
+};
+
+/** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
+export const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
+  isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
+
+/** A record, and a key of it, as the app writes the two. */
+export type KeyOf = { readonly record: Expression; readonly key: Expression };
+
+/** What `e` asks by `Object.hasOwn(record, key)`; undefined for any other expression. */
+export const ownAskedIn = async (cx: Context, e: Expression): Promise<KeyOf | undefined> => {
+  const call = bare(e);
+  if (!isCallExpression(call)) return undefined;
+  const [record, key, ...more] = call.arguments;
+  return record && key && !more.length && (await functionOf(cx, "Object", call)) === "hasOwn" ? { record, key } : undefined;
 };
 
 export const nameIn = async (cx: Context, id: Identifier, scope: Scope): Promise<string | undefined> => {

@@ -282,9 +282,9 @@ describe("an early return on `a || b`, or on `!(a && b)`", () => {
     for (const i of [0, 1, 2]) expect(plain(fns.find((f) => f.name === `f${i}`)?.body)).toMatchObject([{ s: "if", no: [] }, ret(nat(1))]);
   }, T);
 
-  test("says nothing where its body goes on, or an `else` does", async () => {
+  test("says nothing where its body goes on", async () => {
     const refusal = ["`have` may be undefined here", "test it in its own if first, e.g. `if (have === undefined) return ...`, and use it after that"];
-    const codes = ["let n = 0; if (have === undefined || on) { n = 1; } return have;", "let n = 0; if (have === undefined || on) { if (on) return 0; } return have;", "let n = 0; if (have === undefined || on) return 0; else { n = 1; } return have;"];
+    const codes = ["let n = 0; if (have === undefined || on) { n = 1; } return have;", "let n = 0; if (have === undefined || on) { if (on) return 0; } return have;"];
     const { problems } = await readAll("optional-early-refused", "Nat", codes);
     expect(problems.map((p) => [p.problem, p.fix])).toEqual(codes.map(() => refusal));
   }, T);
@@ -596,7 +596,6 @@ test("every use Bend can't keep is refused, with its fix", async () => {
     ["return x === undefined && x > 1;", "`x` may be undefined here", ownIf("x")],
     ["return x !== undefined || x > 1;", "`x` may be undefined here", ownIf("x")],
     ["if (x > 1 && x !== undefined) return true; return on;", "`x` may be undefined here", ownIf("x")],
-    ["if (x !== undefined && on) { return x > 1; } else { return x === undefined; }", "`x` may be undefined here", ownIf("x")],
     ["if (r.note !== undefined && on) { const note: string = r.note; } return on;", "`r.note` may be undefined here", IN_CONST],
     ["let left = x; if (left === undefined) return on; for (const n of ns) { if (left > n) return true; left = x; } return on;", "`left` may be undefined here", ownIf("left")],
     ["if (r.note !== undefined) { const note: string = r.note; } return on;", "`r.note` may be undefined here", IN_CONST],

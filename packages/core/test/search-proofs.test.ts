@@ -31,7 +31,7 @@ const always = (answer: CheckAnswer): { readonly checker: ProofChecker; readonly
 };
 
 /** A disk with no file on it. */
-const EMPTY: Files = { read: () => undefined, write: () => undefined, remove: () => undefined, identity: (path) => path };
+const EMPTY: Files = { read: () => undefined, write: () => undefined, remove: () => undefined, identity: (path) => path, real: (path) => path, passing: (path) => path };
 
 /** What the proof step says of {@link LAW}, which the search's own checker shows false. */
 const searched = async (installed: ProofChecker): Promise<Searched> => {

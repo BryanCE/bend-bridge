@@ -1,5 +1,5 @@
 /**
- * The build's record, `bend-ts.lock.json`. It answers two questions about the last good build.
+ * The build's record, `bend-ts.lock.json` beside `bend-ts.json`. It answers two questions about the last good build.
  *
  * - Is it still right? `inputs` and `outputs` have a hash of every file the proof depends on (the config, the tsconfig files, the types, the
  *   translated sources, the laws and proofs, every file of the app or a package those take a declaration from, the Bend modules and what they
@@ -11,14 +11,19 @@
  */
 import { MISSING, type HashOf } from "./file-hashes.ts";
 
-/** The lock file's name, beside bend-ts.json. */
-export const LOCK_FILE = "bend-ts.lock.json";
-
 /** A hash for each file, by its path. */
 export type Table = Readonly<Record<string, string>>;
 
-/** Everything a build could have looked at: the files and the folders of sources, by path, and one digest of all that is in them and of every version and option. */
-export type Whole = { readonly files: readonly string[]; readonly folders: readonly string[]; readonly digest: string };
+/**
+ * Everything a build could have looked at: the files whose text it read, the folders whose sources it took, the names it looked for in
+ * each folder, found or not, and one digest of all that is there and of every version and option.
+ */
+export type Whole = {
+  readonly files: readonly string[];
+  readonly folders: readonly string[];
+  readonly looked: Readonly<Record<string, readonly string[]>>;
+  readonly digest: string;
+};
 
 /** What a build depended on and wrote. Every path is relative to the config's folder. */
 export type Lock = {
@@ -49,7 +54,7 @@ export function lockText({ whole, ...record }: Lock): string {
 const isRecord = (x: unknown): x is Readonly<Record<string, unknown>> => typeof x === "object" && x !== null && !Array.isArray(x);
 const isTable = (x: unknown): x is Table => isRecord(x) && Object.values(x).every((v) => typeof v === "string");
 const isTexts = (x: unknown): x is readonly string[] => Array.isArray(x) && x.every((v) => typeof v === "string");
-const isWhole = (x: unknown): x is Whole => isRecord(x) && isTexts(x.files) && isTexts(x.folders) && typeof x.digest === "string";
+const isWhole = (x: unknown): x is Whole => isRecord(x) && isTexts(x.files) && isTexts(x.folders) && isRecord(x.looked) && Object.values(x.looked).every(isTexts) && typeof x.digest === "string";
 
 /** A lock file's text as a {@link Lock}, or undefined when it isn't one. */
 export function parseLock(text: string): Lock | undefined {

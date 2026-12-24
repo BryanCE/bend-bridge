@@ -38,17 +38,31 @@ export function traceOf(clock: () => number): Trace {
       leave();
     }
   };
-  const awaited = <Got>(kind: Kind, ask: (path: string) => Promise<Got>) => async (path: string): Promise<Got> => {
+  const awaited = <Given extends readonly unknown[], Got>(kind: Kind, ask: (...given: Given) => Promise<Got>) => async (...given: Given): Promise<Got> => {
     enter(kind);
     try {
-      return await ask(path);
+      return await ask(...given);
     } finally {
       leave();
     }
   };
   return {
-    files: ({ read, write, remove, identity }) => ({ read: counted("read", read), write: counted("written", write), remove: counted("written", remove), identity: counted("asked", identity) }),
-    disk: ({ read, stateOf, list }) => ({ read: awaited("read", read), stateOf: awaited("asked", stateOf), list: awaited("listed", list) }),
+    files: ({ read, write, remove, identity, real, passing }) => ({
+      read: counted("read", read),
+      write: counted("written", write),
+      remove: counted("written", remove),
+      identity: counted("asked", identity),
+      real: counted("asked", real),
+      passing,
+    }),
+    disk: ({ read, stateOf, list, named, realOf, changedAt }) => ({
+      read: awaited("read", read),
+      stateOf: awaited("asked", stateOf),
+      list: awaited("listed", list),
+      named: awaited("listed", named),
+      realOf: awaited("asked", realOf),
+      changedAt: awaited("asked", changedAt),
+    }),
     line: () => `bend-ts trace: ${counts.read} text(s) read, ${counts.asked} question(s) of how a file stands, ${counts.listed} folder(s) listed, ${counts.written} file(s) written or removed; waited ${Math.round(waited)} ms for them, of ${Math.round(clock() - start)} ms`,
   };
 }

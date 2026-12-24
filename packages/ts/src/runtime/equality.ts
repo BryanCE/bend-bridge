@@ -110,11 +110,26 @@ const hasAbsentEntries = (k: K, decls: Decls, seen: ReadonlySet<string> = new Se
 export const sameOf = (k: K, decls: Decls): ((a: unknown, b: unknown) => boolean) =>
   hasAbsentEntries(k, decls) ? (a, b) => same(keyed(a, k, decls), keyed(b, k, decls)) : same;
 
-/** A value as the report shows it: JSON, with Dates, Maps and undefined spelled out. */
-export const show = (v: unknown): string =>
-  v === undefined ? "undefined"
-  : v instanceof Date ? `new Date(${JSON.stringify(v.toISOString())})`
-  : v instanceof Map ? `new Map(${show([...v])})`
-  : Array.isArray(v) ? `[${v.map(show).join(", ")}]`
-  : typeof v === "object" && v !== null ? `{ ${Object.entries(v).map(([key, x]) => `${JSON.stringify(key)}: ${show(x)}`).join(", ")} }`
-  : JSON.stringify(v);
+/** How many characters of a string, and how many items of a list or entries of an object, are written before the rest is only counted. */
+type Longest = { readonly text: number; readonly items: number };
+
+/** `v` as TypeScript would write it, with what is past `longest` counted. `__proto__` is a key only in brackets. */
+const written = (v: unknown, longest: Longest): string => {
+  const listed = <T>(items: readonly T[], one: (x: T) => string): string =>
+    [...items.slice(0, longest.items).map(one), ...(items.length > longest.items ? [`... ${items.length - longest.items} more`] : [])].join(", ");
+  const inside = (x: unknown): string => written(x, longest);
+  if (v === undefined) return "undefined";
+  if (typeof v === "string" && v.length > longest.text) return `${JSON.stringify(v.slice(0, longest.text))}... (${v.length} characters)`;
+  if (typeof v !== "object" || v === null) return JSON.stringify(v);
+  if (v instanceof Date) return `new Date(${JSON.stringify(v.toISOString())})`;
+  if (v instanceof Map) return `new Map(${inside([...v])})`;
+  if (Array.isArray(v)) return `[${listed<unknown>(v, inside)}]`;
+  const entry = (key: string): string => `${key === "__proto__" ? '["__proto__"]' : JSON.stringify(key)}: ${inside(ownAt(v, key))}`;
+  return `{ ${listed(Object.keys(v), entry)} }`;
+};
+
+/** The whole of a value as text: two values with the same text are the same data. */
+export const textOf = (v: unknown): string => written(v, { text: Infinity, items: Infinity });
+
+/** A value as a message shows it: a long string, list or object is cut short. */
+export const show = (v: unknown): string => written(v, { text: 200, items: 20 });

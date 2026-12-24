@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The `if (!Object.hasOwn(stock, sku)) return 0;` just above the read guards it; a refusal says to add the test that is already there."
+}

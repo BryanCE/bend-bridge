@@ -6,7 +6,7 @@ import { atMost, runHost } from "@bend-bridge/core";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BendRuntimeError } from "../src/runtime/index.ts";
-import { same, show } from "../src/runtime/check.ts";
+import { same, show } from "../src/runtime/equality.ts";
 import { buildBeside, importGenerated, projectOf } from "./helpers.ts";
 import { DECLARATIONS, inputOf, makeProgram, prng, smaller, sourceOf, type Program } from "./program-maker.ts";
 import { readProject, typesOf } from "./read.ts";

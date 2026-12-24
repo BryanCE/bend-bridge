@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "doubled",
+  "why": "`doubled` has the tag, in the first of its two doc comments, and no law; a passing build left it out with no message."
+}

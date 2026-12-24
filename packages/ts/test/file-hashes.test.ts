@@ -58,7 +58,7 @@ describe("fileHashes", () => {
     expect(await both.now()("/a")).toBe(digestOfText("two"));
   });
 
-  test("the disk's time is asked for once, and not at all while every file is as it was", async () => {
+  test("the disk's time is asked for once, and again when a program starts reading, and not at all while every file is as it was", async () => {
     const { clock, disk, write, hashes } = memDisk();
     write("/a", "one");
     write("/b", "one");
@@ -75,8 +75,10 @@ describe("fileHashes", () => {
     expect(asked).toBe(0);
     const again = fileHashes(disk, Promise.resolve(undefined), time);
     await Promise.all(["/a", "/b"].map(again.now()));
-    await again.beforeReading();
     expect(asked).toBe(1);
+    clock.now += 50;
+    expect((await again.beforeReading()).since).toBe(clock.now);
+    expect(asked).toBe(2);
   });
 
   test("without the disk's time nothing is learned, and a file has the hash of the text that is there", async () => {
@@ -84,7 +86,7 @@ describe("fileHashes", () => {
     write("/a", "one");
     clock.now += 9000;
     const hashes = fileHashes(disk, Promise.resolve(undefined), () => Promise.resolve(undefined));
-    const read = await hashes.beforeReading();
+    const { hashes: read } = await hashes.beforeReading();
     write("/b", "two");
     expect(await Promise.all([hashes.now()("/a"), read(new Map())("/b")])).toEqual([digestOfText("one"), digestOfText("two")]);
     expect(hashes.learned()).toBeUndefined();
@@ -92,7 +94,7 @@ describe("fileHashes", () => {
 
   test("a file the program found missing is missing, also when it was written since", async () => {
     const { write, hashes } = memDisk();
-    const read = await hashes().beforeReading();
+    const { hashes: read } = await hashes().beforeReading();
     write("/config", "{}");
     expect(await read(new Map([["/config", undefined]]))("/config")).toBe(MISSING);
   });
@@ -110,7 +112,7 @@ describe.each([["as this machine's", 0], ["1 s ahead", 1000], ["5 s behind", -50
     const { clock, write, hashes } = memDisk(ahead);
     write("/config", "{}");
     clock.now += 5;
-    const read = await hashes().beforeReading();
+    const { hashes: read } = await hashes().beforeReading();
     clock.now += 3000;
     expect(await read(new Map())("/config")).toBe(digestOfText("{}"));
     expect(await hashes().now()("/config")).toBe(digestOfText("{}"));
@@ -129,17 +131,18 @@ describe.each([["as this machine's", 0], ["1 s ahead", 1000], ["5 s behind", -50
     expect(later.learned()).toBeDefined();
   });
 
-  test("a file edited while the build read it has the hash of what the build read, or one that no file has", async () => {
+  test("a file edited while the build read it has a hash that no file has", async () => {
     const { clock, reads, write, hashes } = memDisk(ahead);
     write("/still", "same");
     clock.now += 9000;
     const first = hashes();
-    const read = await first.beforeReading();
+    const { hashes: read } = await first.beforeReading();
     clock.now += 10;
     write("/known", "after");
     write("/other", "after");
     const look = read(new Map([["/known", "before"], ["/still", "same"]]));
-    expect(await look("/known")).toBe(digestOfText("before"));
+    // The program may have read either text.
+    for (const text of ["before", "after"]) expect(await look("/known")).not.toBe(digestOfText(text));
     expect(await look("/still")).toBe(digestOfText("same"));
     expect(await look("/other")).not.toBe(digestOfText("after"));
     expect(reads).toEqual([]);

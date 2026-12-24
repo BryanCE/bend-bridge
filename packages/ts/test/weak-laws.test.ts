@@ -153,6 +153,23 @@ describe("weakLaws", () => {
     expect(uncaught.get(small.id)).toContain("returns false where it returned true");
   });
 
+  test("a change behind a number that a helper is written with, or that shows on one input in a hundred, is found by every seed", () => {
+    const isRare: HostFn = { ...small, id: "payments.ts#isRare", name: "isRare", body: [ret({ v: "op", op: "nat.eq", args: [v("n"), lit(NAT, 77_123)], at })] };
+    const guarded: HostFn = { ...small, id: "payments.ts#guarded", name: "guarded", body: [{ s: "if", cond: { v: "call", fn: isRare.id, args: [v("n")], at }, yes: [ret(lit(BOOL, true))], no: [ret(lit(BOOL, false))], at }] };
+    const NAMES = ["a", "b", "c", "d"];
+    const both = (x: Value, y: Value): Value => ({ v: "op", op: "bool.and", args: [x, y], at });
+    const equal = (x: string, y: string): Value => ({ v: "op", op: "nat.eq", args: [v(x), v(y)], at });
+    const alike: HostFn = {
+      ...small, id: "payments.ts#alike", name: "alike", params: [...NAMES.map((name) => ({ name, k: NAT })), { name: "state", k: STATE }],
+      body: [{ s: "if", cond: both(both(equal("a", "b"), equal("b", "c")), both(equal("c", "d"), { v: "is", of: v("state"), type: STATE, tags: ["failed"], at })), yes: [ret(lit(BOOL, true))], no: [ret(lit(BOOL, false))], at }],
+    };
+    for (let seed = 1; seed <= 20; seed++) {
+      const fns = [isRare, guarded, alike];
+      const { uncaught } = weakLaws({ fns, laws: [], bounds: loopBounds(fns, []), decls, seed, runs: 200 });
+      for (const f of [guarded, alike]) expect(uncaught.get(f.id)).toContain("returns false where it returned true");
+    }
+  });
+
   test("the same seed gives the same result", () => {
     expect(run([firstPayWins, refundReturnsTheAmount])).toEqual(run([firstPayWins, refundReturnsTheAmount]));
   });

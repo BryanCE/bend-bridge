@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Code after branches that throw is shared too, and must give the sum or throw as each path does"
+}

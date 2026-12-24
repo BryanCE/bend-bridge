@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the second round finds the 5 that the first one kept and returns it; if last is taken to be still absent, the law is proven"
+}

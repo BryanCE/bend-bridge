@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 q is given b, which p holds by then, and p is set back; if q goes by p or keeps the case it was copied with, refunded is ruled out and the law is proven"
+}

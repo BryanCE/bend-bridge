@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "pending is ruled out in each switch, so each needs a stand-in: a record with a list, an optional and a union in it, and a tree whose first case holds trees; one that doesn't fit its type makes Bend refuse the file"
+}

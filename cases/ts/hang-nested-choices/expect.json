@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Each ?: is read as if its test said nothing and then again, and the innermost value needs the last test first, so 22 of them are read 2^22 times and the build never ends"
+}

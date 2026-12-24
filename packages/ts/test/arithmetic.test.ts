@@ -154,9 +154,9 @@ describe("a number in text", () => {
   const text = (value: string) => ({ v: "lit", k: STRING, value });
   const joined = (...parts: readonly unknown[]) => parts.reduce((before, part) => op("string.concat", before, part));
   const [n, small, signed] = [op("nat.show", v("n")), op("u32.show", v("small")), op("int.show", v("signed"))];
-  const PARAMS = "n: Nat, small: U32, signed: Int, name: string, maybe: Nat | undefined, half: F32, on: boolean";
+  const PARAMS = "n: Nat, small: U32, signed: Int, name: string, maybe: Nat | undefined, half: F32, on: boolean, stock: Record<string, Nat>";
   const TEXTS: Fixture = { ...SUMS, imports: 'import type { F32, Int, Nat, U32 } from "@bend-bridge/ts";\n' };
-  const functions = (codes: readonly string[]) => `const LIMIT = 5;\n${codes.map((code, i) => `export function f${i}(${PARAMS}): string { ${code} }\n`).join("")}`;
+  const functions = (codes: readonly string[]) => `const LIMIT = 5;\nconst LOW = -3;\nconst SMALL: U32 = 7;\nconst SHOWN = true;\nconst RATES = { a: 1, b: 2 } as const;\n${codes.map((code, i) => `export function f${i}(${PARAMS}): string { ${code} }\n`).join("")}`;
 
   test("is its digits, in a template, beside a string in a +, and by String and toString", async () => {
     const cases: readonly (readonly [code: string, value: unknown])[] = [
@@ -164,7 +164,17 @@ describe("a number in text", () => {
       ["return `${n}${small}, ${signed}`;", joined(n, small, text(", "), signed)],
       ["return `${n + 1}`;", op("nat.show", op("nat.add", v("n"), nat(1)))],
       ["return `${LIMIT}${-1}`;", joined(op("nat.show", nat(5)), op("int.show", { v: "lit", k: { k: "num", bend: "Int" }, value: -1 }))],
+      ["return `${LOW}${SMALL}${RATES.a}`;", joined(op("int.show", { v: "lit", k: { k: "num", bend: "Int" }, value: -3 }), op("u32.show", { v: "lit", k: { k: "num", bend: "U32" }, value: 7 }), op("nat.show", nat(1)))],
+      ["return `${n + LIMIT}`;", op("nat.show", op("nat.add", v("n"), nat(5)))],
+      ["return `${on ? LIMIT : n}`;", op("nat.show", { v: "pick", cond: v("on"), yes: nat(5), no: v("n") })],
+      ["return `${on ? small : 0}`;", op("u32.show", { v: "pick", cond: v("on"), yes: v("small"), no: { v: "lit", k: { k: "num", bend: "U32" }, value: 0 } })],
+      ["return `${on ? LIMIT : signed}`;", op("int.show", { v: "pick", cond: v("on"), yes: { v: "lit", k: { k: "num", bend: "Int" }, value: 5 }, no: v("signed") })],
+      ["return `${maybe ?? LIMIT}`;", op("nat.show", { v: "when", of: v("maybe"), name: "nat", some: v("nat"), none: nat(5) })],
       ['return "at least " + n;', joined(text("at least "), n)],
+      ["return name + LIMIT;", joined(v("name"), op("nat.show", nat(5)))],
+      ["return LIMIT + name;", joined(op("nat.show", nat(5)), v("name"))],
+      ["return String(LIMIT);", op("nat.show", nat(5))],
+      ["return LIMIT.toString();", op("nat.show", nat(5))],
       ["return n + name;", joined(n, v("name"))],
       ["return name + signed + small;", joined(v("name"), signed, small)],
       ["return n + n + name;", joined(op("nat.show", op("nat.add", v("n"), v("n"))), v("name"))],
@@ -185,11 +195,12 @@ describe("a number in text", () => {
     const { fns, laws, problems } = await read(
       SUMS,
       "arithmetic-text-law",
-      'export function label(n: Nat): string { let all = "n: "; all += n; return all; }\n',
+      'const LIMIT = 5;\nexport function label(n: Nat): string { let all = "n: "; all += n; return all; }\nexport function limited(name: string): string { let all = name; all += LIMIT; return all; }\n',
       'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { label } from "./sums.ts";\nexport const same = law((n: Nat) => eq(label(n), `n: ${n}`));\n',
     );
     expect(problems).toEqual([]);
     expect(plain(fns.find((f) => f.name === "label")?.body[1])).toEqual({ s: "set", name: "all", value: joined(v("all"), n) });
+    expect(plain(fns.find((f) => f.name === "limited")?.body[1])).toEqual({ s: "set", name: "all", value: joined(v("all"), op("nat.show", nat(5))) });
     expect(plain(laws.find((l) => l.name === "same"))).toMatchObject({ rhs: joined(text("n: "), n), k: STRING });
   }, T);
 
@@ -208,6 +219,9 @@ describe("a number in text", () => {
       ["return String();", "`String` is translated only with one argument, and it is given 0", "write `String(n)`"],
       ["return String(on);", ...used("on", "boolean")],
       ["return `${half}`;", ...used("half", "F32")],
+      ["return `${SHOWN}`;", ...used("SHOWN", "boolean")],
+      ['const ns: Nat[] = [n, LIMIT]; return ns.join(",");', "join on an array that isn't of strings isn't translated yet", "map each item to a string first"],
+      ["return `${stock[LIMIT] ?? 0}`;", "`LIMIT` is a Nat, and a map's key is a string", "use a string as the key"],
       ["return half.toString();", ...used("half", "F32")],
       ["return `${maybe}`;", "`maybe` may be undefined here", "test it in its own if first, e.g. `if (maybe === undefined) return ...`, and use it after that"],
     ];

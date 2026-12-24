@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the first round sets v to the number 4 and the second returns it; if the number is ruled out because v starts as a string, the law is proven"
+}

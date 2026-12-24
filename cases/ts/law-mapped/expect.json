@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "law",
+  "why": "`all` holds a false law, same(n) = n + 1, made by passing `law` to `map`; a passing build never read it and said nothing."
+}

@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "An array that isn't empty has an item at length - 1, so `with` can't throw; the refusal's own fix, `xs.length - 1 < xs.length`, is true of [] too."
+}

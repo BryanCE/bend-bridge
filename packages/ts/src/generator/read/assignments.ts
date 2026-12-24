@@ -5,21 +5,23 @@
  */
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration } from "typescript/ast";
-import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isOptionalChain, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
-import { innerOf, tagName } from "@bend-bridge/core";
-import type { Field, K, Stmt, Value, Where } from "@bend-bridge/core";
+import { isArrayLiteralExpression, isArrowFunction, isBinaryExpression, isBlock, isBreakStatement, isCallExpression, isContinueStatement, isDefaultClause, isElementAccessExpression, isExpressionStatement, isIdentifier, isIfStatement, isOptionalChain, isParenthesizedExpression, isPropertyAccessExpression, isReturnStatement, isSwitchStatement, isThrowStatement, isVariableDeclaration } from "typescript/ast/is";
+import { innerOf } from "@bend-bridge/core";
+import type { K, Stmt, Value } from "@bend-bridge/core";
 import { type End, filledBy, itemsOf, itemTaken, splicedBy, withoutEnd } from "./arrays.ts";
-import { type Advice, type Context, declOf, hold, kindName, nameFor, nameIn, NAT, type Operand, type Run, type Scope, symbolRead } from "./context.ts";
+import { type Advice, type Context, hold, kindName, nameFor, nameIn, type Operand, type Run, type Scope, symbolRead } from "./context.ts";
 import { arrayChanged, arrayReordered, type Change, changesInPlace, fieldSet, type InPlace, lengthSet, mapChanged, refused, type Reordering, seenElsewhere } from "./fresh.ts";
 import type { Items } from "./items.ts";
 import { spreadOf, withField, withItems } from "./literals.ts";
 import { mapAfterSet } from "./maps.ts";
 import { ARITHMETIC, calculating, COMPOUND, negatedIf, noArithmetic, orElse } from "./operators.ts";
 import { belowNat, forPlace, isOpenable, lifted, type Openable, refuseOptional, whereKnown } from "./optional.ts";
+import { placeholderOf } from "./present.ts";
 import { isOnArray } from "./receivers.ts";
 import { setAfterAdd, type SetLocal } from "./sets.ts";
 import { ordered } from "./sorting.ts";
-import { bare, fieldPathIn, mentions, methodIn, numberIn, stepIn } from "./syntax.ts";
+import { bare, fieldPathIn, methodIn, numberIn, stepIn } from "./syntax.ts";
+import { holds, usesIn } from "./uses.ts";
 import { unknownName } from "./values.ts";
 
 /** Why `target`, which is no field, can't be assigned to: only a `let` local can. */
@@ -118,12 +120,6 @@ export const rearrangementIn = (e: Expression): Rearrangement | undefined => {
   return { change: how.change(e, held), held, after: (cx, scope) => how.after(cx, e, method, scope) };
 };
 
-/** What the call `e` of `add` adds to; undefined for any other expression. */
-const addedTo = (e: Expression): Expression | undefined => {
-  const method = methodIn(e);
-  return method?.name.text === "add" ? bare(method.expression) : undefined;
-};
-
 /** An assignment that a condition decides: by whether its target is absent, false or true. */
 type Conditional = BinaryExpression & { readonly left: Expression; readonly right: Expression };
 
@@ -146,14 +142,6 @@ export const pairsIn = (e: Expression): readonly Pair[] | undefined => {
     return isIdentifier(to) && from ? [{ to, from }] : [];
   });
   return pairs.length === names.elements.length ? pairs : undefined;
-};
-
-/** What `e` gives a new value, by an assignment, by changing an array or a `Map` in place or by adding to a `Set`; none when it does none of those. */
-export const changedBy = (cx: Context, e: Expression, scope: Scope): readonly Expression[] => {
-  const pairs = pairsIn(e);
-  if (pairs) return pairs.map(({ to }) => to);
-  const changed = conditionalIn(e)?.left ?? assignmentIn(cx, e, scope)?.to ?? rearrangementIn(e)?.held ?? addedTo(e);
-  return changed ? [changed] : [];
 };
 
 /** What `assignment`, which `e` makes, gives a target of type `held`. TypeScript takes any number for any other, so `misfit` says why one of another type `k` is refused. */
@@ -332,8 +320,8 @@ const takingIn = (e: Expression): { readonly method: PropertyAccessExpression; r
   return method && end && { method, end };
 };
 
-/** Those of {@link changesIn} in an argument of the call `e`. */
-const changesPassed = (e: CallExpression): readonly Expression[] => (e.questionDotToken || (isPropertyAccessExpression(e.expression) && e.expression.questionDotToken) ? [] : e.arguments.flatMap(changesIn));
+/** Those of {@link changesIn} in an argument of the call `e`. A call in a chain with a `?.` anywhere before it may not run, and computes no argument then. */
+const changesPassed = (e: CallExpression): readonly Expression[] => (isOptionalChain(e) ? [] : e.arguments.flatMap(changesIn));
 
 /** The changes whose value is used, `x++`, `xs.pop()` and their like, that are all of `e`, the value before its `??`, or a whole argument of the call it is, at any depth of those: each is computed once wherever `e` is. */
 export const changesIn = (e: Expression): readonly Expression[] => {
@@ -350,11 +338,11 @@ export const changesUsed = (e: Expression): readonly Expression[] => {
   return isCallExpression(written) ? changesPassed(written) : [];
 };
 
-/** How often `n` has the name `name` in it. */
-const timesNamed = (n: Node, name: string): number => {
-  let times = isIdentifier(n) && n.text === name ? 1 : 0;
-  n.forEachChild((part) => void (times += timesNamed(part, name)));
-  return times;
+/** The `b` of `xs.pop() ?? b`, where `e` is the `xs.pop()`: it is computed only where the array was empty, which `e` left as it was. Undefined where `e` has none. */
+const insteadOf = (e: Expression): Expression | undefined => {
+  const { parent } = e;
+  if (isParenthesizedExpression(parent)) return insteadOf(parent);
+  return isBinaryExpression(parent) && parent.operatorToken.kind === SyntaxKind.QuestionQuestionToken && parent.left === e ? parent.right : undefined;
 };
 
 /** A change made in a statement of its own, before or after the one that uses its value. `mustRun` is whether it is refused where it can't be made, even if nothing reads what it changes again. */
@@ -383,7 +371,7 @@ const takingApart = (e: Expression): Apart => ({
 /**
  * What `read` reads of `whole`, where each of `changes` in it is a statement of its own: `++x` before it, and `x++` and `xs.pop()` after it, where nothing `leaves` the function first. Each step then
  * reads as its target, and each item taken out of an array as the one at that end.
- * A change to a variable that `whole` names anywhere else stays in its place, and is refused there: JavaScript reads the two in turn.
+ * A change to a variable that `whole` uses anywhere else, itself or by a local function, stays in its place, and is refused there: JavaScript reads the two in turn.
  */
 export const withChanges = async (cx: Context, whole: Node, changes: readonly Expression[], scope: Scope, read: (cx: Context, scope: Scope) => Promise<Run | undefined>, leaves = false): Promise<Run | undefined> => {
   const targets = new Map<Expression, Expression>();
@@ -393,7 +381,10 @@ export const withChanges = async (cx: Context, whole: Node, changes: readonly Ex
     const taking = takingIn(e);
     const target = taking?.method.expression ?? stepIn(e)?.target;
     const root = target && fieldPathIn(target).root;
-    if (!target || !root || !isIdentifier(root) || timesNamed(whole, root.text) !== 1) continue;
+    if (!target || !root || !isIdentifier(root)) continue;
+    const instead = taking && insteadOf(e);
+    const uses = (await usesIn(cx, whole, root)).filter((id) => !instead || !holds(instead, id));
+    if (uses.length !== 1) continue;
     if (!taking) targets.set(e, target);
     else if (await isOnArray(cx, taking.method)) taken.set(e, taking.end);
     else continue;
@@ -441,72 +432,36 @@ export const withChanges = async (cx: Context, whole: Node, changes: readonly Ex
 
 // --- a local with no value yet -----------------------------------------------------
 
-/**
- * A value of type `k` to stand where a local has none yet: 0, "", `false`, an empty list or map, an absent optional, and a record, tuple or case of those. Nothing reads it, as TypeScript
- * takes no read of the local before it is given a value. Undefined for a type with none: one that holds itself in every case, and an F32, which has no literal. `within` has the types this one is inside of.
- */
-const placeholderOf = (cx: Context, k: K, at: Where, within: ReadonlySet<string> = new Set()): Value | undefined => {
-  switch (k.k) {
-    case "bool": return { v: "lit", k, value: false, at };
-    case "string": return { v: "lit", k, value: "", at };
-    case "num": return k.bend === "F32" ? undefined : { v: "lit", k, value: 0, at };
-    // A date is a Nat in Bend.
-    case "date": return { v: "lit", k: NAT, value: 0, at };
-    case "array": return { v: "list", k: k.item, items: [], at };
-    case "map": return { v: "entries", k, entries: [], at };
-    case "maybe": return { v: "none", k, at };
-    case "ref": break;
-  }
-  const decl = declOf(cx, k);
-  if (!decl || within.has(decl.name)) return undefined;
-  const inside = new Set([...within, decl.name]);
-  const make = (tag: string | undefined, fields: readonly Field[]): Value | undefined => {
-    const values = fields.flatMap(({ ts, type }): [string, Value][] => {
-      const value = placeholderOf(cx, type, at, inside);
-      return value ? [[ts, value]] : [];
-    });
-    return values.length === fields.length ? { v: "make", type: k, tag, fields: new Map(values), at } : undefined;
-  };
-  switch (decl.kind) {
-    case "enum": return make(decl.values[0]?.value, []);
-    case "record": return make(undefined, decl.fields);
-    case "union": return decl.cases.map((c) => make(tagName(c), c.fields)).find(Boolean);
-    case "tuple": {
-      const items = decl.items.flatMap((item) => placeholderOf(cx, item, at, inside) ?? []);
-      return items.length === decl.items.length ? { v: "tuple", items, k, at } : undefined;
-    }
-    case "either": return decl.cases.flatMap((c): Value[] => {
-      const value = placeholderOf(cx, c.type, at, inside);
-      return value ? [{ v: "wrap", type: decl.name, is: c.is, value, at }] : [];
-    })[0];
-  }
-};
-
-/** Whether `st` gives the variable `name` a value on every path that goes on after it. */
-const assigns = (st: Statement, name: string): boolean => {
-  if (isBlock(st)) return st.statements.some((s) => assigns(s, name));
+/** Whether `st` gives the variable that each of `names` is a use of a value on every path that goes on after it. */
+const assigns = (st: Statement, names: ReadonlySet<Node>): boolean => {
+  if (isBlock(st)) return st.statements.some((s) => assigns(s, names));
   if (isReturnStatement(st) || isThrowStatement(st) || isContinueStatement(st) || isBreakStatement(st)) return true;
-  if (isIfStatement(st)) return st.elseStatement !== undefined && assigns(st.thenStatement, name) && assigns(st.elseStatement, name);
+  if (isIfStatement(st)) return st.elseStatement !== undefined && assigns(st.thenStatement, names) && assigns(st.elseStatement, names);
   if (isSwitchStatement(st)) {
     const { clauses } = st.caseBlock;
-    return clauses.some(isDefaultClause) && clauses.every((c, i) => (c.statements.length ? c.statements.find((s) => !isBreakStatement(s) && assigns(s, name)) !== undefined : i < clauses.length - 1));
+    return clauses.some(isDefaultClause) && clauses.every((c, i) => (c.statements.length ? c.statements.find((s) => !isBreakStatement(s) && assigns(s, names)) !== undefined : i < clauses.length - 1));
   }
   if (!isExpressionStatement(st)) return false;
   const e = bare(st.expression);
   const targets = pairsIn(e)?.map(({ to }) => to) ?? (isBinaryExpression(e) && e.operatorToken.kind === SyntaxKind.EqualsToken ? [bare(e.left)] : []);
-  return targets.some((to) => isIdentifier(to) && to.text === name);
+  return targets.some((to) => names.has(to));
 };
 
-/** The first callback after `d`, in the block that declares it, that names its variable before every path has given that a value. TypeScript doesn't check a read in one. */
-const readTooSoon = (d: VariableDeclaration, name: string): Node | undefined => {
-  const naming = (n: Node): Node | undefined => (isArrowFunction(n) ? (mentions(n, name) ? n : undefined) : n.forEachChild(naming));
+/** The first callback after `d`, in the block that declares it, that reads its variable, `name`, before every path has given that a value. TypeScript doesn't check a read in one. */
+const readTooSoon = async (cx: Context, d: VariableDeclaration, name: Identifier): Promise<Node | undefined> => {
   const block = d.parent.parent.parent;
+  const names = new Set<Node>(await usesIn(cx, block, name));
+  const uses = (n: Node): boolean => names.has(n) || (n.forEachChild((part) => uses(part) || undefined) ?? false);
+  const reading = (n: Node): Node | undefined => (isArrowFunction(n) ? (uses(n) ? n : undefined) : n.forEachChild(reading));
+  // The declarations after `d` in its own statement run before the next one.
+  const beside = d.parent.forEachChild((other) => (other.pos >= d.end ? reading(other) : undefined));
+  if (beside) return beside;
   const after: Statement[] = [];
   block.forEachChild((part) => { if (part.pos >= d.parent.parent.end) after.push(part as Statement); });
   for (const st of after) {
-    const found = naming(st);
+    const found = reading(st);
     if (found) return found;
-    if (assigns(st, name)) return undefined;
+    if (assigns(st, names)) return undefined;
   }
   return undefined;
 };
@@ -521,6 +476,6 @@ export const unassigned = async (cx: Context, d: VariableDeclaration): Promise<O
   const value = placeholderOf(cx, k, cx.where(d));
   if (!value) return cx.refuse(d, `\`${name}\` has no value, and nothing can stand for a ${kindName(k)} until it has one`, "give the local its value where it is declared");
   const isUndefined = k.k === "maybe" && k.style !== "null";
-  const early = isUndefined ? undefined : readTooSoon(d, name);
+  const early = isUndefined || !isIdentifier(d.name) ? undefined : await readTooSoon(cx, d, d.name);
   return early ? cx.refuse(early, `this callback names \`${name}\`, which may have no value yet: TypeScript doesn't check that in a callback`, `copy it into a const after it is assigned, and use that in the callback: \`const held = ${name};\``) : { value, k };
 };

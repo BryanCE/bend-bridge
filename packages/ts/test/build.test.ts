@@ -195,7 +195,7 @@ describe("a config that leaves fields out", () => {
     const changed = cli(["check"], dir);
     expect(changed.code).toBe(1);
     expect(changed.out).toContain("input changed: src/money.ts");
-    expect(changed.out).toContain("1 change(s) since the last build");
+    expect(changed.out).toContain("a build stops at src/payments.ts:");
     edit(src("money.ts"), "Cents = Nat | null;", "Cents = Nat;");
 
     for (const name of ["units.ts", "shared.ts", "amounts.ts"]) {
@@ -228,7 +228,7 @@ describe("a rebuild", () => {
     const first = build(dir);
     expect(first.code).toBe(0);
     expect(first.out).toContain(": 2 found by bend-ts, 0 from bend/proofs.bend");
-    const again = build(dir);
+    const again = cli(["build", "--force"], dir);
     expect(again.code).toBe(0);
     expect(again.out).toContain(": 2 found by bend-ts (2 from the last build), 0 from bend/proofs.bend");
 
@@ -487,16 +487,16 @@ describe("the CLI", () => {
     const both = install("both", "bun", process.execPath);
     install("both", "node", node);
     const onlyNode = install("only-node", "node", node);
-    const runner = join(app, ".bend-ts-check.ts");
+    const runners = (exe: string): readonly string[] => readFileSync(ran, "utf8").split("\n").filter((line) => line.startsWith(`${exe} ${join(app, ".bend-ts-")}`) && line.endsWith("-check.ts"));
 
     expect(cli(["build"], app, both).out).toContain("bend-ts: done. ALL PROOFS CHECK");
-    expect(readFileSync(ran, "utf8")).toContain(`bun ${runner}`);
+    expect(runners("bun")).not.toEqual([]);
     expect(readFileSync(ran, "utf8")).not.toContain("node ");
 
     rmSync(ran);
     writeFileSync(join(app, "bend-ts.json"), '{ "types": "src/types.ts", "importExtension": ".ts" }\n');
     expect(cli(["build"], app, onlyNode).out).toContain("bend-ts: done. ALL PROOFS CHECK");
-    expect(readFileSync(ran, "utf8")).toContain(`node ${runner}`);
+    expect(runners("node")).not.toEqual([]);
   }, T);
 
   test("unknown arguments exit 2 with the usage", () => {

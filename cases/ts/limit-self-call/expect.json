@@ -1,0 +1,4 @@
+{
+  "expect": "refuse",
+  "why": "Its last call of itself would be written 2048 times, over the limit of 1024, so the build has to say so and end; it may not hang or pass"
+}

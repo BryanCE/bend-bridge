@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "`implies(Object.hasOwn(stock, sku), ...)` says the key is there, so `stock[sku]!` is the value count gives."
+}

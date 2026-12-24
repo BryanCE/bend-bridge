@@ -264,7 +264,7 @@ describe("an array literal where its place expects no type", () => {
 
   test("refuses a union's value among items that are one of its cases", async () => {
     const PAID: Fixture = { file: "paid", imports: 'import type { Nat } from "@bend-bridge/ts";\nimport type { Cash, Paid } from "./types.ts";\n', types: '\nexport interface Cash { type: "cash"; cents: Nat }\nexport interface Card { type: "card"; last4: string }\nexport type Paid = Cash | Card;\n' };
-    const WIDER = ["`paid` is a Paid, and it is put in a Cash[]", "give the array the type of its items, e.g. a typed local: `const held: Paid[] = [...]`"];
+    const WIDER = ["`paid` is a Paid where a Cash is expected", "write a new one from its fields: `{ ...paid }`"];
     const refused = await read(PAID, "methods-literals-narrowed", `
 export function untyped(paid: Paid): Nat { if (paid.type === "cash") return [paid].length; return 0; }
 export function typed(paid: Paid): Nat { if (paid.type === "cash") { const held: Cash[] = [paid]; return held.length; } return 0; }

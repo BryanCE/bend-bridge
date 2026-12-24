@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Inside a loop the shared code goes on to the next round, the end of the loop or out of it, and each must be the right one"
+}

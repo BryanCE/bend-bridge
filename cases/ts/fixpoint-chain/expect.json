@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "z needs three rounds to get from c to a, and at n = 123456 the fourth returns 5; if the walk of the loop stops before nothing changes, z is ruled out for a and the law is proven"
+}

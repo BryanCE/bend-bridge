@@ -7,7 +7,7 @@ import { TypeFlags } from "typescript/async";
 import { SyntaxKind } from "typescript/ast";
 import type { BinaryExpression, CallExpression, Expression, Node, PrefixUnaryExpression, TemplateExpression } from "typescript/ast";
 import { isBinaryExpression, isCallExpression, isOptionalChain, isPrefixUnaryExpression, isSpreadElement } from "typescript/ast/is";
-import { innerOf, tagsOf } from "@bend-bridge/core";
+import { innerOf } from "@bend-bridge/core";
 import type { K, OpName, Value, Where } from "@bend-bridge/core";
 import { caseNamed, sidesOf } from "./constants.ts";
 import { COMPARISONS, type Comparison, emptinessIn, filledTest } from "./emptiness.ts";
@@ -181,7 +181,7 @@ const joinedAs = (by: Connective, [first, ...rest]: Conditions): Value => rest.r
 /** Whether two values are equal, as `e` in `scope` compares them. */
 type Equality = (left: Value, right: Value, e: Node, scope: Scope) => Value | undefined;
 
-/** Whether two tags of one set of string literals are one, as `e` compares them: whether the text of each is. */
+/** Whether two tags are one, as `e` compares them: whether the text of each is, whichever sets of string literals they are from. */
 const sameText = (cx: Context, e: Node, [left, right]: readonly [Operand, Operand], scope: Scope): Value | undefined => {
   const text = tagWritten(cx, e, left, STRING, scope);
   const other = text && tagWritten(cx, e, right, STRING, scope);
@@ -344,12 +344,6 @@ const soughtIn = async (cx: Context, e: BinaryExpression): Promise<{ readonly of
   return (await isOnText(cx, method)) ? { of: method.expression, sought, isFound } : undefined;
 };
 
-/** Whether `a` and `b` are the tags of one set of string literals, whichever types they are the tags of. */
-const areOneSet = (cx: Context, a: K, b: K): boolean => {
-  const [tags, others] = [tagsOf(a, cx.decls), tagsOf(b, cx.decls)];
-  return tags.length === others.length && tags.every((tag) => others.includes(tag));
-};
-
 /** `side`, which `written` writes, compared by what `answer` gives where it is present. JavaScript never finds an absent value equal to one that is there. A `side` that is never absent is compared `by` the comparison itself, and one that has no comparison where it is present is refused. */
 const wherePresent = async (cx: Context, e: Expression, written: Expression, side: Compared, by: "eq" | "ne", scope: Scope, answer: (plain: Compared, by: "eq" | "ne") => Value | undefined | Promise<Value | undefined>): Promise<Value | undefined> => {
   const of: Operand = { value: side.of, k: side.k };
@@ -374,13 +368,13 @@ const besides = async (cx: Context, { other }: Sides, first: Compared, scope: Sc
   return read && comparedBy(cx, read, other, scope);
 };
 
-/** Whether `first`, the typed one of `sides`, and `second` are equal, or are not by `ne`: two plain values, or two tags of one set. */
+/** Whether `first`, the typed one of `sides`, and `second` are equal, or are not by `ne`: two plain values, or two tags. */
 const plainsEqual = (cx: Context, e: BinaryExpression, by: "eq" | "ne", sides: Sides, first: Compared, second: Compared, scope: Scope): Value | undefined => {
   const token = e.operatorToken.getText();
   const [one, other]: readonly [Operand, Operand] = [{ value: first.of, k: first.k }, { value: second.of, k: second.k }];
   const written = sides.swapped ? ([other, one] as const) : ([one, other] as const);
   if (!first.tag) return plainOnly(cx, sides.other, other, scope) && related(cx, e, token, by, written);
-  if (!second.tag || !areOneSet(cx, first.k, second.k)) return cx.refuse(e, ...noLiteral(token, first.k));
+  if (!second.tag) return cx.refuse(e, ...noLiteral(token, first.k));
   const same = sameText(cx, e, written, scope);
   return same && negatedIf(by === "ne", same, cx.where(e));
 };
@@ -461,7 +455,7 @@ export const powered = async (cx: Context, e: Expression, base: Expression, expo
   const op = calculating(k, "mul");
   if (!op) return cx.refuse(e, ...noArithmetic("**", k));
   const at = cx.where(e);
-  if (times === 0) return { v: "lit", k, value: 1, at };
+  if (times === 0) return readOnce(at, read, scope, () => ({ v: "lit", k, value: 1, at }));
   if (times === 1) return value;
   return readOnce(at, read, scope, ({ value: factor }) => Array.from({ length: times - 1 }, () => factor).reduce((product, next) => ({ v: "op", op, args: [product, next], at }), factor));
 };

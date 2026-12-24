@@ -30,7 +30,25 @@ export function bareConstructors(source: string): { readonly line: number; reado
   });
 }
 
-/** Every top-level item of a Bend source, in order. */
+/**
+ * The Bend files a source imports, as Bend's loader finds them: on the lines before the first that is no import, blank or comment,
+ * with space before and after or not. `import Base` isn't among them.
+ */
+function importsIn(source: string): readonly Extract<BendItem, { readonly kind: "import" }>[] {
+  const found: Extract<BendItem, { readonly kind: "import" }>[] = [];
+  for (const line of source.split("\n").map((text) => text.trim())) {
+    if (line === "" || line.startsWith("#")) continue;
+    if (!/^import(?:\s|$)/.test(line)) break;
+    const m = /^import\s+(\S+\.bend)(?:\s+as\s+([A-Za-z_]\w*))?\s*(?:#.*)?$/.exec(line);
+    if (m) found.push({ kind: "import", path: m[1]!, alias: m[2] });
+  }
+  return found;
+}
+
+/** The C and JavaScript files that defs of a Bend source take their bodies from, as each import spells it. */
+export const foreignImports = (source: string): readonly string[] => [...codeOf(source, true).matchAll(/\bimport\s*"([^"\n]+\.(?:c|js))"/g)].map((m) => m[1]!);
+
+/** Every top-level item of a Bend source: its imports, then the rest in order. */
 export function scanBend(source: string): BendItem[] {
   const src = source.replace(/\r\n/g, "\n");
   const lines = src.split("\n");
@@ -51,16 +69,11 @@ export function scanBend(source: string): BendItem[] {
     while (start > 0 && lines[start - 1]!.startsWith("#")) start--;
     return { start, end };
   };
-  const items: BendItem[] = [];
+  const items: BendItem[] = [...importsIn(src)];
   for (let line = 0; line < lines.length; line++) {
     const text = codeLines[line]!;
     if (!text || /^[ \t]/.test(text)) continue;
-    let m = /^import[ \t]+(\S+\.bend)(?:[ \t]+as[ \t]+(\w+))?[ \t]*$/.exec(text);
-    if (m) {
-      items.push({ kind: "import", path: m[1]!, alias: m[2] });
-      continue;
-    }
-    m = /^type[ \t]+([A-Za-z_]\w*)/.exec(text);
+    let m = /^type[ \t]+([A-Za-z_]\w*)/.exec(text);
     if (m) {
       items.push({ kind: "type", name: m[1]! });
       continue;

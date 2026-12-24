@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "held is a copy taken before u is set again, but in Bend it reads the new value"
+}

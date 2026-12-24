@@ -1,9 +1,9 @@
-// Forms on objects and maps: `in`, `Object.assign`, `structuredClone`, and a `Map` that a local holds and changes.
+// Forms on objects and maps: `Object.hasOwn`, `in`, `Object.assign`, `structuredClone`, and a `Map` that a local holds and changes.
 import { describe, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { build, workCopy } from "./helpers.ts";
+import { buildBeside, projectOf } from "./helpers.ts";
 import { plain, read, type Fixture } from "./read.ts";
 
 const T = { timeout: 600_000 };
@@ -59,20 +59,33 @@ const refusedAs = async (name: string, cases: readonly (readonly [...Case, probl
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, , problem, fix]) => [problem, fix]));
 };
 
-describe("in", () => {
-  test("asks whether a record has a key, as reading it and testing for undefined does", async () => {
+describe("Object.hasOwn", () => {
+  test("asks whether a record has a key, and the value there is present after it", async () => {
     const present = has(v("stock"), v("sku"));
     const opened = { v: "when", of: lookup(v("stock"), v("sku")), name: "nat", some: v("nat"), none: nat(0) };
-    await readAs("objects-in-record", [
-      ["boolean", "return sku in stock;", [ret(present)]],
-      ["boolean", "return stock[sku] !== undefined;", [ret(present)]],
-      ["boolean", 'return !("apple" in stock);', [ret(op("bool.not", has(v("stock"), { v: "lit", k: STRING, value: "apple" })))]],
-      ["Nat", "if (sku in stock) return 1; return 0;", [{ s: "if", cond: present, yes: [ret(nat(1))], no: [] }, ret(nat(0))]],
-      ["Nat", "return sku in stock ? stock[sku]! : 0;", [ret(opened)]],
-      ["Nat", "return sku in stock ? stock[sku] ?? 7 : 0;", [ret(opened)]],
+    await readAs("objects-has-own", [
+      ["boolean", "return Object.hasOwn(stock, sku);", [ret(present)]],
+      ["boolean", 'return !Object.hasOwn(stock, "apple");', [ret(op("bool.not", has(v("stock"), { v: "lit", k: STRING, value: "apple" })))]],
+      ["Nat", "if (Object.hasOwn(stock, sku)) return 1; return 0;", [{ s: "if", cond: present, yes: [ret(nat(1))], no: [] }, ret(nat(0))]],
+      ["Nat", "return Object.hasOwn(stock, sku) ? stock[sku]! : 0;", [ret(opened)]],
+      ["Nat", "return Object.hasOwn(stock, sku) ? stock[sku] ?? 7 : 0;", [ret(opened)]],
     ]);
   }, T);
 
+  // `sku` may be "constructor", which every object answers to.
+  test("is asked for where a record is read by any string without it", async () => {
+    const cases: readonly Case[] = [
+      ["boolean", "return sku in stock;"],
+      ["boolean", "return stock[sku] !== undefined;"],
+      ["Nat", "return stock[sku] ?? 0;"],
+    ];
+    const { problems } = await readEach("objects-has-own-refused", cases);
+    expect(problems.length).toBe(cases.length);
+    for (const { fix } of problems) expect(fix).toContain("Object.hasOwn(stock, sku)");
+  }, T);
+});
+
+describe("in", () => {
   test("tells the cases of a union that have a field from those that don't", async () => {
     const round = { v: "is", of: v("shape"), type: ref("Shape"), tags: ["circle", "ring"] };
     await readAs("objects-in-union", [
@@ -104,7 +117,7 @@ describe("in", () => {
       ["boolean", "return 0 in names;"],
       ["boolean", 'if ("nick" in named) return true; return false;'],
     ];
-    const FIX = 'use it for a key of a `Record<string, T>`, as in `sku in stock`, or for a field that some cases of a union have and the others don\'t, as in `"radius" in shape`';
+    const FIX = 'use it for a key of a `Record<string, T>`, as in `"apple" in stock`, or for a field that some cases of a union have and the others don\'t, as in `"radius" in shape`';
     await refusedAs("objects-in-refused", cases.map(([type, code]) => [type, code, "this use of `in` isn't translated yet", FIX]));
   }, T);
 });
@@ -190,20 +203,14 @@ describe("a Map in a local", () => {
   }, T);
 });
 
-test("a build proves a law about each form, and each agrees with the original", () => {
-  const dir = workCopy("objects-build", "access");
-  const src = (name: string) => join(dir, "src", name);
-  for (const name of ["access.ts", "access.laws.ts", "orders.ts", "orders.laws.ts"]) rmSync(src(name));
-  writeFileSync(join(dir, "bend-ts.json"), '{ "prove": ["src/objects.ts"] }\n');
-  writeFileSync(
-    src("objects.ts"),
-    `import type { Nat } from "@bend-bridge/ts";
+test("a build proves a law about each form, and each agrees with the original", async () => {
+  const source = `import type { Nat } from "@bend-bridge/ts";
 
 export type Shape = { kind: "circle"; radius: Nat } | { kind: "square"; side: Nat };
 export interface Line { sku: string; qty: Nat }
 
 export function stocked(stock: Record<string, Nat>, sku: string): boolean {
-  return sku in stock;
+  return Object.hasOwn(stock, sku);
 }
 
 export function extent(shape: Shape): Nat {
@@ -232,11 +239,8 @@ export function distinct(xs: string[]): Nat {
   for (const x of xs) seen.set(x, true);
   return seen.size;
 }
-`,
-  );
-  writeFileSync(
-    src("objects.laws.ts"),
-    `import { eq, law, type Nat } from "@bend-bridge/ts";
+`;
+  const laws = `import { eq, law, type Nat } from "@bend-bridge/ts";
 import { copied, distinct, emptied, extent, type Line, stocked, tallied } from "./objects.ts";
 
 export const has_what_it_holds = law(() => eq(stocked({ pen: 1 }, "pen"), true));
@@ -248,9 +252,9 @@ export const a_copy_is_the_same = law((line: Line) => eq(copied(line), line));
 export const none_seen = law((key: string) => eq(tallied([], key), 0));
 export const seen_once = law(() => eq(tallied(["a", "b", "a"], "a"), 1));
 export const two_distinct = law(() => eq(distinct(["a", "b", "a"]), 2));
-`,
-  );
-  const b = build(dir);
+`;
+  const dir = projectOf("objects-build", "objects", source, laws);
+  const b = await buildBeside(dir);
   expect(b.out).toContain("bend-ts: done. ALL PROOFS CHECK (also --verdict, the Lean-proven kernel).");
   expect(b.code).toBe(0);
   const { functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;

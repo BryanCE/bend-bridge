@@ -7,8 +7,8 @@ import type { CallExpression, Expression, NewExpression, Node, PropertyAccessExp
 import { isArrowFunction, isCallExpression, isIdentifier, isParenthesizedExpression, isPropertyAccessExpression } from "typescript/ast/is";
 import { optionalOf } from "@bend-bridge/core";
 import type { K, Value } from "@bend-bridge/core";
-import { type Advice, type Context, declOf, isGlobal, kindName, type Operand, refusedMethod, refuseForm, type Refusal, type Scope } from "./context.ts";
-import { tagWritten, usedIn } from "./narrowing.ts";
+import { type Advice, type Context, declOf, heldKind, isGlobal, kindName, type Operand, refusedMethod, refuseForm, type Refusal, type Scope } from "./context.ts";
+import { openedIn, tagWritten, usedIn } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { plainOnly } from "./optional.ts";
 import { bare } from "./syntax.ts";
@@ -72,7 +72,11 @@ export const valueAt = async (cx: Context, read: Expression, map: Value, k: MapK
 /** Whether `map`, of type `k`, has the key `key`, as `test` asks: whether the value it has there is present. */
 export const hasKey = async (cx: Context, test: Expression, map: Value, k: MapKind, key: Expression, scope: Scope): Promise<Value | undefined> => {
   const read = await valueAt(cx, test, map, k, key, scope);
-  return read && { v: "is", of: read.value, type: read.k, tags: ["some"], at: cx.where(test) };
+  if (!read) return undefined;
+  const held = openedIn(scope, read.value);
+  // Where the value is known to be present, the variable that holds it is no longer one that can be absent.
+  const of = held.v === "var" && heldKind(scope, held.name)?.k === "maybe" ? held : read.value;
+  return { v: "is", of, type: read.k, tags: ["some"], at: cx.where(test) };
 };
 
 /** `of`, which `method` is called on, as a map. */

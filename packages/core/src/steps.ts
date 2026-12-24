@@ -8,7 +8,7 @@
 import { basename, dirname, join, relative } from "node:path";
 import { isKernelRefusal, readBendOutcome } from "./bend-failure.ts";
 import { pathBesideTypes, shippedPath, type BendLibrary } from "./bend-libraries.ts";
-import { bendFilesFrom } from "./bend-files.ts";
+import { bendFilesFrom, isOurs } from "./bend-files.ts";
 import { bareConstructors } from "./bend-source.ts";
 import { unprovenLaws } from "./read-module.ts";
 import type { Files, StartBend } from "./workspace.ts";
@@ -16,14 +16,13 @@ import type { Files, StartBend } from "./workspace.ts";
 /** Where a Bend library of bend-bridge's goes: its path and text, or its path and why it can't go there (a file of the developer's own is already there). */
 export type LibraryFile = { readonly path: string; readonly text: string } | { readonly path: string; readonly taken: string };
 
-/** The library that goes beside the types file `typesBendFile`. A file there that doesn't start with the library's mark is the developer's own. */
+/** The library that goes beside the types file `typesBendFile`. A file there with a text that doesn't start with the library's mark is the developer's own. */
 export function libraryFile(files: Files, library: BendLibrary, typesBendFile: string): LibraryFile {
   const shipped = shippedPath(library);
   const text = files.read(shipped);
   if (text === undefined) throw new Error(`bend-bridge: its own ${library.file} is missing at ${shipped} (reinstall @bend-bridge/core)`);
   const path = pathBesideTypes(library, typesBendFile);
-  const there = files.read(path);
-  return there === undefined || there.startsWith(library.mark) ? { path, text } : { path, taken: `a file of your own is there (bend-bridge's ${library.file} starts with \`${library.mark}\`)` };
+  return isOurs(files, path, library.mark) ? { path, text } : { path, taken: `a file of your own is there (bend-bridge's ${library.file} starts with \`${library.mark}\`)` };
 }
 
 /** The longest one run of the gate or the compiler may take, in milliseconds: far longer than any should, so that one that never ends is told. */
@@ -68,10 +67,9 @@ export type CompileResult = { readonly ok: true; readonly js: string; readonly o
  * where it belongs, once every step has succeeded.
  */
 export async function compileModule(files: Files, bend: StartBend, bendFile: string): Promise<CompileResult> {
-  const staged = `.${basename(bendFile, ".bend")}.bend-bridge-staged.mjs`;
-  const at = join(dirname(bendFile), staged);
+  const at = files.passing(join(dirname(bendFile), `${basename(bendFile, ".bend")}.mjs`));
   try {
-    const res = await bend([basename(bendFile), "-o", staged], dirname(bendFile), RUN_LIMIT);
+    const res = await bend([basename(bendFile), "-o", basename(at)], dirname(bendFile), RUN_LIMIT);
     if (res.isStopped) return { ok: false, output: `Bend was still compiling after ${RUN_LIMIT / 60_000} minutes and was stopped.` };
     const js = res.ok ? files.read(at) : undefined;
     return js === undefined ? { ok: false, output: res.out } : { ok: true, js, output: res.out };

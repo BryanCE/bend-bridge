@@ -71,7 +71,7 @@ export function sourcesOf(files: Files, entry: string, text: string): Sources | 
         read(BASE_BEND, "", true);
         continue;
       }
-      const target = join(dirname(path), at);
+      const target = join(dirname(files.real(path)), at);
       const ns = slashed(relative(top, target)).replace(/\.bend$/, "");
       if (al.has(alias) || /^(?:\/|0x)|@/.test(at) || !NAMESPACE.test(ns)) throw new UnreadImport(line);
       al.set(alias, read(target, ns, false));

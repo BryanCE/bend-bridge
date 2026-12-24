@@ -222,7 +222,7 @@ test("every form Bend can't keep is refused, with its fix", async () => {
     ["line.qty = 2; return on;", "`line.qty` is assigned here, and the caller would see the change", "build a new object: { ...line, qty: ... }"],
     ["return now > CALLED;", notLiteral("CALLED"), PARAMETER],
     ["return now > COPIED;", notLiteral("COPIED"), PARAMETER],
-    ["return now > OBJECT.most;", notLiteral("OBJECT"), PARAMETER],
+    ["return now > OBJECT.most;", "`OBJECT` is a top-level constant whose value your app can change while it runs", "make it readonly throughout: write `as const` after the value, or give it a type such as `Readonly<...>` or `readonly T[]`"],
   ];
   const params = "on: boolean, now: Nat, bill: Bill, wrong: Wrong, state: Shipment, line: Line, lines: Line[], parcel: Parcel, point: Point, offset: Offset";
   const constants = "const CALLED = Math.max(1, 2);\nconst FIRST = 1;\nconst COPIED = FIRST;\nconst OBJECT = { most: 3 };\nexport interface Wrong { id: string; totalCents: U32 }\nexport interface Point { x: Nat; y: Nat }\nexport interface Offset { x: Nat; y: Nat }\n";
@@ -512,7 +512,7 @@ describe("a tuple", () => {
   const item = (of: unknown, index: number) => ({ v: "item", of, index });
   const bound = (name: string, k: unknown, value: unknown) => ({ s: "let", name, k, value });
   const readAll = (name: string, bodies: readonly (readonly [ret: string, code: string, ...unknown[]])[]) =>
-    read(TUPLES, name, `const FIRST = 0;\nconst START: Pair = [1, "a"];\nfunction swap(p: Pair): Pair { return p; }\n${bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join("")}`);
+    read(TUPLES, name, `const FIRST = 0;\nconst START: Readonly<Pair> = [1, "a"];\nfunction swap(p: Pair): Pair { return p; }\n${bodies.map(([type, code], i) => `export function f${i}(${PARAMS}): ${type} { ${code} }\n`).join("")}`);
 
   test("is an array literal where its type is expected, and is read by position or by a pattern", async () => {
     const made = tuple("Pair", v("n"), v("s"));

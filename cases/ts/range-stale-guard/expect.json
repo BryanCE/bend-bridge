@@ -1,0 +1,4 @@
+{
+  "expect": "refuse",
+  "why": "left is a new number after the test, so left - n can go below 0 and must not be read as a Nat subtraction"
+}

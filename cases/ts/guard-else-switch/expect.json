@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "TypeScript knows that p isn't free in the else, so its switch covers every case; core learns nothing from an if with an || and refuses the function for a path with no return"
+}

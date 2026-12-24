@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "The law is true in TypeScript, but it is read as checked(n) === n + 1, which is false"
+}

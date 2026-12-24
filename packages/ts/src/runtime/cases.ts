@@ -4,12 +4,13 @@
  * Parameters that can be only a few values together are run on every one of them. Else every combination of their top-level cases comes
  * first, then every case of every part of them, then random rows. The numbers and strings written in the code that is run
  * decide where it changes its answer, so those, and the numbers beside them, are among the cases and are drawn often. A value drawn once
- * in a row is drawn again in that row, so two keys or amounts are often equal. No row comes twice.
+ * in a row is drawn again in that row, so two keys or amounts are often equal. The names every object inherits are drawn as strings and
+ * as the keys of maps, since JavaScript finds those in an object that has no such key of its own. No row comes twice.
  *
  * @module
  */
 import type { Decl, HostFn, K } from "@bend-bridge/core";
-import { show } from "./equality.ts";
+import { textOf } from "./equality.ts";
 import { NAT_MAX, U32_MAX } from "./index.ts";
 
 /** A source of numbers in [0, 1), seeded: the same seed gives the same cases. */
@@ -30,6 +31,10 @@ const seeded = (seed: number): Random => {
 /** Text with ASCII, accents, CJK and an astral character, every one well formed. */
 const ALPHABET = ["a", "b", "z", "A", "0", " ", "-", "é", "ß", "中", "😀"];
 
+/** Names that every object inherits something at. Assigning to `__proto__` adds no key, so that one has cases of its own. */
+const PROTO = "__proto__";
+const INHERITED = ["toString", "constructor", "hasOwnProperty"] as const;
+
 /** How deep a generated value nests before recursive types are made to end. */
 const DEPTH = 5;
 
@@ -38,6 +43,9 @@ const PART_DEPTH = 3;
 
 /** The longest string and list made to have a length that is written in the code, and the longest string that is drawn again as part of another. */
 const LONGEST = { text: 300, list: 24, part: 32 } as const;
+
+/** How many draws in a row that give no new row end the drawing: the values of some types, a list of booleans say, are few in practice. */
+const MOST_DRY = 500;
 
 /** The largest finite single-precision number. */
 const F32_MAX = (2 - 2 ** -23) * 2 ** 127;
@@ -78,6 +86,12 @@ type UnionCase = Extract<Decl, { kind: "union" }>["cases"][number];
 /** `x` and a copy of it, so what writes to one leaves the other alone. */
 const twice = (x: unknown): unknown[] => [x, structuredClone(x)];
 
+/** `x`, kept in `drawn` for the rest of the row to be drawn from. */
+const noted = <T>(drawn: T[], x: T): T => {
+  drawn.push(x);
+  return x;
+};
+
 const pick = <T>({ next }: Draw, xs: readonly T[]): T => xs[Math.floor(next() * xs.length)]!;
 
 /** Values of the type IR, made and made smaller. */
@@ -116,10 +130,8 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean,
   };
   const num = (bend: NumKind, d: Draw): number => {
     const roll = d.next();
-    const before = roll < 0.2 ? d.numbers.filter(fits(bend)) : [];
-    const n = before.length ? pick(d, before) : roll < 0.45 && nearOf[bend].length ? pick(d, nearOf[bend]) : anyNum(bend, d);
-    d.numbers.push(n);
-    return n;
+    const before = roll < 0.35 ? d.numbers.filter(fits(bend)) : [];
+    return noted(d.numbers, before.length ? pick(d, before) : roll < 0.6 && nearOf[bend].length ? pick(d, nearOf[bend]) : anyNum(bend, d));
   };
 
   /** A string of up to `size` parts, and at most five: characters, and strings of the code and the row. */
@@ -129,10 +141,8 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean,
   };
   const text = (d: Draw, size: number): string => {
     const roll = d.next();
-    const from = roll < 0.2 ? d.texts : roll < 0.3 ? texts : [];
-    const x = from.length ? pick(d, from) : roll > 0.95 && lengths.text.length ? "a".repeat(pick(d, lengths.text)) : joined(d, size);
-    d.texts.push(x);
-    return x;
+    const from = roll < 0.35 ? d.texts : roll < 0.45 ? texts : roll < 0.48 ? [PROTO, ...INHERITED] : [];
+    return noted(d.texts, from.length ? pick(d, from) : roll > 0.95 && lengths.text.length ? "a".repeat(pick(d, lengths.text)) : joined(d, size));
   };
 
   const listOf = (length: number, item: K, d: Draw, size: number): unknown[] => Array.from({ length }, () => gen(item, d, size - 1));
@@ -151,19 +161,21 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean,
         return listOf(long ? pick(d, lengths.list) : Math.floor(d.next() * Math.min(size, 4)), k.item, d, size);
       }
       case "maybe": return d.next() < 0.3 ? absent(k) : gen(k.inner, d, size - 1);
-      case "map": return mapOf(Array.from({ length: Math.floor(d.next() * Math.min(size, 3)) }, () => [text(d, 4), gen(k.value, d, size - 1)] as const), k);
+      case "map": {
+        // Half the keys are strings the row had before the map, so that a key it is read at is often there.
+        const before = [...d.texts];
+        const key = (): string => (before.length && d.next() < 0.5 ? pick(d, before) : text(d, 4));
+        return mapOf(Array.from({ length: Math.floor(d.next() * Math.min(size, 3)) }, () => [key(), gen(k.value, d, size - 1)] as const), k);
+      }
       case "ref": return genDecl(k.name, d, size);
     }
   };
   /** A value of each of `fields`, by `make` where it gives one. */
-  const fieldsBy = (fields: Fields, make: (f: Fields[number]) => unknown): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
-    for (const f of fields) {
+  const fieldsBy = (fields: Fields, make: (f: Fields[number]) => unknown): Record<string, unknown> =>
+    Object.fromEntries(fields.flatMap((f): [string, unknown][] => {
       const v = make(f);
-      if (!(f.optional && v === undefined)) out[f.ts] = v;
-    }
-    return out;
-  };
+      return f.optional && v === undefined ? [] : [[f.ts, v]];
+    }));
   const declOf = (name: string): Decl => {
     const d = decls.get(name);
     if (!d) throw new Error(`bend-bridge check: no type ${name}`);
@@ -231,17 +243,19 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean,
       case "either": return decl.cases.flatMap((c) => partCases(c.type, depth));
     }
   };
-  /** Every case of `k` and of its parts, down to `depth`: empty, one and many items, two equal ones, and each number and string the code is written with, and the numbers beside it. */
+  /** A map with each of `keys`. */
+  const mapWith = (keys: readonly string[], k: Extract<K, { k: "map" }>): Make => (d) => mapOf(keys.map((key) => [noted(d.texts, key), gen(k.value, d, DEPTH - 1)]), k);
+  /** Every case of `k` and of its parts, down to `depth`: empty, one and many items, two equal ones, each number and string the code is written with, the numbers beside it, and names every object inherits. */
   const partCases = (k: K, depth: number): readonly Make[] => {
     if (depth <= 0) return [(d) => gen(k, d, DEPTH - 1)];
     switch (k.k) {
       case "bool": return split(k).map((s) => s.make);
-      case "num": return [...new Set([...edges(k.bend), ...nearOf[k.bend]])].map((n) => () => n);
-      case "string": return [...new Set(["", ...texts, ...lengths.text.map((n) => "a".repeat(n))])].map((x) => () => x);
+      case "num": return [...new Set([...edges(k.bend), ...nearOf[k.bend]])].map((n): Make => (d) => noted(d.numbers, n));
+      case "string": return [...[...new Set(["", ...texts, ...lengths.text.map((n) => "a".repeat(n)), PROTO])].map((x): Make => (d) => noted(d.texts, x)), (d) => noted(d.texts, pick(d, INHERITED))];
       case "date": return [0, ...near.filter((n) => n > 0 && n <= DATE_MAX)].map((t) => () => new Date(t));
       case "maybe": return [() => absent(k), ...partCases(k.inner, depth)];
       case "array": return [...[...new Set([0, 2, 3, ...lengths.list])].map((n): Make => (d) => listOf(n, k.item, d, DEPTH)), (d) => twice(gen(k.item, d, DEPTH - 1)), ...partCases(k.item, depth - 1).map((make): Make => (d) => [make(d)])];
-      case "map": return [() => mapOf([], k), (d) => mapOf(["a", "b", "z"].map((key) => [key, gen(k.value, d, DEPTH - 1)]), k), ...partCases(k.value, depth - 1).map((make): Make => (d) => mapOf([[text(d, 4), make(d)]], k))];
+      case "map": return [...[[], ["a", "b", "z"], [PROTO], [PROTO, ...INHERITED], ...(texts.length ? [texts] : [])].map((keys) => mapWith(keys, k)), ...partCases(k.value, depth - 1).map((make): Make => (d) => mapOf([[text(d, 4), make(d)]], k))];
       case "ref": return partsOfDecl(k.name, depth);
     }
   };
@@ -339,7 +353,7 @@ export function generator(decls: ReadonlyMap<string, Decl>, boundsLoop: boolean,
   const smallerFields = (v: unknown, fields: readonly { readonly ts: string; readonly type: K }[]): unknown[] => {
     if (typeof v !== "object" || v === null) return [];
     const own: Record<string, unknown> = { ...v };
-    return fields.flatMap((f) => (f.ts in own ? smaller(own[f.ts], f.type).map((s) => ({ ...own, [f.ts]: s })) : []));
+    return fields.flatMap((f) => (Object.hasOwn(own, f.ts) ? smaller(own[f.ts], f.type).map((s) => ({ ...own, [f.ts]: s })) : []));
   };
   const smallerDecl = (v: unknown, name: string): unknown[] => {
     const d = decls.get(name);
@@ -418,27 +432,40 @@ const pairings = (counts: readonly number[], most: number, any: (count: number) 
   return rows;
 };
 
+/** How many values each of `params` has. */
+const sizesOf = (genOf: ReturnType<typeof generatorsOver>, params: readonly Drawn[]): readonly number[] => params.map((p) => genOf(p).countOf(p.k));
+
+/** Whether `params` have so few values together that {@link caseRows} gives every one of them, whatever its seed. */
+export const areFew = (decls: ReadonlyMap<string, Decl>, params: readonly Drawn[], runs: number): boolean => combinationCount(sizesOf(generatorsOver(decls, []), params)) <= runs;
+
 /**
  * The argument rows for `params`, `runs` in total, each once. Where the parameters have no more values than that, the rows are all of those. Else: every combination of
  * their top-level cases, or where those outnumber `runs`, each case of each parameter, even past `runs`, and then as many pairs of two parameters' cases as fit in three quarters of them;
- * then each case of each part of a parameter, in half of what is left, each as often as fits, up to four times; then random rows. Rows stop short of `runs` only where new ones are hard to find.
+ * then each case of each part of a parameter, in half of what is left, each as often as fits, up to eight times; then random rows until there are `runs`. They stop short of that only for a type that has values without end and where {@link MOST_DRY} draws in a row give nothing new.
  * The same seed gives the same rows. `literals` are those of the code the rows are for.
  */
 export function caseRows(decls: ReadonlyMap<string, Decl>, params: readonly Drawn[], seed: number, runs: number, literals: Iterable<string | number>): readonly unknown[][] {
   const genOf = generatorsOver(decls, literals);
-  const sizes = params.map((p) => genOf(p).countOf(p.k));
+  const sizes = sizesOf(genOf, params);
   const all = combinationCount(sizes);
-  if (all <= runs) return upTo(all).map((n) => digits(sizes, n).map((digit, i) => genOf(params[i]!).nth(params[i]!.k, digit)));
+  const rowNumber = (n: number): unknown[] => digits(sizes, n).map((digit, i) => genOf(params[i]!).nth(params[i]!.k, digit));
+  if (all <= runs) return upTo(all).map(rowNumber);
 
   const next = seeded(seed);
   const makers = params.map((p) => genOf(p).makers(p.k));
   const rows = new Map<string, unknown[]>();
-  /** A row of what `fixed` makes for a parameter, where it does, and any value where not. */
-  const add = (fixed: (place: number) => Make | undefined): void => {
+  /** Whether `row` is new: it is kept then. */
+  const keep = (row: unknown[]): boolean => {
+    const text = row.map(textOf).join(", ");
+    if (rows.has(text)) return false;
+    rows.set(text, row);
+    return true;
+  };
+  /** Whether a new row came of what `fixed` makes for a parameter, where it does, and any value where not. What `fixed` makes comes first, so the others can be equal to it. */
+  const add = (fixed: (place: number) => Make | undefined): boolean => {
     const d = drawing(next);
-    const row = makers.map(({ any }, j) => (fixed(j) ?? any)(d));
-    const text = row.map(show).join(", ");
-    if (!rows.has(text)) rows.set(text, row);
+    const given = makers.map((_, j) => fixed(j)).map((make) => make && { value: make(d) });
+    return keep(makers.map(({ any }, j) => (given[j] ?? { value: any(d) }).value));
   };
 
   const counts = makers.map(({ shapes }) => shapes.length);
@@ -448,11 +475,13 @@ export function caseRows(decls: ReadonlyMap<string, Decl>, params: readonly Draw
   // In a random order, so that where not all fit, those that do are spread over the parameters.
   const parts = makers.flatMap(({ parts: own }, i) => own.map((make) => ({ i, make, order: next() }))).toSorted((a, b) => a.order - b.order);
   const spare = Math.max(0, Math.floor((runs - rows.size) / 2));
-  for (const n of upTo(Math.min(spare, parts.length * 4))) {
+  for (const n of upTo(Math.min(spare, parts.length * 8))) {
     const part = parts[n % parts.length];
     add((j) => (j === part?.i ? part.make : undefined));
   }
-  for (let tries = runs * 2; tries > 0 && rows.size < runs; tries--) add(() => undefined);
+  for (let dry = 0; dry < MOST_DRY && rows.size < runs;) dry = add(() => undefined) ? 0 : dry + 1;
+  // Where the values have an end, taking them in order finds the rest.
+  if (Number.isFinite(all)) for (let n = 0; n < all && rows.size < runs; n++) keep(rowNumber(n));
   return [...rows.values()];
 }
 

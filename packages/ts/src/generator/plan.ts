@@ -6,15 +6,11 @@
  */
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import type { TypeSet } from "@bend-bridge/core";
-import { TRANSLATED_MARK, type Files } from "@bend-bridge/core/host";
+import { isOurs, TRANSLATED_MARK, type Files } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import { GENERATED_FOLDER, type Config } from "./config.ts";
-import { LOCK_FILE } from "./lock.ts";
 import { proveEntries, type ProveEntry } from "./select.ts";
 import { specifierProblem } from "./ts-text.ts";
-
-/** The report file's name, beside bend-ts.json. */
-const REPORT_FILE = "bend-ts.report.json";
 
 /** Where a translation's files go, from the Bend types file, the codecs file and the config's `proofs`. */
 export type TranslationPaths = {
@@ -64,9 +60,14 @@ export type Plan = {
   readonly prove: readonly ProveEntry[];
   /** Where the translation's files go, when there is one. */
   readonly translation: TranslationPaths;
+  /** Both are beside the config and named after it, so two configs in one folder share neither. */
   readonly report: string;
   readonly lock: string;
 };
+
+/** Every folder a build writes in, for a moment or to stay. */
+export const foldersWritten = ({ root, bendTypes, codecs, laws, modules }: Plan): readonly string[] =>
+  [...new Set([root, ...[bendTypes, codecs, ...(laws === undefined ? [] : [laws]), ...modules.flatMap((m) => [m.bend, m.out])].map((path) => dirname(path))])];
 
 /** What `out`, a path without extension, compiles to. */
 export const compiledFiles = (out: string): CompiledFiles => ({ mjs: `${out}.mjs`, dts: `${out}.d.mts`, gen: `${out}.gen.ts` });
@@ -83,6 +84,7 @@ export function planOf(config: Config, configPath: string): Plan {
   const selected = proveEntries(config.prove, root);
   if ("problem" in selected) return refuse(selected.problem);
   const [bendTypes, codecs] = [at(config.bendTypes), at(config.codecs)];
+  const name = basename(configPath, ".json");
   return {
     config,
     configPath,
@@ -95,8 +97,8 @@ export function planOf(config: Config, configPath: string): Plan {
     modules: config.modules.map((m) => ({ named: m.bend, bend: at(m.bend), out: at(m.out), ...compiledFiles(at(m.out)) })),
     prove: selected.entries,
     translation: translationPaths(bendTypes, codecs, at(config.proofs)),
-    report: join(root, REPORT_FILE),
-    lock: join(root, LOCK_FILE),
+    report: join(root, `${name}.report.json`),
+    lock: join(root, `${name}.lock.json`),
   };
 }
 
@@ -126,8 +128,8 @@ function outputsOf(plan: Plan, types: TypeSet, libraries: readonly string[], isT
     ...(builders ? [[builders.mjs, "the Map builders (beside codecs)"], [builders.dts, "the Map builders' declarations"]] satisfies Named[] : []),
     [plan.codecs, "the codecs (codecs)"],
     ...plan.modules.flatMap((m): Named[] => [[m.mjs, `${m.named}'s compiled module (out)`], [m.dts, `${m.named}'s declarations (out)`], [m.gen, `${m.named}'s bindings (out)`]]),
-    ...(isTranslated ? [[own.mjs, "the translation's compiled module"], [own.dts, "the translation's declarations"], [own.gen, "the translation's bindings"], [plan.report, `the report (${REPORT_FILE})`]] satisfies Named[] : []),
-    [plan.lock, `the lock (${LOCK_FILE})`],
+    ...(isTranslated ? [[own.mjs, "the translation's compiled module"], [own.dts, "the translation's declarations"], [own.gen, "the translation's bindings"], [plan.report, `the report (${basename(plan.report)})`]] satisfies Named[] : []),
+    [plan.lock, `the lock (${basename(plan.lock)})`],
   ];
 }
 
@@ -159,24 +161,26 @@ function collisionIn(identity: Files["identity"], outputs: readonly Named[], inp
 /** What a build is about to write, and from what: the types, whether there is a translation, the app's sources, and the libraries' files. */
 export type Writing = { readonly types: TypeSet; readonly isTranslated: boolean; readonly sources: readonly string[]; readonly libraries: readonly string[] };
 
-/**
- * Check that every output has a place of its own, then keep a new {@link GENERATED_FOLDER} out of git. Only the build that first
- * generates into it does this, so a developer who deletes the .gitignore to commit the files keeps it deleted; and a folder that
- * also holds an input is left alone, because ignoring it would hide the developer's file. Gives every file the build will write.
- * Throws {@link BuildError}.
- */
+/** Every file the build will write, each with a place of its own. It writes nothing. Throws {@link BuildError}. */
 export function claimOutputs(files: Files, plan: Plan, { types, isTranslated, sources, libraries }: Writing): readonly string[] {
   const outputs = outputsOf(plan, types, libraries, isTranslated);
   const inputs = inputsOf(plan, sources, isTranslated);
   const collision = collisionIn(files.identity, outputs, inputs, plan.show);
   if (collision) throw new BuildError(`${collision}; give them different paths in ${basename(plan.configPath)} (nothing was written)`);
-  const taken = (isTranslated ? translatedBend(plan.translation) : []).find(([f]) => !(files.read(f)?.startsWith(TRANSLATED_MARK) ?? true));
+  const taken = (isTranslated ? translatedBend(plan.translation) : []).find(([f]) => !isOurs(files, f, TRANSLATED_MARK));
   if (taken) throw new BuildError(`bend-ts writes ${taken[1]} to ${plan.show(taken[0])}, but a file of your own is there; rename or move it (nothing was written)`);
-
-  const folder = join(plan.root, GENERATED_FOLDER);
-  const isInside = ([f]: Named): boolean => f.startsWith(folder + sep);
-  const generated = outputs.filter(isInside).map(([f]) => f);
-  const ignore = join(folder, ".gitignore");
-  if (generated.length && !inputs.some(isInside) && [ignore, ...generated].every((f) => files.read(f) === undefined)) files.write(ignore, "*\n");
   return outputs.map(([f]) => f);
+}
+
+/**
+ * Keep a new {@link GENERATED_FOLDER} out of git. Only the build that first generates into it does this, so a developer who deletes the
+ * .gitignore to commit the files keeps it deleted; and a folder that also holds an input is left alone, because ignoring it would hide
+ * the developer's file. `outputs` are what {@link claimOutputs} gave.
+ */
+export function ignoreGenerated(files: Files, plan: Plan, { isTranslated, sources }: Pick<Writing, "isTranslated" | "sources">, outputs: readonly string[]): void {
+  const folder = join(plan.root, GENERATED_FOLDER);
+  const isInside = (f: string): boolean => f.startsWith(folder + sep);
+  const generated = outputs.filter(isInside);
+  const ignore = join(folder, ".gitignore");
+  if (generated.length && !inputsOf(plan, sources, isTranslated).some(([f]) => isInside(f)) && [ignore, ...generated].every((f) => files.read(f) === undefined)) files.write(ignore, "*\n");
 }

@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "leaves this file out",
+  "why": "extra/more.ts makes a false law with the app's own re-export of `law`, and tsconfig.json leaves the file out; a passing build says nothing of it."
+}

@@ -214,7 +214,7 @@ describe("the default folders", () => {
     expect(open.code).toBe(1);
     writeFileSync(join(dir, "bend/proofs.bend"), [...imports, "", ...HAND_PROOF, ""].join("\n"));
     const proven = await buildBeside(dir);
-    expect(proven.out).toContain(": 2 found by bend-ts, 1 from bend/proofs.bend");
+    expect(proven.out).toContain(": 2 found by bend-ts (2 from the last build), 1 from bend/proofs.bend");
     expect(proven.out).toContain("proven by your proof in bend/proofs.bend");
     expect(proven.code).toBe(0);
     expect(existsSync(join(dir, "bend-ts/check-ts.bend"))).toBe(true);
@@ -311,7 +311,7 @@ describe("the bridge stops", () => {
 
   test.concurrent("a law that is false only in a case the generated inputs miss is reported as false, with the case", async () => {
     const dir = workCopy("false-law");
-    const zones = ["north", "south", "east", "west", "coast", "island", "desert", "alpine"];
+    const zones = ["north", "south", "east", "west", "coast", "island", "desert", "alpine", "forest", "valley", "harbor", "plains", "tundra", "delta", "canyon", "mesa"];
     writeFileSync(join(dir, "src/shipping.ts"), [
       'import type { Nat } from "@bend-bridge/ts";',
       "",
@@ -319,9 +319,11 @@ describe("the bridge stops", () => {
       'export type Parcel = { status: "sent"; grams: Nat; fragile: boolean } | { status: "refused" };',
       "",
       "/** @bend-ts */",
-      "export function ship(from: Zone, to: Zone, grams: Nat, fragile: boolean): Parcel {",
+      "export function ship(from: Zone, to: Zone, via: Zone, grams: Nat, fragile: boolean): Parcel {",
       '  if (from === "north") {',
-      '    if (to === "east") return { status: "refused" };',
+      '    if (to === "east") {',
+      '      if (via === "island") return { status: "refused" };',
+      "    }",
       "  }",
       '  return { status: "sent", grams, fragile };',
       "}",
@@ -331,12 +333,12 @@ describe("the bridge stops", () => {
       'import { eq, law, type Nat } from "@bend-bridge/ts";',
       'import { ship, type Zone } from "./shipping.ts";',
       "",
-      "export const every_parcel_is_sent = law((from: Zone, to: Zone, grams: Nat, fragile: boolean) =>",
-      '  eq(ship(from, to, grams, fragile), { status: "sent", grams, fragile }),',
+      "export const every_parcel_is_sent = law((from: Zone, to: Zone, via: Zone, grams: Nat, fragile: boolean) =>",
+      '  eq(ship(from, to, via, grams, fragile), { status: "sent", grams, fragile }),',
       ");",
       "",
     ].join("\n"));
-    // The parameters have 384 combinations of cases, more than the 200 runs, so the rows are random. Seed 2 never pairs "north" with "east".
+    // The rows have every case of a parameter and as many pairs of two as fit, and one route in 4096 is refused. Seed 2 never draws it.
     const r = await buildBeside(dir, 2);
     // Step [4] runs only after every law held on its generated inputs.
     expect(r.out).toContain("[4] proving 3 law(s) with Bend");
@@ -345,6 +347,7 @@ describe("the bridge stops", () => {
       "bend-ts: this law is false: every_parcel_is_sent (src/shipping.laws.ts:4)",
       "  when from is T.North{}",
       "  when to is T.East{}",
+      "  when via is T.Island{}",
       "  the left side is T.Refused{}",
       "  the right side is T.Sent{grams, fragile}",
       "  fix the function or the law",
@@ -357,8 +360,9 @@ describe("the bridge stops", () => {
 
   test.concurrent("a property runner that breaks during the comparison leaves the TS side as it was", async () => {
     const dir = workCopy("runner-breaks");
-    // The compiled bindings exist only once step [6] has put them in place.
-    appendFileSync(join(dir, "src/payments.laws.ts"), '\nimport { existsSync } from "node:fs";\nif (existsSync("src/bend/proven.gen.ts")) throw new Error("the runner broke here");\n');
+    // Step [6] runs the functions and no law. The compiled bindings exist only once it has put them in place.
+    writeFileSync(join(dir, "src/breaks.ts"), 'import { existsSync } from "node:fs";\nif (existsSync("src/bend/proven.gen.ts")) throw new Error("the runner broke here");\n');
+    appendFileSync(join(dir, "src/payments.ts"), '\nimport "./breaks.ts";\n');
     const r = await buildBeside(dir);
     expect(r.out).toContain("[6] comparing the translation with your TS");
     expect(r.out).toContain("the property runner failed");

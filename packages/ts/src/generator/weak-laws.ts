@@ -6,7 +6,7 @@
  * @module
  */
 import { callsIn, hostProgram, hostValue, lawAsFn, mutantCode, mutantsOf, type Decl, type HostFn, type HostLaw, type HostProgram, type HostRun, type HostValue, type LoopBounds, type Mutant } from "@bend-bridge/core";
-import { caseRows, drawnParams, type Drawn } from "../runtime/cases.ts";
+import { areFew, caseRows, drawnParams, type Drawn } from "../runtime/cases.ts";
 import { sameOf, show } from "../runtime/equality.ts";
 import { lawTargets } from "./translation.ts";
 
@@ -18,6 +18,7 @@ export type WeakLaws = {
 };
 
 type Row = readonly unknown[];
+type RowsOf = (round: number) => readonly Row[];
 type Same = ReturnType<typeof sameOf>;
 
 /** A law ready to run: its conditions and sides, compiled, and the equality of its type. */
@@ -71,26 +72,44 @@ function tryLaw(program: HostProgram, law: HostLaw, code: LawCode, rows: readonl
   return { law, failure: undefined, judges: applied ? judges : new Map() };
 }
 
-/** The rows of each function by its id and each law by its name. Those with parameters of the same types share their rows, which are made for the numbers and strings written in the code of all of them. */
-function sharedRows(program: HostProgram, decls: ReadonlyMap<string, Decl>, { fns, laws, bounds, seed, runs }: Parameters<typeof weakLaws>[0]): (id: string) => readonly Row[] {
-  const groups = new Map<string, { readonly params: readonly Drawn[]; readonly ids: string[] }>();
-  const keys = new Map<string, string>();
+/**
+ * How many rounds of rows a change is looked for in, one after another until its function returns something else. A change that shows on
+ * one input in a thousand is seldom among the 200 of one round, and most often among those of ten.
+ */
+const ROUNDS = Array.from({ length: 10 }, (_, round) => round);
+
+/** What `make` gives for a round, made the first time it is asked for. */
+const eachRound = <T>(make: (round: number) => T): ((round: number) => T) => {
+  const made = new Map<number, T>();
+  return (round) => {
+    const known = made.get(round);
+    if (known !== undefined) return known;
+    const now = make(round);
+    made.set(round, now);
+    return now;
+  };
+};
+
+/**
+ * The rows of a round of each function by its id and each law by its name. Those with parameters of the same types share their rows, which are
+ * made for the numbers and strings written in the code of all of them. Where the first round has every input there is, the others have none.
+ */
+function sharedRows(program: HostProgram, decls: ReadonlyMap<string, Decl>, { fns, laws, bounds, seed, runs }: Parameters<typeof weakLaws>[0]): (id: string) => RowsOf {
+  const groups = new Map<string, { readonly rows: RowsOf; readonly ids: string[] }>();
+  const byId = new Map<string, RowsOf>();
+  const rowsOf = (params: readonly Drawn[], ids: readonly string[]): RowsOf =>
+    eachRound((round) => (round > 0 && areFew(decls, params, runs) ? [] : caseRows(decls, params, seed ^ (round << 16), runs, new Set(ids.flatMap((id) => [...program.literals(id)])))));
   for (const { id, params, bounding } of [...fns.map((f) => ({ id: f.id, params: f.params, bounding: bounds.fns.get(f.id) })), ...laws.map((l) => ({ id: l.name, params: l.params, bounding: bounds.laws.get(l.name) }))]) {
     const drawn = drawnParams(params, bounding);
     const key = JSON.stringify(drawn);
-    const group = groups.get(key) ?? { params: drawn, ids: [] };
-    group.ids.push(id);
-    groups.set(key, group);
-    keys.set(id, key);
+    const known = groups.get(key);
+    const ids = known?.ids ?? [];
+    ids.push(id);
+    const { rows } = known ?? { rows: rowsOf(drawn, ids) };
+    groups.set(key, { rows, ids });
+    byId.set(id, rows);
   }
-  const made = new Map<string, readonly Row[]>();
-  return (id) => {
-    const key = keys.get(id) ?? "";
-    const group = groups.get(key);
-    const rows = made.get(key) ?? (group ? caseRows(decls, group.params, seed, runs, new Set(group.ids.flatMap((one) => [...program.literals(one)]))) : []);
-    made.set(key, rows);
-    return rows;
-  };
+  return (id) => byId.get(id) ?? (() => []);
 }
 
 /** Whether two runs return the same: equal values, or no value from either. */
@@ -99,33 +118,41 @@ const sameRun = (a: HostRun, b: HostRun, isSame: Same): boolean => (a.kind === "
 /**
  * Run every law on the functions as they are, then on each mutant of each function. A law that
  * already fails is reported in `misread`, judges no mutant, and the functions it calls are not
- * mutated. A law that applies to no row of the functions as they are judges no mutant. A mutant that returns what the function returns on every row is left out.
+ * mutated. A law that applies to no row of the functions as they are judges no mutant. A mutant that returns what the function returns on every row of every one of {@link ROUNDS} is left out.
  * `bounds` names the parameters that bound a loop, which are drawn small.
  *
- * A mutant is judged only by the rows of a law that call its function, since the others can't change, the law with the fewest calls first, and by no more laws once one fails.
+ * A mutant is judged only by the rows of a law that call its function, since the others can't change, the law with the fewest calls first, and by no more laws once one fails. Those rows are of the rounds up to the first that shows the change.
  */
 export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws: readonly HostLaw[]; readonly bounds: LoopBounds; readonly decls: readonly Decl[]; readonly seed: number; readonly runs: number }): WeakLaws {
   const decls: ReadonlyMap<string, Decl> = new Map(input.decls.map((d) => [d.name, d]));
   const program = hostProgram(new Map([...input.fns, ...input.laws.map(lawAsFn)].map((f) => [f.id, f])), decls);
   const rowsFor = sharedRows(program, decls, input);
 
-  const tried = input.laws.map((law) => {
+  const misread = new Map<string, WeakLaws["misread"][number]>();
+  const triedLaws = input.laws.map((law) => {
     const compiled = (v: HostLaw["lhs"]): HostValue => hostValue(v, law.params.map((p) => p.name), decls);
     const code: LawCode = { given: law.given.map(compiled), lhs: compiled(law.lhs), rhs: compiled(law.rhs), isSame: sameOf(law.k, decls) };
-    return tryLaw(program, law, code, rowsFor(law.name));
+    const rows = rowsFor(law.name);
+    return eachRound((round) => {
+      const tried = tryLaw(program, law, code, rows(round));
+      if (tried.failure && !misread.has(law.name)) misread.set(law.name, tried.failure);
+      return tried;
+    });
   });
-  const doubted = new Set(tried.flatMap(({ law, failure }) => (failure ? [...lawTargets(law), ...callsIn(...law.given)] : [])));
+  const doubted = new Set(triedLaws.map((tried) => tried(0)).flatMap(({ law, failure }) => (failure ? [...lawTargets(law), ...callsIn(...law.given)] : [])));
 
   const uncaughtIn = (fn: HostFn): readonly string[] => {
     const mutants = doubted.has(fn.id) ? [] : mutantsOf(fn, decls);
     if (mutants.length === 0) return [];
     const isSame = sameOf(fn.ret, decls);
-    const before = rowsFor(fn.id).map((args) => ({ args, run: program.run(fn.id, args) }));
-    const judges = tried.flatMap((t) => t.judges.get(fn.id) ?? []).toSorted((a, b) => a.calls - b.calls);
+    const rows = rowsFor(fn.id);
+    const before = eachRound((round) => rows(round).map((args) => ({ args, run: program.run(fn.id, args) })));
+    const judges = eachRound((round) => triedLaws.flatMap((tried) => tried(round).judges.get(fn.id) ?? []).toSorted((a, b) => a.calls - b.calls));
     const isUncaught = (mutant: Mutant): boolean => {
       const broken = program.with(mutant.fn);
-      if (before.every(({ args, run }) => sameRun(run, broken.run(fn.id, args), isSame))) return false;
-      return judges.every(({ law, rows }) => rows.every((args) => judged(broken, law, args).why === undefined));
+      const shown = ROUNDS.find((round) => before(round).some(({ args, run }) => !sameRun(run, broken.run(fn.id, args), isSame)));
+      if (shown === undefined) return false;
+      return ROUNDS.slice(0, shown + 1).every((round) => judges(round).every(({ law, rows: called }) => called.every((args) => judged(broken, law, args).why === undefined)));
     };
     const known = new Map<string, boolean>();
     return mutants.flatMap((mutant) => {
@@ -136,8 +163,7 @@ export function weakLaws(input: { readonly fns: readonly HostFn[]; readonly laws
     });
   };
 
-  return {
-    uncaught: new Map(input.fns.map((fn) => [fn.id, uncaughtIn(fn)])),
-    misread: tried.flatMap((t) => (t.failure ? [t.failure] : [])),
-  };
+  // First, since a law can fail in a later round too.
+  const uncaught = new Map(input.fns.map((fn) => [fn.id, uncaughtIn(fn)]));
+  return { uncaught, misread: [...misread.values()] };
 }

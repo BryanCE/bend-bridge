@@ -12,17 +12,18 @@ export const MISSING = "missing";
 /** The hash of the file at a path, now. A file asked for twice is looked at once. */
 export type HashOf = (path: string) => Promise<string>;
 
-/** The texts a program read, by path; undefined for a file it found missing. */
+/** The texts that were read, by path; undefined for a file found missing. */
 export type Texts = ReadonlyMap<string, string | undefined>;
 
 export type FileHashes = {
   /** The hashes as the disk is from here on. */
   readonly now: () => HashOf;
   /**
-   * Call this before a program starts reading. What it gives takes the texts the program read, and gives the hashes of what it saw.
-   * A file without a text there, and changed since the start, gets a hash no file has, so the next build finds it changed.
+   * Call this before a program starts reading. `since` is that time by the disk's clock, where it is known. `hashes` takes the texts
+   * bend-ts read, and gives the hashes of what the program saw. A file changed since the start gets a hash no file has, so the next
+   * build finds it changed: the program may have read it before or after.
    */
-  readonly beforeReading: () => Promise<(texts: Texts) => HashOf>;
+  readonly beforeReading: () => Promise<{ readonly since: number | undefined; readonly hashes: (texts: Texts) => HashOf }>;
   /** What was learned, for the next build to start from; undefined when that is nothing new. */
   readonly learned: () => string | undefined;
 };
@@ -54,7 +55,7 @@ function tableFrom(text: string | undefined): Table {
  * The hashes of the files on `disk`. `earlier` is what an earlier build {@link FileHashes.learned}; without it every file is read.
  *
  * `diskTime` gives the time by the clock that stamps those files, which need not be this machine's: a Windows drive in WSL runs a
- * second or more apart. It is asked for once, before the first file that has to be read. Where it gives none, no two times are
+ * second or more apart. It is asked for before the first file that has to be read, and again when a program starts reading. Where it gives none, no two times are
  * compared, and nothing is learned.
  */
 export function fileHashes(disk: Pick<Disk, "read" | "stateOf">, earlier: Promise<string | undefined>, diskTime: () => Promise<number | undefined>): FileHashes {
@@ -100,17 +101,17 @@ export function fileHashes(disk: Pick<Disk, "read" | "stateOf">, earlier: Promis
       return state ? hashAt(path, state, since) : MISSING;
     }),
     beforeReading: async () => {
-      const since = await started();
-      return (texts) => oncePerPath(async (path) => {
+      const since = await (start = diskTime());
+      const hashes = (texts: Texts): HashOf => oncePerPath(async (path) => {
         const [text, state] = [texts.get(path), await disk.stateOf(path)];
-        if (text !== undefined) {
-          const hash = digestOfText(text);
-          if (state) await learn(path, state, hash, since);
-          return hash;
-        }
-        if (!state || texts.has(path)) return MISSING;
-        return since !== undefined && state.changed > since ? `changed while it was read ${state.stamp}` : hashAt(path, state, since);
+        if (text === undefined && (!state || texts.has(path))) return MISSING;
+        if (state && since !== undefined && state.changed > since) return `changed while it was read ${state.stamp}`;
+        if (text === undefined) return state ? hashAt(path, state, since) : MISSING;
+        const hash = digestOfText(text);
+        if (state) await learn(path, state, hash, since);
+        return hash;
       });
+      return { since, hashes };
     },
     learned: () => learnt && JSON.stringify(Object.fromEntries(learnt)),
   };

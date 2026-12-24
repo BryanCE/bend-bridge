@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the second round sets step to stop and the third returns 5; if stop is ruled out in the loop's switch, its arm gives 0 and the law is proven"
+}

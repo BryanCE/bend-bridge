@@ -4,11 +4,12 @@
  * @module
  */
 import { TypeFlags } from "typescript/async";
-import type { CallExpression, Expression, Identifier, ParameterDeclaration } from "typescript/ast";
-import { isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
+import { SyntaxKind } from "typescript/ast";
+import type { BindingName, CallExpression, Expression, Identifier, Node, ParameterDeclaration } from "typescript/ast";
+import { isArrowFunction, isBinaryExpression, isCallExpression, isConditionalExpression, isIdentifier, isOptionalChain } from "typescript/ast/is";
 import type { K, Value } from "@bend-bridge/core";
 import { calledInPlace, functionAmong, functionValue, heldBy, scopeOfHeld, timesRead } from "./callbacks.ts";
-import { type Context, type Found, type Held, heldKind, isAll, isGlobal, kindName, onlyArgument, type Operand, type Param, type Refusal, refuseForm, type Scope, type Signature } from "./context.ts";
+import { type Context, type Found, functionOf, type Held, heldKind, isAll, isGlobal, kindName, onlyArgument, type Operand, type Param, type Refusal, refuseForm, type Scope, type Signature } from "./context.ts";
 import { instanceAt } from "./instances.ts";
 import { listed, listingNamed, mapCall } from "./maps.ts";
 import { readOnce } from "./narrowing.ts";
@@ -22,10 +23,6 @@ import { filledIn, fromLength, unfilled } from "./series.ts";
 import { newSetIn, setCall, setItems, setNamed } from "./sets.ts";
 import { charactersOf, textMethodOf } from "./strings.ts";
 import { methodIn } from "./syntax.ts";
-
-/** The function of JavaScript's own `owner` that a call calls; undefined for any other call. */
-export const functionOf = async (cx: Context, owner: "Math" | "Object" | "Number" | "Array", { expression }: CallExpression): Promise<string | undefined> =>
-  isPropertyAccessExpression(expression) && isIdentifier(expression.expression) && (await isGlobal(cx, expression.expression, owner)) ? expression.name.text : undefined;
 
 /** Whether a call calls JavaScript's own function `name`, and not one the app declares. */
 const callsGlobal = async (cx: Context, { expression }: CallExpression, name: string): Promise<boolean> => isIdentifier(expression) && expression.text === name && (await isGlobal(cx, expression, name));
@@ -151,7 +148,28 @@ export const calledByName = async (cx: Context, e: Identifier, names: readonly s
   return signature && { v: "call", fn: f.target.id, args, at: cx.where(e) };
 };
 
-/** `f(args)`, where `f` is a local that holds the arrow function `held`: its body, read here ({@link Held}). An argument is read in the place of its parameter, once where the body reads that more than once. */
+/** The operators whose right side runs only for some values of the left. */
+const CHOOSING: ReadonlySet<SyntaxKind> = new Set([SyntaxKind.AmpersandAmpersandToken, SyntaxKind.BarBarToken, SyntaxKind.QuestionQuestionToken]);
+
+/** The parts of `n` that JavaScript runs only on some paths, or once for each item. */
+const sometimesIn = (n: Node): readonly Node[] => {
+  if (isArrowFunction(n)) return [n];
+  if (isConditionalExpression(n)) return [...sometimesIn(n.condition), n.whenTrue, n.whenFalse];
+  if (isBinaryExpression(n) && CHOOSING.has(n.operatorToken.kind)) return [...sometimesIn(n.left), n.right];
+  if (isCallExpression(n) && isOptionalChain(n)) return [...sometimesIn(n.expression), ...n.arguments];
+  const found: Node[] = [];
+  n.forEachChild((part) => void found.push(...sometimesIn(part)));
+  return found;
+};
+
+/** Whether `body`, that of a function, reads the parameter `to` once whenever it runs, so an argument can be computed in that place. */
+const isReadInPlace = async (cx: Context, body: Node, to: BindingName): Promise<boolean> => {
+  if (!isIdentifier(to) || (await timesRead(cx, body, to)) !== 1) return false;
+  for (const part of sometimesIn(body)) if ((await timesRead(cx, part, to)) > 0) return false;
+  return true;
+};
+
+/** `f(args)`, where `f` is a local that holds the arrow function `held`: its body, read here ({@link Held}). An argument is read in the place of its parameter where the body always reads that once, and else before the body ({@link readOnce}). */
 const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   const { arrow } = held;
   const within = await scopeOfHeld(cx, held, e.expression, scope);
@@ -178,7 +196,7 @@ const heldCalled = async (cx: Context, e: CallExpression, held: Held, want: K | 
       const next = await givenInPlace(cx, p.name, of, here);
       return next && from(i + 1, next);
     };
-    return (await timesRead(cx, arrow.body, p.name)) > 1 ? readOnce(cx.where(a), { value, k }, inside, then, isIdentifier(p.name) ? part : undefined) : then({ value, k }, inside);
+    return (await isReadInPlace(cx, body.gives, p.name)) ? then({ value, k }, inside) : readOnce(cx.where(a), { value, k }, inside, then, isIdentifier(p.name) ? part : undefined);
   };
   return from(0, within);
 };

@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TypeSet } from "@bend-bridge/core";
-import { read, readProject, typesOf } from "./read.ts";
+import { lowered, read, readProject, typesOf } from "./read.ts";
 import { BEND, build, edit, WORK, workCopy } from "./helpers.ts";
 
 const FIXTURE = join(import.meta.dir, "fixtures", "unsupported");
@@ -98,7 +98,7 @@ test("an item by position, and a value by key, is refused where TypeScript hides
     // The rest is always there, and \`at\` always says it may give undefined.
     "the_rest(ns: Nat[]): Nat[] { const [...rest] = ns; return rest; }",
     "by_method(ns: Nat[]): Nat | undefined { return ns.at(0); }",
-    "by_key(stock: Record<string, Nat>, sku: string): Nat { return stock[sku]; }",
+    "by_key(stock: Record<string, Nat>, sku: string): Nat { if (!Object.hasOwn(stock, sku)) return 0; return stock[sku]; }",
     // `get` always says it may give undefined.
     "by_get(limits: Map<string, Nat>, sku: string): Nat | undefined { return limits.get(sku); }",
   ];
@@ -112,19 +112,23 @@ test("an item by position, and a value by key, is refused where TypeScript hides
 test("a constant table or list that isn't literals all the way, or lacks an entry, is refused", async () => {
   const PARAMETER = "pass it in as a parameter";
   const notLiteral = (name: string) => `\`${name}\` is a top-level constant, and its value isn't a number, string or boolean literal`;
+  const canChange = (name: string) => [`\`${name}\` is a top-level constant whose value your app can change while it runs`, "make it readonly throughout: write `as const` after the value, or give it a type such as `Readonly<...>` or `readonly T[]`"] as const;
+  const canChangeTyped = (name: string) => [canChange(name)[0], "make its type readonly throughout, with `Readonly<...>`, `readonly T[]` or readonly fields, and the types inside it too"] as const;
   const cases: readonly (readonly [code: string, problem: string, fix: string])[] = [
     ["return SEATS[plan];", 'SEATS has no entry for "team"', "add the entry"],
     ["return FEW[plan];", 'FEW has no entry for "pro", "team"', "add the entries"],
-    ["return MIXED[plan] === 1 ? 1 : 2;", "one side of this `MIXED[plan]` is a Nat, and the other is a string", "give both sides the same type"],
+    ["return MIXED[plan] === 1 ? 1 : 2;", "`\"six\"` is a string where a Nat is expected", "give it a Nat"],
     ["return FULL[name];", "`name` is a string, and FULL is read by one of its own keys", "give the key a union of string literals as its type"],
     ["return FULL[sought];", "`sought` may be undefined here", "test it in its own if first, e.g. `if (sought === undefined) return ...`, and use it after that"],
     ["return CALLED.pro;", notLiteral("CALLED"), PARAMETER],
     ["return CALLED[plan];", notLiteral("CALLED"), PARAMETER],
     ["return READS.pro;", notLiteral("READS"), PARAMETER],
-    ["return LOOSE.free;", notLiteral("LOOSE"), PARAMETER],
+    ["return LOOSE.free;", ...canChange("LOOSE")],
+    ["return DEEP.free;", ...canChangeTyped("DEEP")],
+    ["return FORCED.free;", ...canChangeTyped("FORCED")],
     ["return SPREAD.free;", notLiteral("SPREAD"), PARAMETER],
     ["return LIST.length;", notLiteral("LIST"), PARAMETER],
-    ["return LOOSE_LIST.length;", notLiteral("LOOSE_LIST"), PARAMETER],
+    ["return LOOSE_LIST.length;", ...canChange("LOOSE_LIST")],
     ["return ITSELF.length;", notLiteral("ITSELF"), PARAMETER],
     ["return PAID.includes(size) ? 1 : 2;", "`includes` compares a Plan with a Size", "compare two values of the same type"],
   ];
@@ -137,6 +141,9 @@ const FULL = { free: 1, pro: 5, team: 25 } as const;
 const CALLED: Record<Plan, Nat> = { free: 1, pro: Math.max(1, 2), team: 25 };
 const READS = { free: 1, pro: changing } as const;
 const LOOSE = { free: 1 };
+const DEEP: { readonly free: Nat; readonly rest: { pro: Nat } } = { free: 1, rest: { pro: 2 } };
+// The type written here says that \`free\` can be set.
+const FORCED: { free: Nat } = { free: 1 } as const;
 const SPREAD = { ...FULL } as const;
 const LIST: readonly Nat[] = [1, changing];
 const LOOSE_LIST = [1, 2];
@@ -150,6 +157,29 @@ const PAID: readonly Plan[] = ["pro", "team"];
   );
   expect(problems.map((p) => [p.problem, p.fix])).toEqual(cases.map(([, problem, fix]) => [problem, fix]));
   expect(fns.map((f) => f.name)).toEqual(["step"]);
+}, 600_000);
+
+test("a constant that follows any part of the advice for one the app can change is read", async () => {
+  const followed: readonly (readonly [advice: string, constant: string, ret: string, code: string])[] = [
+    ["`as const` on an object", "const SEATS = { free: 1, pro: 5 } as const;", "Nat", "SEATS[plan]"],
+    ["`as const` on a list", "const STEPS = [1, 3] as const;", "readonly Nat[]", "STEPS"],
+    ["`as const` on an object that a type checks", "const LIMITS = { free: 1, pro: 5 } as const satisfies Record<Plan, Nat>;", "Nat", "LIMITS[plan]"],
+    ["`Readonly<...>` of a named type", 'const DEFAULTS: Readonly<Terms> = { days: 3, note: "none" };', "Terms", "DEFAULTS"],
+    ["`Readonly<...>` of a table", "const PRICES: Readonly<Record<Plan, Nat>> = { free: 0, pro: 9 };", "Nat", "PRICES[plan]"],
+    ["`Readonly<...>` of a list", 'const PAID: Readonly<Plan[]> = ["pro"];', "readonly Plan[]", "PAID"],
+    ["`Readonly<...>` under a name", 'const NAMED: Frozen = { days: 3, note: "none" };', "Terms", "NAMED"],
+    ["`readonly T[]`", "const SIZES: readonly Nat[] = [1, 2];", "Nat", "SIZES.length"],
+    ["`readonly T[]` of `Readonly<...>`", 'const OFFERS: readonly Readonly<Terms>[] = [{ days: 3, note: "none" }];', "boolean", "OFFERS.some((offer) => offer.days > 1)"],
+    ["readonly fields in the app's own type", "const OWN: Fixed = { days: 3, tiers: [1, 2] };", "Fixed", "OWN"],
+  ];
+  const types = '\nexport type Plan = "free" | "pro";\nexport interface Terms { days: Nat; note: string }\nexport type Frozen = Readonly<Terms>;\nexport interface Fixed { readonly days: Nat; readonly tiers: readonly Nat[] }\n';
+  const { problems, fns } = await read(
+    { file: "followed", imports: `import type { Nat } from "@bend-bridge/ts";\nimport type { Fixed, Frozen, Plan, Terms } from "./types.ts";\n${followed.map(([, constant]) => `${constant}\n`).join("")}`, types },
+    "constants-followed",
+    followed.map(([, , ret, code], i) => `export function f${i}(plan: Plan): ${ret} { return ${code}; }\n`).join(""),
+  );
+  expect(problems).toEqual([]);
+  expect(followed.filter((_, i) => !fns.some((f) => f.name === `f${i}`))).toEqual([]);
 }, 600_000);
 
 test("a Set that leaves the function, holds what it can't compare, or is used in a way Bend can't keep is refused", async () => {
@@ -254,3 +284,34 @@ describe("TypeScript's own errors in the files bend-ts reads", () => {
     expect([b.code, existsSync(join(dir, "bend-ts", "types.bend"))]).toEqual([0, true]);
   }, 600_000);
 });
+
+test("half of a surrogate pair is refused in every place a string is written", async () => {
+  const H = '"\\uD83D"';
+  const bodies: readonly (readonly [result: string, code: string])[] = [
+    ["boolean", `text.includes(${H})`],
+    ["boolean", `text.startsWith(${H})`],
+    ["boolean", `text.endsWith(${H})`],
+    ["boolean", `text.indexOf(${H}) !== -1`],
+    ["string[]", `text.split(${H})`],
+    ["boolean", `text === ${H}`],
+    ["boolean", `text < ${H}`],
+    ["string", `text.replaceAll(${H}, "a")`],
+    ["string", `text.replaceAll("a", ${H})`],
+    ["string", `text.padStart(3, ${H})`],
+    ["string", `text + ${H}`],
+    ["string", "`${text}\\uD83D`"],
+    ["string", H],
+    ["string", `texts.join(${H})`],
+    ["boolean", `texts.includes(${H})`],
+    ["Record<string, boolean>", `({ [${H}]: true })`],
+    ["string", "text + HALF"],
+  ];
+  const source = bodies.map(([result, code], i) => `export function f${i}(text: string, texts: string[]): ${result} { return ${code}; }\n`).join("");
+  const { fns, problems } = await read({ file: "halves", imports: 'const HALF = "\\uD83D";\n' }, "unsupported-halves", source);
+  expect(problems).toEqual([]);
+  const refused = (await lowered("unsupported-halves", fns.filter((fn) => fn.name !== "step"))).problems;
+  // Line 1 is the constant, and each function has a line for its tag.
+  expect(refused.map((p) => [p.where, p.problem, p.fix])).toEqual(
+    bodies.map((_, i) => [`src/halves.ts:${2 * i + 3}`, "this string literal has \\ud83d, half of a surrogate pair, and a Bend string holds whole characters", 'write the whole character, e.g. "\\u{1F600}"']),
+  );
+}, 600_000);

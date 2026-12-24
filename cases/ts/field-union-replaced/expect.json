@@ -1,0 +1,4 @@
+{
+  "expect": "false-law",
+  "why": "At n = 123456 the order is replaced by one whose state is held; if the state read again keeps the case found in the first order, the law is proven"
+}

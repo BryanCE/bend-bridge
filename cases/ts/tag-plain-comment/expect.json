@@ -1,0 +1,5 @@
+{
+  "expect": "refuse",
+  "says": "a.ts",
+  "why": "`doubled` is marked with @bend-ts in a plain comment, so it isn't proven, and a passing build doesn't say so."
+}

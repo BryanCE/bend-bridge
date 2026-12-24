@@ -8,6 +8,7 @@ import { isArrayBindingPattern, isIdentifier, isStringLiteral } from "typescript
 import type { K, Stmt, Value } from "@bend-bridge/core";
 import { bind, type Context, declOf, fieldsOfCase, hold, kindName, type Local, nameFor, NAT, type Operand, type Refusal, refuseForm, type Run, type Scope } from "./context.ts";
 import { itemAt, itemTakenTo } from "./items.ts";
+import { isInert, isRead } from "./narrowing.ts";
 import { orElse } from "./operators.ts";
 import { isOpenable } from "./optional.ts";
 import { tupleIn, tupleItem } from "./tuples.ts";
@@ -82,48 +83,76 @@ const takeItems = (cx: Context, pattern: ArrayBindingPattern, of: Operand): Take
   };
 };
 
-/** What `element` gives its name or pattern of the `part` it takes: that, or its default where the part is `undefined`. JavaScript leaves `null` as it is, and never uses the default of a part that is always there. */
-const orDefault = async (cx: Context, element: BindingElement, part: Operand, scope: Scope): Promise<Operand | undefined> => {
+/** What `element` gives its name or pattern of the `part` it takes: that, or its default where the part is `undefined`. JavaScript leaves `null` as it is, and never uses the default of a part that is always there. It computes a default before anything reads the name, so one that is computed needs a local for that: `hasLocals` is whether the names are locals. */
+const orDefault = async (cx: Context, element: BindingElement, part: Operand, hasLocals: boolean, scope: Scope): Promise<Operand | undefined> => {
   const { initializer } = element;
   if (!initializer || !isOpenable(part)) return part;
   if (part.k.style !== "undefined") return cx.refuse(element, "a default in a pattern leaves null as it is", "write const x = v.field ?? d");
   const value = await orElse(cx, element, "=", part, initializer, scope);
+  if (!hasLocals && value?.v === "when" && !isInert(value.none)) return refuseForm(cx, element, { what: `a default that is computed (\`${initializer.getText()}\`) in the pattern of a function read in place`, fix: "name the parameter, and write `x.field ?? d` where the field is used" });
   const k = value && (await cx.read.kindOf(cx, value, initializer, scope));
   return k && { value, k };
 };
 
-/** Binds `name` to `of`, the part of a value that a pattern gives it. */
-type Binder = (cx: Context, name: Identifier, of: Operand, scope: Scope) => Promise<Run | undefined>;
-
-/** Each name as a local of its own, which a `let` sets to its part. */
-export const asLocals = (by: Local["by"]): Binder => async (cx, name, { value, k }, scope) => {
-  const symbol = await cx.checker.getSymbolAtLocation(name);
-  if (!symbol) return undefined;
-  const bound = bind(scope, symbol, name.text, { k, by });
-  return { stmts: [{ s: "let", name: bound.name, k, value, at: value.at }], scope: bound.scope };
+/** How the names of a pattern are bound. */
+type Binder = {
+  /** Binds `name` to `of`, the part of a value that the pattern gives it. */
+  readonly name: (cx: Context, name: Identifier, of: Operand, scope: Scope) => Promise<Run | undefined>;
+  /** Whether each name is a local, which a `let` sets, so that what the pattern takes apart can have one too. */
+  readonly hasLocals: boolean;
 };
 
+/** Each name as a local of its own, which a `let` sets to its part. */
+export const asLocals = (by: Local["by"]): Binder => ({
+  hasLocals: true,
+  name: async (cx, name, { value, k }, scope) => {
+    const symbol = await cx.checker.getSymbolAtLocation(name);
+    if (!symbol) return undefined;
+    const bound = bind(scope, symbol, name.text, { k, by });
+    return { stmts: [{ s: "let", name: bound.name, k, value, at: value.at }], scope: bound.scope };
+  },
+});
+
 /** Each name as another way to write its part, for an expression, which has no place for a `let`. */
-const asParts: Binder = async (cx, name, { value, k }, scope) => {
-  const symbol = await cx.checker.getSymbolAtLocation(name);
-  return symbol && { stmts: [], scope: bind(scope, symbol, name.text, { k, by: "parameter", part: value }).scope };
+const asParts: Binder = {
+  hasLocals: false,
+  name: async (cx, name, { value, k }, scope) => {
+    const symbol = await cx.checker.getSymbolAtLocation(name);
+    return symbol && { stmts: [], scope: bind(scope, symbol, name.text, { k, by: "parameter", part: value }).scope };
+  },
 };
 
 /** `scope` where the parameter `to` of a function whose body is read in place is another way to write `of`, or each name of a pattern written there its part of it. */
-export const givenInPlace = async (cx: Context, to: BindingName, of: Operand, scope: Scope): Promise<Scope | undefined> => (await (isIdentifier(to) ? asParts(cx, to, of, scope) : takenApart(cx, to, of, asParts, scope)))?.scope;
+export const givenInPlace = async (cx: Context, to: BindingName, of: Operand, scope: Scope): Promise<Scope | undefined> => (await (isIdentifier(to) ? asParts.name(cx, to, of, scope) : takenApart(cx, to, of, asParts, scope)))?.scope;
+
+/** Whether `pattern` reads what it takes apart just once: for its one element, unless that is the rest of a record, which is made of each field left. */
+const takesOnce = (pattern: Exclude<BindingName, Identifier>): boolean => {
+  const [first, ...more] = pattern.elements;
+  return first !== undefined && !more.length && (isArrayBindingPattern(pattern) || !first.dotDotDotToken);
+};
+
+/** `of` as `pattern` takes it apart: under a name of its own where it is computed and the pattern reads it more than once, or never. JavaScript computes it once either way. */
+const wholeOf = (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, { hasLocals }: Binder, scope: Scope): Run & { readonly of: Operand } => {
+  const { value, k } = of;
+  if (!hasLocals || isRead(value) || takesOnce(pattern)) return { of, stmts: [], scope };
+  const at = cx.where(pattern);
+  const { name, scope: inside } = hold(scope, nameFor(k), { k, by: "const" });
+  return { of: { value: { v: "var", name, at }, k }, stmts: [{ s: "let", name, k, value, at }], scope: inside };
+};
 
 /** What a pattern binds to the parts of `of`, a name at a time, in order: a default can read the names before it. */
 export const takenApart = async (cx: Context, pattern: Exclude<BindingName, Identifier>, of: Operand, binds: Binder, scope: Scope): Promise<Run | undefined> => {
   // JavaScript throws where it takes an absent value apart.
   if (isOpenable(of)) return cx.refuse(pattern, `\`${pattern.getText()}\` takes apart a ${kindName(of.k)}, which may be absent`, "name the value, test whether it is absent, and then read its parts");
-  const take = isArrayBindingPattern(pattern) ? takeItems(cx, pattern, of) : takeFields(cx, pattern, of);
+  const whole = wholeOf(cx, pattern, of, binds, scope);
+  const take = isArrayBindingPattern(pattern) ? takeItems(cx, pattern, whole.of) : takeFields(cx, pattern, whole.of);
   if (!take) return undefined;
-  const out: Stmt[] = [];
-  let here = scope;
+  const out: Stmt[] = [...whole.stmts];
+  let here = whole.scope;
   for (const [i, element] of pattern.elements.entries()) {
     const part = await take(element, i);
-    const given = part && (await orDefault(cx, element, part, here));
-    const bound = given && (await (isIdentifier(part.to) ? binds(cx, part.to, given, here) : takenApart(cx, part.to, given, binds, here)));
+    const given = part && (await orDefault(cx, element, part, binds.hasLocals, here));
+    const bound = given && (await (isIdentifier(part.to) ? binds.name(cx, part.to, given, here) : takenApart(cx, part.to, given, binds, here)));
     if (!bound) return undefined;
     out.push(...bound.stmts);
     here = bound.scope;

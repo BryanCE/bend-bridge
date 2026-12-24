@@ -4,37 +4,29 @@
  * @module
  */
 import type { ArrowFunction, BindingName, CallExpression, Expression, ForOfStatement, ForStatement, Identifier, Node, PropertyAccessExpression, Statement, VariableDeclaration, WhileStatement } from "typescript/ast";
-import { isArrowFunction, isBlock, isExpressionStatement, isIdentifier, isPostfixUnaryExpression, isPrefixUnaryExpression, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
+import { isIdentifier, isVariableDeclaration, isVariableDeclarationList } from "typescript/ast/is";
 import { readsOf } from "@bend-bridge/core";
 import type { OpName, Stmt, Value } from "@bend-bridge/core";
 import { countOf, itemsOf } from "./arrays.ts";
-import { changedBy } from "./assignments.ts";
 import { ROUND, roundIn, withIndex } from "./callbacks.ts";
 import { constantIn } from "./constants.ts";
 import { bind, type Context, hold, kindName, type Local, nameFor, nameIn, NAT, numberOf, onlyArgument, refuseForm, type Run, type Scope, symbolRead } from "./context.ts";
+import { changedBy } from "./fresh.ts";
 import { belowNat, leftAfter, natIn } from "./optional.ts";
 import { received } from "./patterns.ts";
 import { isOnArray } from "./receivers.ts";
 import { setNamed } from "./sets.ts";
-import { bare, countingIn, countingWhileIn, entryIn, fieldPathIn, isConst, literalIn, methodIn, signedIn, stepIn } from "./syntax.ts";
+import { bare, countingIn, countingWhileIn, entryIn, isConst, literalIn, methodIn, signedIn } from "./syntax.ts";
 
 /** How to write a `for` or `while` loop bend-ts refuses. */
 const COUNT_UP = "write `for (let i = 0; i < n; i++)`, or loop over an array with for...of";
-
-/** The expression that `n` runs for what it does: a statement that is one, or an arrow whose whole body is one. */
-const ranBy = (n: Node): Expression | undefined => (isExpressionStatement(n) ? n.expression : isArrowFunction(n) && !isBlock(n.body) ? n.body : undefined);
 
 /** Each variable of `scope` that `runs`, the parts of a loop that run in each round, assign to, set a field of or change in place, by its name in the IR, with a place that does. */
 const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Promise<ReadonlyMap<string, Identifier>> => {
   const targets: Identifier[] = [];
   const visit = (n: Node): void => {
-    const ran = ranBy(n);
-    // A step such as `n++` changes its target wherever it is written: `const id = n++`.
-    const step = isPostfixUnaryExpression(n) || isPrefixUnaryExpression(n) ? stepIn(n) : undefined;
-    for (const changed of [...(ran ? changedBy(cx, bare(ran), scope) : []), ...(step ? [step.target] : [])]) {
-      const { root } = fieldPathIn(changed);
-      if (isIdentifier(root)) targets.push(root);
-    }
+    // Wherever it is written: `const id = n++` and `const last = xs.pop()` change what they name too.
+    targets.push(...changedBy(n));
     n.forEachChild(visit);
   };
   runs.forEach(visit);
@@ -48,7 +40,7 @@ const assignedIn = async (cx: Context, runs: readonly Node[], scope: Scope): Pro
 
 /** `scope` as each round of a loop finds it: a round starts with what the one before it set, which is known here only from the names the loop has `assigned`. */
 const inRound = (cx: Context, assigned: ReadonlyMap<string, Identifier>, scope: Scope): Scope => {
-  const kept: Scope = { ...scope, affixes: scope.affixes.filter(({ of }) => !assigned.has(of)), firsts: scope.firsts.filter(({ of }) => !assigned.has(of)) };
+  const kept: Scope = { ...scope, affixes: scope.affixes.filter(({ of }) => !assigned.has(of)), firsts: scope.firsts.filter(({ of }) => !of.some((name) => assigned.has(name))) };
   if (!scope.left.size) return kept;
   const sets = [...assigned].map(([name, target]): Stmt => { const at = cx.where(target); return { s: "set", name, value: { v: "var", name, at }, at }; });
   return { ...kept, left: leftAfter(cx, sets, scope) };

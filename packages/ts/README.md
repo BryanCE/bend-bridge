@@ -89,7 +89,7 @@ exits 1 with an input that breaks the law:
   - keeping_everything_refunds_nothing (src/orders.laws.ts:5): left side 1 isn't the right side 0
       on: 1
 
-bend-ts: 1 law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=7)
+bend-ts: 1 law(s) don't hold for your TS, so they can't be proven (nothing was written; replay with BEND_TS_SEED=1)
 ```
 
 Now drop the guard, so the body is only `return paidCents - keptCents;`. bend-ts refuses it before it
@@ -141,8 +141,11 @@ read. An `eq` whose two sides both throw holds.
 was compared on.**
 
 It does not say your TypeScript is proven. JavaScript and Bend differ, and no theorem connects them.
-The comparison ties the two on 200 generated inputs per function, and the report says how many of the
-combinations of cases those covered.
+The comparison ties the two on 200 generated inputs per function, or on every input where there are fewer.
+Each law is compared too: on its own 200 inputs, bend-ts checks that your law holds, and that what it read as
+the law has the same conditions and the same value on each side. Any difference stops the build.
+The inputs include the numbers and strings your code is written with, and the numbers beside them. The report
+says how many of the combinations of cases they covered.
 
 JavaScript holds whole numbers exactly up to 2^53 - 1 (9007199254740991), on either side of 0, and rounds past
 it, while a proof is about whole numbers of any size. So a law is proven of your TypeScript for every input
@@ -164,9 +167,11 @@ result past that is compared with bend-ts's reading of your code only, and the r
 
 You trust these parts, and nothing proves them:
 
-- bend-ts's reading of your TypeScript, and its translation of that to Bend. The comparison tests both.
+- bend-ts's reading of your TypeScript, functions and laws, and its translation of that to Bend. The comparison tests
+  each function's reading and translation, and each law's reading.
 - the codecs that carry values between JavaScript and Bend
 - Bend and its kernel check, `--verdict`
+- your app, to leave its own readonly constants alone. TypeScript lets you pass a `Readonly` object to a function that changes it, and bend-ts doesn't look for that.
 
 ## What TypeScript it reads
 
@@ -176,7 +181,8 @@ You trust these parts, and nothing proves them:
 | `switch` on a `string`, a `boolean`, a `Nat`, a `U32` or an `Int`, with a literal in each `case` and any `default` last | `switch (code) { case "a": case "b": return 1; default: return 0; }` |
 | `if` on a tag or a boolean | `if (state.status !== "open") return 0;` |
 | `typeof` on a union of `string`, `boolean` and one number type, in an `if`, a `switch`, `? :`, `&&` or `\|\|` | `if (typeof value === "string") return value;`, where `value` is a `string \| Nat` |
-| `in` for a key of a `Record<string, T>`, or for a field that some cases of a union have and the others don't | `sku in stock`, `"radius" in shape ? shape.radius : shape.side` |
+| a `Record<string, T>` read at any string, after `Object.hasOwn` says it has that key | `Object.hasOwn(stock, sku) ? stock[sku]! : 0`, `if (!Object.hasOwn(stock, sku)) return 0;` |
+| `in` for a field that some cases of a union have and the others don't, or for a key of a `Record` that is written out | `"radius" in shape ? shape.radius : shape.side`, `"apple" in stock` |
 | a tag test as a value | `return size !== "small";` |
 | `&&`, `\|\|`, `!`, `===` and `!==` on booleans | `!a && (a \|\| b)`, `a !== b`, `on === false` |
 | `cond ? a : b` | `n > LIMIT ? "large" : "small"` |
@@ -187,7 +193,7 @@ You trust these parts, and nothing proves them:
 | locals given the items of an array literal together | `[a, b] = [b, a];` |
 | object destructuring, with defaults for what may be `undefined`, and the rest of a record | `const { id } = order;`, `const { name, nickname = "friend" } = user;`, `const { id, ...rest } = item;` |
 | a pattern inside an object or array pattern, where what it takes apart is always there or has a default | `const { ends: [first, last] } = range;`, `const [[a, b], c] = pairs;`, `const [{ id } = none] = items;` |
-| a top-level constant: a literal, a list, or a lookup table | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]` |
+| a top-level constant: a literal, or a list or lookup table that is readonly at every depth, by its type or by `as const` | `const LIMIT = 100;`, `const PAID: readonly Plan[] = ["pro", "team"];`, `const SEATS = { free: 1, pro: 5 } as const;` with `SEATS[plan]`, `const EXTRA: Readonly<Partial<Record<Plan, Nat>>> = { pro: 5 };` with `EXTRA[plan] ?? 0` |
 | field reads | `order.customer.name`, `f(n).total` |
 | object literals, with one spread first | `{ ...order, total: 0 }` |
 | `Object.assign` into a new object, except to make a `Record`, and `structuredClone` | `Object.assign({}, order, { total: 0 })`, `structuredClone(order)` |
@@ -266,6 +272,9 @@ What it refuses, it refuses with the file, the line and a fix. The usual ones:
 | calls into npm or Node, and `Date.now()` | bend-ts reads only your own files. | Call it outside, and pass the result in. |
 | a part of a string by position, or a position in one as a number: `s[0]`, `s.at(0)`, `s.charAt(0)`, `s.slice(1)`, `s.substring(1)`, `s.indexOf("@")` | JavaScript goes by UTF-16 units, and Bend has characters. | For `slice` and `substring`, test `s.startsWith("...")` first and cut by that length. Compute any other outside, and pass the result in. |
 | `user.name = x` or `items.push(x)` on a parameter, or on a local that still shares the caller's object or array | The caller would see the change, and a proven function only returns. | Copy first: `const next = { ...user }; next.name = x;`, `const out = [...items]; out.push(x);` |
+| `stock[sku]` or `sku in stock`, where `stock` is a `Record` and `sku` is any string | JavaScript also finds what every object has: `"constructor" in stock` is true. | Test `Object.hasOwn(stock, sku)` first, or make `stock` a `Map`. |
+| a top-level `const` object or array that isn't readonly at every depth | Your app can change it while it runs. | Write `as const` after the value, or give it a type such as `Readonly<...>` or `readonly T[]`. |
+| `eq(a, b)` in a law, where the type holds something that can be both `null` and `undefined`, at any depth | `eq` tells the two apart, and Bend has one absent value. | Let the type have only one of the two, or compare the parts that are never absent. |
 | `Object.keys(stock)` or `Object.values(stock)` held in a local, looped over, mapped, joined or indexed | Bend lists a record's keys in another order than JavaScript. | Use it only through `.length`, `.some`, `.every` or `.includes`, or pass the keys or values in as an array. |
 | `Object.entries(stock)` | It gives `[key, value]` pairs, and bend-ts has no type for a pair your types don't declare. | Use `Object.keys` or `Object.values` as above, or pass the entries in as an array of records. |
 | `do...while`, a `for` with a step that isn't a literal, a `while` that doesn't count up or down by one, `break` or `continue` in a `while`, `as`, rest parameters | Not translated yet. | The message gives a fix for each. |
@@ -308,6 +317,9 @@ It prints the law in Bend, Bend's last output, which is cut here, and a stub:
 
 bend-ts: bend-ts couldn't find a proof for: replay_twice
 ```
+
+The build saves the proofs it did find, in `bend-ts/proofs-ts.bend`. The next build checks those first and
+searches only for the rest. No file your app uses is written.
 
 1. Check that the law is true. The search also stops here when a law is false on an input that the 200
    samples missed.
@@ -363,7 +375,9 @@ bend-ts: this law is false: every_parcel_is_sent (src/shipping.laws.ts:4)
 
 ### Requirements
 
-- **Bend.** bend-ts looks for `bend` on PATH, then at `~/.bend/bin/bend`, or uses `BEND_BIN`. Bend runs on
+- **Bend.** bend-ts works fastest with Bend 2.0.41. It holds a copy of that version's checker, so the proof
+  search doesn't start `bend` for each guess. With another version the search asks the one you installed, which
+  is slower, and the build says so. The installed `bend` always decides what is proven. bend-ts looks for `bend` on PATH, then at `~/.bend/bin/bend`, or uses `BEND_BIN`. Bend runs on
   Linux and macOS. On Windows, install it in WSL and bend-ts runs it through `wsl.exe`. There `BEND_BIN`
   is its Linux path.
 - **The CLI.** On Linux and macOS, `npx bend-ts` runs a native build, installed for your platform as an
@@ -379,12 +393,20 @@ Only the build needs Bend. At run time your app needs nothing but this package.
 
 | Command | What it does |
 |---|---|
-| `bend-ts build [config]` | Tests, translates and proves, then writes the generated files and the report. |
+| `bend-ts build [config]` | Tests, translates and proves, then writes the generated files and the report. With nothing changed since the last build, it ends at once. |
+| `bend-ts build [config] --force` | Runs every step, whatever the last build left. The proofs it saved are still tried first. |
 | `bend-ts check [config]` | Exits 1 when a source, law, proof or output changed since the last build. |
 | `bend-ts --version`, `bend-ts --help` | |
 
-`config` defaults to `./bend-ts.json`, which may be missing. Set `BEND_TS_SEED` to replay a failed
-build's inputs.
+`config` defaults to `./bend-ts.json`, which may be missing.
+
+The generated inputs come from a seed, 1 by default, so the same code gives the same build. Set `BEND_TS_SEED`
+to a whole number to try other inputs, or to replay a build that failed with that seed. Set `BEND_TS_TRACE=1` to have
+`build` and `check` print what they asked of the disk and how long they waited for it.
+
+"Nothing changed" covers your sources, those your `tsconfig.json` leaves out too, and the packages' types they
+use, each `tsconfig.json` and `package.json` above them, the package manager's lock file, your Bend files,
+`bend-ts.json`, the seed, the versions of Bend, TypeScript and bend-ts, and every file the last build wrote.
 
 ### Choose what to prove
 
@@ -395,8 +417,16 @@ every function it exports:
 { "prove": ["src/payments.ts", "src/billing/**"] }
 ```
 
-- Each selected function needs a law that calls it.
+- Each selected function needs a law that calls it, a generic one too.
+- The tag goes in the function's own doc comment. One in a plain comment, such as `// @bend-ts`, fails the build.
+- A function or a law is exported under its own name, so `export default function pay` can't be selected.
+- Every function a listed file exports is proven or refused, one it exports from another file too.
 - Laws live only in `<file>.laws.ts` beside `<file>.ts`.
+- A law is `export const name = law(...)`. `law` can come through a namespace, another name or another
+  file of yours. A law written any other way, such as a default export or `claims.map(law)`, fails the
+  build. So do two laws of one name.
+- A file in your app's folder that your `tsconfig.json` leaves out fails the build when it is a laws
+  file, tags a function, or uses `law`, also by an export of yours. So does a file that exports something, in a folder you listed.
 - A law that calls a function you didn't select fails the build.
 - A tag inside a listed file fails the build.
 
@@ -423,15 +453,18 @@ folder.
 
 ### Generated files
 
-The build writes to `bend-ts/`, except `bend-ts.lock.json`, which `bend-ts check` reads, and
-`bend-ts.report.json`, the report as JSON. Those two go in the folder you build from.
+The build writes to `bend-ts/`, except for two files in the folder of your config. `bend-ts.lock.json` records what
+the build read and wrote: `bend-ts check` compares it with what is there now, and the next build uses it to skip
+what didn't change. `bend-ts.report.json` is the report as JSON. Both are named after the config, so another config in
+the same folder, such as `fast.json`, has `fast.lock.json` and `fast.report.json`. Give it other `bendTypes` and `codecs`.
+A second build of the same config waits for the first.
 
 | File in `bend-ts/` | What it holds |
 |---|---|
 | `types.bend`, `proven-ts.bend` | your types and functions in Bend |
-| `laws-ts.bend`, `proofs-ts.bend` | your laws in Bend, and the proofs bend-ts found |
+| `laws-ts.bend`, `proofs-ts.bend` | your laws in Bend with the helper laws the search stated, and the proofs bend-ts found. Both are written even when a law stays open. |
 | `check-ts.bend` | the entry Bend checks, which also imports your `bend/proofs.bend` |
-| `nat.bend`, `string.bend`, `list.bend`, and `int.bend` when you use `Int` | bend-bridge's own lemmas and `Int` |
+| `nat.bend`, `string.bend`, `list.bend`, `int.bend` when you use `Int`, and `map.bend` when you read a map by key | bend-bridge's own lemmas, `Int` and map lookup |
 | `types.gen.ts`, `proven.gen.ts`, `proven.mjs`, `proven.d.mts` | the codecs, and the compiled translation the build compares with your function |
 
 The first build that creates `bend-ts/` puts a `.gitignore` in it, so git ignores the generated
@@ -573,8 +606,9 @@ TypeScript. It has nested objects, dates, optional fields, signed numbers, maps 
 | TypeScript reports an error in a file bend-ts reads: your types file, a file with a selected function or a helper one calls, or a laws file | Each error, with its file and line, before any law runs. Nothing is written. |
 | A TS law fails on your own function | The shrunk counterexample and its seed. Nothing is written. |
 | A selected function has no law, a selection rule is broken, or a construct can't be translated | Each one, with where and the fix. Nothing is written. |
+| Bend takes more than 30 minutes to check the finished proofs | `Bend took too long to check <file>`. The laws are neither proven nor false. No TS file is written. |
 | A TS law is false in a case the generated inputs missed, and Bend shows it | `this law is false: <name> (<file>:<line>)`, the case, and what each side is there. No TS file is written. |
-| bend-ts can't find a proof of a TS law | The law, Bend's last output, and the stub to prove by hand. No TS file is written. |
+| bend-ts can't find a proof of a TS law | The law, Bend's last output, and the stub to prove by hand. No TS file is written, and the proofs found are kept for the next build. |
 | bend-ts's reading or its translation disagrees with your TS | The input, both results, and which of the two is wrong. The TS side is put back as it was. |
 | You added a case to a TS type | Bend refuses until your Bend code handles it (`this match doesn't cover …`) |
 | You changed TS types but didn't rebuild | `tsc` fails in `types.gen.ts` |

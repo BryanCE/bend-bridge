@@ -9,6 +9,7 @@ import type { K, Value } from "@bend-bridge/core";
 import { itemWhere } from "./arrays.ts";
 import { type Advice, type Context, declOf, hold, isGlobal, kindName, nameFor, nameIn, onlyArgument, type Operand, PASS_RESULT, type Refusal, refusedMethod, refuseForm, sameKind, type Scope } from "./context.ts";
 import type { Items } from "./items.ts";
+import { readOnce } from "./narrowing.ts";
 import { equality, unlike } from "./operators.ts";
 import { plainOnly, widened } from "./optional.ts";
 import { isOnSet, isSetType } from "./receivers.ts";
@@ -98,14 +99,16 @@ const withAdded = (cx: Context, e: Node, set: Items, added: Value, scope: Scope)
   return cond && { v: "pick", cond, yes: list, no: { v: "join", k, parts: [list, { v: "list", k, items: [added], at }], at }, at };
 };
 
-/** The one argument that `e`, a call of a `Set`'s method, is given, as a value of the type `k` of the items. */
-const itemGiven = async (cx: Context, e: CallExpression, method: string, k: K, scope: Scope): Promise<Value | undefined> => {
+/** What `gives` makes of the one argument that `e`, a call of a `Set`'s method, is given, as a value of the type `k` of the items. JavaScript computes it once, before it looks at any item. */
+const withItem = async (cx: Context, e: CallExpression, method: string, k: K, scope: Scope, gives: (item: Value, inside: Scope) => Value | undefined): Promise<Value | undefined> => {
   const only = onlyArgument(cx, e, `write \`seen.${method}(x)\``);
   const read = only && plainOnly(cx, only, await cx.read.operand(cx, only, k, scope), scope);
   if (!read) return undefined;
-  const given = widened(cx, read, k);
-  const why = unlike(`\`${method}\``, k, given.k);
-  return why ? cx.refuse(e, ...why) : given.value;
+  return readOnce(cx.where(e), read, scope, (once, inside) => {
+    const given = widened(cx, once, k);
+    const why = unlike(`\`${method}\``, k, given.k);
+    return why ? cx.refuse(e, ...why) : gives(given.value, inside);
+  });
 };
 
 /** A call of a `Set`'s `method` whose result is used. */
@@ -114,8 +117,7 @@ export const setCall = async (cx: Context, e: CallExpression, method: PropertyAc
   if (refused) return refuseForm(cx, e, refused);
   const set = await setNamed(cx, method.expression, scope);
   if (!set) return cx.refuse(e, ...setUnheld(method.expression));
-  const sought = await itemGiven(cx, e, "has", set.item, scope);
-  return sought && holding(cx, e, set, sought, scope);
+  return withItem(cx, e, "has", set.item, scope, (sought, inside) => holding(cx, e, set, sought, inside));
 };
 
 /** Whether a loop around `whole` goes over `set` itself: JavaScript goes on to what the loop adds to it, and Bend goes over the items it started with. */
@@ -128,8 +130,7 @@ const isLoopedOver = async (cx: Context, whole: Node, { name }: SetLocal, scope:
 export const setAfterAdd = async (cx: Context, e: CallExpression, on: Expression, set: SetLocal, scope: Scope): Promise<Value | undefined> => {
   const text = bare(on).getText();
   if (await isLoopedOver(cx, e, set, scope)) return cx.refuse(e, `\`add\` changes \`${text}\` here, and the loop around it goes over \`${text}\``, `loop over a copy: [...${text}]`);
-  const added = await itemGiven(cx, e, "add", set.item, scope);
-  return added && withAdded(cx, e, set, added, scope);
+  return withItem(cx, e, "add", set.item, scope, (added, inside) => withAdded(cx, e, set, added, inside));
 };
 
 /** The type of the items of the `Set` that `d` declares, or that is written with no local to hold it, or undefined where bend-ts has no such `Set`. */

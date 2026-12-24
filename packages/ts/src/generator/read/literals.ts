@@ -3,17 +3,20 @@
  *
  * @module
  */
-import type { ArrayLiteralExpression, CallExpression, Expression, ObjectLiteralElementLike, PropertyAccessExpression } from "typescript/ast";
-import { isCallExpression, isComputedPropertyName, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isSpreadElement, isStringLiteral } from "typescript/ast/is";
+import { IndexKind } from "typescript/async";
+import type { Type } from "typescript/async";
+import type { ArrayLiteralExpression, CallExpression, Expression, Node, ObjectLiteralElementLike, PropertyAccessExpression } from "typescript/ast";
+import { isCallExpression, isComputedPropertyName, isIdentifier, isObjectLiteralExpression, isPropertyAssignment, isSourceFile, isSpreadElement, isStringLiteral, isVariableDeclaration } from "typescript/ast/is";
 import { innerOf } from "@bend-bridge/core";
 import type { Decl, K, Value, Where } from "@bend-bridge/core";
 import { type ArrayKind, arraySpread, type End, listsIn, type SpreadReader } from "./arrays.ts";
 import { caseNamed } from "./constants.ts";
-import { type Advice, type Context, declOf, fieldsOfCase, kindName, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
+import { type Advice, type Context, declOf, fieldsOfCase, kindName, NAT, type Operand, sameKind, type Scope, tagsOf } from "./context.ts";
 import { type Entries, entriesOf, type ObjectWritten, partsIn, spreadFirst } from "./entries.ts";
 import { fieldRead } from "./fields.ts";
 import type { Items } from "./items.ts";
 import { keyIn, type MapKind } from "./maps.ts";
+import { readOnce } from "./narrowing.ts";
 import { STRING } from "./operators.ts";
 import { lifted, plainOnly } from "./optional.ts";
 import { newSetIn, setItems, setNamed } from "./sets.ts";
@@ -100,26 +103,33 @@ const assembled = async (cx: Context, e: Expression, type: Declared, entries: En
   if (!which) return undefined;
   const { spread, written } = entries;
   const declared = fieldsOfCase(cx, type, which.tag);
-  const fields = new Map<string, Value>();
-  if (spread) {
-    const from = plainOnly(cx, spread, read ?? (await cx.read.operand(cx, spread, undefined, scope)), scope);
-    if (!from) return undefined;
-    for (const [name, k] of declared) {
-      if (written.has(name)) continue;
-      const v = await supplied(cx, spread, from, name, k, scope);
+  const left = [...declared].filter(([name]) => !written.has(name));
+  const at = cx.where(e);
+  /** The object, where `taken` has each field it is given and doesn't write. */
+  const madeWith = async (taken: ReadonlyMap<string, Value>): Promise<Value | undefined> => {
+    const fields = new Map(taken);
+    for (const [name, init] of written) {
+      if (name === tagKey) continue;
+      const v = await valueOf(init, declared.get(name));
       if (!v) return undefined;
       fields.set(name, v);
     }
-  }
-  for (const [name, init] of written) {
-    if (name === tagKey) continue;
-    const v = await valueOf(init, declared.get(name));
-    if (!v) return undefined;
-    fields.set(name, v);
-  }
-  const at = cx.where(e);
-  for (const [name, k] of declared) if (!fields.has(name) && k.k === "maybe" && k.style !== "null") fields.set(name, { v: "none", k, at });
-  return { v: "make", type, tag: which.tag, fields, at };
+    for (const [name, k] of left) if (!fields.has(name) && k.k === "maybe" && k.style !== "null") fields.set(name, { v: "none", k, at });
+    return { v: "make", type, tag: which.tag, fields, at };
+  };
+  if (!spread) return madeWith(new Map());
+  const from = plainOnly(cx, spread, read ?? (await cx.read.operand(cx, spread, undefined, scope)), scope);
+  if (!from) return undefined;
+  const madeFrom = async (once: Operand, inside: Scope): Promise<Value | undefined> => {
+    const taken = new Map<string, Value>();
+    for (const [name, k] of left) {
+      const v = await supplied(cx, spread, once, name, k, inside);
+      if (!v) return undefined;
+      taken.set(name, v);
+    }
+    return madeWith(taken);
+  };
+  return left.length === 1 ? madeFrom(from, scope) : readOnce(at, from, scope, madeFrom);
 };
 
 const UNTYPED: Advice = ["this object's type isn't one of your declared types", "give it a declared type (a return type, a parameter type, or a typed variable)"];
@@ -195,7 +205,26 @@ const listAs = async (cx: Context, e: ArrayLiteralExpression, want: ArrayKind, s
   return e.elements.some(isSpreadElement) ? { v: "join", k, parts, at } : { ...(parts[0] ?? { v: "list", k, items: [] }), at };
 };
 
-/** An array literal, of the type its place expects. Where that is no array, it is of the type TypeScript gives it, and a copy (`[...xs]`) is of the type `xs` is read as: TypeScript says `number` for a `Nat` that is computed, and narrows what a `filter` keeps. */
+/**
+ * The type of the items of `e`, the literal of an `as const` list that nothing gives a type: the set of its texts where it has only those, as TypeScript
+ * has it, and else the type of the items as they are written, where a number is a Nat until one of them is of another type.
+ */
+const constItem = async (cx: Context, e: ArrayLiteralExpression, list: Type, scope: Scope): Promise<K | undefined> => {
+  const kinds: K[] = [];
+  for (const element of e.elements) {
+    const item = await cx.read.operand(cx, element, undefined, scope);
+    if (!item) return undefined;
+    kinds.push(item.k);
+  }
+  const texts = kinds.every(({ k }) => k === "string") ? await cx.checker.getIndexTypeOfType(list, IndexKind.Number) : undefined;
+  if (!texts) return kinds.find((k) => !sameKind(cx, k, NAT)) ?? kinds[0];
+  let declared: Node = e;
+  while (!isVariableDeclaration(declared) && !isSourceFile(declared)) declared = declared.parent;
+  const owner = isVariableDeclaration(declared) ? declared.name.getText() : "list";
+  return cx.kindOfType(texts, `${cx.where(e)} the items of ${owner}`, `const ${owner}`, { owner, part: "item" });
+};
+
+/** An array literal, of the type its place expects. Where that is no array, it is of the type TypeScript gives it, and a copy (`[...xs]`) is of the type `xs` is read as: TypeScript says `number` for a `Nat` that is computed, and narrows what a `filter` keeps. One that is `as const` is a list of what it writes. */
 export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | undefined, scope: Scope): Promise<Value | undefined> => {
   if (want?.k === "array") return listAs(cx, e, want, scope);
   const from = copiedIn(e);
@@ -204,7 +233,13 @@ export const listOf = async (cx: Context, e: ArrayLiteralExpression, want: K | u
     return copied && { v: "join", k: copied.k.item, parts: [copied.value], at: cx.where(e) };
   }
   const type = await cx.kindLike(e);
-  return type?.k === "array" ? listAs(cx, e, type, scope) : cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
+  if (type?.k === "array") return listAs(cx, e, type, scope);
+  const list = await cx.checker.getTypeAtLocation(e);
+  if (list.isTupleType() && e.elements.length && !e.elements.some(isSpreadElement)) {
+    const item = await constItem(cx, e, list, scope);
+    return item && listAs(cx, e, { k: "array", item }, scope);
+  }
+  return cx.refuse(e, "this array literal isn't where an array type is expected", "give it an array type, e.g. a typed local: `const events: PaymentEvent[] = [...]`");
 };
 
 /** `list`, an array of `item`s, with what `added` writes put in at one of its ends: `[...list, a, b]`, or `[a, b, ...list]`. */

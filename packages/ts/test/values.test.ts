@@ -236,14 +236,14 @@ test("a constant table and a constant list read as the literals they are set to"
   const constants = `
 const FREE = 1;
 const SEATS = { free: FREE, pro: 5, "team": 25 } as const;
-const LIMITS = { free: 0, pro: 10, team: 20 } satisfies Record<Plan, Nat>;
-const PRICES: Record<Plan, Nat> = { free: 0, pro: 900, team: 2900 };
+const LIMITS = { free: 0, pro: 10, team: 20 } as const satisfies Record<Plan, Nat>;
+const PRICES: Readonly<Record<Plan, Nat>> = { free: 0, pro: 900, team: 2900 };
 const NEXT: Readonly<Record<Plan, Plan>> = { free: "pro", pro: "team", team: "team" };
 const TERMS = { free: { days: 7, note: "trial" }, pro: { days: 30, note: "month" }, team: { days: 365, note: "year" } } as const satisfies Record<Plan, Terms>;
-const DEFAULTS: Terms = { days: 14, note: "none" };
+const DEFAULTS: Readonly<Terms> = { days: 14, note: "none" };
 const PAID: readonly Plan[] = ["pro", "team"];
 const STEPS = [1, FREE, 3] as const;
-const OFFERS: readonly Offer[] = [{ plan: "free", cents: 0 }, { plan: "pro", cents: 900 }];
+const OFFERS: readonly Readonly<Offer>[] = [{ plan: "free", cents: 0 }, { plan: "pro", cents: 900 }];
 `;
   const functions = (written: boolean): string => {
     const as = (constant: string, literal: string): string => (written ? literal : constant);
@@ -442,9 +442,9 @@ describe("a map from strings", () => {
       MAPS,
       "values-maps",
       `
-export function held(stock: Stock, sku: string): Nat { return stock[sku] ?? 0; }
+export function held(stock: Stock, sku: string): Nat { return Object.hasOwn(stock, sku) ? stock[sku]! : 0; }
 export function apples(shop: Shop): Nat | undefined { return shop.stock["apple"]; }
-export function chosen(stock: Stock, sku: string): Nat { return stock[sku] !== undefined ? stock[sku] : 1; }
+export function chosen(stock: Stock, sku: string): Nat { return Object.hasOwn(stock, sku) ? stock[sku]! : 1; }
 export function limit(shop: Shop, sku: string): Nat | undefined { return shop.limits.get(sku); }
 export function spare(shop: Shop, sku: string): Nat | undefined { return shop.spare?.get(sku); }
 export function none(): Stock { return {}; }
@@ -454,10 +454,10 @@ export function some(sku: string, pear: Nat): Stock { return { apple: 1, "red pl
 export function put(stock: Stock, sku: string, n: Nat): Stock { return { ...stock, [sku]: n }; }
 export function restocked(shop: Shop, sku: string): Shop { return { ...shop, stock: { ...shop.stock, [sku]: 9 } }; }
 `,
-      `import { eq, law, type Nat } from "@bend-bridge/ts";
+      `import { eq, implies, law, type Nat } from "@bend-bridge/ts";
 import type { Stock } from "./types.ts";
 import { put } from "./values.ts";
-export const puts = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku, n)[sku], n));
+export const puts = law((stock: Stock, sku: string, n: Nat) => implies(Object.hasOwn(put(stock, sku, n), sku), () => eq(put(stock, sku, n)[sku], n)));
 export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku, n), { ...stock, [sku]: n }));
 `,
     );
@@ -544,7 +544,7 @@ export const same = law((stock: Stock, sku: string, n: Nat) => eq(put(stock, sku
     const dir = workCopy("values-maps-build", "access");
     edit(join(dir, "bend-ts.json"), '"prove": [', '"prove": ["src/stock.ts", ');
     writeFileSync(join(dir, "src", "stock.ts"), 'import type { Nat } from "@bend-bridge/ts";\nexport function put(stock: Record<string, Nat>, sku: string, n: Nat): Record<string, Nat> { return { ...stock, [sku]: n }; }\n');
-    writeFileSync(join(dir, "src", "stock.laws.ts"), 'import { eq, law, type Nat } from "@bend-bridge/ts";\nimport { put } from "./stock.ts";\nexport const puts = law((stock: Record<string, Nat>, sku: string, n: Nat) => eq(put(stock, sku, n)[sku], n));\n');
+    writeFileSync(join(dir, "src", "stock.laws.ts"), 'import { eq, implies, law, type Nat } from "@bend-bridge/ts";\nimport { put } from "./stock.ts";\nexport const puts = law((stock: Record<string, Nat>, sku: string, n: Nat) => implies(Object.hasOwn(put(stock, sku, n), sku), () => eq(put(stock, sku, n)[sku], n)));\n');
     const b = build(dir);
     expect(b.out).toContain("maps by key -> bend-ts/map.bend");
     expect(b.code).toBe(0);

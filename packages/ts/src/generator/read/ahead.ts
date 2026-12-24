@@ -6,30 +6,38 @@
  * @module
  */
 import type { Expression, Node } from "typescript/ast";
-import { isArrowFunction, isCallExpression } from "typescript/ast/is";
+import { isArrowFunction, isCallExpression, isIdentifier, isPropertyAccessExpression } from "typescript/ast/is";
 import { type Context, type Found, presentTypeAt } from "./context.ts";
-import type { LawCall } from "./laws.ts";
+import type { LawCall } from "./law-calls.ts";
 import { signatureTypes } from "./select.ts";
 import { methodIn } from "./syntax.ts";
 
-/** Each value in `n` that a method is called on. */
-const calledOnIn = (n: Node): readonly Expression[] => {
-  const found: Expression[] = [];
+/** What the calls in `n` name: each value that a method is called on, and each function's or method's own name. */
+const calledIn = (n: Node): { readonly on: readonly Expression[]; readonly names: readonly Node[] } => {
+  const on: Expression[] = [];
+  const names: Node[] = [];
   const visit = (part: Node): void => {
     const method = isCallExpression(part) ? methodIn(part) : undefined;
-    if (method) found.push(method.expression);
+    if (method) on.push(method.expression);
+    if (isCallExpression(part)) {
+      const { expression: callee } = part;
+      if (isPropertyAccessExpression(callee)) names.push(callee.name);
+      else if (isIdentifier(callee)) names.push(callee);
+    }
     part.forEachChild(visit);
   };
   visit(n);
-  return found;
+  return { on, names };
 };
 
-/** Ask for the types in the signatures of `functions` and in the parameters of `laws`, and for the type of each value that they call a method on. */
+/** Ask for the types in the signatures of `functions` and in the parameters of `laws`, for the type of each value that they call a method on, and for what each name they call is. */
 export const askAhead = async (cx: Context, functions: readonly Found[], laws: readonly LawCall[]): Promise<void> => {
   const claims = laws.flatMap(({ init }) => init.arguments.filter((given) => isArrowFunction(given)));
+  const called = [...functions.map(({ written }) => written.st), ...claims].map(calledIn);
   await Promise.all([
     ...functions.map((f) => signatureTypes(cx, f)),
     ...claims.flatMap(({ parameters }) => parameters.map(({ name }) => cx.checker.getTypeAtLocation(name))),
-    ...[...functions.map(({ written }) => written.st), ...claims].flatMap(calledOnIn).map((on) => presentTypeAt(cx, on)),
+    ...called.flatMap(({ on }) => on).map((value) => presentTypeAt(cx, value)),
+    ...called.flatMap(({ names }) => names).map((name) => cx.checker.getSymbolAtLocation(name)),
   ]);
 };

@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "Matched whole again, a pending first payment has no arm in the last switch, so sharing fails and every path has its own copy"
+}

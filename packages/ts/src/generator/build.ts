@@ -3,6 +3,7 @@
  *
  *   plan     every path, from the config                                                  plan.ts
  *   same?    end at once when nothing the last build looked at changed                    build.ts, whole-inputs.ts, file-hashes.ts
+ *   turn     wait for another build of the same config to end                             turn.ts
  *   read     [1] stop at TypeScript's own errors, then read your types, functions, laws   read-app.ts
  *   sample   [2] run the laws against your own functions                                  checks.ts
  *   lower    [3] write the types, the functions and the laws as Bend                      translation.ts, bend-side.ts
@@ -16,17 +17,19 @@
  *
  * @module
  */
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import type { Disk, Files, InstalledBend } from "@bend-bridge/core/host";
 import { BuildError } from "./build-error.ts";
 import type { RunTs } from "./checks.ts";
 import type { Config } from "./config.ts";
 import type { FileHashes } from "./file-hashes.ts";
+import { sweep } from "./files-under.ts";
 import { hashesOf, lockChanges, parseLock, type Lock } from "./lock.ts";
-import { planOf, type Plan } from "./plan.ts";
+import { foldersWritten, planOf, type Plan } from "./plan.ts";
 import { NO_TYPESCRIPT } from "./project-typescript.ts";
 import type * as ReadApp from "./read-app.ts";
-import { foundBy, lookAt, proofInputs, toolsOf, wholeDigest, type Package, type Tools } from "./whole-inputs.ts";
+import type { Turn } from "./turn.ts";
+import { bendInputs, lookAt, proofInputs, toolsOf, wholeDigest, type Package, type Tools } from "./whole-inputs.ts";
 
 /** What a build gives. `written` is empty for one that found nothing to do. */
 export type BuildResult = { readonly proofStatus: string; readonly bendVersion: string; readonly written: readonly string[]; readonly isUnchanged: boolean };
@@ -40,7 +43,7 @@ export type CheckInput = {
   readonly configText: string | undefined;
   readonly files: Files;
   /** The disk, asked for many files side by side. */
-  readonly disk: Pick<Disk, "list" | "read">;
+  readonly disk: Pick<Disk, "list" | "read" | "named" | "realOf" | "changedAt">;
   /** The hash of each file, read only when it may have changed. */
   readonly hashes: Pick<FileHashes, "now" | "beforeReading">;
   readonly bend: InstalledBend;
@@ -57,6 +60,10 @@ export type CheckInput = {
 export type BuildInput = CheckInput & {
   /** Runs the property runner with the app's module resolution. */
   readonly runTs: RunTs;
+  /** Wait until no other build of this config does its work. `onWait` is told the process that does, once. */
+  readonly turn: (onWait: (id: number) => void) => Promise<Turn>;
+  /** Whether the process `id` is there: what one that isn't left behind is removed. */
+  readonly isRunning: (id: number) => boolean;
   /** Run every step, whatever the last build left. */
   readonly isForced: boolean;
   readonly log: (line: string) => void;
@@ -81,30 +88,48 @@ const writtenBy = (last: Lock, { root }: Plan): readonly string[] => Object.keys
 /** What this build runs with, and whether the last one had all that is there now and all it wrote is as it left it. Bend and the disk are asked side by side. */
 async function standing(input: CheckInput, plan: Plan, last: Lock | undefined): Promise<{ readonly tools: Tools; readonly isUnchanged: boolean }> {
   if (!last?.whole) return { tools: await toolsOf(input), isUnchanged: false };
-  const { hashes, disk: { list } } = input;
+  const { hashes, disk } = input;
   const outputs = writtenBy(last, plan);
   const hashOf = hashes.now();
-  const [tools, written, seen] = await Promise.all([toolsOf(input), hashesOf(hashOf, outputs, plan.show), lookAt({ hashOf, list }, plan, last.whole, outputs)]);
+  const [tools, written, seen] = await Promise.all([toolsOf(input), hashesOf(hashOf, outputs, plan.show), lookAt({ hashOf, ...disk }, plan, last.whole, outputs)]);
   return { tools, isUnchanged: Object.entries(last.outputs).every(([f, hash]) => written[f] === hash) && wholeDigest(tools, seen) === last.whole.digest };
 }
 
 /** Run the whole pipeline for one config, or nothing of it when nothing changed since the last good build. Progress lines go to `log`. Throws {@link BuildError} when the build stops. */
 export async function build(input: BuildInput): Promise<BuildResult> {
-  const { config, configPath, files, isForced, log } = input;
+  const { config, configPath, files, disk, isForced, isRunning, turn, log } = input;
   const plan = planOf(config, configPath);
-  const last = isForced ? undefined : lastLock(files, plan);
-  const { tools, isUnchanged } = await standing(input, plan, last);
-  if (last && isUnchanged) {
+  /** What the last good build left, as it is now. */
+  const look = async () => {
+    const last = lastLock(files, plan);
+    return { last, ...(await standing(input, plan, isForced ? undefined : last)) };
+  };
+  const nothingToDo = ({ last, tools, isUnchanged }: Awaited<ReturnType<typeof look>>): BuildResult | undefined => {
+    if (!last || !isUnchanged) return undefined;
     log("nothing changed since the last build, so there is nothing to do (--force runs every step)");
     return { proofStatus: last.proofStatus, bendVersion: tools.bend, written: [], isUnchanged: true };
+  };
+  const before = await look();
+  const same = nothingToDo(before);
+  if (same) return same;
+  const { hasWaited, end } = await turn((id) => { log(`another build of ${basename(configPath)} is running (process ${id}); this one starts when it ends`); });
+  try {
+    // The build it waited for may have done all there was to do.
+    const now = hasWaited ? await look() : before;
+    const done = nothingToDo(now);
+    if (done) return done;
+    await sweep(disk.list, files, foldersWritten(plan), isRunning);
+    const [{ runBuild }, reader] = await Promise.all([import("./run-build.ts"), loadReader()]);
+    return await runBuild(input, { plan, tools: now.tools, last: now.last }, reader);
+  } finally {
+    end();
   }
-  const [{ runBuild }, reader] = await Promise.all([import("./run-build.ts"), loadReader()]);
-  return runBuild(input, { plan, tools, last }, reader);
 }
 
 /**
- * Every change since the last build that its proof could rest on: an input or output edited, added or deleted, or another bend,
- * bend-ts or TypeScript. Empty when the build is current. Where nothing at all changed, it says so without opening TypeScript.
+ * Every change since the last build that its proof could rest on: an input or output edited, added or deleted, another bend,
+ * bend-ts or TypeScript, or something to prove that a build now stops at. Empty when the build is current. Where nothing at all
+ * changed, it says so without opening TypeScript.
  */
 export async function checkBuild(input: CheckInput): Promise<string[]> {
   const { config, configPath, files, hashes, bend, tsc, pkg } = input;
@@ -119,6 +144,7 @@ export async function checkBuild(input: CheckInput): Promise<string[]> {
   const app = await readApp({ files, disk: input.disk, plan, tsc, runtime: pkg.name, baseNames: bend.baseNames() }, { strict: false });
   const outputs = writtenBy(last, plan);
   const hashOf = hashes.now();
-  const [inputs, written] = await Promise.all([hashesOf(hashOf, proofInputs(files, plan, app, foundBy(files, plan, app), outputs), show), hashesOf(hashOf, outputs, show)]);
-  return lockChanges(last, { bend: tools.bend, bendTs: pkg.version, typescript: tools.typescript, inputs, outputs: written });
+  const [inputs, written] = await Promise.all([hashesOf(hashOf, proofInputs(files, plan, app, { bend: bendInputs(files, plan), outputs }), show), hashesOf(hashOf, outputs, show)]);
+  const stops = [...app.types.problems, ...app.frontend.problems].map(({ where, problem }) => `a build stops at ${where}: ${problem}`);
+  return [...lockChanges(last, { bend: tools.bend, bendTs: pkg.version, typescript: tools.typescript, inputs, outputs: written }), ...stops];
 }

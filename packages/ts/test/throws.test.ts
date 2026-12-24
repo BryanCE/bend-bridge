@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { BuildReport } from "../src/generator/report.ts";
-import { buildBeside, projectOf } from "./helpers.ts";
-import { read, type Fixture } from "./read.ts";
+import { agreedOrPastBend, buildBeside, projectOf } from "./helpers.ts";
+import { plain, read, type Fixture } from "./read.ts";
 
 const T = 60_000;
 const PAY = `import type { Nat } from "@bend-bridge/ts";
@@ -77,11 +77,28 @@ test("laws about functions that throw are proven, and each function agrees with 
   const { laws, functions } = JSON.parse(readFileSync(join(dir, "bend-ts.report.json"), "utf8")) as BuildReport;
   expect(laws).toHaveLength(11);
   // The inputs left over are past the numbers JavaScript, or compiled Bend, holds.
-  for (const { compared } of functions) expect([compared.reading + compared.beyondExact, compared.agreed + compared.beyondBend + compared.beyondExact]).toEqual([compared.cases, compared.cases]);
+  for (const { compared } of functions) expect([compared.reading + compared.beyondExact, agreedOrPastBend(compared) + compared.beyondExact]).toEqual([compared.cases, compared.cases]);
   // A result is spelled as the call that gave it, and not by the outcome that holds it.
   expect(laws.find((l) => l.name === "total_one")?.limits).toEqual([{ what: "sum + need(pay.cents)", at: "src/a.ts:24" }]);
   expect(b.out).toContain("    throws where it returned a computed value\n");
 }, 600_000);
+
+test("the key a table is read at is computed once, and throws where it did, however few keys it can be", async () => {
+  const imports = 'import type { Nat } from "@bend-bridge/ts";\nimport type { One, Two } from "./types.ts";\nconst ONE = { a: 1 } as const;\nconst TWO = { a: 1, b: 2 } as const;\n';
+  const { fns, problems, throwing } = await read(
+    { file: "keys", imports, types: '\nexport type One = "a";\nexport type Two = "a" | "b";\n' },
+    "throws-keys",
+    `export function one(n: Nat): One { if (n === 0) throw new Error("zero"); return "a"; }
+export function two(n: Nat): Two { if (n === 0) throw new Error("zero"); return n > 5 ? "b" : "a"; }
+export function at_one(n: Nat): Nat { return ONE[one(n)]; }
+export function at_two(n: Nat): Nat { return TWO[two(n)]; }
+`,
+  );
+  expect(problems).toEqual([]);
+  expect([...throwing].sort()).toEqual(["at_one", "at_two", "one", "two"].map((name) => `src/keys.ts#${name}`));
+  const calls = (name: string, called: string): number => JSON.stringify(plain(fns.find((f) => f.name === name)?.body)).split(`"fn":"src/keys.ts#${called}"`).length - 1;
+  expect([calls("at_one", "one"), calls("at_two", "two")]).toEqual([1, 1]);
+}, T);
 
 describe("is refused, with what to write", () => {
   const FIXTURE: Fixture = { file: "need", imports: 'import type { Nat } from "@bend-bridge/ts";\n' };

@@ -1,0 +1,4 @@
+{
+  "expect": "pass",
+  "why": "TypeScript knows that p isn't free inside the if, so its switch covers every case; core learns nothing from an if with an && whose body reads no field outside the switch, and refuses the function for a path with no return"
+}

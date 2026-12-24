@@ -5,5 +5,6 @@
     "rewriteRelativeImportExtensions": false,
     "types": ["bun"]
   },
-  "include": ["."]
+  "include": ["."],
+  "references": [{ "path": "../packages/core" }]
 }
