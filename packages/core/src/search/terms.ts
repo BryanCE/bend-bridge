@@ -38,6 +38,9 @@ export function differencesBetween<Said>(a: Term, b: Term, settle: (a: Term, b: 
   return inside.every((places) => places !== undefined) ? inside.flat() : undefined;
 }
 
+/** How Bend prints the empty string. */
+export const EMPTY_STRING = '""';
+
 /** Base's defs on a Bool, by what each computes. Each matches its first argument. */
 export const BOOL_DEFS: ReadonlyMap<string, (first: boolean, second: boolean) => boolean> = new Map([
   ["Bool.and", (first, second) => first && second],

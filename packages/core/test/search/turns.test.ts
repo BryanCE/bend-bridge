@@ -1,6 +1,7 @@
 // What the turns of a search share: what Bend said before, the names of helper laws, and how many tries a law with many cases has.
 import { describe, expect, test } from "bun:test";
 import { readTerm, type Term } from "../../src/bend-read.ts";
+import { printExpr } from "../../src/bend-term.ts";
 import { emitFoundProofs, findProofs, readFoundProofs, type BendLaw, type CheckAnswer, type FoundProof, type GoalsAnswer, type SearchInput } from "../../src/index.ts";
 import { nothingLearned, proofOf, type Budget } from "../../src/search/attempts.ts";
 import { contextOf } from "../../src/search/context.ts";
@@ -55,10 +56,10 @@ describe("helper laws", () => {
   });
 
   test("one proven for a law that stays open is returned, and the next search starts from it", async () => {
-    const asked: string[] = [];
+    const asked: BendLaw[] = [];
     // Only the helper law is ever proven.
     const checker = madeUp((l, body) => {
-      asked.push(l.name);
+      asked.push(l);
       return l.name === "foo.helper1" && body.join("") === "  {==}" ? undefined : goal;
     }, types);
     const first = await findProofs(inputOf(checker, [stuck]));
@@ -69,8 +70,9 @@ describe("helper laws", () => {
     const earlier = readFoundProofs(emitFoundProofs(first.found, "./foo-laws.bend", "./foo.bend", o));
     const next = await findProofs({ ...inputOf(checker, [stuck]), earlier });
     expect(next.found.map(({ law: { name }, helps }) => [name, helps])).toEqual([["foo.helper1", stuck]]);
-    // Checked once, and never stated again.
-    expect(asked.filter((name) => name.startsWith("foo.helper"))).toEqual(["foo.helper1"]);
+    // Checked once, and never stated again under another name.
+    const [helper] = first.found;
+    expect(asked.filter((l) => printExpr(l.lhs) === printExpr(helper!.law.lhs)).map((l) => l.name)).toEqual(["foo.helper1"]);
   });
 });
 

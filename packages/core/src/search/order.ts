@@ -4,7 +4,8 @@
  *
  * @module
  */
-import { fitted, printedLemma, replaceTerm, sameTerm, showTerm, type Goal, type Lemma, type Term } from "../bend-read.ts";
+import { fitted, printedLemma, replaceTerm, sameTerm, showTerm, substitute, type Goal, type Lemma, type Term } from "../bend-read.ts";
+import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import type { Param } from "../bend-term.ts";
 import { oncePerText } from "../remember.ts";
 import { isEquation } from "./candidate.ts";
@@ -217,10 +218,27 @@ async function betweenOf(says: Term, given: readonly Given[], lemmas: readonly s
   return between;
 }
 
+/** What each law among `lemmas` says is at most the larger number of `says`, or less: `best <= longest(rest, best)` where that is `longest(rest, units(word))` says so of `units(word)`. */
+async function boundsOf(says: Term, lemmas: readonly string[], printedType: PrintedType): Promise<readonly Given[]> {
+  const [, larger] = numbersIn(says) ?? [];
+  const bounds: Given[] = [];
+  if (!larger) return bounds;
+  for (const lemma of lemmas.filter((name) => name.startsWith(`${TRANSLATION_ALIASES.laws}.`))) {
+    const rule = ruleOf((await printedType(lemma)) ?? "");
+    const comparison = rule?.needs.length === 0 ? readComparison(rule.claim, rule.holds) : undefined;
+    const plain = comparison && plainOf(comparison);
+    const [, most] = plain && !plain.spelling ? numbersIn(plain.says) ?? [] : [];
+    const values = rule && most && fitted(most, larger, rule.names, new Map());
+    if (!rule || !plain || !values || values.size < rule.names.size) continue;
+    bounds.push({ says: substitute(plain.says, values), proof: `${lemma}(${rule.params.map((p) => showTerm(values.get(p.name) ?? { t: "var", name: p.name })).join(", ")})`, facts: [lemma], ...NO_USES });
+  }
+  return bounds;
+}
+
 /** The ways to prove `says`, first the one to prefer, up to one Bend can't refuse: what the law says of a smaller value may need a condition that isn't known to hold there. */
 async function proofsOf(says: Term, { inHand, unreached, lemmas }: Order, printedType: PrintedType): Promise<readonly Proof[]> {
   const givenIn = (known: readonly Known[]): readonly Given[] => known.flatMap((fact) => givenBy(fact) ?? []);
-  const given = givenIn(inHand);
+  const given = [...givenIn(inHand), ...(await boundsOf(says, lemmas, printedType))];
   const ways = async function* (): AsyncGenerator<Proof> {
     yield* givenIn(unreached).filter((fact) => sameTerm(fact.says, says));
     yield* provenBy(lemmas, says, given, printedType);

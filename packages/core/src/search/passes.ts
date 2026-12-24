@@ -6,7 +6,7 @@
 import type { Context } from "./context.ts";
 import type { Helper } from "./helper-laws.ts";
 import type { Refuted } from "./input.ts";
-import { help, helpersFor, lastHelpersFor, prove, tableHelpersFor, type Unproven } from "./turns.ts";
+import { help, helpersFor, lastHelpersFor, moreHelpersFor, prove, tableHelpersFor, type Unproven } from "./turns.ts";
 
 /** The laws left after a round, those it showed false, and whether it found a proof. */
 type Passed = { readonly isFound: boolean; readonly open: readonly Unproven[]; readonly refuted: readonly Refuted[] };
@@ -28,9 +28,9 @@ const turns = (deeper: boolean): Round => async (context, open) => {
   return { isFound, open: left, refuted };
 };
 
-/** Each law gets the helper laws `helpers` gives for it, until one is found. */
-const helpBy = (helpers: (context: Context, open: Unproven) => Iterable<Helper> | AsyncIterable<Helper>): Round => async (context, open) => {
-  for (const law of open) if (await help(context, law, helpers(context, law))) return { isFound: true, open, refuted: [] };
+/** Each law gets the helper laws `helpers` gives for it, until one is found. One that has got to its last round gets those of that alone: they are every kind there is. */
+const helpBy = (helpers: (context: Context, open: Unproven) => Iterable<Helper> | AsyncIterable<Helper>, isLast = false): Round => async (context, open) => {
+  for (const law of open.filter((at) => isLast || !at.isLast)) if (await help(context, law, helpers(context, law))) return { isFound: true, open, refuted: [] };
   return { isFound: false, open, refuted: [] };
 };
 
@@ -41,6 +41,7 @@ const ROUNDS: readonly Round[] = [
   turns(true),
   helpBy(lastHelpersFor),
   helpBy((_, open) => tableHelpersFor(open)),
+  helpBy(moreHelpersFor, true),
 ];
 
 /** Give the laws in `open` the {@link ROUNDS} until none finds a proof: those still open, and the ones shown false. */

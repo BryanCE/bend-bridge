@@ -8,8 +8,8 @@ import { natOf, printedLemma, readTerm, type Term } from "../bend-read.ts";
 import type { DefRole } from "../bend-term.ts";
 import type { Arm, Opening } from "./candidate.ts";
 import type { Roles } from "./input.ts";
-import { ofList, type Pattern, type PatternsOf, type Ways } from "./shapes.ts";
-import { BOOL_DEFS, isTranslated, termsIn, type Call } from "./terms.ts";
+import { ofList, ofString, type Pattern, type PatternsOf, type Ways } from "./shapes.ts";
+import { BOOL_DEFS, EMPTY_STRING, isTranslated, namesIn, termsIn, type Call } from "./terms.ts";
 
 /** The most splits one arm may have below its shape's, each on a variable its goal or a condition waits on. Opening a type with one constructor isn't counted. */
 const MAX_OPENINGS = 3;
@@ -23,23 +23,27 @@ const MATCHES_THIRD: ReadonlySet<string> = new Set(["Maybe.default", "Maybe.or",
 /** The list `x` is the length of; undefined for any other term. */
 const measured = (x: Term): Term | undefined => (x.t === "call" && x.fn === "List.length" ? x.args[2] : undefined);
 
+/** Whether `x` is the empty string, written out. */
+const isEmptyString = (x: Term): boolean => x.t === "lit" && x.text === EMPTY_STRING;
+
 /**
  * The arguments a call Bend can't compute may be waiting on. Nothing printed says which one any other translated def matches, so each of its may be.
- * A length waits on its list only where a number written out is compared with it, as in `xs.length === 0`: an item more says nothing of it elsewhere.
+ * A length waits on its list only where a number written out is compared with it, as in `xs.length === 0`: an item more says nothing of it elsewhere. Nor does a string wait on its first character but where it is compared with the empty one.
  */
 export function awaited(call: Call, roles: Roles): readonly Term[] {
   const { fn, args } = call;
   if (MATCHES_FIRST.has(roles.get(fn)) || BOOL_DEFS.has(fn)) return args.slice(0, 1);
   if (MATCHES_THIRD.has(fn)) return args.slice(2, 3);
   if (fn === "Nat.cmp") return args.some((arg) => natOf(arg) !== undefined) ? args.flatMap((arg) => measured(arg) ?? []) : [];
+  if (fn === "String.eq") return args.some(isEmptyString) ? args : [];
   return isTranslated(call) ? args : [];
 }
 
 /**
  * Whether `by`, which waits on a value, computes further once that is split into `patterns`. A translated def that matches a list goes over all of it, so a
- * split leaves it waiting on the rest: only induction gets anywhere there.
+ * split leaves it waiting on the rest: only induction gets anywhere there. A string is split only for whether it is empty.
  */
-export const getsFurther = (by: Call, patterns: readonly Pattern[]): boolean => !(ofList(patterns) && isTranslated(by));
+export const getsFurther = (by: Call, patterns: readonly Pattern[]): boolean => (ofString(patterns) ? by.fn === "String.eq" : !(ofList(patterns) && isTranslated(by)));
 
 /** The value inside a present optional, which a def that matches the optional matches next; any other term is itself. */
 const present = (x: Term): Term => (x.t === "ctor" && x.ctor === "Some" ? x.args[0] ?? x : x);
@@ -78,6 +82,8 @@ export function openingFor(arm: Arm, goals: readonly Refusal[], choices: Pattern
     for (const { name, by } of waitsOn([...sidesIn(goal), ...conditions], roles)) {
       const patterns = patternsOf(name);
       const origin = arm.origins.get(name);
+      // A goal about any string holds whether or not it is empty: only what a condition says of the same string may not.
+      if (patterns && ofString(patterns) && !conditions.some((x) => x && namesIn(x).has(name))) continue;
       if (patterns && getsFurther(by, patterns) && origin && !arm.matched.has(name)) return { on: name, patterns, ...origin, under: arm.matched };
     }
   }

@@ -2,9 +2,9 @@
 import { describe, expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import { findProofs, type BendLaw, type Value } from "../../src/index.ts";
-import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, fill, firstPayWins, gate, jobCount, JOBS, listLemmas, law, lawWithDefs, LIMIT, lit, lowered, madeUp, mismatch, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, ownOf, PROVEN, reach, refundedIsFinal, rowCount, ROWS, search, some, stepsWith, T, tally, v } from "./fixtures.ts";
+import { addEach, amountIsKept, at, BOOL, computed, COUNT, count, countFrom, decls, EVENT, EVENTS, fill, firstPayWins, gate, jobCount, JOBS, listLemmas, law, lawWithDefs, LIMIT, lit, lowered, madeUp, mismatch, NAT, natLemmas, NATS, NO_EARLIER, none, of, onlyPays, op, OPEN_TURNS, ownOf, PROVEN, reach, refundedIsFinal, rowCount, ROWS, search, some, stepsWith, T, tally, v } from "./fixtures.ts";
 
-test.concurrent("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three", async () => {
+test.concurrent("a goal stuck in a loop's body gives helper laws about the loop, from the values beside it, at most three before its last round", async () => {
   const types = {
     "P.f.for_e": "@events:List<&2, T.PaymentEvent> -> @seen:T.PaymentState -> @n:Nat -> T.PaymentState",
     "P.f.if_e": "@if_e:Bool -> @seen:T.PaymentState -> @n:Nat -> @next:(@_:T.PaymentState -> Nat -> T.PaymentState) -> T.PaymentState",
@@ -19,7 +19,7 @@ test.concurrent("a goal stuck in a loop's body gives helper laws about the loop,
   const { found, open } = await findProofs({ laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1, checker, roles: new Map([["P.f.for_e", "for"], ["P.f.if_e", "if"]]) });
   expect(found).toEqual([]);
   expect(open.map((o) => o.law.name)).toEqual(["stuck"]);
-  expect([...helpers.keys()]).toEqual(["P.f.for_e(events, T.Paid{n}, n2)", "P.f.for_e(events, T.Failed{}, n)", "P.f.for_e(events, T.Pending{}, n)"]);
+  expect([...helpers.keys()].slice(0, 3)).toEqual(["P.f.for_e(events, T.Paid{n}, n2)", "P.f.for_e(events, T.Failed{}, n)", "P.f.for_e(events, T.Pending{}, n)"]);
   expect(helpers.get("P.f.for_e(events, T.Paid{n}, n2)")).toEqual({
     doc: [], name: "stuck.helper1", given: [], type: "T.PaymentState", lhs: { t: "call", fn: "P.f.for_e", args: [{ t: "var", name: "events" }, { t: "lit", text: "T.Paid{n}" }, { t: "var", name: "n2" }] }, rhs: { t: "lit", text: "T.Paid{n}" },
     params: [{ name: "events", type: "List<&2, T.PaymentEvent>" }, { name: "n2", type: "Nat" }, { name: "n", type: "Nat" }],
@@ -33,8 +33,10 @@ test.concurrent("a loop that names each item's position gives helper laws for ev
     return mismatch("P.f.forIndex_e(events, 1n, 7n, 3n)", "7n", { events: "List<&2, T.PaymentEvent>" });
   }, { "P.f.forIndex_e": "@events:List<&2, T.PaymentEvent> -> @i:Nat -> @last:Nat -> @step:Nat -> Nat" });
   await findProofs({ laws: [{ ...firstPayWins, name: "stuck" }], decls, lemmas: [], earlier: NO_EARLIER, limit: 1, checker, roles: new Map([["P.f.forIndex_e", "forIndex"]]) });
+  // The last is of the last round: the goal for any start.
+  expect([...stated].slice(0, 4)).toEqual(["P.f.forIndex_e(events, i, 7n, step)", "P.f.forIndex_e(events, i, last, 3n)", "P.f.forIndex_e(events, i, 7n, 3n)", "P.f.forIndex_e(events, i, last, step)"]);
   // Position 1 is a constant there too, and no law keeps it.
-  expect([...stated]).toEqual(["P.f.forIndex_e(events, i, 7n, step)", "P.f.forIndex_e(events, i, last, 3n)", "P.f.forIndex_e(events, i, 7n, 3n)"]);
+  for (const lhs of stated) expect(lhs).toStartWith("P.f.forIndex_e(events, i, ");
 });
 
 describe("about real loops", () => {
@@ -99,8 +101,8 @@ describe("about real loops", () => {
       expect(ownOf(found)).toEqual([]);
       expect(refuted).toEqual([]);
       expect(open.map((o) => o.law)).toEqual([paysGiveNone]);
-      // A turn for the law, one for each of three helper laws, and one more for the law after each that is found.
-      expect(attempts).toBeLessThanOrEqual(40 * 7);
+      // A turn for the law and each of its helper laws, and one more for the law after each helper law that is found.
+      expect(attempts).toBeLessThanOrEqual(40 * (2 * OPEN_TURNS - 1));
     }, T);
 
     test.concurrent("no helper law is stated when one of the developer's laws says it", async () => {

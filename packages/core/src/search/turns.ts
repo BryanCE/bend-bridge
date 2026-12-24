@@ -9,21 +9,21 @@ import { armKey, nothingLearned, proofOf, type Answer, type Budget, type Learned
 import { isAboutCondition, provenName } from "./candidate.ts";
 import type { Context } from "./context.ts";
 import { rewritesFor } from "./endings.ts";
-import { addedHelpers, aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, resultHelpers, roundHelpers, tableHelpers, type GoalHelper, type Helper, type Reading } from "./helper-laws.ts";
+import { addedHelpers, aloneHelpers, carriedHelpers, choiceHelpers, claimOf, constantHelpers, generalHelpers, loopHelpers, raisedHelpers, resultHelpers, roundHelpers, settledHelpers, startedHelpers, tableHelpers, type GoalHelper, type Helper, type Reading } from "./helper-laws.ts";
 import type { Stuck } from "./in-hand.ts";
-import { shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
+import { ofString, shapesOf, splitsBy, type Shape, type Ways } from "./shapes.ts";
 
-/** The most helper laws tried for one law. */
+/** The most helper laws tried for one law, and twice as many in its last round. */
 const MAX_HELPERS = 3;
 
 /**
  * A law not found yet: the shapes its proof may have, what is known of its arms, how many found laws its last
- * turn could rewrite with (undefined before its first), how many tries it has left, and how many helper laws were tried for it. `helps` is as in {@link FoundProof}.
+ * turn could rewrite with (undefined before its first), how many tries it has left, how many helper laws were tried for it, whether that is for its last round, and what each of those not found says. `helps` is as in {@link FoundProof}.
  */
-export type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly learned: Learned; readonly budget: Budget; facts: number | undefined; helpers: number };
+export type Unproven = { readonly law: BendLaw; readonly helps?: BendLaw; readonly shapes: readonly Shape[]; readonly learned: Learned; readonly budget: Budget; facts: number | undefined; helpers: number; isLast: boolean; readonly claims: string[] };
 
 /** `law` before its first turn, to be proven in one of `shapes`. */
-export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shape[]): Unproven => ({ law, shapes, learned: nothingLearned(), budget: { left: limit }, facts: undefined, helpers: 0 });
+export const unproven = ({ limit }: Context, law: BendLaw, shapes: readonly Shape[], isLast = false): Unproven => ({ law, shapes, learned: nothingLearned(), budget: { left: limit }, facts: undefined, helpers: 0, isLast, claims: [] });
 
 /** Bend's last refusal of a proof of a law; undefined before its first. */
 const lastRefusal = ({ learned }: Unproven): Answer | undefined => [...learned.refused.values()].at(-1);
@@ -108,6 +108,23 @@ export async function* lastHelpersFor(context: Context, open: Unproven): AsyncGe
   yield* general.filter((helper) => !helper.early);
 }
 
+/**
+ * The helper laws to try for `open` in its last round, which only a law nothing else finds gets: how a loop raises what it starts from, the goal for any start, and then every other kind again, those for the simplest goals first.
+ * Each of those may now have helper laws of these kinds in turn, so one tried before and not found is tried once more.
+ */
+export async function* moreHelpersFor(context: Context, open: Unproven): AsyncGenerator<Helper> {
+  if (!open.isLast) {
+    for (const claim of open.claims) context.stated.delete(claim);
+    open.isLast = true;
+    open.helpers = 0;
+  }
+  const goals = refusedGoals(open);
+  for (const goal of goals) yield* raisedHelpers(goal, context);
+  for (const goal of goals) yield* startedHelpers(goal, open.law.type, context);
+  yield* lastHelpersFor(context, open);
+  yield* helpersFor(context, open);
+}
+
 /** The helper laws to try for `open` when not even those find it: those for a goal with nothing left but `&&`, `||` and `!` put together differently. */
 export function* tableHelpersFor(open: Unproven): Generator<Helper> {
   for (const goal of refusedGoals(open)) yield* tableHelpers(goal);
@@ -116,21 +133,31 @@ export function* tableHelpersFor(open: Unproven): Generator<Helper> {
 /** The shapes a proof of the helper law `named` may have, where `splits` says what each of them splits. The result a law is about may be an optional or a list, and is split as one where there is no induction on it. */
 function helperShapes(named: BendLaw, splits: Helper["splits"], ways: Ways): readonly Shape[] {
   if (splits === "every") return [splitsBy(named, ways.cases)];
+  if ("but" in splits) return shapesOf(named, ways).filter((shape) => shape.length > 0 && shape.every((split) => !splits.but.includes(split.on)));
   const on = named.params.find((p) => p.name === splits.on)?.type;
   const inducted = on !== undefined && ways.inductions.some((way) => way(on));
-  const cases: Ways["cases"] = (type) => (type === on && (isAboutCondition(named) || !inducted) ? ways.choices : ways.cases)(type);
-  return shapesOf(named, { ...ways, cases }).filter((shape) => shape.some((split) => split.on === splits.on));
+  const cases: Ways["cases"] = (type) => {
+    const chosen = type === on && (isAboutCondition(named) || !inducted) ? ways.choices(type) : undefined;
+    return chosen && !ofString(chosen) ? chosen : ways.cases(type);
+  };
+  const shapes = shapesOf(named, { ...ways, cases });
+  const over = shapes.filter((shape) => shape.some((split) => split.on === splits.on));
+  // A value of a type no proof splits, such as a string, leaves the law's others to split.
+  return over.length > 0 ? over : shapes;
 }
 
 /**
  * The helper laws for the goals of `open`, itself the helper law `helper`: for one about a condition, or one told no fact, those stuck on an `if` or a `pick`, as one side of its split may ask for another condition,
  * then, for one about a condition, those that make a call any value, as what it is told links the two sides, then, goal by goal, those stuck on any condition, or on what another call gives, and, for one about a condition, the goal alone where a def goes over a list in it, for an induction on that.
+ * In the last round, how a loop raises what it starts from comes first, then, for one about a condition, whether another condition ever fails to hold.
  * None for any other helper law: they would use up the number its law's own have.
  */
 async function* helpersIn(context: Context, open: Unproven, { general }: Helper): AsyncGenerator<Helper> {
   const { law } = open;
   if (!general && !isAboutCondition(law)) return;
   const goals = refusedGoals(open);
+  if (open.isLast) for (const goal of goals) yield* raisedHelpers(goal, context);
+  if (open.isLast && isAboutCondition(law)) for (const goal of goals) yield* settledHelpers(goal, context);
   for (const goal of goals) yield* choiceHelpers(goal, law.type, context);
   if (isAboutCondition(law)) yield* (await generalFor(goals, law, context)).filter((helper) => helper.early);
   for (const goal of goals) {
@@ -147,18 +174,19 @@ export async function help(context: Context, open: Unproven, helpers: Iterable<H
   const { stated, ways } = context;
   const { law } = open;
   for await (const helper of helpers) {
-    if (open.helpers === MAX_HELPERS) return false;
+    if (open.helpers >= (open.isLast ? 2 : 1) * MAX_HELPERS) return false;
     const claim = claimOf(helper.law);
     if (stated.has(claim)) continue;
     stated.add(claim);
     open.helpers++;
     const named: BendLaw = { ...helper.law, name: helperName(stuck.law, context) };
-    const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways)), helps: law };
+    const tried = { ...unproven(context, named, helperShapes(named, helper.splits, ways), open.isLast), helps: law };
     for (const deeper of [false, true]) {
       const isFound = async (): Promise<boolean> => (await prove(context, tried)) === true || (deeper && (await prove(context, tried, true)) === true);
       if (await isFound()) return true;
       while (await help(context, open, helpersIn(context, tried, helper), tried)) if (await isFound()) return true;
     }
+    open.claims.push(claim);
   }
   return false;
 }

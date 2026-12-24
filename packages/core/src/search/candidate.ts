@@ -10,6 +10,7 @@ import type { How } from "../proof.ts";
 import { freshName } from "../bend-names.ts";
 import type { Known, Open, Uses } from "./facts.ts";
 import type { Shape, Split } from "./shapes.ts";
+import { EMPTY_STRING } from "./terms.ts";
 
 /** The name a law goes by in a proof, its own included. */
 export const provenName = (law: BendLaw): string => `${TRANSLATION_ALIASES.laws}.${law.name}`;
@@ -78,6 +79,7 @@ function printedForm(ctor: string, binds: readonly string[]): Term {
   const [first, second] = args;
   if (ctor === "Zero") return { t: "lit", text: "0n" };
   if (ctor === "Succ" && first) return { t: "succ", n: 1, rest: first };
+  if (ctor === "SNil") return { t: "lit", text: EMPTY_STRING };
   return ctor === "Con" && first && second ? { t: "cons", head: first, tail: second } : { t: "ctor", ctor, args };
 }
 

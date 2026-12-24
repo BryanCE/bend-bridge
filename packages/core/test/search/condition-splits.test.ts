@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { BendLaw, HostFn, Value } from "../../src/index.ts";
-import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, cardCount, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, type Module, NAT, natLemmas, of, oneInOrder, op, ownOf, PROVEN, removeCard, removeTitled, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
+import { addCard, applyCoupon, at, BOOL, capped, cappedFlipped, CARD, cardCount, CARDS, computed, COUPON, field, gate, hasCard, higher, ITEM, law, lawWithDefs, LIMIT, lineTotal, lit, lower, make, type Module, NAT, natLemmas, of, oneInOrder, op, OPEN_TURNS, ownOf, PROVEN, removeCard, removeTitled, search, seats, stepsWith, STRING, stringLemmas, T, twoNats, v } from "./fixtures.ts";
 
 const yes = lit(BOOL, true);
 const flat = make(COUPON, "flat", { amountCents: v("amount") });
@@ -78,8 +78,8 @@ test.concurrent.each([
   expect(refuted).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
   expect(open[0]!.output).toContain("observed");
-  // A turn for the law and one for each of three helper laws: none is found, so the law has no other.
-  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+  // None of its helper laws is found, so the law has one turn of its own.
+  expect(attempts).toBeLessThanOrEqual(LIMIT * OPEN_TURNS);
 }, T);
 
 const [cards, card, id] = [v("cards"), v("card"), v("id")];
@@ -125,5 +125,5 @@ test.concurrent("a law that is false on one side of a condition inside a list me
   const { found, open, attempts } = await searchCards(l, module);
   expect(ownOf(found)).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
-  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+  expect(attempts).toBeLessThanOrEqual(LIMIT * OPEN_TURNS);
 }, T);

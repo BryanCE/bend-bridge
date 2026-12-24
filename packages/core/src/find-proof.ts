@@ -22,7 +22,7 @@ import { lastOutput, unproven, withoutUnused } from "./search/turns.ts";
  * - what a turn may rewrite with: the passes of `prove` in `search/turns.ts`
  * - what a proof splits: `shapesOf` in `search/shapes.ts`, simplest first
  * - how an arm may end: `endingsOf` and `rewritesWith` in `search/endings.ts`
- * - which helper laws are stated for a goal: `helpersFor` and `lastHelpersFor` in `search/turns.ts`
+ * - which helper laws are stated for a goal: `helpersFor`, `lastHelpersFor`, `tableHelpersFor` and `moreHelpersFor` in `search/turns.ts`
  *
  * A search ends: a turn has `limit` tries, a law has a few helper laws, and only a proof found starts the rounds again.
  */

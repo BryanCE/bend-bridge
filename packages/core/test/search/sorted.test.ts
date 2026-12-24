@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { printExpr } from "../../src/bend-term.ts";
 import type { HostFn, K, Value } from "../../src/index.ts";
-import { at, BOOL, freshestFirst, freshestOf, gate, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, NAT, natLemmas, NATS, of, op, ownOf, PROVEN, rising, search, STRING, T, v } from "./fixtures.ts";
+import { at, BOOL, freshestFirst, freshestOf, gate, JOB, jobCount, JOBS, lawWithDefs, LIMIT, listLemmas, lit, NAT, natLemmas, NATS, of, op, OPEN_TURNS, ownOf, PROVEN, rising, search, STRING, T, v } from "./fixtures.ts";
 
 const lemmas = [...natLemmas, ...listLemmas];
 /** The law that `sort` of a list of `item` is as long as the list. */
@@ -41,5 +41,5 @@ test.concurrent("a law true of the sorted rest and false of any other list stays
   const { found, open, attempts } = await search([l], LIMIT, module, lemmas);
   expect(ownOf(found)).toEqual([]);
   expect(open.map((o) => o.law)).toEqual([l]);
-  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+  expect(attempts).toBeLessThanOrEqual(LIMIT * OPEN_TURNS);
 }, T);

@@ -7,7 +7,7 @@ import type { BendLaw } from "../bend-term.ts";
 import { bendTypeOf } from "../emit-bend.ts";
 import { TRANSLATION_ALIASES } from "../bend-libraries.ts";
 import { optionalOf } from "../host-ir.ts";
-import { BOOL, NAT, type Decl, type Field } from "../ir.ts";
+import { BOOL, NAT, STRING, type Decl, type Field } from "../ir.ts";
 import { casesOf, ctorOf } from "../cases.ts";
 
 /** The most arms a candidate may have; a larger one is skipped. */
@@ -27,6 +27,9 @@ export type Pattern = { readonly ctor: string; readonly fields: readonly Slot[] 
 
 /** Whether these are the constructors of a list. */
 export const ofList = (patterns: readonly Pattern[]): boolean => patterns.some((p) => p.ctor === "Con");
+
+/** Whether these are the constructors of a string. */
+export const ofString = (patterns: readonly Pattern[]): boolean => patterns.some((p) => p.ctor === "SCon");
 
 /** A variable to match on, and the constructors of its type. */
 export type Split = { readonly on: string; readonly patterns: readonly Pattern[] };
@@ -80,6 +83,9 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
   };
   /** The two cases of an optional over the type `inner`. The developer writes a present value as the optional itself. */
   const optional = (inner: string): readonly Pattern[] => [{ ctor: "None", fields: [] }, { ctor: "Some", fields: [within({ name: "value", read: "" }, inner)] }];
+  /** The two cases of a string. One is split only to know whether it is empty, so neither its first character nor the rest is split further. */
+  const string: readonly Pattern[] = [{ ctor: "SNil", fields: [] }, { ctor: "SCon", fields: [{ name: "head", read: "[0]", use: "bound" }, { name: "tail", read: ".slice(1)", use: "bound" }] }];
+  const text = bendTypeOf(STRING, decls);
   const HEAD = { name: "head", read: "[0]" } as const;
   const list = (head: Slot, tail: "bound" | "smaller"): readonly Pattern[] => [{ ctor: "Nil", fields: [] }, { ctor: "Con", fields: [head, { name: "tail", read: ".slice(1)", use: tail }] }];
   return {
@@ -87,6 +93,7 @@ export function waysToSplit(decls: ReadonlyMap<string, Decl>): Ways {
     fields,
     cases: (type) => byType.get(type),
     choices: (type) => {
+      if (type === text) return string;
       const [inner, item] = [presentIn(type), itemOf(type)];
       if (item !== undefined) return list(within(HEAD, item), "bound");
       return inner === undefined ? byType.get(type) : optional(inner);

@@ -18,10 +18,10 @@ import type { Pattern, Ways } from "./shapes.ts";
 import { BOOL_DEFS, differencesBetween, isTranslated, namesIn, readSignature, resultOf, termsIn, type Call, type PrintedType, type Signature } from "./terms.ts";
 
 /**
- * A helper law without its name: what it says, and the parameter every proof of it splits, or `every` for one proven by a split on all of them.
+ * A helper law without its name: what it says, and the parameter every proof of it splits, `but` those no proof of it does, or `every` for one proven by a split on all of them.
  * `general` is there for one that says a goal for every value of a call in it, or of its variables, told nothing: its induction may get stuck on a condition of its own.
  */
-export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | "every"; readonly general?: true };
+export type Helper = { readonly law: Omit<BendLaw, "name">; readonly splits: { readonly on: string } | { readonly but: readonly string[] } | "every"; readonly general?: true };
 
 /**
  * A helper law about the goal it was stated for, and how it rewrites that goal: called with `args` it says `from` equals `to`, or gives that by `proofFrom`, and
@@ -181,6 +181,64 @@ export async function* carriedHelpers(stuck: Stuck, type: string, reading: Readi
       law: { doc: [], params: [...made.map(({ param }) => param), ...free], given: [], lhs: { t: "lit", text: showTerm(lhs) }, rhs: { t: "lit", text: showTerm(rhs) }, type }, splits: { on: first.param.name }, general: true,
       args: [...made.map(({ given }) => showTerm(given)), ...free.map((p) => p.name)], from: sides[0], to: sides[1], around: HOLE, uses: NO_USES,
     };
+  }
+}
+
+/**
+ * The helper laws that say a refused goal for every value a loop in it may start from, in place of the constants it does, the position of its first item too, whatever type the loop gives back: `row <= widest(grid, width)` holds for every `width`, where the goal says it for 0.
+ * What the loop goes over stays what it is in the goal, and is the first parameter: Bend takes a proof that calls the law on the next round only where the first argument to change is smaller.
+ */
+export async function* startedHelpers(stuck: Stuck, type: string, reading: Reading): AsyncGenerator<Helper> {
+  const sides = sidesOf(stuck);
+  if (!sides) return;
+  for await (const { at, signature } of stuckLoops(stuck, reading)) {
+    const [left] = at.args;
+    if (at.args.length !== signature.params.length || left?.t !== "var") continue;
+    const names = new Set(sides.flatMap((x) => [...namesIn(x)]));
+    const starts: Param[] = [];
+    const args = at.args.map((arg, i): Term => {
+      const p = signature.params[i];
+      if (!p || !isConstant(arg)) return arg;
+      const name = freshName(p.name, names);
+      names.add(name);
+      starts.push({ name, type: p.type });
+      return { t: "var", name };
+    });
+    if (starts.length === 0) continue;
+    const [lhs, rhs] = [replaceTerm(sides[0], at, { ...at, args }), replaceTerm(sides[1], at, { ...at, args })];
+    const free = typedIn(stuck, new Set([lhs, rhs].flatMap((x) => [...namesIn(x)])));
+    const params = [...free.filter((p) => p.name === left.name), ...starts, ...free.filter((p) => p.name !== left.name)];
+    yield { law: { doc: [], params, given: [], lhs: { t: "lit", text: showTerm(lhs) }, rhs: { t: "lit", text: showTerm(rhs) }, type }, splits: { but: starts.map((p) => p.name) }, general: true };
+  }
+}
+
+/**
+ * The helper laws that say a loop gives back at least what it starts from, for each loop a goal about a comparison is stuck on that carries one number and gives one back: `longest(rest, best) >= best` for every `best`.
+ * The goal is about what the loop gives from one start, and the next round has another.
+ */
+export async function* raisedHelpers(stuck: Stuck, reading: Reading): AsyncGenerator<Helper> {
+  const sides = sidesOf(stuck);
+  const { number } = reading.ways;
+  if (!sides || !comparedIn({ lhs: sides[0], rhs: sides[1], type: BOOL })) return;
+  for await (const { fn, signature, carries } of stuckLoops(stuck, reading)) {
+    const [left] = signature.params;
+    const [start, another] = carries.filter((p) => p.type === number);
+    if (signature.ret !== number || !left || !start || another) continue;
+    const loop = showTerm({ t: "call", fn, args: signature.params.map((p) => ({ t: "var", name: p.name })) });
+    yield { law: { doc: [], params: signature.params, given: [], lhs: { t: "lit", text: `Cmp.is_le(Nat.cmp(${start.name}, ${loop}))` }, rhs: { t: "lit", text: "True{}" }, type: BOOL }, splits: { on: left.name }, general: true };
+  }
+}
+
+/**
+ * The helper laws that say a condition in a refused goal always holds, and then that it never does, for each that a translated def asks of what a call of Base gives: whether `append(tags, [tag])` has `tag` in it.
+ * That takes an induction of its own, on `tags`, which the goal's proof may not do.
+ */
+export async function* settledHelpers(stuck: Stuck, { printedType }: Pick<Reading, "printedType">): AsyncGenerator<Helper> {
+  const asked = new Map((sidesOf(stuck) ?? []).flatMap((side) => termsIn(side)).flatMap((x) => (x.t === "call" && isTranslated(x) && x.args.some((arg) => arg.t === "call" && !isTranslated(arg)) ? [[showTerm(x), x] as const] : [])));
+  for (const [text, x] of asked) {
+    const params = typedIn(stuck, namesIn(x));
+    if (params.length === 0 || (await resultOf(x, params, printedType)) !== BOOL) continue;
+    for (const holds of ["True{}", "False{}"]) yield { law: { doc: [], params, given: [], lhs: { t: "lit", text }, rhs: { t: "lit", text: holds }, type: BOOL }, splits: { but: [] }, general: true };
   }
 }
 

@@ -1,7 +1,7 @@
 // Laws about order: a comparison proven from the facts in hand, by a lemma that needs them.
 import { expect, test } from "bun:test";
 import type { BendLaw, K, Value } from "../../src/index.ts";
-import { at, BOOL, cardCount, CARDS, clamp, contains, field, gate, isEmpty, law, lawWithDefs, LIMIT, lit, type Module, NAT, natLemmas, of, op, overlaps, ownOf, pointedCards, PROVEN, removeCard, search, SLOT, spanOf, SQUAD, STRING, T, usedAfterAdding, v } from "./fixtures.ts";
+import { at, BOOL, cardCount, CARDS, clamp, contains, field, gate, isEmpty, law, lawWithDefs, LIMIT, lit, type Module, NAT, natLemmas, of, op, OPEN_TURNS, overlaps, ownOf, pointedCards, PROVEN, removeCard, search, SLOT, spanOf, SQUAD, STRING, T, usedAfterAdding, v } from "./fixtures.ts";
 
 const [a, b, c] = [v("a"), v("b"), v("c")];
 const [x, lo, hi] = [v("x"), v("lo"), v("hi")];
@@ -101,5 +101,5 @@ test.concurrent.each([
 ])("a comparison the facts don't give isn't found: $name", async ({ l }) => {
   const { found, attempts } = await search([l], LIMIT, undefined, natLemmas);
   expect(ownOf(found)).toEqual([]);
-  expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+  expect(attempts).toBeLessThanOrEqual(LIMIT * OPEN_TURNS);
 }, T);

@@ -278,3 +278,131 @@ def String.lemma.none_before_empty(s):
   match s:
     case SNil{}: {==}
     case SCon{Chr{x}, t}: {==}
+
+# --- white space taken off twice ------------------------------------------------
+
+# Whether `s` starts with white space.
+def String.is_white_first(s: String) -> Bool:
+  match s:
+    case SNil{}: False{}
+    case SCon{h, t}: Char.is_white(h)
+
+law String.fact.strip_start_go_clean:
+  for t: String
+  for +h: Char
+  for +white: Bool
+  for e: {Char.is_white(h) == white : Bool}
+  {String.is_white_first(String.strip_start.go(t, h, white)) == False{} : Bool}
+
+def String.fact.strip_start_go_clean(t, h, white, e):
+  match t white:
+    case _ False{}: e
+    case SNil{} True{}: {==}
+    case SCon{+next, rest} True{}: String.fact.strip_start_go_clean(rest, next, Char.is_white(next), {==})
+
+law String.fact.strip_start_clean:
+  for s: String
+  {String.is_white_first(String.strip_start(s)) == False{} : Bool}
+
+def String.fact.strip_start_clean(s):
+  match s:
+    case SNil{}: {==}
+    case SCon{+h, t}: String.fact.strip_start_go_clean(t, h, Char.is_white(h), {==})
+
+law String.fact.strip_start_go_kept:
+  for t: String
+  for h: Char
+  {String.strip_start.go(t, h, False{}) == SCon{h, t} : String}
+
+def String.fact.strip_start_go_kept(t, h):
+  match t:
+    case SNil{}: {==}
+    case SCon{next, rest}: {==}
+
+law String.fact.strip_start_kept:
+  for s: String
+  for e: {String.is_white_first(s) == False{} : Bool}
+  {String.strip_start(s) == s : String}
+
+def String.fact.strip_start_kept(s, e):
+  match s:
+    case SNil{}: {==}
+    case SCon{+h, +t}:
+      %Equal.sym(Bool, Char.is_white(h), False{}, e) : {String.strip_start.go(t, h, _) == SCon{h, t} : String}
+      String.fact.strip_start_go_kept(t, h)
+
+law String.fact.reverse_go:
+  for a: String
+  for +b: String
+  {String.reverse.go(String.reverse.go(a, b), "") == String.reverse.go(b, a) : String}
+
+def String.fact.reverse_go(a, b):
+  match a:
+    case SNil{}: {==}
+    case SCon{+h, +t}: String.fact.reverse_go(t, SCon{h, b})
+
+# The first character of a string written backwards is the last there was, whatever comes after it.
+law String.fact.first_of_reverse:
+  for s: String
+  for +h: Char
+  for +a: String
+  for +b: String
+  {String.is_white_first(String.reverse.go(s, SCon{h, a})) == String.is_white_first(String.reverse.go(s, SCon{h, b})) : Bool}
+
+def String.fact.first_of_reverse(s, h, a, b):
+  match s:
+    case SNil{}: {==}
+    case SCon{+x, +t}: String.fact.first_of_reverse(t, x, SCon{h, a}, SCon{h, b})
+
+law String.fact.reverse_clean:
+  for s: String
+  for +h: Char
+  for e: {String.is_white_first(String.reverse.go(s, SCon{h, ""})) == False{} : Bool}
+  {String.is_white_first(String.reverse.go(s, "")) == False{} : Bool}
+
+def String.fact.reverse_clean(s, h, e):
+  match s:
+    case SNil{}: {==}
+    case SCon{+x, +t}:
+      %Equal.sym(Bool, String.is_white_first(String.reverse.go(t, SCon{x, ""})), String.is_white_first(String.reverse.go(t, SCon{x, SCon{h, ""}})), String.fact.first_of_reverse(t, x, "", SCon{h, ""})) : {_ == False{} : Bool}
+      e
+
+law String.fact.strip_reversed_go:
+  for t: String
+  for +h: Char
+  for +white: Bool
+  for e: {String.is_white_first(String.reverse.go(t, SCon{h, ""})) == False{} : Bool}
+  {String.is_white_first(String.reverse.go(String.strip_start.go(t, h, white), "")) == False{} : Bool}
+
+def String.fact.strip_reversed_go(t, h, white, e):
+  match t white:
+    case _ False{}: e
+    case SNil{} True{}: {==}
+    case SCon{+next, +rest} True{}: String.fact.strip_reversed_go(rest, next, Char.is_white(next), String.fact.reverse_clean(SCon{next, rest}, h, e))
+
+law String.fact.strip_reversed:
+  for s: String
+  for e: {String.is_white_first(String.reverse.go(s, "")) == False{} : Bool}
+  {String.is_white_first(String.reverse.go(String.strip_start(s), "")) == False{} : Bool}
+
+def String.fact.strip_reversed(s, e):
+  match s:
+    case SNil{}: {==}
+    case SCon{+h, t}: String.fact.strip_reversed_go(t, h, Char.is_white(h), e)
+
+law String.fact.strip_clean:
+  for +s: String
+  {String.is_white_first(String.strip(s)) == False{} : Bool}
+
+def String.fact.strip_clean(s):
+  String.fact.strip_reversed(String.reverse.go(String.strip_start(s), ""), Equal.trans(Bool, String.is_white_first(String.reverse.go(String.reverse.go(String.strip_start(s), ""), "")), String.is_white_first(String.strip_start(s)), False{}, Equal.cong(String, Bool, x => String.is_white_first(x), String.reverse.go(String.reverse.go(String.strip_start(s), ""), ""), String.strip_start(s), String.fact.reverse_go(String.strip_start(s), "")), String.fact.strip_start_clean(s)))
+
+law String.lemma.strip_again:
+  for +s: String
+  {String.strip(String.strip(s)) == String.strip(s) : String}
+
+def String.lemma.strip_again(s):
+  %Equal.sym(String, String.strip_start(String.strip(s)), String.strip(s), String.fact.strip_start_kept(String.strip(s), String.fact.strip_clean(s))) : {String.strip_end(_) == String.strip(s) : String}
+  %Equal.sym(String, String.reverse.go(String.strip(s), ""), String.strip_start(String.reverse.go(String.strip_start(s), "")), String.fact.reverse_go(String.strip_start(String.reverse.go(String.strip_start(s), "")), "")) : {String.reverse.go(String.strip_start(_), "") == String.strip(s) : String}
+  %Equal.sym(String, String.strip_start(String.strip_start(String.reverse.go(String.strip_start(s), ""))), String.strip_start(String.reverse.go(String.strip_start(s), "")), String.fact.strip_start_kept(String.strip_start(String.reverse.go(String.strip_start(s), "")), String.fact.strip_start_clean(String.reverse.go(String.strip_start(s), "")))) : {String.reverse.go(_, "") == String.strip(s) : String}
+  {==}

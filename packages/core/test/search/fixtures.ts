@@ -54,6 +54,8 @@ const INT_BEND_PATH = shippedPath(bendLibrary("int"));
 /** Catches a test that hangs. The tests of a file run side by side, so each has only a share of the machine. */
 export const T = { timeout: 600_000 };
 export const LIMIT = 20;
+/** The most turns a search gives a law and its helper laws where it finds none of them: the law's own, one for each of three helper laws, and one for each of six in its last round. */
+export const OPEN_TURNS = 10;
 export const natLemmas = lemmasOf(readFileSync(NAT_BEND_PATH, "utf8"), "N");
 export const stringLemmas = lemmasOf(readFileSync(STRING_BEND_PATH, "utf8"), TRANSLATION_ALIASES.strings);
 export const listLemmas = lemmasOf(readFileSync(LIST_BEND_PATH, "utf8"), TRANSLATION_ALIASES.lists);
@@ -154,7 +156,7 @@ export const label = (is: "string" | "number", value: Value): Value => ({ v: "wr
 export const when = (of: Value, name: string, some: Value, none: Value): Value => ({ v: "when", of, name, some, none, at });
 export const op = (name: OpName, ...args: Value[]): Value => ({ v: "op", op: name, args, at });
 export const of = (fn: HostFn, ...args: Value[]): Value => ({ v: "call", fn: fn.id, args, at });
-const ret = (value: Value): Stmt => ({ s: "return", value, at });
+export const ret = (value: Value): Stmt => ({ s: "return", value, at });
 const on = (name: string, arms: Record<string, Stmt[]>): Stmt => ({ s: "branch", on: name, at, otherwise: [], arms: Object.entries(arms).map(([tag, body]) => ({ tags: [tag], body })) });
 export const pending = make(STATE, "pending");
 export const refund = make(EVENT, "refund");
@@ -188,9 +190,9 @@ export const isLive = whether("isLive", "pending", "paid");
 const amountOf = ofState("amountOf", NAT, ["paid"], field("state", "amountCents"), lit(NAT, 0));
 const amountKept = ofState("amountKept", NAT, ["paid", "refunded"], field("state", "amountCents"), lit(NAT, 0));
 
-const fnOf = (name: string, params: Record<string, K>, k: K, ...body: Stmt[]): HostFn => ({ id: `payments.ts#${name}`, name, doc: [], at, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), ret: k, body });
-const local = (name: string, k: K, value: Value): Stmt => ({ s: "let", name, k, value, at });
-const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
+export const fnOf = (name: string, params: Record<string, K>, k: K, ...body: Stmt[]): HostFn => ({ id: `payments.ts#${name}`, name, doc: [], at, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), ret: k, body });
+export const local = (name: string, k: K, value: Value): Stmt => ({ s: "let", name, k, value, at });
+export const set = (name: string, value: Value): Stmt => ({ s: "set", name, value, at });
 const eachEvent = (...body: Stmt[]): Stmt => ({ s: "each", item: "e", k: EVENT, list: v("events"), body, at });
 export const none = make(COUNT, "none");
 export const some = make(COUNT, "some");
@@ -309,7 +311,7 @@ export const pointedCards = fnOf("pointedCards", { cards: CARDS }, CARDS, ret(ov
 export const pointedFirst = fnOf("pointedFirst", { cards: CARDS }, CARDS, ret({ v: "join", k: CARD, parts: [overCards("filter", isPointed), overCards("filter", op("bool.not", isPointed))], at }));
 /** `<list>.length`. */
 export const cardCount = (list: Value): Value => ({ v: "over", how: "count", list, k: CARD, at });
-const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
+export const ifReturns = (cond: Value, value: Value): Stmt => ({ s: "if", cond, yes: [ret(value)], no: [], at });
 // `if (card.id === id) return false; if (card.title === id) return false; if (card.points > 1) return true; return false;`
 const isPicked = fnOf("isPicked", { card: CARD, id: STRING }, BOOL,
   ifReturns(hasThatId, lit(BOOL, false)), ifReturns(op("string.eq", field("card", "title"), v("id")), lit(BOOL, false)), ifReturns(op("nat.gt", field("card", "points"), lit(NAT, 1)), lit(BOOL, true)), ret(lit(BOOL, false)));
@@ -426,20 +428,32 @@ export const fill = fnOf("fill", { jobs: JOBS }, QUEUE, local("queue", QUEUE, re
   s: "each", item: "job", k: JOB, list: v("jobs"), at, body: [set("queue", of(enter, v("queue"), v("job")))],
 }, ret(v("queue")));
 const fns = [step, isPaid, isRefunded, isLive, amountOf, amountKept, isPay, replay, countFrom, count, onlyPays, addEach, repeat, flip, latch, lineTotal, applyCoupon, isFlat, higher, capped, cappedFlipped, lower, oneInOrder, seatLimit, seatsOrNone, seatsOf, reduce, canInvite, mirror, hasLabel, holds, moveTo, sameCity, describeLabel, labelText, addCard, removeCard, hasCard, pointedCards, pointedFirst, isPicked, pickedCards, removeCardBy, progressOf, isDoing, isDone, countSame, isSome, worth, mayOpen, clamp, freeSeats, canAdd, change, hasRoom, start, finish, size, freshestFirst, rising, isEmpty, overlaps, contains, spanOf, removeTitled, freshestOf, reach, dropJob, tally, enter, fill];
-const names = (id: string) => fns.find((f) => f.id === id)?.name;
-const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
-export const lowered = lowerFunctions(fns, decls, names);
 
 // --- laws ----------------------------------------------------------------------
 
-/** The Bend law `lhs == rhs` of two values of type `k`, for every value of `params` that makes each condition in `given` true, and the defs it has of its own. */
-const lawAndDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
-  const host: HostLaw = { name, doc: [], at, k, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), given, lhs, rhs };
-  const { laws, defs, problems } = lowerLaws([host], sigs, decls, names);
-  expect(problems).toEqual([]);
-  return { l: laws[0]!, defs };
+/** What the tests need of `fns`: their defs, and laws about them. */
+export const appOf = (fns: readonly HostFn[]) => {
+  const names = (id: string) => fns.find((f) => f.id === id)?.name;
+  const sigs = new Map(fns.map((f) => [f.id, { params: f.params.map((p) => p.k), ret: f.ret }]));
+  const lowered = lowerFunctions(fns, decls, names);
+  /** The Bend law `lhs == rhs` of two values of type `k`, for every value of `params` that makes each condition in `given` true, and the defs it has of its own. */
+  const lawAndDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
+    const host: HostLaw = { name, doc: [], at, k, params: Object.entries(params).map(([n, p]) => ({ name: n, k: p })), given, lhs, rhs };
+    const { laws, defs, problems } = lowerLaws([host], sigs, decls, names);
+    expect(problems).toEqual([]);
+    return { l: laws[0]!, defs };
+  };
+  return {
+    lowered,
+    law: (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[] = [], k: K = STATE): BendLaw => lawAndDefs(name, params, lhs, rhs, given, k).l,
+    /** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
+    lawWithDefs: (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
+      const { l, defs } = lawAndDefs(name, params, lhs, rhs, given, k);
+      return { l, module: moduleOf([...lowered.defs, ...defs]) };
+    },
+  };
 };
-export const law = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[] = [], k: K = STATE): BendLaw => lawAndDefs(name, params, lhs, rhs, given, k).l;
+export const { lowered, law, lawWithDefs } = appOf(fns);
 
 export const firstPayWins = law("first_pay_wins", twoNats, after(after(pending, pay(v("a"))), pay(v("b"))), paid(v("a")));
 export const refundReturns = law("refund_returns_the_amount", { a: NAT }, after(paid(v("a")), refund), refunded(v("a")));
@@ -468,12 +482,6 @@ export const moduleOf = (defs: readonly BendDef[], source = "payments.ts"): Modu
 /** A module written by hand, with no def that `lowerFunctions` lifted out of another. */
 export const writtenModule = (text: string): Module => ({ text, roles: new Map() });
 const PAYMENTS = moduleOf(lowered.defs);
-
-/** A law whose sides or conditions read a field has defs of its own, which the module must hold. */
-export const lawWithDefs = (name: string, params: Record<string, K>, lhs: Value, rhs: Value, given: readonly Value[], k: K) => {
-  const { l, defs } = lawAndDefs(name, params, lhs, rhs, given, k);
-  return { l, module: moduleOf([...lowered.defs, ...defs]) };
-};
 
 /** A temp folder holding the types and the translated module, and a writer into it. */
 export const workspace = (module = PAYMENTS) => {

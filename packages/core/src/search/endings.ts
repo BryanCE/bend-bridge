@@ -4,7 +4,7 @@
  * @module
  */
 import type { BendOutcome, Refusal } from "../bend-failure.ts";
-import { HOLE, lemmasFor, printedLemma, readTerm, replaceTerm, rewriteWith, sameTerm, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
+import { fitted, HOLE, lemmasFor, printedLemma, readTerm, replaceTerm, rewriteWith, sameTerm, showTerm, substitute, type Goal, type Lemma, type Side, type Term } from "../bend-read.ts";
 import { hypothesesOf, printExpr, type BendLaw, type Param } from "../bend-term.ts";
 import { freshName } from "../bend-names.ts";
 import { onSmaller, toldTo, valuesIn, type Arm, type Computed, type Ending, type Step } from "./candidate.ts";
@@ -45,7 +45,8 @@ function nextRound(law: BendLaw, arm: Arm, { expected }: Refusal): { readonly va
   const loop = readTerm(printExpr(law.lhs));
   const goal = printedLemma(law.name, expected)?.lhs;
   if (loop?.t !== "call" || goal?.t !== "call" || goal.fn !== loop.fn) return undefined;
-  const given = givenTo(loop, goal, new Set(law.params.map((p) => p.name))) ?? new Map<string, Term>();
+  const names = new Set(law.params.map((p) => p.name));
+  const given = fitted(loop, goal, names, new Map()) ?? givenTo(loop, goal, names) ?? new Map<string, Term>();
   const left = given.get(smaller?.param ?? "");
   const [first] = smaller?.values ?? [];
   if (first === undefined || left?.t !== "var" || !smaller?.values.includes(left.name)) return undefined;

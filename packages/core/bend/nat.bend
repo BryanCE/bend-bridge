@@ -553,6 +553,15 @@ def Nat.fact.min_left_comm(a, b, c):
   %Nat.lemma.min_comm(a, b) : {Nat.min(a, Nat.min(b, c)) == Nat.min(_, c) : Nat}
   Equal.sym(Nat, Nat.min(Nat.min(a, b), c), Nat.min(a, Nat.min(b, c)), Nat.lemma.min_assoc(a, b, c))
 
+law Nat.lemma.min_again:
+  for +a: Nat
+  for +b: Nat
+  {Nat.min(Nat.min(a, b), b) == Nat.min(a, b) : Nat}
+
+def Nat.lemma.min_again(a, b):
+  %Equal.sym(Nat, Nat.min(Nat.min(a, b), b), Nat.min(a, Nat.min(b, b)), Nat.lemma.min_assoc(a, b, b)) : {_ == Nat.min(a, b) : Nat}
+  Equal.cong(Nat, Nat, n => Nat.min(a, n), Nat.min(b, b), b, Nat.lemma.min_self(b))
+
 law Nat.lemma.max_comm:
   for a: Nat
   for b: Nat
@@ -590,6 +599,15 @@ def Nat.fact.max_left_comm(a, b, c):
   %Nat.lemma.max_assoc(b, a, c) : {Nat.max(a, Nat.max(b, c)) == _ : Nat}
   %Nat.lemma.max_comm(a, b) : {Nat.max(a, Nat.max(b, c)) == Nat.max(_, c) : Nat}
   Equal.sym(Nat, Nat.max(Nat.max(a, b), c), Nat.max(a, Nat.max(b, c)), Nat.lemma.max_assoc(a, b, c))
+
+law Nat.lemma.max_again:
+  for +a: Nat
+  for +b: Nat
+  {Nat.max(Nat.max(a, b), b) == Nat.max(a, b) : Nat}
+
+def Nat.lemma.max_again(a, b):
+  %Equal.sym(Nat, Nat.max(Nat.max(a, b), b), Nat.max(a, Nat.max(b, b)), Nat.lemma.max_assoc(a, b, b)) : {_ == Nat.max(a, b) : Nat}
+  Equal.cong(Nat, Nat, n => Nat.max(a, n), Nat.max(b, b), b, Nat.lemma.max_self(b))
 
 # --- order and arithmetic together ---------------------------------------------
 
@@ -837,6 +855,33 @@ def Nat.lemma.lt_of_le_of_lt(a, b, c, h1, h2):
     case 1n+p 1n+q 0n: h2
     case 1n+p 1n+q 1n+r: Nat.lemma.lt_of_le_of_lt(p, q, r, h1, h2)
 
+law Nat.lemma.le_of_lt_of_le:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  for h1: {Nat.is_lt(a, b) == True{} : Bool}
+  for h2: {Nat.is_le(b, c) == True{} : Bool}
+  {Nat.is_le(a, c) == True{} : Bool}
+
+def Nat.lemma.le_of_lt_of_le(a, b, c, h1, h2):
+  Nat.lemma.le_trans(a, b, c, Nat.lemma.le_of_lt(a, b, h1), h2)
+
+law Nat.lemma.min_sub_lt:
+  for +a: Nat
+  for +b: Nat
+  for +c: Nat
+  for h: {Nat.is_lt(0n, b) == True{} : Bool}
+  {Nat.is_lt(Nat.min(a, Nat.sub(b, 1n+c)), b) == True{} : Bool}
+
+def Nat.lemma.min_sub_lt(a, b, c, h):
+  match b:
+    case 0n:
+      %h : {Bool.pick(Bool, _, Nat.is_lt(Nat.min(a, Nat.sub(0n, 1n+c)), 0n), True{}) == True{} : Bool}
+      {==}
+    case 1n+q:
+      %Nat.lemma.add_comm(q, 1n) : {Nat.is_lt(Nat.min(a, Nat.sub(1n+q, 1n+c)), _) == True{} : Bool}
+      Nat.lemma.lt_of_le_of_lt(Nat.min(a, Nat.sub(q, c)), q, Nat.add(q, 1n), Nat.lemma.le_trans(Nat.min(a, Nat.sub(q, c)), Nat.sub(q, c), q, Nat.lemma.min_le_right(a, Nat.sub(q, c)), Nat.lemma.sub_le(q, c)), Nat.lemma.lt_add_succ(q, 0n))
+
 # --- division and remainder ----------------------------------------------------
 
 # Base divides by counting: Nat.divmod.go(n, m, d, r) has n left to count, m more
@@ -996,6 +1041,17 @@ def Nat.lemma.div_ceil_self(a, h):
   %Equal.sym(Nat, Nat.mod(a, a), 0n, Nat.lemma.mod_self(a)) : {Nat.add(Nat.div(a, a), Nat.div_ceil.extra(_)) == 1n : Nat}
   %Equal.sym(Nat, Nat.div(a, a), 1n, Nat.lemma.div_self(a, h)) : {Nat.add(_, 0n) == 1n : Nat}
   {==}
+
+law Nat.lemma.divmod_mod_lt:
+  for +n: Nat
+  for +m: Nat
+  for +d: Nat
+  {Nat.is_lt(Nat.mod.go(Nat.divmod.go(n, m, d, 0n)), 1n+m) == True{} : Bool}
+
+def Nat.lemma.divmod_mod_lt(n, m, d):
+  %Nat.lemma.add_zero(m) : {Nat.is_lt(Nat.mod.go(Nat.divmod.go(n, m, d, 0n)), 1n+_) == True{} : Bool}
+  %Nat.lemma.add_comm(Nat.add(m, 0n), 1n) : {Nat.is_lt(Nat.mod.go(Nat.divmod.go(n, m, d, 0n)), _) == True{} : Bool}
+  Nat.lemma.lt_of_le_of_lt(Nat.mod.go(Nat.divmod.go(n, m, d, 0n)), Nat.add(m, 0n), Nat.add(Nat.add(m, 0n), 1n), Nat.lemma.divmod_mod_le(n, m, d, 0n), Nat.lemma.lt_add_succ(Nat.add(m, 0n), 0n))
 
 law Nat.lemma.mod_lt:
   for +a: Nat

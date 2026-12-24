@@ -1,7 +1,7 @@
 // Rewrites: a goal Bend refuses is rewritten with a lemma, or with a law found before this one.
 import { describe, expect, test } from "bun:test";
 import type { BendLaw } from "../../src/index.ts";
-import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, ownOf, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v, writtenModule } from "./fixtures.ts";
+import { amountIsKept, at, gate, law, LIMIT, natLemmas, op, OPEN_TURNS, ownOf, PROVEN, refundedIsFinal, search, stepsWith, STRING, stringLemmas, T, v, writtenModule } from "./fixtures.ts";
 
 test.concurrent.each([["after", [refundedIsFinal, amountIsKept]], ["before", [amountIsKept, refundedIsFinal]]])("a law listed %s the one it needs is found, and written after it", async (_, laws) => {
   const { found, open, printed } = await search(laws);
@@ -124,8 +124,8 @@ def tier_either(a: Nat, b: Nat, c: Nat, d: Nat) -> T.Size:
     const { found, open, attempts } = await find([l]);
     expect(ownOf(found)).toEqual([]);
     expect(open.map((r) => r.law)).toEqual([l]);
-    // A turn for the law and one for each of at most three helper laws: `tier` waits on `a > b`, which gets one.
-    expect(attempts).toBeLessThanOrEqual(LIMIT * 4);
+    // `tier` waits on `a > b`, which gets a helper law.
+    expect(attempts).toBeLessThanOrEqual(LIMIT * OPEN_TURNS);
   }, T);
 
   test.concurrent("the proofs check in the files the gate reads, also with --verdict", async () => {
